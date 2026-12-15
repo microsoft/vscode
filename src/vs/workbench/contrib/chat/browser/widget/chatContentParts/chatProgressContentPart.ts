@@ -7,6 +7,7 @@ import { $, append, hide, isHTMLElement, setVisibility } from '../../../../../..
 import { IRenderedMarkdown, renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { alert, status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
+import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { Action } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { structuralEquals } from '../../../../../../base/common/equals.js';
@@ -20,7 +21,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { localize } from '../../../../../../nls.js';
 import { IChatProgressMessage, IChatTask, IChatTaskSerialized, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
-import { IChatRendererContent, IChatWorkingProgress, isResponseVM } from '../../../common/model/chatViewModel.js';
+import { IChatRendererContent, IChatResponseViewModel, IChatWorkingProgress, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem, IChatWidgetService } from '../../chat.js';
 import { renderFileWidgets } from './chatInlineAnchorWidget.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -37,6 +38,7 @@ import { getChatWorkingProgressIcon, getCompactCodicon } from '../../chatIcons.j
 import { ChatWorkingProgressLogo } from '../chatWorkingLogo.js';
 import { ChatLiveResponseStats } from '../chatLiveResponseStats.js';
 import { ChatConfiguration, ChatResponseStats } from '../../../common/constants.js';
+import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 import { autorun, constObservable, derived, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { Link } from '../../../../../../platform/opener/browser/link.js';
 import { animateChatProgress } from '../chatProgressAnimation.js';
@@ -367,6 +369,51 @@ const WORKING_LABEL_ROTATION_MS = 10_000;
 /** How long a phrase stays when it changes periodically instead of with the activity. */
 const WORKING_LABEL_PERIOD_MS = 20_000;
 const DELAYED_PROGRESS_MESSAGE_TIMEOUT_MS = 90_000;
+/** How often the delayed-progress message updates the wait it reports. */
+const DELAYED_PROGRESS_ELAPSED_REFRESH_MS = 30_000;
+
+type ChatResponsePart = IChatResponseViewModel['response']['value'][number];
+type DelayedProgressActivity = 'tool' | 'reasoning' | 'text' | 'edit';
+
+/** The kind of activity that a response part shows, when it is one that the delayed-progress message names. */
+function getDelayedProgressActivity(part: ChatResponsePart | undefined): DelayedProgressActivity | undefined {
+	switch (part?.kind) {
+		case 'toolInvocation':
+		case 'toolInvocationSerialized':
+			return IChatToolInvocation.isEffectivelyHidden(part) ? undefined : 'tool';
+		case 'thinking':
+			return (Array.isArray(part.value) ? part.value.some(value => value.length > 0) : !!part.value) ? 'reasoning' : undefined;
+		case 'markdownContent':
+			return 'text';
+		case 'textEditGroup':
+		case 'notebookEditGroup':
+			// An empty batch only signals that editing of the file started or ended.
+			return part.edits.at(-1)?.length ? 'edit' : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * Describes a prolonged wait by how long the response has been quiet and the kind of activity that came before.
+ * Never includes the content of a part, which is untrusted and may hold prompt or command text.
+ */
+function getDelayedProgressMessage(element: ChatTreeItem, activity: DelayedProgressActivity | undefined, elapsedMs: number): string {
+	const elapsed = formatElapsedTime(elapsedMs);
+	if (isResponseVM(element) && element.response.value.length === 0) {
+		return localize('persistentProgress.delayed.noResponse', "No response received for {0}", elapsed);
+	}
+	switch (activity) {
+		case 'tool':
+			return localize('persistentProgress.delayed.sinceTool', "No update for {0} since the last tool call", elapsed);
+		case 'reasoning':
+			return localize('persistentProgress.delayed.sinceReasoning', "No update for {0} since the last reasoning step", elapsed);
+		case 'text':
+			return localize('persistentProgress.delayed.sinceText', "No update for {0} since the last response text", elapsed);
+		case 'edit':
+			return localize('persistentProgress.delayed.sinceEdit', "No update for {0} since the last edit", elapsed);
+	}
+	return localize('persistentProgress.delayed.noUpdate', "No update for {0}", elapsed);
+}
 const lastPickedWorkingLabelByElement = new WeakMap<ChatTreeItem, { label: string; pickedAt: number; progressStep?: number }>();
 const lastPickedLegacyWorkingLabelByElement = new Map<string, { label: string; pickedAt: number }>();
 
@@ -460,6 +507,19 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 	private progressStep: number | undefined;
 	private showDelayedProgressMessage: boolean;
 	private showingDelayedProgressMessage = false;
+	/** Measures the current wait with a clock that does not change when the time of the system is set. */
+	private readonly delayedProgressWait = StopWatch.create();
+	/** The wait that the delayed-progress message reports, which only changes when its scheduler runs. */
+	private delayedProgressElapsedMs = DELAYED_PROGRESS_MESSAGE_TIMEOUT_MS;
+	/** The kind of the response activity that began the current wait, when the activity is known to be at the end of the response. */
+	private delayedProgressActivity: DelayedProgressActivity | undefined;
+	private responseTail: ChatResponsePart | undefined;
+	private responseTailIndex = -1;
+	private responsePartCount = 0;
+	/** Changes when the part at the end of the response is updated in place. */
+	private responseTailRevision = 0;
+	/** Set while only the reported wait changes, which is not a new activity to wipe to. */
+	private refreshingDelayedProgressMessage = false;
 	private showingUnresponsiveToolMessage = false;
 	private responseComplete = false;
 	private showsResponseStats = false;
@@ -517,7 +577,7 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 			this.progressIconElement.appendChild(this.workingLogo.domNode);
 			this.labelTransition = this._register(instantiationService.createInstance(ChatActivityLabelTransition, {
 				getElement: () => this.messageElement,
-				shouldAnimate: () => this.targetContent.value !== this.currentContent.value,
+				shouldAnimate: () => !this.refreshingDelayedProgressMessage && this.targetContent.value !== this.currentContent.value,
 				showTarget: () => {
 					if (this.targetContent.value !== this.currentContent.value) {
 						this.updateMessage(this.targetContent);
@@ -533,6 +593,7 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 		this.progressStep = workingProgress.progressStep;
 		this.showDelayedProgressMessage = workingProgress.showDelayedProgressMessage ?? false;
 		this.contextElement = context.element;
+		this.trackResponseTail();
 		this.updateGenericLabelState();
 		transaction(tx => {
 			this.backgroundActivity.set(workingProgress.backgroundActivity, tx);
@@ -690,6 +751,11 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 		}
 		this.progressStep = progressStep;
 		this.showDelayedProgressMessage = showDelayedProgressMessage;
+		const responseChangedWithoutNotice = this.resyncResponseTail();
+		if (previousExplicitContent?.value !== content?.value || (!previousShowDelayedProgressMessage && showDelayedProgressMessage) || responseChangedWithoutNotice) {
+			// This wait began with a change of the label, or of the response without notice, instead of with response activity.
+			this.delayedProgressActivity = undefined;
+		}
 		if (!showDelayedProgressMessage || !isActive || shouldResetDelayedProgress) {
 			this.showingDelayedProgressMessage = false;
 		}
@@ -752,7 +818,7 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 			return new MarkdownString().appendText(imageGenerationMessages[this.imageGenerationMessageIndex]);
 		}
 		if (this.showingDelayedProgressMessage) {
-			return new MarkdownString().appendText(localize('persistentProgress.takingLonger', "This is taking a little longer than usual"));
+			return new MarkdownString().appendText(getDelayedProgressMessage(this.contextElement, this.delayedProgressActivity, this.delayedProgressElapsedMs));
 		}
 		return this.explicitContent ?? new MarkdownString().appendText(pickWorkingLabel(this.contextElement, this.workingConfigurationService, this.progressStep));
 	}
@@ -766,6 +832,7 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 			return;
 		}
 		if (reset || (!this.showingDelayedProgressMessage && !this.delayedProgressMessageScheduler.isScheduled())) {
+			this.delayedProgressWait.reset();
 			this.delayedProgressMessageScheduler.schedule();
 		}
 	}
@@ -844,7 +911,63 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 		this.showWorkingContent(this.resolveWorkingContent());
 	}
 
+	/** Finds the part at the end of the response, with a revision that changes when the part is updated in place. */
+	private findResponseTail(): { readonly parts: readonly ChatResponsePart[]; readonly index: number; readonly tail: ChatResponsePart | undefined; readonly revision: number } {
+		const parts = isResponseVM(this.contextElement) ? this.contextElement.response.value : [];
+		const index = parts.findLastIndex(part => part.kind !== 'undoStop' && part.kind !== 'codeblockUri');
+		const tail = index < 0 ? undefined : parts[index];
+		let revision = 0;
+		switch (tail?.kind) {
+			case 'toolInvocation':
+				revision = IChatToolInvocation.isComplete(tail) ? 1 : 0;
+				break;
+			case 'textEditGroup':
+			case 'notebookEditGroup':
+				revision = tail.edits.length;
+				break;
+			case 'thinking':
+				revision = tail.reasoningDurationMs ?? -1;
+				break;
+			case 'markdownContent':
+				revision = tail.content.value.length;
+				break;
+		}
+		return { parts, index, tail, revision };
+	}
+
+	/**
+	 * Names the activity only when the end of the response follows from the end seen before: a part added
+	 * after it, or that part updated in place. Earlier parts also change in place, and a retry removes
+	 * parts, which says nothing about the kind of the activity.
+	 */
+	private trackResponseTail(): DelayedProgressActivity | undefined {
+		const { parts, index, tail, revision } = this.findResponseTail();
+		const previousIndex = this.responseTailIndex;
+		const added = index > previousIndex && (previousIndex < 0 || parts[previousIndex] === this.responseTail);
+		const revised = revision !== this.responseTailRevision;
+		const updated = index === previousIndex && tail?.kind === this.responseTail?.kind
+			// Text is replaced by a new part as it grows, and also when nothing was added to it.
+			&& (tail?.kind === 'markdownContent' ? revised : revised || tail !== this.responseTail);
+		const changed = (added || updated) && (tail?.kind !== 'markdownContent' || revision > 0);
+		this.responsePartCount = parts.length;
+		this.responseTailIndex = index;
+		this.responseTail = tail;
+		this.responseTailRevision = revision;
+		return changed ? getDelayedProgressActivity(tail) : undefined;
+	}
+
+	/** Returns whether the response changed without a change event, as when a retry removes parts or a part is updated quietly. */
+	private resyncResponseTail(): boolean {
+		const { parts, index, tail, revision } = this.findResponseTail();
+		if (parts.length === this.responsePartCount && index === this.responseTailIndex && tail === this.responseTail && revision === this.responseTailRevision) {
+			return false;
+		}
+		this.trackResponseTail();
+		return true;
+	}
+
 	private onResponseActivity(): void {
+		this.delayedProgressActivity = this.trackResponseTail();
 		if (!this.showDelayedProgressMessage || !this.isActive) {
 			return;
 		}
@@ -865,10 +988,24 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 			|| (part.kind === 'progressTask' && !part.deferred.isSettled))) {
 			return;
 		}
+		// Later runs only update the wait already reported, which is not announced again.
+		const refresh = this.showingDelayedProgressMessage;
 		this.showingDelayedProgressMessage = true;
+		if (this.resyncResponseTail()) {
+			this.delayedProgressActivity = undefined;
+		}
+		// Timers run late while the window is in the background, so the wait is measured instead of counted.
+		const reportedElapsedMs = refresh ? this.delayedProgressElapsedMs + DELAYED_PROGRESS_ELAPSED_REFRESH_MS : DELAYED_PROGRESS_MESSAGE_TIMEOUT_MS;
+		this.delayedProgressElapsedMs = Math.max(reportedElapsedMs, this.delayedProgressWait.elapsed());
 		const content = this.resolveWorkingContent();
-		this.showWorkingContent(content);
-		if (this.workingConfigurationService.getValue(AccessibilityWorkbenchSettingId.VerboseChatProgressUpdates)) {
+		this.refreshingDelayedProgressMessage = refresh;
+		try {
+			this.showWorkingContent(content);
+		} finally {
+			this.refreshingDelayedProgressMessage = false;
+		}
+		this.delayedProgressMessageScheduler?.schedule(DELAYED_PROGRESS_ELAPSED_REFRESH_MS);
+		if (!refresh && this.workingConfigurationService.getValue(AccessibilityWorkbenchSettingId.VerboseChatProgressUpdates)) {
 			status(stripIcons(renderAsPlaintext(content)));
 		}
 	}

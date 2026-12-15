@@ -96,7 +96,7 @@ import { IChatOutputPartStateCache, IOutputPartState } from '../../../browser/wi
 import { ChatSystemNotificationContentPart } from '../../../browser/widget/chatContentParts/chatSystemNotificationContentPart.js';
 import { ChatCollapsibleContentPart } from '../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
 import { IChatMarkdownAnchorService } from '../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
-import { ChatRequestQueueKind, ConfirmedReason, ElicitationState, IChatConfirmation, IChatMcpAuthenticationRequired, IChatMcpAuthenticationRequiredServer, IChatMcpServersStartingSlow, IChatPlanReview, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatSubagentToolInvocationData, IChatTask, IChatTerminalToolInvocationData, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { ChatRequestQueueKind, ChatResponseClearToPreviousToolInvocationReason, ConfirmedReason, ElicitationState, IChatConfirmation, IChatMcpAuthenticationRequired, IChatMcpAuthenticationRequiredServer, IChatMcpServersStartingSlow, IChatPlanReview, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatSubagentToolInvocationData, IChatTask, IChatTerminalToolInvocationData, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { formatChatRequestTimestamp, formatChatResponseDetails, formatChatResponseStats, formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats } from '../../../common/constants.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -9198,6 +9198,10 @@ suite('ChatListRenderer', () => {
 		const beforeThreshold = part.workingLabel;
 		await timeout(1);
 		const afterThreshold = part.workingLabel;
+		await timeout(29_999);
+		const beforeRefresh = part.workingLabel;
+		await timeout(1);
+		const afterRefresh = part.workingLabel;
 		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('New response activity') });
 		const afterActivity = part.workingLabel;
 		await timeout(90_000);
@@ -9210,17 +9214,22 @@ suite('ChatListRenderer', () => {
 		assert.deepStrictEqual({
 			beforeThreshold,
 			afterThreshold,
+			beforeRefresh,
+			afterRefresh,
 			afterActivity,
 			afterSecondThreshold,
 			knownBackgroundWork,
 			statuses,
 		}, {
 			beforeThreshold: 'Working',
-			afterThreshold: 'This is taking a little longer than usual',
+			afterThreshold: 'No response received for 1m 30s',
+			beforeRefresh: 'No response received for 1m 30s',
+			afterRefresh: 'No response received for 2m 0s',
 			afterActivity: 'Working',
-			afterSecondThreshold: 'This is taking a little longer than usual',
+			afterSecondThreshold: 'No update for 1m 30s since the last response text',
 			knownBackgroundWork: '1 background command running',
-			statuses: ['This is taking a little longer than usual'],
+			// The last write to the shared status region; each delayed wait is announced once, not on every refresh.
+			statuses: ['No update for 1m 30s since the last response text'],
 		});
 	}));
 
@@ -9472,7 +9481,7 @@ suite('ChatListRenderer', () => {
 		const part = createPersistentWorkingPart(fixture, { kind: 'working', isActive: true, progressStep: 0, showDelayedProgressMessage: true });
 		const first = part.workingLabel;
 		const other = first === 'Reviewing' ? 'Considering' : 'Reviewing';
-		const delayed = 'This is taking a little longer than usual';
+		const delayed = 'No response received for 1m 30s';
 		await timeout(5000);
 		const labelsEveryTenSeconds: string[] = [];
 		for (let index = 0; index < 12; index++) {
@@ -9513,6 +9522,46 @@ suite('ChatListRenderer', () => {
 			settled: { text: 'Waiting for your response', wipe: undefined, reported: 'Waiting for your response' },
 		});
 	});
+
+	for (const verbose of [true, false]) {
+		test(`delayed progress wipes in once, then updates its wait in place (verbose=${verbose})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fixture = createPersistentProgressRenderer();
+			fixture.instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+				override isMotionReduced() { return false; }
+			}());
+			const host = dom.$('div');
+			setARIAContainer(host);
+			fixture.disposables.add(toDisposable(() => host.remove()));
+			fixture.configurationService.setUserConfiguration('accessibility.verboseChatProgressUpdates', verbose);
+			const part = createPersistentWorkingPart(fixture, { kind: 'working', content: new MarkdownString('Working'), isActive: true, progressStep: 0, showDelayedProgressMessage: true });
+			fixture.container.appendChild(part.domNode);
+			const getWipe = (label: Element) => label.classList.contains('chat-activity-label-wipe-out') ? 'out' : label.classList.contains('chat-activity-label-wipe-in') ? 'in' : undefined;
+			const state = () => {
+				const label = part.domNode.querySelector('.progress-step');
+				assert.ok(label);
+				return { text: label.textContent?.replace(/\s+/g, ' ').trim(), wipe: getWipe(label) };
+			};
+			const endWipe = () => {
+				const label = part.domNode.querySelector('.progress-step');
+				assert.ok(label);
+				label.dispatchEvent(new AnimationEvent(dom.EventType.ANIMATION_END, { animationName: `chat-activity-label-wipe-${getWipe(label)}` }));
+			};
+			await timeout(90_000);
+			const delayed = state();
+			endWipe();
+			endWipe();
+			await timeout(35_000);
+
+			assert.deepStrictEqual({
+				delayed, refreshed: state(),
+				statuses: [...host.querySelectorAll('.monaco-status')].map(status => status.textContent).filter(Boolean),
+			}, {
+				delayed: { text: 'Working', wipe: 'out' },
+				refreshed: { text: 'No response received for 2m 0s', wipe: undefined },
+				statuses: verbose ? ['No response received for 1m 30s'] : [],
+			});
+		}));
+	}
 
 	for (const incremental of [false, true]) {
 		test(`persistent progress reports provider background shells instead of inactivity (incremental=${incremental})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -9561,7 +9610,7 @@ suite('ChatListRenderer', () => {
 				beforeShell, afterShell, longRunningShell, twoShells, combined, agentOnly, afterBackgroundWork, beforeDelay, afterDelay,
 				sameFooter, footerAfterCompletion: !!template.value.querySelector('.chat-working-progress'),
 			}, {
-				beforeShell: 'This is taking a little longer than usual',
+				beforeShell: 'No response received for 1m 30s',
 				afterShell: '1 background command running',
 				longRunningShell: '1 background command running',
 				twoShells: '2 background commands running',
@@ -9569,7 +9618,7 @@ suite('ChatListRenderer', () => {
 				agentOnly: '1 subagent running',
 				afterBackgroundWork: 'Working',
 				beforeDelay: 'Working',
-				afterDelay: 'This is taking a little longer than usual',
+				afterDelay: 'No update for 1m 30s',
 				sameFooter: true, footerAfterCompletion: false,
 			});
 		}));
@@ -9611,7 +9660,7 @@ suite('ChatListRenderer', () => {
 			whileRunning: 'Working',
 			whileTerminalRunning: 'Working',
 			beforeThreshold: 'Working',
-			afterThreshold: 'This is taking a little longer than usual',
+			afterThreshold: 'No update for 1m 30s',
 		});
 	}));
 
@@ -9644,9 +9693,148 @@ suite('ChatListRenderer', () => {
 		assert.deepStrictEqual({ whileRunning, beforeThreshold, afterThreshold: progress.workingLabel }, {
 			whileRunning: 'Working',
 			beforeThreshold: 'Working',
-			afterThreshold: 'This is taking a little longer than usual',
+			afterThreshold: 'No update for 1m 30s',
 		});
 	}));
+
+	for (const ending of ['complete', 'cancel'] as const) {
+		test(`delayed progress names only the kind of the last activity and stops refreshing when the response ends (${ending})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const fixture = createPersistentProgressRenderer();
+			const { disposables, configurationService, model, request } = fixture;
+			const host = dom.$('div');
+			setARIAContainer(host);
+			disposables.add(toDisposable(() => host.remove()));
+			configurationService.setUserConfiguration('accessibility.verboseChatProgressUpdates', true);
+			const progress = createPersistentWorkingPart(fixture, { kind: 'working', content: new MarkdownString('Working'), isActive: true, progressStep: 0, showDelayedProgressMessage: true });
+			const announcements: (string | null)[] = [];
+			const observer = new (dom.getWindow(host).MutationObserver)(records => announcements.push(...records.flatMap(record => [...record.addedNodes]).map(added => added.textContent)));
+			observer.observe(host, { childList: true, subtree: true });
+			disposables.add(toDisposable(() => observer.disconnect()));
+			const waitForDelay = async () => {
+				await timeout(90_000);
+				return progress.workingLabel;
+			};
+
+			model.acceptResponseProgress(request, { kind: 'thinking', value: '**secret reasoning** [link](https://example.com)' });
+			const reasoning = await waitForDelay();
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('') });
+			const emptyText = await waitForDelay();
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('**secret text**') });
+			const text = await waitForDelay();
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('') });
+			const nothingAdded = await waitForDelay();
+			const secretEdit = { range: new Range(1, 1, 1, 1), text: 'secret edit' };
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/started.ts'), edits: [] });
+			const editStarted = await waitForDelay();
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/started.ts'), edits: [secretEdit] });
+			const edit = await waitForDelay();
+			model.acceptResponseProgress(request, { kind: 'undoStop', id: 'stop' });
+			const afterUndoStop = await waitForDelay();
+			// A later edit that is applied without notice is not timed by this wait.
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/started.ts'), edits: [secretEdit] });
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/started.ts'), edits: [secretEdit] }, true);
+			const quietEdit = await waitForDelay();
+			// An edit merged into an earlier group does not change the end of the response.
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/path.ts'), edits: [secretEdit], done: true });
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/started.ts'), edits: [secretEdit], done: true });
+			const earlierPart = await waitForDelay();
+			// An empty batch ends the editing of a file without being an edit.
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/ended.ts'), edits: [secretEdit] });
+			model.acceptResponseProgress(request, { kind: 'textEdit', uri: URI.file('/secret/ended.ts'), edits: [], done: true });
+			const editEnded = await waitForDelay();
+			await timeout(10_000);
+			const unrelatedUpdate = { changed: progress.updateWorkingContent(new MarkdownString('Working')), label: progress.workingLabel };
+			model.acceptResponseProgress(request, { kind: 'warning', content: new MarkdownString('**secret warning**') });
+			const unknown = await waitForDelay();
+			const createTool = (callId: string, presentation?: ToolInvocationPresentation) => new ChatToolInvocation(
+				{ invocationMessage: 'Running `rm -rf secret`', presentation },
+				{ id: 'secret_tool', displayName: '**Secret** [tool](https://example.com)', modelDescription: 'Secret', source: ToolDataSource.Internal },
+				callId, undefined, {},
+			);
+			const hiddenTool = createTool('hidden-call', ToolInvocationPresentation.Hidden);
+			model.acceptResponseProgress(request, hiddenTool);
+			await hiddenTool.didExecuteTool(undefined);
+			const afterHiddenTool = await waitForDelay();
+			const tool = createTool('secret-call');
+			model.acceptResponseProgress(request, tool);
+			await tool.didExecuteTool(undefined);
+			const afterTool = await waitForDelay();
+			// A retry removes the text, which shows the tool call at the end again.
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('secret text') });
+			model.acceptResponseProgress(request, { kind: 'clearToPreviousToolInvocation', reason: ChatResponseClearToPreviousToolInvocationReason.NoReason });
+			model.acceptResponseProgress(request, { kind: 'reference', reference: URI.file('/secret/reference.ts') });
+			const afterRetry = await waitForDelay();
+			// The renderer restarts the wait when it finds the parts of a retry removed, before the response changes again.
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('secret text') });
+			progress.updateWorkingContent(new MarkdownString('Working'), true, false, request.response?.response.value.length);
+			model.acceptResponseProgress(request, { kind: 'clearToPreviousToolInvocation', reason: ChatResponseClearToPreviousToolInvocationReason.NoReason });
+			progress.updateWorkingContent(new MarkdownString('Working'), true, false, request.response?.response.value.length);
+			const afterQuietRetry = await waitForDelay();
+			// The tool call that the retry left at the end is not new activity when a marker follows it.
+			model.acceptResponseProgress(request, { kind: 'undoStop', id: 'retry-stop' });
+			const afterRetryMarker = await waitForDelay();
+			// A retry also removes text without notice before the delay.
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('secret text') });
+			model.acceptResponseProgress(request, { kind: 'clearToPreviousToolInvocation', reason: ChatResponseClearToPreviousToolInvocationReason.NoReason });
+			const afterUnnoticedRetry = await waitForDelay();
+			await timeout(65_000);
+			const refreshed = progress.workingLabel;
+			const rendered = progress.domNode.querySelector('.progress-step');
+			const renderedText = rendered?.textContent?.replace(/\s+/g, ' ').trim();
+			const renderedMarkup = rendered?.querySelector('a, strong, code') !== null;
+			request.response?.[ending]();
+			await timeout(180_000);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				reasoning, emptyText, text, nothingAdded, editStarted, edit, afterUndoStop, quietEdit, earlierPart, editEnded, unrelatedUpdate, unknown, afterHiddenTool, afterTool, afterRetry, afterQuietRetry, afterRetryMarker, afterUnnoticedRetry, refreshed, renderedText, renderedMarkup,
+				afterEnding: progress.workingLabel,
+				announcements,
+			}, {
+				reasoning: 'No update for 1m 30s since the last reasoning step',
+				emptyText: 'No update for 1m 30s',
+				text: 'No update for 1m 30s since the last response text',
+				nothingAdded: 'No update for 1m 30s',
+				editStarted: 'No update for 1m 30s',
+				edit: 'No update for 1m 30s since the last edit',
+				afterUndoStop: 'No update for 1m 30s',
+				quietEdit: 'No update for 1m 30s',
+				earlierPart: 'No update for 1m 30s',
+				editEnded: 'No update for 1m 30s',
+				afterHiddenTool: 'No update for 1m 30s',
+				unrelatedUpdate: { changed: false, label: 'No update for 1m 30s' },
+				unknown: 'No update for 1m 30s',
+				afterTool: 'No update for 1m 30s since the last tool call',
+				afterRetry: 'No update for 1m 30s',
+				afterQuietRetry: 'No update for 1m 30s',
+				afterRetryMarker: 'No update for 1m 30s',
+				afterUnnoticedRetry: 'No update for 1m 30s',
+				refreshed: 'No update for 2m 30s',
+				renderedText: 'No update for 2m 30s',
+				renderedMarkup: false,
+				afterEnding: 'Working',
+				announcements: [
+					'No update for 1m 30s since the last reasoning step',
+					'No update for 1m 30s',
+					'No update for 1m 30s since the last response text',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s since the last edit',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s since the last tool call',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+					'No update for 1m 30s',
+				],
+			});
+		}));
+	}
 
 	for (const ending of ['complete', 'cancel'] as const) {
 		test(`retained progress stops its inactivity timer when the response ends (${ending})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
