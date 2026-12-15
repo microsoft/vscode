@@ -12387,13 +12387,18 @@ suite('CopilotAgent', () => {
 			}
 		});
 
-		for (const close of ['session finalization', 'agent shutdown'] as const) {
+		for (const close of ['chat deletion', 'failed chat deletion', 'agent shutdown'] as const) {
 			test(`stops an isolated history read between pages on ${close}`, async () => {
 				const pageStarted = new DeferredPromise<void>();
 				const finishPage = new DeferredPromise<void>();
 				const cursors: (string | undefined)[] = [];
-				const { agent, clients, options, launches } = setup(undefined, [], [], undefined, {
+				const session = AgentSession.uri('copilotcli', 'closing-isolated-history');
+				const sdkSessionId = AgentSession.id(session);
+				const { agent, clients, options, launches } = setup(undefined, [sdkSession(sdkSessionId, process.cwd())], [], undefined, {
 					onClientCreated: client => {
+						if (close === 'failed chat deletion') {
+							client.deleteSession = async () => { throw new Error('Local delete failed'); };
+						}
 						client.rpc.sessions.readPersistedEvents = async ({ cursor }) => {
 							cursors.push(cursor);
 							pageStarted.complete();
@@ -12402,7 +12407,6 @@ suite('CopilotAgent', () => {
 						};
 					},
 				});
-				const session = AgentSession.uri('copilotcli', 'closing-isolated-history');
 				const chat = defaultChatUri(session);
 				const credentials = { getCredential: () => { assert.fail('History must not request a credential'); } };
 				const context = { ...exactChatContext(session, chat, session), credentials };
@@ -12413,7 +12417,8 @@ suite('CopilotAgent', () => {
 				try {
 					await pageStarted.p;
 					let closed = false;
-					const closing = (close === 'agent shutdown' ? agent.shutdown() : agent['_finalizeConfigurationScope'](session, AgentSession.id(session), false)).then(() => { closed = true; });
+					const teardown = close === 'agent shutdown' ? agent.shutdown() : agent.chats.disposeChat(chat, context);
+					const closing = (close === 'failed chat deletion' ? assert.rejects(teardown, /Local delete failed/) : teardown).then(() => { closed = true; });
 					await timeout(0);
 					const whilePageInFlight = { closed, stops: clients.map(client => client.stopCallCount) };
 					finishPage.complete();
@@ -12425,7 +12430,18 @@ suite('CopilotAgent', () => {
 						stops: clients.map(client => client.stopCallCount),
 						modes: options.map(option => option.mode),
 						launches: launches.length,
-					}, { whilePageInFlight: { closed: false, stops: [0] }, cursors: [undefined], stops: [1], modes: ['empty'], launches: 0 });
+						deleted: clients.flatMap(client => client.deletedSessionIds),
+					}, {
+						whilePageInFlight: { closed: false, stops: [0] },
+						cursors: [undefined],
+						stops: close === 'agent shutdown' ? [1] : [1, 1],
+						modes: close === 'agent shutdown' ? ['empty'] : ['empty', 'empty'],
+						launches: 0,
+						deleted: close === 'chat deletion' ? [sdkSessionId] : [],
+					});
+					if (close === 'failed chat deletion') {
+						assert.deepStrictEqual(await agent.chats.getMessages(chat, context), []);
+					}
 				} finally {
 					finishPage.complete();
 				}
