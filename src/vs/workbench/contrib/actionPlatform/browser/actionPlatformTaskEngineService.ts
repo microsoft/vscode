@@ -31,6 +31,7 @@ import {
 	IEngineAgentRequest,
 	IEngineAgentRun,
 	IEnginePorts,
+	IEngineIssuePullRequest,
 	IEnginePullRequest,
 	ILaneChange,
 	parseLog,
@@ -153,6 +154,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 						throw new Error(`${error instanceof Error ? error.message : String(error)} (POST ${path})`);
 					}
 				},
+				findIssuePullRequests: (task, appId, issueNumber) => this.findIssuePullRequestsWithGh(task, appId, issueNumber),
 				findPullRequest: async (task, appId, branch) => {
 					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
@@ -290,6 +292,29 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			return typeof parsed.number === 'number' && typeof parsed.url === 'string' ? { number: parsed.number, url: parsed.url, draft: parsed.isDraft !== false } : undefined;
 		} catch {
 			return undefined;
+		}
+	}
+
+	private async findIssuePullRequestsWithGh(task: ITask, appId: string, issueNumber: number): Promise<readonly IEngineIssuePullRequest[]> {
+		const entry = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
+
+		if (!entry || !this.workspaces.isCloned(entry)) {
+			return [];
+		}
+
+		try {
+			const run = await this.platform.runCommand({ cwd: entry.folder.fsPath, argv: ['gh', 'pr', 'list', '--state', 'open', '--search', `${issueNumber} in:title,body`, '--json', 'number,url,isDraft,headRefName,body'], timeoutMs: 30_000 });
+
+			if (run.code !== 0) {
+				return [];
+			}
+
+			const parsed = JSON.parse(run.output) as { number: number; url: string; isDraft: boolean; headRefName: string; body?: string }[];
+			const closes = new RegExp(`(close[sd]?|fix(e[sd])?|resolve[sd]?)\\s+#${issueNumber}\\b`, 'i');
+
+			return parsed.filter(pr => closes.test(pr.body ?? '')).map(pr => ({ number: pr.number, url: pr.url, draft: pr.isDraft, branch: pr.headRefName }));
+		} catch {
+			return [];
 		}
 	}
 

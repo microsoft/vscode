@@ -20,6 +20,8 @@ interface IScenario {
 	readonly ci?: string[];
 	readonly write?: boolean;
 	readonly existingPullRequest?: boolean;
+	readonly issuePullRequests?: readonly { number: number; url: string; draft: boolean; branch: string }[];
+	readonly agentText?: string;
 	readonly commits?: string[];
 	readonly cancelOnAgent?: CancellationTokenSource;
 	readonly autoReview?: boolean;
@@ -78,6 +80,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 
 				return { number: 12, url: 'https://git/12' };
 			},
+			findIssuePullRequests: async () => scenario.issuePullRequests ?? [],
 			findPullRequest: async () => scenario.existingPullRequest ? { number: 7, url: 'https://git/pr/7', draft: true } : undefined,
 			push: async (_task, appId, body) => {
 				calls.push(`push ${appId} ${body.branch} pr=${body.pull_request}`);
@@ -115,6 +118,10 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 					scenario.cancelOnAgent.cancel();
 
 					return { ...agentRun, stopped: true };
+				}
+
+				if (scenario.agentText) {
+					return { ...agentRun, resultText: scenario.agentText };
 				}
 
 				if (scenario.agentFailure) {
@@ -408,6 +415,22 @@ suite('ActionPlatform task engine', () => {
 			[LaneStage.Merge, 'waiting'],
 			[LaneStage.Merged, 'done'],
 		]);
+	});
+
+	test('an open pull request for the same issue stops a duplicate, and an agent that needs no change ends the lane', async () => {
+		const duplicate = harness(makeTask(), { issuePullRequests: [{ number: 5, url: 'https://git/pr/5', draft: true, branch: 'feature/other' }] });
+		const unchanged = harness(makeTask(), { commits: [], agentText: 'Already fixed in develop.\nNO_CHANGES_NEEDED: the method exists' });
+
+		for (const h of [duplicate, unchanged]) {
+			await h.engine.runLane('T-1', 'api', CancellationToken.None);
+			h.engine.dispose();
+		}
+
+		assert.deepStrictEqual([
+			duplicate.calls.filter(call => call.includes('pr=true')).length,
+			laneSummary(unchanged.task)[0].stage,
+			laneSummary(unchanged.task)[0].status,
+		], [0, LaneStage.Merged, 'done']);
 	});
 
 	test('a deploy that the platform already started is followed instead of failing on a transient error', async () => {

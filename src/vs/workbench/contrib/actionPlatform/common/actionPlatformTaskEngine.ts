@@ -36,6 +36,8 @@ function agentFailureMessage(resultText: string, lastLines: readonly string[], d
 	return `The agent failed: ${readable.slice(-20).join('\n') || 'the process ended without a result'}`.slice(0, 4000);
 }
 
+const NO_CHANGES_MARKER = /NO_CHANGES_NEEDED:.*/;
+
 function preflightSection(issueNumber: number): string {
 	return [
 		'# Before you change anything',
@@ -47,7 +49,7 @@ function preflightSection(issueNumber: number): string {
 		'3. Check whether the code already fixes it: look at the default branch and recent commits for the behavior the issue asks for.',
 		'4. Read the app context notes and the repository README for conventions that apply.',
 		'',
-		'If a pull request already covers the issue or the behavior already exists, do not duplicate it: make no changes, explain what you found and finish with STAGE_DONE. Otherwise continue with the task.',
+		'If a pull request already covers the issue or the behavior already exists, do not duplicate it: make no changes, explain what you found and end your final message with a line `NO_CHANGES_NEEDED: <reason>`. Otherwise continue with the task.',
 	].join('\n');
 }
 
@@ -149,6 +151,10 @@ export interface IEnginePullRequest {
 	readonly draft: boolean;
 }
 
+export interface IEngineIssuePullRequest extends IEnginePullRequest {
+	readonly branch: string;
+}
+
 export interface IEngineCli {
 	appRef(task: ITask, appId: string): string;
 	run(cwd: string, argv: readonly string[], timeoutMs: number): Promise<{ readonly code: number; readonly output: string }>;
@@ -159,6 +165,7 @@ export interface IEngineCli {
 export interface IEnginePlatform {
 	canWrite(): Promise<boolean>;
 	createIssue(task: ITask, appId: string, request: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
+	findIssuePullRequests?(task: ITask, appId: string, issueNumber: number): Promise<readonly IEngineIssuePullRequest[]>;
 	findPullRequest(task: ITask, appId: string, branch: string): Promise<IEnginePullRequest | undefined>;
 	push(task: ITask, appId: string, request: { branch: string; bundle: string; pull_request: boolean; title?: string; body?: string; draft?: boolean }): Promise<IEnginePullRequest | undefined>;
 	ciRuns(task: ITask, appId: string, branch: string): Promise<readonly IActionPlatformPipelineRun[]>;
@@ -287,7 +294,9 @@ export class TaskEngine {
 
 	async runLane(taskId: string, appId: string, token: CancellationToken): Promise<ITaskApp> {
 		try {
-			await this.ports.ensureCloned?.(this.task(taskId), this.lane(taskId, appId)).catch(() => undefined);
+			await this.ports.ensureCloned?.(this.task(taskId), this.lane(taskId, appId)).catch(err => {
+				throw new TaskEngineError('git', `The application could not be cloned into the workspace: ${err instanceof Error ? err.message : String(err)}`, true);
+			});
 			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : (lane.stage as string) === 'deploy' ? LaneStage.ReleaseDev : lane.stage }));
 
 			while (!token.isCancellationRequested) {
@@ -1080,6 +1089,14 @@ export class TaskEngine {
 
 		await this.record(taskId, appId, LaneStage.Commit, { output: commits.map(commit => `${commit.sha.slice(0, 8)} ${commit.subject}`).join('\n') });
 
+		const agentOutput = lane.stages?.filter(record => record.stage === LaneStage.Agent && record.output).pop()?.output ?? '';
+
+		if (!commits.length && !dirty && NO_CHANGES_MARKER.test(agentOutput)) {
+			await this.record(taskId, appId, LaneStage.Commit, { output: agentOutput.match(NO_CHANGES_MARKER)![0] });
+
+			return LaneStage.Merged;
+		}
+
 		if (!commits.length || invalid.length || dirty) {
 			const problems = [
 				...(commits.length ? [] : ['There are no commits on the branch.']),
@@ -1147,6 +1164,12 @@ export class TaskEngine {
 			await this.record(taskId, appId, LaneStage.PullRequest, { output: existing.url });
 
 			return;
+		}
+
+		const duplicate = task.issue ? (await this.ports.platform.findIssuePullRequests?.(task, appId, task.issue.number).catch(() => []) ?? []).find(candidate => candidate.branch !== lane.branch) : undefined;
+
+		if (duplicate) {
+			throw new TaskEngineError('platform', `Pull request #${duplicate.number} (${duplicate.url}, branch ${duplicate.branch}) is already open for issue #${task.issue!.number}. Do not open another one: close the duplicate or move its work into this branch, then finish.`);
 		}
 
 		const app = this.app(taskId, appId);
