@@ -114,7 +114,8 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 		options.strictSSL = strictSSL;
 		options.ca ??= ca;
 
-		if (this.authorization) {
+		// Chromium fails requests that set Proxy-* headers with net::ERR_INVALID_ARGUMENT and authenticates with the proxy itself.
+		if (this.authorization && !options.isChromiumNetwork) {
 			options.headers = {
 				...(options.headers || {}),
 				'Proxy-Authorization': this.authorization
