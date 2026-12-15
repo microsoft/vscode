@@ -27,6 +27,8 @@ import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agen
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { captureForkPromptSourceInput, ForkConversationAction, IForkConversationOptions } from '../../../browser/actions/chatForkActions.js';
+import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
+import { IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { IChatPetService } from '../../../browser/chatPetService.js';
 import { ChatSlashCommandsContribution } from '../../../browser/chatSlashCommands.js';
@@ -232,14 +234,18 @@ suite('ForkConversationAction', () => {
 
 	test('an acknowledged fork prompt clears at once and returns only to an empty composer when the fork fails', () => {
 		const inputText = '/fork acknowledge me';
-		const state = observableValue('sourceInput', { inputText, attachments: [] as unknown[] });
+		const state = observableValue('sourceInput', { inputText, attachments: [] as unknown[], contrib: {} as Record<string, unknown> });
 		const composer = { attachmentModel: { get attachments() { return state.get().attachments; } } };
+		// The references in the composer's editor, which reach its input model only after a delay.
+		let editorReferences: IDynamicVariable[] = [];
 		const widget = {
 			viewModel: {
 				sessionResource: URI.parse('agent-host-copilot:/source'),
-				model: { inputModel: { state, setState: (change: Partial<ReturnType<typeof state.get>>) => state.set({ ...state.get(), ...change }, undefined) } },
+				model: { inputModel: { state, setState: (change: Partial<ReturnType<typeof state.get>>) => state.set({ ...state.get(), ...change, contrib: { ...state.get().contrib, ...change.contrib } }, undefined) } },
 			},
 			getInput: () => state.get().inputText,
+			getContrib: (id: string) => id === ChatDynamicVariableModel.ID ? { variables: editorReferences } : undefined,
+			supportsFileReferences: true,
 			input: composer,
 			inputPart: composer,
 			parsedInput: upcastPartial<IParsedChatRequest>({
@@ -247,28 +253,32 @@ suite('ForkConversationAction', () => {
 			}),
 		} as unknown as IChatWidget;
 		const chatService = upcastPartial<IChatService>({ acquireExistingSession: () => upcastPartial<IChatModelReference>({ dispose: () => { } }) });
-		const observed: { readonly case: string; readonly whilePending: string; readonly settled: string }[] = [];
+		const observed: { readonly case: string; readonly whilePending: string; readonly settled: string; readonly references: readonly string[] | undefined }[] = [];
 		const settle = (name: string, outcome: (input: NonNullable<ReturnType<typeof captureForkPromptSourceInput>>) => void) => {
-			state.set({ inputText, attachments: [] }, undefined);
+			state.set({ inputText, attachments: [], contrib: {} }, undefined);
 			const input = captureForkPromptSourceInput(widget, chatService)!;
 			input.acknowledge();
 			const whilePending = state.get().inputText;
 			outcome(input);
 			input.dispose();
-			observed.push({ case: name, whilePending, settled: state.get().inputText });
+			const references = state.get().contrib[ChatDynamicVariableModel.ID] as IDynamicVariable[] | undefined;
+			observed.push({ case: name, whilePending, settled: state.get().inputText, references: references?.map(reference => reference.id) });
 		};
 
 		settle('succeeded', input => input.clear());
 		settle('failed', () => { });
-		settle('failed after a new draft', () => state.set({ inputText: 'next prompt', attachments: [] }, undefined));
+		editorReferences = [{ id: 'vscode.file', fullName: 'a.ts', range: new Range(1, 7, 1, 15), data: URI.file('/a.ts') }];
+		settle('failed with a reference newer than its draft', () => { });
+		editorReferences = [];
+		settle('failed after a new draft', () => state.set({ ...state.get(), inputText: 'next prompt' }, undefined));
 		settle('failed after a later fork was acknowledged', () => {
-			state.set({ inputText: '/fork later', attachments: [] }, undefined);
+			state.set({ ...state.get(), inputText: '/fork later' }, undefined);
 			const later = captureForkPromptSourceInput(widget, chatService)!;
 			later.acknowledge();
 			later.clear();
 		});
 		settle('succeeded after the same prompt was typed again', input => {
-			state.set({ inputText, attachments: [] }, undefined);
+			state.set({ ...state.get(), inputText }, undefined);
 			input.clear();
 		});
 		settle('failed after its widget closed', () => { (widget as { input: unknown }).input = undefined; });
@@ -277,13 +287,14 @@ suite('ForkConversationAction', () => {
 		settle('from an inline edit', input => input.clear());
 
 		assert.deepStrictEqual(observed, [
-			{ case: 'succeeded', whilePending: '', settled: '' },
-			{ case: 'failed', whilePending: '', settled: inputText },
-			{ case: 'failed after a new draft', whilePending: '', settled: 'next prompt' },
-			{ case: 'failed after a later fork was acknowledged', whilePending: '', settled: '' },
-			{ case: 'succeeded after the same prompt was typed again', whilePending: '', settled: inputText },
-			{ case: 'failed after its widget closed', whilePending: '', settled: inputText },
-			{ case: 'from an inline edit', whilePending: inputText, settled: '' },
+			{ case: 'succeeded', whilePending: '', settled: '', references: [] },
+			{ case: 'failed', whilePending: '', settled: inputText, references: [] },
+			{ case: 'failed with a reference newer than its draft', whilePending: '', settled: inputText, references: ['vscode.file'] },
+			{ case: 'failed after a new draft', whilePending: '', settled: 'next prompt', references: [] },
+			{ case: 'failed after a later fork was acknowledged', whilePending: '', settled: '', references: [] },
+			{ case: 'succeeded after the same prompt was typed again', whilePending: '', settled: inputText, references: [] },
+			{ case: 'failed after its widget closed', whilePending: '', settled: inputText, references: [] },
+			{ case: 'from an inline edit', whilePending: inputText, settled: '', references: undefined },
 		]);
 	});
 

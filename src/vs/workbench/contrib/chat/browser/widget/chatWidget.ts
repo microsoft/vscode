@@ -4799,25 +4799,37 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		const shouldUnlockQueueOrSteeringMessage = shouldUnlockChatPetQueueOrSteeringMessage(isUserQuery, options.queue);
-		const sent = await acceptAndAwaitSentRequest(result, () => {
-			if (!options.preserveInput) {
-				this._onDidAcceptRequest.fire({ sessionResource: submittedSessionResource, result });
+		let forkPromptProgress: IDisposable | undefined;
+		let sent: ChatSendResultSent | undefined;
+		try {
+			sent = await acceptAndAwaitSentRequest(result, () => {
+				if (!options.preserveInput) {
+					this._onDidAcceptRequest.fire({ sessionResource: submittedSessionResource, result });
+				}
+				if (shouldUnlockQueueOrSteeringMessage) {
+					this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
+				}
+				if (forkPromptSourceInput) {
+					// Acknowledge the fork once accepted, also while it waits in the queue:
+					// the draft clears now and comes back unless the fork succeeds.
+					forkPromptProgress = this._trackForkPrompt(forkPromptSourceInput);
+				}
+				options.onRequestAccepted?.();
+			});
+		} finally {
+			if (!sent) {
+				// A fork that never ran, such as a discarded queued one: the caller releases its draft.
+				forkPromptProgress?.dispose();
 			}
-			if (shouldUnlockQueueOrSteeringMessage) {
-				this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
-			}
-			options.onRequestAccepted?.();
-		});
+		}
 		if (!sent) {
 			return;
 		}
 		if (forkPromptSourceInput) {
-			// The silent command settles after this method returns. Acknowledge the fork
-			// at once: the draft clears now and comes back unless the fork succeeds.
-			const progress = this._trackForkPrompt(forkPromptSourceInput);
+			// The silent command settles after this method returns.
 			sent.data.responseCompletePromise.finally(() => {
 				forkPromptSourceInput.dispose();
-				progress.dispose();
+				forkPromptProgress?.dispose();
 			});
 		}
 		if (isUserQuery) {

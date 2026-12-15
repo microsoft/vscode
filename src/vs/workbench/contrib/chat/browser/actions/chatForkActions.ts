@@ -26,6 +26,8 @@ import { getChatSessionType } from '../../common/model/chatUri.js';
 import { ChatRequestSlashCommandPart } from '../../common/requestParser/chatParserTypes.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 import { ChatTreeItem, ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatDynamicVariableModel } from '../attachments/chatDynamicVariables.js';
+import { getDynamicVariablesForWidget } from '../attachments/chatVariables.js';
 
 export const ForkConversationActionId = 'workbench.action.chat.forkConversation';
 
@@ -100,6 +102,8 @@ export function captureForkPromptSourceInput(widget: IChatWidget, chatService: I
 	};
 	// Only the main composer holds the source input model's draft: an inline request edit has its own.
 	const fromComposer = sourceInput === widget.inputPart;
+	// The editor's references, such as a `#file` just completed, can be newer than the input model's.
+	const ownedReferences = fromComposer ? getDynamicVariablesForWidget(widget) : [];
 	// The composer of a closed widget, or one now showing another chat, no longer holds the source draft.
 	const showsSource = () => fromComposer && !!sourceInputModel && widget.input === sourceInput && widget.viewModel?.model.inputModel === sourceInputModel;
 	/** The source draft as its input model holds it, then as the editor shows it, which runs ahead while the widget shows the source. */
@@ -126,7 +130,7 @@ export function captureForkPromptSourceInput(widget: IChatWidget, chatService: I
 			}
 			acknowledged = true;
 			latestAcknowledgedForkPrompts.set(sourceInputModel, acknowledgment);
-			sourceInputModel.setState({ inputText: '', attachments: [] });
+			sourceInputModel.setState({ inputText: '', attachments: [], contrib: { [ChatDynamicVariableModel.ID]: [] } });
 			// The input model can already be empty while the editor still shows the draft.
 			if (showsSource()) {
 				if (widget.getInput()) {
@@ -153,7 +157,7 @@ export function captureForkPromptSourceInput(widget: IChatWidget, chatService: I
 				// Only into an empty composer, so a draft typed after the acknowledgment is kept.
 				if (acknowledged && !cleared && sourceInputModel && latestAcknowledgedForkPrompts.get(sourceInputModel) === acknowledgment
 					&& readDrafts().every(draft => !draft.text && !draft.attachments.length)) {
-					sourceInputModel.setState({ inputText: ownedInput, attachments: ownedAttachments });
+					sourceInputModel.setState({ inputText: ownedInput, attachments: ownedAttachments, contrib: { [ChatDynamicVariableModel.ID]: ownedReferences } });
 				}
 			} finally {
 				release();
