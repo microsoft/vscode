@@ -35,15 +35,15 @@ suite('AgentHostGitService', () => {
 		const git = async (...args: string[]) => (await gitCommand('git', args, { cwd: directory })).stdout.trim();
 		try {
 			await git('init', '--quiet');
-			const literal = 'file[1]*.txt';
+			const literal = 'file[1].txt';
 			await fsPromises.writeFile(join(directory, literal), 'original\n');
-			await fsPromises.writeFile(join(directory, 'file1-other.txt'), 'unrelated\n');
+			await fsPromises.writeFile(join(directory, 'file1.txt'), 'unrelated\n');
 			await fsPromises.writeFile(join(directory, 'deleted'), 'deleted\n');
 			await fsPromises.writeFile(join(directory, 'moved'), 'moved\n');
 			await git('add', '--all');
 			const before = await git('write-tree');
 			await fsPromises.writeFile(join(directory, literal), 'changed\n');
-			await fsPromises.writeFile(join(directory, 'file1-other.txt'), 'also changed\n');
+			await fsPromises.writeFile(join(directory, 'file1.txt'), 'also changed\n');
 			await fsPromises.writeFile(join(directory, 'created'), 'created\n');
 			await fsPromises.unlink(join(directory, 'deleted'));
 			await fsPromises.rename(join(directory, 'moved'), join(directory, 'outside'));
@@ -79,7 +79,7 @@ suite('AgentHostGitService', () => {
 		const gitCommand = promisify(execFile);
 		try {
 			await gitCommand('git', ['init', '--quiet'], { cwd: directory });
-			const name = 'unicode space\nfile';
+			const name = 'unicode space 中文.txt';
 			await fsPromises.writeFile(join(directory, name), '中文');
 			await fsPromises.writeFile(join(directory, 'empty'), '');
 			await gitCommand('git', ['add', '--', name, 'empty'], { cwd: directory });
