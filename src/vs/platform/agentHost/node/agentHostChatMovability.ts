@@ -13,11 +13,11 @@ import type { ISessionStateChange, ISessionStateSnapshot } from '../common/agent
 import { getWorkingDirectoryKey } from '../common/agentHostWorkingDirectories.js';
 import { readSessionMovable, withSessionMovable } from '../common/meta/agentHostSessionMoveMeta.js';
 import { ActionType, type StateAction } from '../common/state/sessionActions.js';
-import { ChatOriginKind, isSessionChatArchived, isSessionStatusArchived, readSessionWorkspaceless, type ChatSummary, type URI as ProtocolURI } from '../common/state/sessionState.js';
+import { ChatOriginKind, isSessionStatusArchived, readSessionWorkspaceless, type ChatSummary, type URI as ProtocolURI } from '../common/state/sessionState.js';
 import type { IAgentConfigurationService } from './agentConfigurationService.js';
 import { inheritedChatFolders } from './agentChatContext.js';
 import type { AgentHostStateManager } from './agentHostStateManager.js';
-import { AdditionalWorktreeUsers } from './agentHostWorktreeCoOwnership.js';
+import { AdditionalWorktreeUsers, getChatWorktreeUsage } from './agentHostWorktreeCoOwnership.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY, type ISessionAdditionalWorktree, parseSessionAdditionalWorktrees } from './shared/sessionAdditionalWorktrees.js';
 
 /** The in-memory state, held by other services, that decides whether a chat's session refuses its move (Block 4). */
@@ -46,6 +46,7 @@ interface ISourceSessionContext {
 	readonly quarantined: boolean;
 	readonly legacyCatalog: boolean;
 	readonly folders: readonly string[];
+	inheritedFolders?: readonly string[];
 	/** The additional worktrees the session records, each with the chat it was created for. */
 	readonly additionalWorktrees: readonly ISessionAdditionalWorktree[];
 	/** The session's chats by resource. */
@@ -89,7 +90,7 @@ const SESSION_INPUT_ACTIONS: ReadonlySet<StateAction['type']> = new Set([
 
 /** The folders a chat without folders of its own works in (see {@link inheritedChatFolders}). */
 function ownFolders(stateManager: AgentHostStateManager, context: ISourceSessionContext): readonly string[] {
-	return inheritedChatFolders(stateManager, context.folders, context.workspaceless);
+	return context.inheritedFolders ??= inheritedChatFolders(stateManager, context.folders, context.workspaceless);
 }
 
 /** Whether `folder` is recorded as a scratch folder, or is the default scratch folder (the primary one) of a workspace-less session. */
@@ -196,7 +197,8 @@ export class AgentHostChatMovability extends Disposable {
 				this.updateSession(envelope.channel);
 			} else if (action.type === ActionType.SessionChatAdded || action.type === ActionType.SessionChatRemoved) {
 				this._registrationPass = undefined;
-				if (this._hasScratchFolder(envelope.channel) || this._hasAdditionalWorktrees(envelope.channel)) {
+				const origin = action.type === ActionType.SessionChatAdded ? action.summary.origin : _stateManager.getChatOrigin(action.chat);
+				if (this._hasScratchFolder(envelope.channel) || (origin?.kind !== ChatOriginKind.Tool && this._hasChatWorktrees(envelope.channel))) {
 					this._updateSessionChats(envelope.channel);
 				}
 				this._schedule(undefined, envelope.channel);
@@ -205,14 +207,14 @@ export class AgentHostChatMovability extends Disposable {
 				this._updateSessionChats(envelope.channel);
 			} else if (action.type === ActionType.SessionChatUpdated && action.changes.workingDirectories !== undefined) {
 				this._registrationPass = undefined;
-				if (this._hasScratchFolder(envelope.channel) || this._hasAdditionalWorktrees(envelope.channel)) {
+				if (this._hasScratchFolder(envelope.channel) || (_stateManager.getChatOrigin(action.chat)?.kind !== ChatOriginKind.Tool && this._hasChatWorktrees(envelope.channel))) {
 					this._updateSessionChats(envelope.channel);
 				} else {
 					this.update(action.chat);
 				}
 			} else if (action.type === ActionType.ChatIsArchivedChanged) {
 				const owner = this._stateManager.getChatOwner(envelope.channel);
-				if (owner !== undefined) {
+				if (owner !== undefined && _stateManager.getChatOrigin(envelope.channel)?.kind !== ChatOriginKind.Tool) {
 					this.updateWorktreeUsers(owner);
 				}
 			} else if (action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatTruncated || action.type === ActionType.ChatTurnsLoaded) {
@@ -424,8 +426,9 @@ export class AgentHostChatMovability extends Disposable {
 	}
 
 	private _addWorktreeUser(users: AdditionalWorktreeUsers, context: ISourceSessionContext, chat: ChatSummary): void {
-		if (chat.origin?.kind !== ChatOriginKind.Tool && !isSessionChatArchived(chat)) {
-			users.addChat(chat.resource, chat.workingDirectories ?? context.folders);
+		const usage = getChatWorktreeUsage(chat, ownFolders(this._stateManager, context));
+		if (usage && !usage.archived) {
+			users.addChat(chat.resource, usage.folders);
 		}
 	}
 
@@ -499,14 +502,15 @@ export class AgentHostChatMovability extends Disposable {
 			|| (this._stateManager.getSessionSummary(session)?.workingDirectories ?? []).some(folder => this._stateManager.isScratchFolder(folder));
 	}
 
-	private _hasAdditionalWorktrees(session: ProtocolURI): boolean {
-		return this._sources.sessionState.peek(URI.parse(session))?.values.has(ADDITIONAL_WORKTREES_METADATA_KEY) === true;
+	private _hasChatWorktrees(session: ProtocolURI): boolean {
+		const raw = this._sources.sessionState.peek(URI.parse(session))?.values.get(ADDITIONAL_WORKTREES_METADATA_KEY);
+		return parseSessionAdditionalWorktrees(raw).some(worktree => worktree.chat !== undefined);
 	}
 
 	/** Archiving or restoring a chat can change whether another chat may move its worktree. */
 	updateWorktreeUsers(session: ProtocolURI): void {
 		this._registrationPass = undefined;
-		if (this._hasAdditionalWorktrees(session)) {
+		if (this._hasChatWorktrees(session)) {
 			this._updateSessionChats(session);
 		}
 	}

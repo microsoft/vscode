@@ -39831,8 +39831,10 @@ suite('AgentService (node dispatcher)', () => {
 						const store = getTestSessionStateStore(service);
 						const handle = generateUuid();
 						const repositoryRoot = URI.file('/main');
+						const transfers: string[] = [];
 						setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
 							readDetachedWorktreeForRemoval: async candidate => candidate === handle ? { worktree: other, repositoryRoot, branchName: 'agents/other' } : undefined,
+							setDetachedWorktreeOwner: async (_handle, owner) => { transfers.push(owner.toString()); },
 						}));
 						await writeSessionAdditionalWorktrees(store, source, [{ handle, workingDirectory: other.toString(), repositoryRoot: repositoryRoot.toString(), chat: peer.toString() }]);
 						await archive(review, source);
@@ -39840,24 +39842,31 @@ suite('AgentService (node dispatcher)', () => {
 						const destination = await service.moveChat(source, peer, kind === 'newSession' ? { kind } : { kind, session: target, after: undefined });
 						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
 						const database = getTestAgentHostDatabase(service);
-						const detached = foldersOf(source);
+						const moved = {
+							owner: getStateManager(service).getChatOwner(peer.toString()),
+							coOwners: (await database.readWorktreeCoOwners(other.toString())).map(row => row.session).sort(),
+							sourceHandles: (await readSessionAdditionalWorktrees(store, source)).map(entry => entry.handle),
+							targetHandles: (await readSessionAdditionalWorktrees(store, destination)).map(entry => entry.handle),
+							transfers,
+							detached: foldersOf(source),
+						};
+						await service.disposeSession(destination);
 						const keptForReview = await database.isWorktreeInUse(other.toString(), destination.toString());
 						service.dispatchAction(review.toString(), { type: ActionType.ChatIsArchivedChanged, isArchived: false }, 'client', 2);
 						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
 
 						assert.deepStrictEqual({
-							owner: getStateManager(service).getChatOwner(peer.toString()),
-							coOwners: (await database.readWorktreeCoOwners(other.toString())).map(row => row.session).sort(),
-							sourceHandles: (await readSessionAdditionalWorktrees(store, source)).map(entry => entry.handle),
+							...moved,
 							keptForReview,
-							detached,
 							restored: foldersOf(source),
 						}, {
 							owner: destination.toString(),
 							coOwners: [source.toString(), destination.toString()].sort(),
-							sourceHandles: [handle],
-							keptForReview: true,
+							sourceHandles: kind === 'newSession' ? [handle] : [],
+							targetHandles: kind === 'newSession' ? [] : [handle],
+							transfers: kind === 'newSession' ? [] : [destination.toString()],
 							detached: [primary.toString()],
+							keptForReview: true,
 							restored: [primary.toString(), other.toString()],
 						});
 					});
@@ -39889,8 +39898,11 @@ suite('AgentService (node dispatcher)', () => {
 					}, { target: [concurrent.handle, handle].sort(), source: 0 });
 				});
 
-				test('a chat whose own worktree transfers with it is marked as having it announced already', async () => {
-					const { service, source, target, peer } = await setupFolders();
+				test('an archived chat inheriting the session folders does not retain a share of a transferred worktree or prevent its announcement handover', async () => {
+					const { service, source, target, peer, archive } = await setupFolders();
+					const review = URI.parse(buildChatUri(source, 'review'));
+					await createStartedChat(service, source, review, { title: 'Review' });
+					await archive(review, source);
 					completeTurn(service, peer);
 					const store = getTestSessionStateStore(service);
 					const handle = generateUuid();
@@ -39905,7 +39917,10 @@ suite('AgentService (node dispatcher)', () => {
 
 					await service.moveChat(source, peer, { kind: 'session', session: target, after: undefined });
 
-					assert.deepStrictEqual(handedOver, [{ session: target.toString(), chat: peer.toString() }]);
+					assert.deepStrictEqual({
+						handedOver,
+						shares: await getTestAgentHostDatabase(service).readWorktreeCoOwners(other.toString()),
+					}, { handedOver: [{ session: target.toString(), chat: peer.toString() }], shares: [] });
 				});
 
 				test('a move shares the worktree a descendant of the moved chat works in, though the chat itself doesn\'t (L6, Block 5)', async () => {
@@ -45709,6 +45724,26 @@ suite('AgentService (node dispatcher)', () => {
 				assert.deepStrictEqual({ before, after: status() }, {
 					before: { resolved: false, peer: true, session: true },
 					after: { resolved: false, peer: false, session: false },
+				});
+			});
+
+			test('importing an archive change updates the worktree owner without opening the peer', async () => {
+				const { svc, session, peer, apply } = await restoredPeer();
+				const state = getStateManager(svc);
+				const owner = buildChatUri(session, 'owner');
+				const workingDirectory = URI.file('/repo.worktrees/owner').toString();
+				getConfigurationService(svc).updateRootConfig({ [ChatMoveConfigKey.Enabled]: true });
+				state.registerRestoredChatSummary(session.toString(), owner, { storageResource: owner, workingDirectories: [workingDirectory] });
+				state.dispatchServerAction(session.toString(), { type: ActionType.SessionChatUpdated, chat: peer.toString(), changes: { workingDirectories: [workingDirectory] } });
+				await writeSessionAdditionalWorktrees(getTestSessionStateStore(svc), session, [{ handle: generateUuid(), workingDirectory, repositoryRoot: URI.file('/repo').toString(), chat: owner }]);
+				const movable = () => state.getSessionState(session.toString())?.chats.find(chat => chat.resource === owner)?.movable === true;
+				const before = movable();
+				await apply({ archived: true });
+				const archived = movable();
+				await apply({ archived: false });
+
+				assert.deepStrictEqual({ before, archived, restored: movable(), resolved: !!state.getChatState(peer.toString()) }, {
+					before: false, archived: true, restored: false, resolved: false,
 				});
 			});
 

@@ -134,7 +134,7 @@ import { type IArtifactServerToolAccessor } from './shared/artifactServerTools.j
 import { SessionArtifacts } from './shared/sessionArtifacts.js';
 import { readSessionAdditionalWorktrees, writeSessionAdditionalWorktrees, type ISessionAdditionalWorktree } from './shared/sessionAdditionalWorktrees.js';
 import { sessionWorktreeFolderRepositoryRoot, WORKTREE_FOLDERS_KEY, withSessionWorktreeFolders } from './shared/sessionWorktreeFolders.js';
-import { AgentHostWorktreeCoOwnership, type ISessionWorktreeRecords, type IWorktreeMoveDecisions, type IWorktreeWithholding, planWorktreeMove, presentedWorktreeFolders } from './agentHostWorktreeCoOwnership.js';
+import { AgentHostWorktreeCoOwnership, getChatWorktreeUsage, type ISessionWorktreeRecords, type IWorktreeMoveDecisions, type IWorktreeWithholding, planWorktreeMove, presentedWorktreeFolders } from './agentHostWorktreeCoOwnership.js';
 import { parseSessionArtifacts, readSessionArtifacts, SessionArtifactType, stringifySessionArtifacts, withSessionArtifacts, type ISessionArtifact } from '../common/sessionArtifacts.js';
 import { SessionArtifactCollection } from '../common/sessionArtifactCollection.js';
 import { AgentHostCatalogDatabaseReference, AgentHostCatalogSyncService, type AgentHostCatalogSyncResult, IAgentHostCatalogSyncRequest } from './agentHostCatalogSyncService.js';
@@ -10273,20 +10273,23 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 	}
 
-	/** Rechecks worktree use from the live catalog before committing a move. */
+	/**
+	 * What a move does with the worktrees of its source (Block 5, {@link planWorktreeMove}). Synchronous, from the
+	 * worktrees read before validation and the source's chats in memory, so a move can recheck before committing.
+	 */
 	private _planMoveWorktrees(sourceKey: string, chat: string, moved: readonly string[], subtreeFolders: readonly string[], worktrees: ISessionWorktreeRecords, targetPrimary: string | undefined, sessionMove: boolean, targetHasOlderBuildCopy: boolean): IWorktreeMoveDecisions {
 		const inheritedFolders = this._sessionFoldersOfChatWithoutOwn(sourceKey);
 		const remainingFolders: (readonly string[])[] = [];
 		const archivedFolders: string[] = [];
 		for (const candidate of this._stateManager.getSessionState(sourceKey)?.chats ?? []) {
-			if (moved.includes(candidate.resource) || candidate.origin?.kind === ChatOriginKind.Tool) {
+			if (moved.includes(candidate.resource)) {
 				continue;
 			}
-			const folders = candidate.workingDirectories ?? inheritedFolders;
-			if (isSessionChatArchived(candidate)) {
-				archivedFolders.push(...folders);
-			} else {
-				remainingFolders.push(folders);
+			const usage = getChatWorktreeUsage(candidate, inheritedFolders);
+			if (usage?.archived) {
+				archivedFolders.push(...usage.folders);
+			} else if (usage) {
+				remainingFolders.push(usage.folders);
 			}
 		}
 		const plan = planWorktreeMove({
@@ -16579,6 +16582,7 @@ export class AgentService extends Disposable implements IAgentService {
 			return;
 		}
 		const added: string[] = [];
+		let archiveChanged = false;
 		for (const [chat, edit] of imported.chats) {
 			const summary = state.chats.find(candidate => candidate.resource === chat);
 			if (edit.membership === 'added') {
@@ -16622,7 +16626,7 @@ export class AgentService extends Disposable implements IAgentService {
 						chatProvider?.clearCanvasContinuity?.(imported.session, chatResource);
 					}
 					this._stateManager.dispatchServerAction(sessionKey, { type: ActionType.SessionChatUpdated, chat, changes: { status: withSessionStatusFlag(current, flag, value) } });
-					this._chatMovability.updateWorktreeUsers(sessionKey);
+					archiveChanged = true;
 				}
 			}
 			if (edit.draft !== undefined) {
@@ -16633,6 +16637,9 @@ export class AgentService extends Disposable implements IAgentService {
 					this._stateManager.setUnresolvedChatDraft(chat, edit.draft ?? undefined);
 				}
 			}
+		}
+		if (archiveChanged) {
+			this._chatMovability.updateWorktreeUsers(sessionKey);
 		}
 		if (!added.length) {
 			return;

@@ -407,6 +407,27 @@ suite('AgentHostChatMovability', () => {
 		), flipped);
 	});
 
+	test('archiving a tool chat or a user of a session-level worktree does not rescan the catalog', () => {
+		const stateManager = disposables.add(new CountingStateManager(new NullLogService()));
+		const configuration = disposables.add(new AgentConfigurationService(stateManager, new NullLogService()));
+		const sources = new TestSources();
+		disposables.add(new AgentHostChatMovability(stateManager, configuration, sources));
+		stateManager.createSession(summary(session));
+		configuration.updateRootConfig({ [ChatMoveConfigKey.Enabled]: true });
+		const peer = buildChatUri(session, 'peer');
+		const tool = buildChatUri(session, 'tool');
+		stateManager.registerRestoredChatSummary(session, peer, { storageResource: peer });
+		stateManager.registerRestoredChatSummary(session, tool, { storageResource: tool, origin: { kind: ChatOriginKind.Tool, chat: peer, toolCallId: 'call' } });
+		const archive = (chat: string, owner: string | undefined) => {
+			sources.values.set(ADDITIONAL_WORKTREES_METADATA_KEY, JSON.stringify([{ handle: generateUuid(), workingDirectory: folder, repositoryRoot: folder, chat: owner }]));
+			stateManager.parentLookups = 0;
+			stateManager.dispatchServerAction(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: true });
+			return stateManager.parentLookups;
+		};
+
+		assert.deepStrictEqual([archive(tool, peer), archive(peer, undefined)], [0, 0]);
+	});
+
 	test('a recompute of every chat is linear in the number of chats, with or without additional worktrees recorded for a chat (perf, Block 5)', async () => {
 		const pass = async (chats: number, ownWorktree: boolean) => {
 			const store = new DisposableStore();

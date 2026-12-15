@@ -78,7 +78,7 @@ suite('AgentHostWorktreeCoOwnership', () => {
 			backToOrigin: { transfers: [], coOwned: [`${coOwned.worktreePath}:agents/origin`], withhold: [false, true], handOver: false, presented: [coOwned.worktreePath] },
 			ownAlone: { transfers: [`${own.workingDirectory}:${chat}`], coOwned: [], withhold: [false, false], handOver: false, presented: [own.workingDirectory] },
 			ownShared: { refused: own.workingDirectory },
-			archivedPeer: { transfers: [], coOwned: [`${own.workingDirectory}:agents/own`], withhold: [false, false], handOver: false, presented: [own.workingDirectory] },
+			archivedPeer: { transfers: [`${own.workingDirectory}:${chat}`], coOwned: [`${own.workingDirectory}:agents/own`], withhold: [false, false], handOver: false, presented: [own.workingDirectory] },
 			descendant: { transfers: [`${own.workingDirectory}:${staying}`], coOwned: [], withhold: [false, false], handOver: false, presented: [own.workingDirectory] },
 			shared: { transfers: [], coOwned: [`${sessionLevel.workingDirectory}:agents/lib`, `${coOwned.worktreePath}:agents/origin`], withhold: [false, false], handOver: false, presented: [sessionLevel.workingDirectory, coOwned.worktreePath] },
 			sessionMove: { transfers: [`${own.workingDirectory}:${chat}`, `${sessionLevel.workingDirectory}:${chat}`], coOwned: [], withhold: [false, false], handOver: true, presented: [] },
