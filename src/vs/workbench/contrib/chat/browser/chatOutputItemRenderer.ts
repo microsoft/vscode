@@ -19,7 +19,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { ExtensionKeyedWebviewOriginStore, IWebview, IWebviewService, WebviewContentPurpose } from '../../../contrib/webview/browser/webview.js';
+import { ExtensionKeyedWebviewOriginStore, IWebview, IWebviewService, IWebviewWheelEvent, WebviewContentPurpose } from '../../../contrib/webview/browser/webview.js';
 import { IExtensionService, isProposedApiEnabled } from '../../../services/extensions/common/extensions.js';
 import { ExtensionsRegistry, IExtensionPointUser } from '../../../services/extensions/common/extensionsRegistry.js';
 import { IChatWidgetService } from './chat.js';
@@ -251,8 +251,55 @@ export class ChatOutputRendererService extends Disposable implements IChatOutput
 	}
 }
 
+/** How long a wheel gesture that scrolled the content of a webview keeps belonging to that content. */
+const CONTENT_SCROLL_GESTURE_TIMEOUT_MS = 300;
+/** How long after the content last scrolled the rest of a gesture is taken to be trackpad inertia. */
+const INERTIA_DETECTION_DELAY_MS = 400;
+/** Inertia emits wheel events rapidly, so a short pause ends the gesture. */
+const INERTIA_TIMEOUT_MS = 50;
+/** How much faster than the previous wheel event of inertia a wheel event must be to start a new gesture. */
+const NEW_GESTURE_DELTA_THRESHOLD = 8;
+
+/**
+ * Scrolls the chat widget for wheel events in a webview, except for those of a gesture that scrolls the content
+ * of the webview. As in a browser, such a gesture does not start to scroll the chat widget when it reaches the
+ * end of the content: it takes a new gesture to scroll on from there.
+ */
 export function delegateWebviewScrollToChatWidget(webview: IWebview, chatSessionResource: URI, chatWidgetService: IChatWidgetService): IDisposable {
+	let contentGesture: { readonly contentScrolledAt: number; expiresAt: number; previousDeltaY: number | undefined } | undefined;
+
+	const isContentGesture = (e: IWebviewWheelEvent): boolean => {
+		const now = Date.now();
+		if (e.scrollsContent) {
+			contentGesture = { contentScrolledAt: now, expiresAt: now + CONTENT_SCROLL_GESTURE_TIMEOUT_MS, previousDeltaY: undefined };
+			return true;
+		}
+		if (!contentGesture) {
+			return false;
+		}
+
+		const isInertia = now - contentGesture.contentScrolledAt > INERTIA_DETECTION_DELAY_MS;
+		const previousDeltaY = contentGesture.previousDeltaY;
+		const isNewGesture = isInertia && previousDeltaY !== undefined
+			&& ((e.deltaY < 0 && e.deltaY < previousDeltaY - NEW_GESTURE_DELTA_THRESHOLD)
+				|| (e.deltaY > 0 && e.deltaY > previousDeltaY + NEW_GESTURE_DELTA_THRESHOLD));
+		if (now >= contentGesture.expiresAt || isNewGesture) {
+			contentGesture = undefined;
+			return false;
+		}
+
+		contentGesture.expiresAt = now + (isInertia ? INERTIA_TIMEOUT_MS : CONTENT_SCROLL_GESTURE_TIMEOUT_MS);
+		// Inertia can emit a wheel event without a delta, which says nothing about its speed.
+		if (e.deltaY !== 0) {
+			contentGesture.previousDeltaY = e.deltaY;
+		}
+		return true;
+	};
+
 	return webview.onDidWheel(e => {
+		if (isContentGesture(e)) {
+			return;
+		}
 		chatWidgetService.getWidgetBySessionResource(chatSessionResource)?.delegateScrollFromMouseWheelEvent({
 			...e,
 			preventDefault: () => { },

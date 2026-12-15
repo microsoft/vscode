@@ -3,9 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import type { WebviewMouseActivity } from '../common/webview.js';
-import type { WebviewStyles } from './webview.js';
+import type { IWebviewWheelEvent, WebviewStyles } from './webview.js';
 
 type KeyEvent = {
 	readonly key: string;
@@ -36,7 +35,7 @@ export type FromWebviewMessage = {
 	'do-reload': void;
 	'load-resource': { id: number; path: string; query: string; scheme: string; authority: string; isRawAuthority?: boolean; ifNoneMatch?: string; range?: { readonly start: number; readonly end?: number } };
 	'load-localhost': { id: string; origin: string };
-	'did-scroll-wheel': IMouseWheelEvent;
+	'did-scroll-wheel': IWebviewWheelEvent;
 	'did-mouse-move': WebviewMouseActivity;
 	'fatal-error': { message: string };
 	'no-csp-found': void;

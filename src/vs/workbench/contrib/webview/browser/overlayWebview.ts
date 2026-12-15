@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getWindow, getWindowById } from '../../../../base/browser/dom.js';
-import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { OverlayLayoutElement } from '../../../../base/browser/overlayLayoutElement.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -18,7 +17,7 @@ import { ISizeService } from '../../../../platform/theme/common/sizeService.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { PartOverlayCorners } from '../../../browser/part.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
-import { IOverlayWebview, IWebview, IWebviewElement, IWebviewService, KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_ENABLED, KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_VISIBLE, WebviewContentOptions, WebviewExtensionDescription, WebviewInitInfo, WebviewMessageReceivedEvent, WebviewOptions } from './webview.js';
+import { IOverlayWebview, IWebview, IWebviewElement, IWebviewService, IWebviewWheelEvent, KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_ENABLED, KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_VISIBLE, WebviewContentOptions, WebviewExtensionDescription, WebviewInitInfo, WebviewMessageReceivedEvent, WebviewOptions } from './webview.js';
 
 /**
  * Webview that is absolutely positioned over another element and that can
@@ -396,7 +395,7 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 	private readonly _onMissingCsp = this._register(new Emitter<ExtensionIdentifier>());
 	public readonly onMissingCsp = this._onMissingCsp.event;
 
-	private readonly _onDidWheel = this._register(new Emitter<IMouseWheelEvent>());
+	private readonly _onDidWheel = this._register(new Emitter<IWebviewWheelEvent>());
 	public readonly onDidWheel = this._onDidWheel.event;
 
 	private readonly _onFatalError = this._register(new Emitter<{ readonly message: string }>());

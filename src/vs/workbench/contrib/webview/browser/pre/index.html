@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-zF/4Petz5KOqNoKwzhNOcYCVksE1kUEQm7q3y14NaE0=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-U7aJC9aSlxUN++e9QusMY6rbOzaf9D36NrAjweQHOCc=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -783,6 +783,61 @@
 
 		let isHandlingScroll = false;
 
+		// #region Wheel forwarding
+		/**
+		 * Whether the content has room to scroll vertically for a wheel event, so that a host which
+		 * scrolls for forwarded wheel events can leave such an event to the content.
+		 *
+		 * @param {WheelEvent} event
+		 */
+		const scrollsContent = (event) => {
+			if (!event.deltaY) {
+				return false;
+			}
+
+			const contentWindow = /** @type {Window} */ (event.currentTarget);
+			const { documentElement, body } = contentWindow.document;
+			const viewport = contentWindow.document.scrollingElement ?? documentElement;
+
+			/**
+			 * @param {Element} element
+			 * @param {CSSStyleDeclaration} [style] The style of the element, unless it is the viewport, which its style does not reverse.
+			 */
+			const hasScrollRoom = (element, style) => {
+				// Reversed scroll containers, such as `column-reverse` flex boxes, start at their end and scroll to negative offsets.
+				const isReversed = element.scrollTop < 0 || (!!style && style.display.endsWith('flex') && style.flexDirection === 'column-reverse');
+				const scrolled = Math.abs(element.scrollTop);
+				// `scrollTop` can be fractional while the sizes are rounded, hence the tolerance at the far end.
+				return (event.deltaY < 0) !== isReversed
+					? scrolled > 0
+					: element.scrollHeight - element.clientHeight - scrolled >= 2;
+			};
+
+			// The overflow of the root element applies to the viewport, as does that of the body while the root has none.
+			const rootStyle = contentWindow.getComputedStyle(documentElement);
+			const bodyScrollsViewport = !!body && rootStyle.overflowY === 'visible';
+
+			for (const node of event.composedPath()) {
+				if (!(node instanceof contentWindow.Element) || node === documentElement || (node === body && bodyScrollsViewport)) {
+					continue;
+				}
+				const style = contentWindow.getComputedStyle(node);
+				if (style.overflowY === 'visible' || style.overflowY === 'clip') {
+					continue;
+				}
+				if (style.overflowY !== 'hidden' && node.scrollHeight > node.clientHeight && hasScrollRoom(node, style)) {
+					return true;
+				}
+				// Nothing around a scroll container that contains its overscroll scrolls for a wheel event inside of it.
+				if (style.overscrollBehaviorY !== 'auto') {
+					return false;
+				}
+			}
+
+			const viewportOverflowY = bodyScrollsViewport ? contentWindow.getComputedStyle(body).overflowY : rootStyle.overflowY;
+			return viewportOverflowY !== 'hidden' && viewportOverflowY !== 'clip' && hasScrollRoom(viewport);
+		};
+
 		/**
 		 * @param {WheelEvent} event
 		 */
@@ -797,9 +852,11 @@
 				deltaY: event.deltaY,
 				deltaZ: event.deltaZ,
 				detail: event.detail,
-				type: event.type
+				type: event.type,
+				scrollsContent: scrollsContent(event)
 			});
 		};
+		// #endregion Wheel forwarding
 
 		/**
 		 * @param {Event} event

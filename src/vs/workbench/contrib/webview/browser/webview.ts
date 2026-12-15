@@ -205,6 +205,16 @@ export interface WebviewMessageReceivedEvent {
 	readonly transfer?: readonly ArrayBuffer[];
 }
 
+/**
+ * A wheel event that happened inside the content of a webview.
+ */
+export interface IWebviewWheelEvent extends IMouseWheelEvent {
+	/**
+	 * Whether the content of the webview has room to scroll vertically for this event.
+	 */
+	readonly scrollsContent?: boolean;
+}
+
 export interface IWebview extends IDisposable {
 
 	/**
@@ -259,7 +269,7 @@ export interface IWebview extends IDisposable {
 
 	readonly onDidClickLink: Event<string>;
 	readonly onDidScroll: Event<{ readonly scrollYPercentage: number }>;
-	readonly onDidWheel: Event<IMouseWheelEvent>;
+	readonly onDidWheel: Event<IWebviewWheelEvent>;
 
 	readonly onDidUpdateState: Event<string | undefined>;
 
