@@ -1192,7 +1192,11 @@ Run them with:
 3. Keep the input schema flat and small. Do not inline enumerations that change (model catalogs, server lists); refer to them by name.
 4. Do not add a system-prompt line to advertise the tool. The runtime already lists deferred tools in its own reminder, and `tool_instructions` lines gated on a tool exist for behavior guidance, not discovery.
 5. If the tool is only useful in some sessions (ephemeral, workspaceless, worktree-capable), gate it with `enabledForEphemeralSessions`, `isEnabledForSession` or `getDefinitionForSession` so other sessions never see it at all. An unavailable tool that is still listed is the worst case: tokens paid, no capability.
-6. Run the guardrail tests above and attach the eager-set diff (or "unchanged") to the PR.
+6. **Wire up chat presentation in the same PR.** Give each new or renamed user-visible tool a localized display name, a running message and a completion message. Describe the action, not the tool ID (for example, “Searched session history: Recent work” instead of `session_store_sql`). Use a short, optional description or subject; keep raw inputs and results in the expandable details.
+   - **Host server tools:** implement `IServerToolGroup.getDisplay` in the owning group. Check that [getServerToolDisplay](node/shared/serverToolGroups.ts) can resolve it without a live session so all providers can reuse it during history replay.
+   - **Copilot runtime built-ins:** update `CopilotToolName`, `getToolDisplayName`, `getInvocationMessage` and `getPastTenseMessage` in [copilotToolDisplay.ts](node/copilot/copilotToolDisplay.ts). Keep the [Copilot compatibility fallback](common/meta/copilotd/toolPresentation.ts) in sync for hosts that send generic messages. Preserve old names for restored chats when renaming a tool.
+7. Test the labels for live and restored calls, including missing or partial arguments and failures. A failed call must not read as a success. Use [serverToolGroups.test.ts](test/node/serverToolGroups.test.ts) for shared tools or [copilotToolDisplay.test.ts](test/node/copilotToolDisplay.test.ts) and [toolPresentation.test.ts](test/common/toolPresentation.test.ts) for Copilot built-ins.
+8. Run the guardrail tests above and attach the eager-set diff (or "unchanged") to the PR.
 
 ### Checklist: bumping `@microsoft/copilot-sdk`
 
