@@ -123,6 +123,33 @@ A read, completed session can show a linked pull request's outcome. Keep checks 
 
 Prefer Checks pending when checks may be queued. The [pull-request hover](../../../../src/vs/workbench/contrib/github/browser/githubResourceHover.ts) uses Checks pending; the [rich reference](../../../../src/vs/workbench/contrib/github/browser/githubLinkPresentation.contribution.ts) currently uses Checks running.
 
+## Findings from current product
+
+These observations describe the product on December 15, 2026. They come from VS Code's source with the Dark 2026 and Light 2026 themes. They inform future decisions; they are not adopted guidance.
+
+The product uses about 41 icons for status-like signals. An icon used with several colors is counted under each color. Working's six dots animate, and its ring variant pulses.
+
+- **One icon, many meanings.** The filled dot represents eight different statuses. Without color, they are hard to tell apart.
+- **One color, many shades.** The product uses 6 shades of blue, 2 of yellow, 3 of red, 4 of green, and 6 of gray.
+
+### Tell a status icon from a general icon
+
+Nielsen Norman Group describes [indicators](https://www.nngroup.com/articles/indicators-validations-notifications/) by three traits. An icon is a status icon when it:
+
+1. **Belongs to one item.** It is shown with the item it describes.
+2. **Changes when the item changes.** It appears or updates with the item's state.
+3. **Informs passively.** It communicates without requiring action, and it is not a button.
+
+Under those traits, 21 of the icons are status icons. Each has its own shape, so they remain distinguishable without color.
+
+| Category | Statuses |
+| --- | --- |
+| Information · Blue | Unread; Working; Starting or connecting; Syncing or refreshing |
+| Warning · Yellow | Warning; Needs attention; Sign-in required; Pending or queued; Failing checks or conflicts; Unresolved review comments; Unresolved comment |
+| Error · Red | Failed; Cancelled; Test couldn't run |
+| Success · Green | Succeeded; Connected or running |
+| Neutral · Gray | Not started; Offline or disconnected; Skipped; Stopped; Unknown |
+
 ## Accessibility and review
 
 - Include localized status and object identity in an icon-only indicator's accessible name.
