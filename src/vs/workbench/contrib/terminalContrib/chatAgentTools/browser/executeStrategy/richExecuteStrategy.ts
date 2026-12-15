@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { raceTimeout } from '../../../../../../base/common/async.js';
+import { raceTimeout, timeout } from '../../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -184,12 +184,13 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 			);
 
 			// At an idle prompt, clear pending input with Ctrl+U (kill line) rather
-			// than letting `runCommand` send SIGINT (Ctrl+C), which ends that prompt
-			// with a finished event (e.g. with exit code 130). Ctrl+U only removes the
-			// text before the cursor and cannot be used everywhere, so fall back to
-			// SIGINT when input remains and ignore the idle prompt's finished event,
-			// as the command will then run at a new prompt.
-			let interruptIdlePrompt = false;
+			// than SIGINT (Ctrl+C), which ends that prompt with a finished event (e.g.
+			// with exit code 130). Ctrl+U only removes the text before the cursor and
+			// cannot be used everywhere, so fall back to SIGINT when input remains and
+			// ignore the idle prompt's finished event, as the command will then run at
+			// a new prompt. SIGINT is sent here rather than by `runCommand`, which
+			// decides later and could skip it when a late Ctrl+U response cleared the
+			// input, letting the filter drop our own finished event.
 			const promptInputModel = this._commandDetection.promptInputModel;
 			if (!isPreviousCommandExecuting && promptInputModel.value.length > 0) {
 				if (canClearPromptInputWithCtrlU(this._instance)) {
@@ -201,7 +202,10 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 				if (promptInputModel.value.length > 0) {
 					this._log('Prompt is idle but pending input remains; clearing it with SIGINT');
 					staleMarker = this._commandDetection.executingCommandObject?.marker;
-					interruptIdlePrompt = true;
+					await this._instance.sendText('\x03', false);
+					// Wait a little before running the command, as `runCommand` does, to
+					// avoid the command line being echoed while the ^C is being evaluated
+					await timeout(100);
 				}
 			}
 			if (token.isCancellationRequested) {
@@ -212,10 +216,10 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 			this._log(`Executing command line \`${commandLine}\``);
 			markerRecreation.dispose();
 			const forceBracketedPasteMode = isMacintosh || isMultilineCommand(commandLine);
-			// Let `runCommand` send SIGINT only to clear input that remains on an idle
-			// prompt or to reclaim the prompt from a previous command that is still
-			// executing, as the command line would otherwise be typed into that process.
-			this._instance.runCommand(commandLine, true, commandId, forceBracketedPasteMode, commandLineForMetadata, !isPreviousCommandExecuting && !interruptIdlePrompt);
+			// Let `runCommand` send SIGINT only to reclaim the prompt from a previous
+			// command that is still executing, as the command line would otherwise be
+			// typed into that process.
+			this._instance.runCommand(commandLine, true, commandId, forceBracketedPasteMode, commandLineForMetadata, !isPreviousCommandExecuting);
 
 			// Wait for the terminal to idle
 			this._log('Waiting for done event');

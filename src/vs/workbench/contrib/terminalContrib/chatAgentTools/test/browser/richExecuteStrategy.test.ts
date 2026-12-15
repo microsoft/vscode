@@ -239,24 +239,37 @@ suite('RichExecuteStrategy', () => {
 		// finished event carries its marker and exit code 130, and the command then runs at a new prompt.
 		// Without ETX the command runs at the current prompt, finishing with the marker that
 		// `executingCommandObject` already reported from the command start (B) sequence on. Like bash,
-		// Ctrl+U only removes the input before the cursor.
+		// Ctrl+U only removes the input before the cursor; a slow response to it only arrives while
+		// `runCommand` waits to send the command, after the strategy stopped waiting for it.
 		const bash = { shellLaunchConfig: { executable: '/bin/bash' }, os: OperatingSystem.Linux };
 		const pwshWindows = { shellLaunchConfig: { executable: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }, os: OperatingSystem.Windows };
-		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; cursorIndex?: number; isExecuting: boolean }> = {
+		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; cursorIndex?: number; isCtrlUResponseSlow?: boolean; isExecuting: boolean }> = {
 			bashCleanPrompt: { shell: bash, promptValue: '', isExecuting: false },
 			bashPendingInput: { shell: bash, promptValue: 'git sta', isExecuting: false },
 			bashPendingInputCursorInMiddle: { shell: bash, promptValue: 'printf STALE', cursorIndex: 7, isExecuting: false },
+			bashPendingInputSlowCtrlUResponse: { shell: bash, promptValue: 'git sta', isCtrlUResponseSlow: true, isExecuting: false },
 			pwshWindowsPendingInput: { shell: pwshWindows, promptValue: 'git sta', isExecuting: false },
 			bashStillExecuting: { shell: bash, promptValue: 'sleep 100', isExecuting: true },
 		};
 		const resultsByScenario: Record<string, { sentTexts: string[]; exitCode: number | undefined; output: string | undefined }> = {};
-		for (const [name, { shell, promptValue, cursorIndex, isExecuting }] of Object.entries(scenarios)) {
+		for (const [name, { shell, promptValue, cursorIndex, isCtrlUResponseSlow, isExecuting }] of Object.entries(scenarios)) {
 			const sentTexts: string[] = [];
 			const onCommandFinishedEmitter = new Emitter<{ marker: object; exitCode: number; getOutput(): string }>();
 			const onDataEmitter = new Emitter<string>();
 			const onDidChangeInputEmitter = new Emitter<{ value: string }>();
 			let currentMarker = {};
+			let pendingCtrlUResponse: (() => void) | undefined;
 			const promptInputModel = { state: isExecuting ? PromptInputState.Execute : PromptInputState.Input, value: promptValue, onDidChangeInput: onDidChangeInputEmitter.event };
+			const respondToCtrlU = () => {
+				promptInputModel.value = promptValue.substring(cursorIndex ?? promptValue.length);
+				onDidChangeInputEmitter.fire({ value: promptInputModel.value });
+			};
+			const interrupt = () => {
+				sentTexts.push('\x03');
+				onCommandFinishedEmitter.fire({ marker: currentMarker, exitCode: 130, getOutput: () => '^C' });
+				currentMarker = {};
+				promptInputModel.value = '';
+			};
 			const marker = {
 				line: 0,
 				dispose: () => { },
@@ -279,19 +292,23 @@ suite('RichExecuteStrategy', () => {
 				onDisposed: Event.None,
 				onExit: Event.None,
 				sendText: async (text: string) => {
+					if (text === '\x03') {
+						interrupt();
+						return;
+					}
 					sentTexts.push(text);
 					if (text === '\x15') {
-						queueMicrotask(() => {
-							promptInputModel.value = promptValue.substring(cursorIndex ?? promptValue.length);
-							onDidChangeInputEmitter.fire({ value: promptInputModel.value });
-						});
+						if (isCtrlUResponseSlow) {
+							pendingCtrlUResponse = respondToCtrlU;
+						} else {
+							queueMicrotask(respondToCtrlU);
+						}
 					}
 				},
 				runCommand: async (commandLine: string, _shouldExecute: boolean, _commandId?: string, _forceBracketedPasteMode?: boolean, _commandLineForMetadata?: string, skipInterrupt?: boolean) => {
+					pendingCtrlUResponse?.();
 					if (!skipInterrupt && promptInputModel.value.length > 0) {
-						sentTexts.push('\x03');
-						onCommandFinishedEmitter.fire({ marker: currentMarker, exitCode: 130, getOutput: () => '^C' });
-						currentMarker = {};
+						interrupt();
 					}
 					sentTexts.push(commandLine);
 					queueMicrotask(() => {
@@ -323,6 +340,7 @@ suite('RichExecuteStrategy', () => {
 			bashCleanPrompt: { sentTexts: ['echo hello'], exitCode: 0, output: 'hello' },
 			bashPendingInput: { sentTexts: ['\x15', 'echo hello'], exitCode: 0, output: 'hello' },
 			bashPendingInputCursorInMiddle: { sentTexts: ['\x15', '\x03', 'echo hello'], exitCode: 0, output: 'hello' },
+			bashPendingInputSlowCtrlUResponse: { sentTexts: ['\x15', '\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			pwshWindowsPendingInput: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			bashStillExecuting: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 		});
