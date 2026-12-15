@@ -111,6 +111,7 @@ suite('chatAttachmentContext', () => {
 			['cutting inside a block separator', [turn('selected', 'question', 'x'.repeat(limit - 'Assistant: '.length - 1))]],
 			['cutting inside a large assistant part', [turn('older', 'old question', 'old reply'), turn('selected', 'recent question', `prefix\u{1F600}${'x'.repeat(limit - 1)} \t`)]],
 			['cutting inside a large user message before a short reply', [turn('selected', `\t ${'u'.repeat(limit)}\n\n  end \t`, ' answer ')]],
+			['leading whitespace in a single markdown part exceeds the excerpt limit', [turn('selected', '', `${' '.repeat(limit + 1)}answer`)]],
 			['whitespace between joined markdown parts', [splitReply(' start ')]],
 			['whitespace at the edges of joined markdown parts', [splitReply(' \t')]],
 			['only whitespace inside the selected boundary', [turn('selected', whitespace, whitespace)]],
