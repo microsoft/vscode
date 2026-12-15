@@ -84,6 +84,7 @@ jobs:
         shell: bash
         env:
           ACTION_STUDIO_SKIP_NODE_SETUP: '1'
+          GITHUB_TOKEN: ${{ github.token }}
           NODE_OPTIONS: --max-old-space-size=8192
         run: ./action-studio/scripts/build.sh ${{ matrix.target }}
 
