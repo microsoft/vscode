@@ -58,7 +58,7 @@ import { readCopilotShellAttachment, readCopilotShellId, toCopilotBackgroundShel
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostFilesEncodingConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { copilotConnectorRecoveryAction, copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
@@ -136,7 +136,7 @@ import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerati
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, copilotSdkPathToUri, createCopilotSdkPathMapper, resolveCopilotSdkPath, toCopilotWorkspace, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
 import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
-import { ToolFileEncodingTranscoder } from '../shared/toolFileEncoding.js';
+import { IAgentHostToolFileEncodingService, type IToolFileEncodingLease } from '../shared/toolFileEncoding.js';
 import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, isCopilotSdkHookError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
@@ -587,6 +587,12 @@ type PostToolUseHookOutput = Awaited<ReturnType<NonNullable<SessionHooks['onPost
 type PostToolUseFailureHookInput = Parameters<NonNullable<SessionHooks['onPostToolUseFailure']>>[0];
 type PostToolUseFailureHookOutput = Exclude<Awaited<ReturnType<NonNullable<SessionHooks['onPostToolUseFailure']>>>, void>;
 type ToolUseHookInput = PreToolUseHookInput | PostToolUseHookInput;
+
+/** The 1-based line a `view` tool call starts reading at, when it reads a range. */
+function getViewStartLine(args: unknown): number | undefined {
+	const range = isObject(args) ? (args as { readonly view_range?: unknown }).view_range : undefined;
+	return Array.isArray(range) && typeof range[0] === 'number' && range[0] >= 1 ? range[0] : undefined;
+}
 
 function getToolCommand(input: ToolUseHookInput): string | undefined {
 	const command = isObject(input.toolArgs) ? Reflect.get(input.toolArgs, 'command') : undefined;
@@ -1785,10 +1791,12 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _pendingSessionTakeovers = new PendingRequestRegistry<boolean>();
 	/** File edit tracker for this session. */
 	private readonly _editTracker: FileEditTracker;
-	/** Shows files in the configured `files.encoding` to the runtime's UTF-8 file tools as UTF-8. */
-	private readonly _toolFileEncodings: ToolFileEncodingTranscoder;
-	/** The files {@link _toolFileEncodings} holds for each running tool call. */
-	private readonly _toolCallEncodedFiles = new Map<string, readonly URI[]>();
+	/** Identifies this chat's holds on files in the configured `files.encoding`, see {@link IAgentHostToolFileEncodingService}. */
+	private readonly _toolFileEncodingOwner = generateUuid();
+	/** The files each running edit tool call holds in UTF-8. */
+	private readonly _toolCallFileEncodingLeases = new Map<string, readonly IToolFileEncodingLease[]>();
+	/** Changes when the chat goes idle, so a tool call that was still preparing then releases its files itself. */
+	private _toolFileEncodingGeneration = 0;
 	private readonly _grepSearchNudge: CopilotGrepSearchNudge;
 	private readonly _hookToolDenials = new CopilotHookToolDenials();
 	private readonly _pendingOutputCaptures = new Set<Promise<void>>();
@@ -2760,6 +2768,7 @@ export class CopilotAgentSession extends Disposable {
 		@IAgentHostOTelService private readonly _otelService: IAgentHostOTelService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IAgentHostFileEditCoordinator private readonly _fileEditCoordinator: IAgentHostFileEditCoordinator,
+		@IAgentHostToolFileEncodingService private readonly _toolFileEncodings: IAgentHostToolFileEncodingService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@IAgentHostGitHubEndpointService private readonly _gitHubEndpointService: IAgentHostGitHubEndpointService,
@@ -2943,7 +2952,6 @@ export class CopilotAgentSession extends Disposable {
 
 		// Keep the connection warm; asynchronous consumers acquire their own references.
 		this._register(this._sessionDataService.openDatabase(this._storageUri));
-		this._toolFileEncodings = this._instantiationService.createInstance(ToolFileEncodingTranscoder, () => this._configurationService.getRootValue(platformRootSchema, AgentHostFilesEncodingConfigKey));
 		this._editTracker = this._register(this._instantiationService.createInstance(
 			FileEditTracker,
 			{ storage: this._storageUri, chat: this._chatChannelUri },
@@ -2951,7 +2959,7 @@ export class CopilotAgentSession extends Disposable {
 			COPILOT_CLI_AGENT_PROVIDER_ID,
 			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path), readFile: resource => this._toolFileEncodings.readFile(resource) },
 		));
-		this._register(toDisposable(() => void this._toolFileEncodings.releaseAll()));
+		this._register(toDisposable(() => void this._toolFileEncodings.releaseOwner(this._toolFileEncodingOwner)));
 		// The edit tool calls wait for the host's changes of their files (see `_handlePreToolUse`),
 		// so the user can undo changes while the agent works, and the agent is told.
 		this._register(this._fileEditCoordinator.registerCoordinatedProvider(COPILOT_CLI_AGENT_PROVIDER_ID));
@@ -12338,10 +12346,18 @@ export class CopilotAgentSession extends Disposable {
 			}
 			if (isEditTool(input.toolName, getToolCommand(input))) {
 				const filePaths = this._getEditFilePaths(input.toolArgs);
+				const { leases, denial } = await this._acquireToolFileEncodings(input, filePaths);
+				if (denial) {
+					return denial;
+				}
 				const mode = this._getConfiguredAgentMode();
-				await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
+				try {
+					await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
+				} catch (error) {
+					await this._releaseToolFileEncodings(input.toolCallId, leases);
+					throw error;
+				}
 			}
-			await this._acquireToolFileEncodings(input);
 		} catch (error) {
 			this._logService.error(error, `[Copilot:${this.sessionId}] Failed in onPreToolUse: tool=${input.toolName}`);
 			throw error;
@@ -12359,7 +12375,7 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.error(error, `[Copilot:${this.sessionId}] Failed in onPostToolUse: tool=${input.toolName}`);
 			throw error;
 		}
-		const result = input.toolName === CopilotToolName.ImageGeneration ? await this._saveGeneratedImages(input) : undefined;
+		const result = input.toolName === CopilotToolName.ImageGeneration ? await this._saveGeneratedImages(input) : await this._fixReadResult(input);
 		const discardedEdits = this._takeDiscardedEditNotes();
 		if (result?.additionalContext && discardedEdits) {
 			return { ...result, ...discardedEdits, additionalContext: `${result.additionalContext}\n\n${discardedEdits.additionalContext}` };
@@ -12400,36 +12416,67 @@ export class CopilotAgentSession extends Disposable {
 		return this._takeDiscardedEditNotes();
 	}
 
-	/** The local files a runtime file tool reads or writes, whose `files.encoding` it can't handle itself. */
-	private _getToolFileResources(input: PreToolUseHookInput): URI[] {
-		const command = getToolCommand(input);
-		const isViewTool = input.toolName === CopilotToolName.View || (input.toolName === CopilotToolName.StrReplaceEditor && command === 'view');
-		if (!isViewTool && !isEditTool(input.toolName, command)) {
-			return [];
-		}
-		return this._getEditFilePaths(input.toolArgs).map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
-	}
-
-	private async _acquireToolFileEncodings(input: PreToolUseHookInput): Promise<void> {
-		const resources = this._getToolFileResources(input);
+	/**
+	 * Converts the local files an edit tool changes to UTF-8 when they are in
+	 * the configured `files.encoding`, as the runtime's tools only read and
+	 * write UTF-8. Returns the tool call's leases, or a denial of the tool when
+	 * a file couldn't be converted.
+	 */
+	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[]): Promise<{ readonly leases: readonly IToolFileEncodingLease[]; readonly denial?: PreToolUseHookOutput }> {
+		const resources = filePaths.map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
 		if (!resources.length) {
-			return;
+			return { leases: [] };
 		}
-		await Promise.all(resources.map(resource => this._toolFileEncodings.acquire(resource)));
-		// Without an id the tool's files are released when the session goes idle.
-		if (input.toolCallId) {
-			this._toolCallEncodedFiles.set(input.toolCallId, resources);
+		const generation = this._toolFileEncodingGeneration;
+		const results = await Promise.allSettled(resources.map(resource => this._toolFileEncodings.acquireForEdit(this._toolFileEncodingOwner, resource)));
+		const leases = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+		const failed = results.findIndex(result => result.status === 'rejected');
+		if (failed !== -1 || this._store.isDisposed || generation !== this._toolFileEncodingGeneration) {
+			await Promise.all(leases.map(lease => this._toolFileEncodings.release(lease)));
+			if (failed === -1) {
+				// The chat ended or went idle meanwhile, so the tool won't run.
+				throw new CancellationError();
+			}
+			const error = (results[failed] as PromiseRejectedResult).reason;
+			this._logService.warn(`[Copilot:${this.sessionId}] Could not convert ${resources[failed].toString()} to UTF-8 for ${input.toolName}: ${getErrorMessage(error)}`);
+			const reason = `The edit did not run, and ${resources[failed].fsPath} is unchanged: the file is saved in the encoding set by files.encoding, and it could not be converted for editing (${getErrorMessage(error)}).`;
+			return { leases: [], denial: { permissionDecision: 'deny', permissionDecisionReason: reason, additionalContext: reason } };
 		}
+		// Without an id the tool's files are released when the chat goes idle.
+		if (input.toolCallId && leases.length) {
+			this._toolCallFileEncodingLeases.set(input.toolCallId, leases);
+		}
+		return { leases };
 	}
 
 	/** Call when a tool call finished, whatever its outcome. Only the first call for a tool call releases its files. */
-	private async _releaseToolFileEncodings(toolCallId: string | undefined): Promise<void> {
-		const resources = toolCallId !== undefined ? this._toolCallEncodedFiles.get(toolCallId) : undefined;
-		if (!toolCallId || !resources) {
-			return;
+	private async _releaseToolFileEncodings(toolCallId: string | undefined, leases = toolCallId !== undefined ? this._toolCallFileEncodingLeases.get(toolCallId) : undefined): Promise<void> {
+		if (toolCallId !== undefined) {
+			this._toolCallFileEncodingLeases.delete(toolCallId);
 		}
-		this._toolCallEncodedFiles.delete(toolCallId);
-		await Promise.all(resources.map(resource => this._toolFileEncodings.release(resource)));
+		await Promise.all((leases ?? []).map(lease => this._toolFileEncodings.release(lease)));
+	}
+
+	/** Repairs what the runtime's `view` tool read as UTF-8 from a file in the configured `files.encoding`. */
+	private async _fixReadResult(input: PostToolUseHookInput): Promise<PostToolUseHookOutput> {
+		const command = getToolCommand(input);
+		const isView = input.toolName === CopilotToolName.View || (input.toolName === CopilotToolName.StrReplaceEditor && command === 'view');
+		const text = input.toolResult.textResultForLlm;
+		if (!isView || input.toolResult.resultType !== 'success' || typeof text !== 'string' || !text.includes('\uFFFD')) {
+			return undefined;
+		}
+		const [path] = this._getEditFilePaths(input.toolArgs);
+		const resource = path !== undefined ? copilotSdkPathToUri(this._pathMapper, path) : undefined;
+		if (resource?.scheme !== Schemas.file) {
+			return undefined;
+		}
+		try {
+			const fixed = await this._toolFileEncodings.fixReadResult(resource, text, getViewStartLine(input.toolArgs));
+			return fixed === undefined ? undefined : { modifiedResult: { ...input.toolResult, textResultForLlm: fixed } };
+		} catch (error) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Could not decode ${resource.toString()} for ${input.toolName}: ${getErrorMessage(error)}`);
+			return undefined;
+		}
 	}
 
 	private _takeDiscardedEditNotes(): { readonly additionalContext: string } | undefined {
@@ -13652,8 +13699,9 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${sessionId}] Session idle`);
 			if (!e.agentId) {
 				this._pendingTaskCompletion = undefined;
-				this._toolCallEncodedFiles.clear();
-				void this._toolFileEncodings.releaseAll();
+				this._toolCallFileEncodingLeases.clear();
+				this._toolFileEncodingGeneration++;
+				void this._toolFileEncodings.releaseOwner(this._toolFileEncodingOwner);
 			}
 			const idleFromFailedExecution = !e.agentId && !e.data.aborted && this._failedExecutionIdlePending;
 			if (!e.agentId) {

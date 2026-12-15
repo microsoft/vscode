@@ -126,6 +126,8 @@ import { type IShellInitScript } from '../../common/shellInitScript.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from '../../node/copilot/copilotSessionWrapper.js';
 import { CopilotMcpToolRoutingCache, getMcpRoutingCacheKey, getMcpRoutingProxyName, type ICopilotMcpRoutingServer } from '../../node/copilot/copilotMcpToolRoutingCache.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { SyncDescriptor } from '../../../instantiation/common/descriptors.js';
+import { AgentHostToolFileEncodingService, IAgentHostToolFileEncodingService, type IToolFileEncodingLease } from '../../node/shared/toolFileEncoding.js';
 import { AgentHostFileEditCoordinator, describeDiscardedFileEdits, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { AgentHostTelemetryReporter, type ICanvasExtensionsReadyEvent, type ICanvasHostOpenEvent } from '../../node/agentHostTelemetryReporter.js';
 import { AgentHostTurnTracker } from '../../node/agentHostTurnTracker.js';
@@ -1483,6 +1485,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	captureRuntime?: { current?: ICopilotSessionRuntime };
 	/** Coordinates the session's edit tool calls with the host's changes of their files. */
 	fileEditCoordinator?: AgentHostFileEditCoordinator;
+	toolFileEncodingService?: IAgentHostToolFileEncodingService;
 	workingDirectory?: URI;
 	additionalDirectories?: readonly URI[];
 	workspaceless?: boolean;
@@ -2011,6 +2014,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		services.set(ICopilotHomeService, new TestCopilotHomeService(URI.file('/mock-home'), options?.copilotHome ? URI.file(options.copilotHome) : undefined));
 	}
 	services.set(IAgentHostFileEditCoordinator, options?.fileEditCoordinator ?? disposables.add(new AgentHostFileEditCoordinator()));
+	services.set(IAgentHostToolFileEncodingService, options?.toolFileEncodingService ?? new SyncDescriptor(AgentHostToolFileEncodingService, [undefined]));
 	const terminalManager = disposables.add(new TestAgentHostTerminalManager());
 	services.set(IAgentHostTerminalManager, terminalManager);
 	if (options?.editServices) {
@@ -25871,6 +25875,87 @@ Use the attached image as context.
 			session.dispose();
 
 			assert.deepStrictEqual({ afterRootTurn, afterSubagent, afterDispose: fileEditCoordinator.isEditing(file) }, { afterRootTurn: true, afterSubagent: true, afterDispose: false });
+		});
+
+		/** Records what the session asks of the files encoding service. */
+		class TestToolFileEncodingService implements IAgentHostToolFileEncodingService {
+			declare readonly _serviceBrand: undefined;
+			readonly calls: string[] = [];
+			acquire: (resource: URI) => Promise<IToolFileEncodingLease | undefined> = async () => undefined;
+			async fixReadResult(resource: URI, text: string, firstLine?: number): Promise<string | undefined> {
+				this.calls.push(`fix ${resource.path} from ${firstLine}`);
+				return text.replaceAll('\uFFFD', 'ñ');
+			}
+			acquireForEdit(_owner: string, resource: URI): Promise<IToolFileEncodingLease | undefined> {
+				this.calls.push(`acquire ${resource.path}`);
+				return this.acquire(resource);
+			}
+			async release(): Promise<void> {
+				this.calls.push('release');
+			}
+			async releaseOwner(): Promise<void> {
+				this.calls.push('release chat');
+			}
+			async readFile(resource: URI) {
+				return { resource, name: resource.path, mtime: 0, ctime: 0, etag: '', size: 0, readonly: false, locked: false, executable: false, value: VSBuffer.fromString('') };
+			}
+		}
+
+		test('repairs what the view tool read from a file in the configured encoding', async () => {
+			const encodings = new TestToolFileEncodingService();
+			const capturedRuntime: { current?: ICopilotSessionRuntime } = {};
+			await createAgentSession(disposables, { captureRuntime: capturedRuntime, toolFileEncodingService: encodings });
+			const hook = { sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'view', toolArgs: { path: '/repo/config.txt', view_range: [2, 3] } };
+
+			const repaired = await capturedRuntime.current!.handlePostToolUse({ ...hook, toolResult: { resultType: 'success', textResultForLlm: 'se\uFFFDal' } });
+			const intact = await capturedRuntime.current!.handlePostToolUse({ ...hook, toolResult: { resultType: 'success', textResultForLlm: 'valor' } });
+
+			assert.deepStrictEqual({ repaired, intact, calls: encodings.calls }, {
+				repaired: { modifiedResult: { resultType: 'success', textResultForLlm: 'señal' } },
+				intact: undefined,
+				calls: ['fix /repo/config.txt from 2'],
+			});
+		});
+
+		test('denies an edit whose file could not be converted, and releases the files of edits that finished or whose chat ended while they were prepared', async () => {
+			const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
+			const encodings = new TestToolFileEncodingService();
+			const capturedRuntime: { current?: ICopilotSessionRuntime } = {};
+			const { session } = await createAgentSession(disposables, { captureRuntime: capturedRuntime, fileEditCoordinator, toolFileEncodingService: encodings });
+			const runtime = capturedRuntime.current!;
+			const file = URI.file('/repo/config.txt');
+			const hook = { sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs: { path: file.fsPath, old_str: 'a', new_str: 'b' } };
+
+			encodings.acquire = async () => { throw new Error('EACCES: permission denied'); };
+			const denied = await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-denied' });
+			const editingAfterDenial = fileEditCoordinator.isEditing(file);
+
+			encodings.acquire = async () => ({ owner: 'chat' });
+			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
+			await runtime.handlePostToolUse({ ...hook, toolCallId: 'tc-edit', toolResult: { resultType: 'success', textResultForLlm: 'File updated.' } });
+			const callsAfterEdit = encodings.calls.splice(0);
+
+			const acquired = new DeferredPromise<IToolFileEncodingLease | undefined>();
+			encodings.acquire = () => acquired.p;
+			const preparing = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-preparing' });
+			await timeout(0);
+			session.dispose();
+			acquired.complete({ owner: 'chat' });
+			const cancelled = await preparing.then(() => false, error => isCancellationError(error));
+
+			assert.deepStrictEqual({
+				denied: denied?.permissionDecision,
+				editingAfterDenial,
+				callsAfterEdit,
+				cancelled,
+				callsAfterDispose: encodings.calls,
+			}, {
+				denied: 'deny',
+				editingAfterDenial: false,
+				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
+				cancelled: true,
+				callsAfterDispose: ['acquire /repo/config.txt', 'release chat', 'release'],
+			});
 		});
 
 		test('a completed background subagent holds its file until its edit is recorded', async () => {

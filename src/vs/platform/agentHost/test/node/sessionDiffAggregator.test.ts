@@ -807,6 +807,24 @@ suite('computeTurnDiffs', () => {
 		}, { turn: expected, session: expected, workingSet: expected });
 	});
 
+	test('counts an edit of a file in another encoding, like Windows-1252, that only changed an accent', async () => {
+		const db = new TestSessionDatabase();
+		db.addEdit({
+			turnId: 't1', toolCallId: 'tc1', filePath: '/repo/notes.txt', kind: FileEditKind.Edit,
+			addedLines: undefined, removedLines: undefined,
+			beforeContent: new Uint8Array([0xE9, 0x6C, 0xE8, 0x76, 0x65, 0x0A]), // "élève" in Windows-1252
+			afterContent: new Uint8Array([0xE8, 0x6C, 0xE8, 0x76, 0x65, 0x0A]), // "èlève"
+		});
+		const diffService = new InProcessDiffComputeService();
+
+		const expected = [simpleDiff('/repo/notes.txt', 1, 1)];
+		assert.deepStrictEqual({
+			turn: (await computeTurnDiffs(TEST_SESSION_URI, db, diffService, 't1')).map(simplify),
+			session: (await computeSessionDiffs(TEST_SESSION_URI, db, diffService)).map(simplify),
+			workingSet: (await computeWorkingSetDiffs([{ sessionUri: TEST_SESSION_URI, db }], diffService)).map(simplify),
+		}, { turn: expected, session: expected, workingSet: expected });
+	});
+
 	// ---- Folder-scope filtering --------------------------------------------
 
 	test('folderScope [A] includes only edits under A (B excluded)', async () => {

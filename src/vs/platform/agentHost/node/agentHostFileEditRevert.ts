@@ -10,6 +10,7 @@ import type { IArcTextReplacement } from '../../../base/common/editArcTracker.js
 import { URI } from '../../../base/common/uri.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../files/common/files.js';
 import { IDiffComputeService } from '../common/diffComputeService.js';
+import { getFileEditTextCodec } from './fileEditText.js';
 
 /**
  * One recorded edit's change to a file, as reverted by {@link AgentHostFileEditRevert}.
@@ -159,23 +160,29 @@ export class AgentHostFileEditRevert {
 		if (currentBytes === undefined) {
 			throw new FileEditRevertConflictError(FileEditRevertConflictReason.Overlap);
 		}
-		let hasBom = hasUtf8Bom(currentBytes);
-		let content = decodeText(currentBytes);
+		if (steps.some(step => step.start === undefined || step.end === undefined)) {
+			// A created or deleted file can't be partially reverted.
+			throw new FileEditRevertConflictError(FileEditRevertConflictReason.Overlap);
+		}
+		// Content in another encoding, like Windows-1252, is merged byte for byte.
+		const codec = getFileEditTextCodec([currentBytes, ...steps.flatMap(step => [step.start!, step.end!])], false);
+		if (!codec) {
+			throw new FileEditRevertConflictError(FileEditRevertConflictReason.Overlap);
+		}
+		let hasBom = codec.isUtf8 && hasUtf8Bom(currentBytes);
+		let content = codec.decode(currentBytes);
 		for (let i = steps.length - 1; i >= 0; i--) {
 			throwIfCancelled(token);
-			const { start, end } = steps[i];
-			if (start === undefined || end === undefined) {
-				// A created or deleted file can't be partially reverted.
-				throw new FileEditRevertConflictError(FileEditRevertConflictReason.Overlap);
-			}
-			// The decoded text has no BOM, so revert a BOM the step added or
+			const start = steps[i].start!;
+			const end = steps[i].end!;
+			// The decoded UTF-8 text has no BOM, so revert a BOM the step added or
 			// removed separately, unless the file's BOM changed since.
-			if (hasBom === hasUtf8Bom(end)) {
+			if (codec.isUtf8 && hasBom === hasUtf8Bom(end)) {
 				hasBom = hasUtf8Bom(start);
 			}
-			const base = decodeText(end);
+			const base = codec.decode(end);
 			const [revert, drift] = await Promise.all([
-				this._diffComputeService.computeDetailedDiff(base, decodeText(start)),
+				this._diffComputeService.computeDetailedDiff(base, codec.decode(start)),
 				this._diffComputeService.computeDetailedDiff(base, content),
 			]);
 			throwIfCancelled(token);
@@ -188,7 +195,7 @@ export class AgentHostFileEditRevert {
 			}
 			content = applyTextReplacements(content, rebased);
 		}
-		const encoded = new TextEncoder().encode(content);
+		const encoded = codec.encode(content);
 		return hasBom ? concatBytes(UTF8_BOM, encoded) : encoded;
 	}
 
@@ -267,15 +274,6 @@ const UTF8_BOM = new Uint8Array([0xEF, 0xBB, 0xBF]);
 
 function hasUtf8Bom(bytes: Uint8Array): boolean {
 	return bytes.length >= 3 && bytes[0] === UTF8_BOM[0] && bytes[1] === UTF8_BOM[1] && bytes[2] === UTF8_BOM[2];
-}
-
-/** Decodes UTF-8 text without its BOM. Content that isn't valid UTF-8 can't be merged and is a conflict. */
-function decodeText(bytes: Uint8Array): string {
-	try {
-		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-	} catch {
-		throw new FileEditRevertConflictError(FileEditRevertConflictReason.Overlap);
-	}
 }
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {

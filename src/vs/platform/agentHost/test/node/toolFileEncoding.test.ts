@@ -4,31 +4,73 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { VSBuffer } from '../../../../base/common/buffer.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
+import { timeout } from '../../../../base/common/async.js';
+import { VSBuffer, type VSBufferReadable, type VSBufferReadableStream } from '../../../../base/common/buffer.js';
+import { join } from '../../../../base/common/path.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IFileService } from '../../../files/common/files.js';
-import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
+import { FileService } from '../../../files/common/fileService.js';
+import type { IFileContent, IReadFileOptions, IWriteFileOptions, IFileStatWithMetadata } from '../../../files/common/files.js';
+import { DiskFileSystemProvider } from '../../../files/node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { ToolFileEncodingTranscoder } from '../../node/shared/toolFileEncoding.js';
+import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
+import { AgentHostToolFileEncodingService } from '../../node/shared/toolFileEncoding.js';
 
-suite('ToolFileEncodingTranscoder', () => {
+/** Lets a test act right after a file is read, or make writes fail. */
+class TestFileService extends FileService {
+	afterRead: (() => Promise<void>) | undefined;
+	failWrites = false;
+
+	override async readFile(resource: URI, options?: IReadFileOptions): Promise<IFileContent> {
+		const content = await super.readFile(resource, options);
+		const afterRead = this.afterRead;
+		this.afterRead = undefined;
+		await afterRead?.();
+		return content;
+	}
+
+	override async writeFile(resource: URI, content: VSBuffer | VSBufferReadable | VSBufferReadableStream, options?: IWriteFileOptions): Promise<IFileStatWithMetadata> {
+		if (this.failWrites) {
+			throw new Error('EACCES: permission denied');
+		}
+		return super.writeFile(resource, content, options);
+	}
+}
+
+/** Text in Windows-1252, one byte per character. */
+function windows1252(text: string): VSBuffer {
+	return VSBuffer.wrap(Uint8Array.from(text, character => character.charCodeAt(0)));
+}
+
+suite('AgentHostToolFileEncodingService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-	let store: DisposableStore;
-	let fileService: IFileService;
+	let root: string;
+	let fileService: TestFileService;
+	let encoding: string;
 
-	setup(() => {
-		store = disposables.add(new DisposableStore());
-		fileService = createInMemoryFileService(store, Schemas.file);
+	setup(async () => {
+		root = await fs.mkdtemp(join(tmpdir(), 'toolFileEncoding-'));
+		fileService = disposables.add(new TestFileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
+		encoding = 'windows1252';
 	});
 
-	// "# configuración\nseñal = sí\n" in Windows-1252
-	const windows1252 = VSBuffer.wrap(new Uint8Array([0x23, 0x20, 0x63, 0x6F, 0x6E, 0x66, 0x69, 0x67, 0x75, 0x72, 0x61, 0x63, 0x69, 0xF3, 0x6E, 0x0A, 0x73, 0x65, 0xF1, 0x61, 0x6C, 0x20, 0x3D, 0x20, 0x73, 0xED, 0x0A]));
+	teardown(() => fs.rm(root, { recursive: true, force: true }));
 
-	async function read(resource: URI): Promise<string> {
+	function createService(maxFileSize?: number): AgentHostToolFileEncodingService {
+		const configuration: Partial<IAgentConfigurationService> = { getRootValue: (() => encoding) as IAgentConfigurationService['getRootValue'] };
+		return new AgentHostToolFileEncodingService(maxFileSize, fileService, configuration as IAgentConfigurationService, new NullLogService());
+	}
+
+	function file(name: string): URI {
+		return URI.file(join(root, name));
+	}
+
+	async function bytes(resource: URI): Promise<string> {
 		return [...(await fileService.readFile(resource)).value.buffer].map(byte => byte.toString(16).padStart(2, '0')).join(' ');
 	}
 
@@ -36,117 +78,163 @@ suite('ToolFileEncodingTranscoder', () => {
 		return [...content.buffer].map(byte => byte.toString(16).padStart(2, '0')).join(' ');
 	}
 
-	test('tools see a Windows-1252 file as UTF-8 and their edits are written back in Windows-1252', async () => {
-		const file = URI.file('/repo/config.txt');
-		const utf8File = URI.file('/repo/utf8.txt');
-		await fileService.writeFile(file, windows1252);
-		await fileService.writeFile(utf8File, VSBuffer.fromString('año\n'));
-		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
-
-		// A view and an edit of the file run at the same time, and a UTF-8 file is edited too.
-		await transcoder.acquire(file);
-		await transcoder.acquire(file);
-		await transcoder.acquire(utf8File);
-		const seenByTools = (await fileService.readFile(file)).value.toString();
-		await fileService.writeFile(file, VSBuffer.fromString(`${seenByTools}año = 2026\n`));
-		await fileService.writeFile(utf8File, VSBuffer.fromString('año\nseñal\n'));
-		await transcoder.release(file);
-		const whileOtherToolRuns = (await fileService.readFile(file)).value.toString();
-		await transcoder.release(file);
-		await transcoder.release(utf8File);
+	test('repairs what a tool read as UTF-8 from a file in the encoding, without changing the file', async () => {
+		const config = file('config.txt');
+		const utf8 = file('utf8.txt');
+		await fileService.writeFile(config, windows1252('# configuraci\xF3n\nvalor = 2\nse\xF1al = s\xED\n'));
+		await fileService.writeFile(utf8, VSBuffer.fromString('a\uFFFDb\n'));
+		const { mtime } = await fileService.stat(config);
+		const service = createService();
+		const lossy = new TextDecoder().decode((await fileService.readFile(config)).value.buffer);
+		const lossyLines = lossy.split('\n');
 
 		assert.deepStrictEqual({
-			seenByTools,
-			whileOtherToolRuns,
-			file: await read(file),
-			utf8File: (await fileService.readFile(utf8File)).value.toString(),
+			whole: await service.fixReadResult(config, lossy),
+			range: await service.fixReadResult(config, lossyLines.slice(1, 3).join('\n'), 2),
+			lineNumbers: await service.fixReadResult(config, `1. ${lossyLines[0]}\n2. ${lossyLines[1]}\n3. ${lossyLines[2]}`),
+			truncated: await service.fixReadResult(config, `${lossyLines[0]}\n[... 1 line omitted ...]\n${lossyLines[2]}`),
+			utf8File: await service.fixReadResult(utf8, 'a\uFFFDb\n'),
+			unchanged: { bytes: await bytes(config), mtime: (await fileService.stat(config)).mtime === mtime },
 		}, {
-			seenByTools: '# configuración\nseñal = sí\n',
-			whileOtherToolRuns: '# configuración\nseñal = sí\naño = 2026\n',
-			file: `${hex(windows1252)} 61 f1 6f 20 3d 20 32 30 32 36 0a`,
-			utf8File: 'año\nseñal\n',
+			whole: '# configuración\nvalor = 2\nseñal = sí\n',
+			range: 'valor = 2\nseñal = sí',
+			lineNumbers: '1. # configuración\n2. valor = 2\n3. señal = sí',
+			truncated: '# configuración\n[... 1 line omitted ...]\nseñal = sí',
+			utf8File: undefined,
+			unchanged: { bytes: hex(windows1252('# configuraci\xF3n\nvalor = 2\nse\xF1al = s\xED\n')), mtime: true },
 		});
 	});
 
-	test('saves a file the tools create in Windows-1252, and keeps UTF-8 when it has characters Windows-1252 cannot represent', async () => {
-		const created = URI.file('/repo/created.txt');
-		const rewritten = URI.file('/repo/config.txt');
-		await fileService.writeFile(rewritten, windows1252);
-		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
+	test('holds a file in UTF-8 while edit tool calls of any chat hold it, under any spelling of its path', async () => {
+		await fs.mkdir(join(root, 'real'));
+		await fs.symlink(join(root, 'real'), join(root, 'alias'));
+		const config = file('real/config.txt');
+		const alias = file('alias/config.txt');
+		await fileService.writeFile(config, windows1252('se\xF1al\n'));
+		const service = createService();
 
-		await transcoder.acquire(created);
-		await transcoder.acquire(rewritten);
-		await fileService.writeFile(created, VSBuffer.fromString('año\n'));
-		await fileService.writeFile(rewritten, VSBuffer.fromString('año 🎉\n'));
-		await transcoder.release(created);
-		await transcoder.release(rewritten);
+		const first = await service.acquireForEdit('chat-a', config);
+		const second = await service.acquireForEdit('chat-b', alias);
+		const seenByTools = (await fileService.readFile(alias)).value.toString();
+		await fileService.writeFile(alias, VSBuffer.fromString(`${seenByTools}a\xF1o\n`));
+		const snapshot = hex((await service.readFile(config)).value);
+		await service.release(first!);
+		const whileSecondHolds = (await fileService.readFile(config)).value.toString();
+		await service.release(second!);
+		await service.release(second!);
 
-		assert.deepStrictEqual({ created: await read(created), rewritten: (await fileService.readFile(rewritten)).value.toString() }, {
-			created: '61 f1 6f 0a',
-			rewritten: 'año 🎉\n',
+		assert.deepStrictEqual({ seenByTools, snapshot, whileSecondHolds, saved: await bytes(config) }, {
+			seenByTools: 'señal\n',
+			snapshot: hex(windows1252('se\xF1al\na\xF1o\n')),
+			whileSecondHolds: 'señal\naño\n',
+			saved: hex(windows1252('se\xF1al\na\xF1o\n')),
 		});
 	});
 
-	test('reads a held file in Windows-1252, so edit snapshots taken while another tool holds it keep the encoding', async () => {
-		const file = URI.file('/repo/config.txt');
-		await fileService.writeFile(file, windows1252);
-		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
+	test('saves what tools create or add to ASCII files in the encoding, unless it can not represent it, also when it grew past the size limit', async () => {
+		const created = file('created.txt');
+		const ascii = file('ascii.txt');
+		const emoji = file('emoji.txt');
+		const grown = file('grown.txt');
+		await fileService.writeFile(ascii, VSBuffer.fromString('valor = 2\n'));
+		await fileService.writeFile(emoji, windows1252('se\xF1al\n'));
+		await fileService.writeFile(grown, windows1252('\xE9'.repeat(8)));
+		const service = createService(10);
 
-		await transcoder.acquire(file);
-		const beforeEdit = (await transcoder.readFile(file)).value;
-		await fileService.writeFile(file, VSBuffer.fromString(`${(await fileService.readFile(file)).value.toString()}año\n`));
-		const afterEdit = (await transcoder.readFile(file)).value;
-		await transcoder.release(file);
+		const leases = await Promise.all([created, ascii, emoji, grown].map(resource => service.acquireForEdit('chat', resource)));
+		await fileService.writeFile(created, VSBuffer.fromString('a\xF1o\n'));
+		await fileService.writeFile(ascii, VSBuffer.fromString('valor = 2\na\xF1o\n'));
+		await fileService.writeFile(emoji, VSBuffer.fromString('señal 🎉\n'));
+		await fileService.writeFile(grown, VSBuffer.fromString(`${'\xE9'.repeat(8)}!`));
+		await Promise.all(leases.map(lease => service.release(lease!)));
 
-		assert.deepStrictEqual({ beforeEdit: hex(beforeEdit), afterEdit: hex(afterEdit), file: await read(file) }, {
-			beforeEdit: hex(windows1252),
-			afterEdit: `${hex(windows1252)} 61 f1 6f 0a`,
-			file: `${hex(windows1252)} 61 f1 6f 0a`,
+		assert.deepStrictEqual({
+			created: await bytes(created),
+			ascii: await bytes(ascii),
+			emoji: (await fileService.readFile(emoji)).value.toString(),
+			grown: await bytes(grown),
+		}, {
+			created: hex(windows1252('a\xF1o\n')),
+			ascii: hex(windows1252('valor = 2\na\xF1o\n')),
+			emoji: 'señal 🎉\n',
+			grown: hex(windows1252(`${'\xE9'.repeat(8)}!`)),
 		});
 	});
 
-	test('saves non-ASCII text the tools add to an ASCII file in Windows-1252', async () => {
-		const file = URI.file('/repo/ascii.txt');
-		await fileService.writeFile(file, VSBuffer.fromString('valor = 2\n'));
-		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
+	test('leaves binary, UTF-8 and unconvertible files, and every file when the encoding is UTF-8, as they are', async () => {
+		const files = { binary: file('binary.bin'), utf8: file('utf8.txt'), undefinedByte: file('undefined.txt'), utf8Setting: file('setting.txt') };
+		await fileService.writeFile(files.binary, VSBuffer.wrap(new Uint8Array([0x41, 0x00])));
+		await fileService.writeFile(files.utf8, VSBuffer.fromString('café\n'));
+		await fileService.writeFile(files.undefinedByte, VSBuffer.wrap(new Uint8Array([0x61, 0x9D, 0xE9])));
+		await fileService.writeFile(files.utf8Setting, windows1252('se\xF1al\n'));
+		const service = createService();
 
-		await transcoder.acquire(file);
-		await fileService.writeFile(file, VSBuffer.fromString('valor = 2\naño\n'));
-		await transcoder.release(file);
+		const leases = [
+			await service.acquireForEdit('chat', files.binary),
+			await service.acquireForEdit('chat', files.utf8),
+			await service.acquireForEdit('chat', files.undefinedByte),
+		];
+		encoding = 'utf8';
+		leases.push(await service.acquireForEdit('chat', files.utf8Setting));
 
-		assert.strictEqual(await read(file), '76 61 6c 6f 72 20 3d 20 32 0a 61 f1 6f 0a');
+		assert.deepStrictEqual({ leases, bytes: [await bytes(files.binary), await bytes(files.utf8), await bytes(files.undefinedByte), await bytes(files.utf8Setting)] }, {
+			leases: [undefined, undefined, undefined, undefined],
+			bytes: ['41 00', '63 61 66 c3 a9 0a', '61 9d e9', hex(windows1252('se\xF1al\n'))],
+		});
 	});
 
-	test('releaseAll writes back files that tools still hold, also one an acquire still being queued converts', async () => {
-		const held = URI.file('/repo/held.txt');
-		const queued = URI.file('/repo/queued.txt');
-		await fileService.writeFile(held, windows1252);
-		await fileService.writeFile(queued, windows1252);
-		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
+	test('does not replace a change made while a file is written back', async () => {
+		const config = file('config.txt');
+		await fileService.writeFile(config, windows1252('se\xF1al\n'));
+		const service = createService();
+		const lease = await service.acquireForEdit('chat', config);
+		await fileService.writeFile(config, VSBuffer.fromString('señal\naño\n'));
 
-		await transcoder.acquire(held);
-		await transcoder.acquire(held);
-		const acquire = transcoder.acquire(queued);
-		await transcoder.releaseAll();
-		await acquire;
+		fileService.afterRead = async () => {
+			await timeout(20); // So the change gets a later modification time.
+			await fileService.writeFile(config, VSBuffer.fromString('user save\n'));
+		};
+		await service.release(lease!);
 
-		assert.deepStrictEqual([await read(held), await read(queued)], [hex(windows1252), hex(windows1252)]);
+		assert.strictEqual((await fileService.readFile(config)).value.toString(), 'user save\n');
 	});
 
-	test('leaves files alone that it cannot convert back exactly, and every file when the encoding is UTF-8', async () => {
-		const undefinedInWindows1252 = URI.file('/repo/undefined.txt');
-		const binary = URI.file('/repo/image.bin');
-		const config = URI.file('/repo/config.txt');
-		await fileService.writeFile(undefinedInWindows1252, VSBuffer.wrap(new Uint8Array([0x61, 0x81, 0xE9])));
-		await fileService.writeFile(binary, VSBuffer.wrap(new Uint8Array([0x89, 0x00, 0xE9])));
-		await fileService.writeFile(config, windows1252);
-		const windowsTranscoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
-		const utf8Transcoder = new ToolFileEncodingTranscoder(() => 'utf8', fileService, new NullLogService());
+	test('rejects an edit of a file it can not convert, and retries writing back a file it could not', async () => {
+		const readOnly = file('readonly.txt');
+		const config = file('config.txt');
+		await fileService.writeFile(readOnly, windows1252('se\xF1al\n'));
+		await fileService.writeFile(config, windows1252('se\xF1al\n'));
+		const service = createService();
 
-		await windowsTranscoder.acquire(undefinedInWindows1252);
-		await windowsTranscoder.acquire(binary);
-		await utf8Transcoder.acquire(config);
+		fileService.failWrites = true;
+		const rejected = await service.acquireForEdit('chat', readOnly).then(() => false, () => true);
+		fileService.failWrites = false;
+		const lease = await service.acquireForEdit('chat', config);
+		fileService.failWrites = true;
+		await service.release(lease!);
+		const afterFailedWrite = (await fileService.readFile(config)).value.toString();
+		fileService.failWrites = false;
+		await service.releaseOwner('another chat');
 
-		assert.deepStrictEqual([await read(undefinedInWindows1252), await read(binary), await read(config)], ['61 81 e9', '89 00 e9', hex(windows1252)]);
+		assert.deepStrictEqual({ rejected, readOnly: await bytes(readOnly), afterFailedWrite, retried: await bytes(config) }, {
+			rejected: true,
+			readOnly: hex(windows1252('se\xF1al\n')),
+			afterFailedWrite: 'señal\n',
+			retried: hex(windows1252('se\xF1al\n')),
+		});
+	});
+
+	test('releases only the leases of the chat that ends', async () => {
+		const config = file('config.txt');
+		await fileService.writeFile(config, windows1252('se\xF1al\n'));
+		const service = createService();
+		await service.acquireForEdit('chat-a', config);
+		const other = await service.acquireForEdit('chat-b', config);
+
+		await service.releaseOwner('chat-a');
+		const whileOtherHolds = (await fileService.readFile(config)).value.toString();
+		await service.release(other!);
+
+		assert.deepStrictEqual({ whileOtherHolds, saved: await bytes(config) }, { whileOtherHolds: 'señal\n', saved: hex(windows1252('se\xF1al\n')) });
 	});
 });
