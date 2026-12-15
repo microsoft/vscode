@@ -233,27 +233,30 @@ suite('RichExecuteStrategy', () => {
 		);
 	});
 
-	test('only interrupts a still-executing command and reports the result of the command it ran', async () => {
+	test('only sends Ctrl+C for a still-executing command or input Ctrl+U cannot clear and reports the result of the command it ran', async () => {
 		// Like the real `runCommand`, the fake sends ETX (Ctrl+C) before the command unless told to skip
 		// it or the prompt is empty. ETX ends the current prompt or still-executing command, whose
 		// finished event carries its marker and exit code 130, and the command then runs at a new prompt.
 		// Without ETX the command runs at the current prompt, finishing with the marker that
-		// `executingCommandObject` already reported from the command start (B) sequence on.
+		// `executingCommandObject` already reported from the command start (B) sequence on. Like bash,
+		// Ctrl+U only removes the input before the cursor.
 		const bash = { shellLaunchConfig: { executable: '/bin/bash' }, os: OperatingSystem.Linux };
 		const pwshWindows = { shellLaunchConfig: { executable: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }, os: OperatingSystem.Windows };
-		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; isExecuting: boolean }> = {
+		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; cursorIndex?: number; isExecuting: boolean }> = {
 			bashCleanPrompt: { shell: bash, promptValue: '', isExecuting: false },
 			bashPendingInput: { shell: bash, promptValue: 'git sta', isExecuting: false },
+			bashPendingInputCursorInMiddle: { shell: bash, promptValue: 'printf STALE', cursorIndex: 7, isExecuting: false },
 			pwshWindowsPendingInput: { shell: pwshWindows, promptValue: 'git sta', isExecuting: false },
 			bashStillExecuting: { shell: bash, promptValue: 'sleep 100', isExecuting: true },
 		};
 		const resultsByScenario: Record<string, { sentTexts: string[]; exitCode: number | undefined; output: string | undefined }> = {};
-		for (const [name, { shell, promptValue, isExecuting }] of Object.entries(scenarios)) {
+		for (const [name, { shell, promptValue, cursorIndex, isExecuting }] of Object.entries(scenarios)) {
 			const sentTexts: string[] = [];
 			const onCommandFinishedEmitter = new Emitter<{ marker: object; exitCode: number; getOutput(): string }>();
 			const onDataEmitter = new Emitter<string>();
+			const onDidChangeInputEmitter = new Emitter<{ value: string }>();
 			let currentMarker = {};
-			const promptInputModel = { state: isExecuting ? PromptInputState.Execute : PromptInputState.Input, value: promptValue };
+			const promptInputModel = { state: isExecuting ? PromptInputState.Execute : PromptInputState.Input, value: promptValue, onDidChangeInput: onDidChangeInputEmitter.event };
 			const marker = {
 				line: 0,
 				dispose: () => { },
@@ -278,7 +281,10 @@ suite('RichExecuteStrategy', () => {
 				sendText: async (text: string) => {
 					sentTexts.push(text);
 					if (text === '\x15') {
-						promptInputModel.value = '';
+						queueMicrotask(() => {
+							promptInputModel.value = promptValue.substring(cursorIndex ?? promptValue.length);
+							onDidChangeInputEmitter.fire({ value: promptInputModel.value });
+						});
 					}
 				},
 				runCommand: async (commandLine: string, _shouldExecute: boolean, _commandId?: string, _forceBracketedPasteMode?: boolean, _commandLineForMetadata?: string, skipInterrupt?: boolean) => {
@@ -316,7 +322,8 @@ suite('RichExecuteStrategy', () => {
 		deepStrictEqual(resultsByScenario, {
 			bashCleanPrompt: { sentTexts: ['echo hello'], exitCode: 0, output: 'hello' },
 			bashPendingInput: { sentTexts: ['\x15', 'echo hello'], exitCode: 0, output: 'hello' },
-			pwshWindowsPendingInput: { sentTexts: ['echo hello'], exitCode: 0, output: 'hello' },
+			bashPendingInputCursorInMiddle: { sentTexts: ['\x15', '\x03', 'echo hello'], exitCode: 0, output: 'hello' },
+			pwshWindowsPendingInput: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			bashStillExecuting: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 		});
 	});
