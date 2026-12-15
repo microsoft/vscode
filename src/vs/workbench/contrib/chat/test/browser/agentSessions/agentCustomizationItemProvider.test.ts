@@ -1376,13 +1376,16 @@ suite('AgentCustomizationItemProvider', () => {
 		plugin.load = { kind: CustomizationLoadStatus.Loading };
 		plugin.children = undefined;
 		const reloading = await provide();
+		// The host can publish the plugin as loading again before it finishes.
+		const stillReloading = await provide();
 		plugin.load = { kind: CustomizationLoadStatus.Loaded };
 		plugin.children = [skill('review')];
 		const reloaded = await provide();
 
-		assert.deepStrictEqual({ loaded, reloading, reloaded }, {
+		assert.deepStrictEqual({ loaded, reloading, stillReloading, reloaded }, {
 			loaded: ['Sample Plugin: loaded, disabled', 'commit: loaded, disabled', 'review: loaded, disabled'],
-			reloading: ['Sample Plugin: loading', 'commit: loaded', 'review: loaded'],
+			reloading: ['Sample Plugin: loading', 'commit: loading', 'review: loading'],
+			stillReloading: ['Sample Plugin: loading', 'commit: loading', 'review: loading'],
 			reloaded: ['Sample Plugin: loaded', 'review: loaded'],
 		});
 	});

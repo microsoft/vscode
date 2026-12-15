@@ -61,8 +61,6 @@ const SYNCED_FROM_CLIENT = 'syncedFromClient' as const;
 
 type PluginMeta = { item: ICustomizationItem; nonce: string | undefined; status: ReturnType<typeof toStatusString>; statusMessage: string | undefined; enabled: boolean | undefined; disabledReason: CustomizationDisabledReason | undefined; delivery: typeof SYNCED_FROM_CLIENT | undefined; isBundleItem: boolean; isDraft: boolean; pluginLabel: string | undefined };
 
-type LoadedPluginChildren = { readonly load: CustomizationLoadState; readonly children: readonly ChildCustomization[] };
-
 /** How many sessions keep the contents of their loaded plugins, see {@link AgentCustomizationItemProvider._lastLoadedPluginChildren}. */
 const LAST_LOADED_PLUGIN_CHILDREN_SESSIONS = 10;
 
@@ -74,7 +72,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 	/** Cache: pluginUri → last expansion (keyed by nonce and label so we re-fetch on content or display-name changes). */
 	private readonly _expansionCache = new ResourceMap<{ nonce: string | undefined; pluginLabel: string | undefined; children: readonly ICustomizationItem[] }>();
 	/** The contents of the plugins the host last reported as loaded, by session and item key, shown while the host reloads them. */
-	private readonly _lastLoadedPluginChildren = new LRUCache<string, { readonly request: number; readonly children: ReadonlyMap<string, LoadedPluginChildren> }>(LAST_LOADED_PLUGIN_CHILDREN_SESSIONS);
+	private readonly _lastLoadedPluginChildren = new LRUCache<string, { readonly request: number; readonly children: ReadonlyMap<string, readonly ChildCustomization[]> }>(LAST_LOADED_PLUGIN_CHILDREN_SESSIONS);
 	private _customizationRequests = 0;
 	private readonly _sourceFolderReadiness = new ResourceMap<{
 		readonly bounded: Promise<boolean | undefined>;
@@ -492,7 +490,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		}
 
 		const previouslyLoaded = this._lastLoadedPluginChildren.get(sessionResource.toString());
-		const lastLoadedPluginChildren = new Map<string, LoadedPluginChildren>();
+		const lastLoadedPluginChildren = new Map<string, readonly ChildCustomization[]>();
 		const directoryCustomizations = [];
 		for (const sessionCustomization of [...customizations, ...draftPlugins]) {
 			if (isDirectoryCustomization(sessionCustomization)) {
@@ -508,12 +506,11 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				const delivery = isClientSynced ? SYNCED_FROM_CLIENT : undefined;
 				// A host reports a plugin it reloads, such as a client bundle synced again after a change, as loading
 				// without contents until it has parsed the new version. Show the contents it last loaded meanwhile, so
-				// they don't disappear and reappear.
-				const reloading = sessionCustomization.load?.kind === CustomizationLoadStatus.Loading && sessionCustomization.children === undefined
+				// they don't disappear and reappear, but keep the status the host reports.
+				const lastLoadedChildren = sessionCustomization.load?.kind === CustomizationLoadStatus.Loading && sessionCustomization.children === undefined
 					? previouslyLoaded?.children.get(key)
 					: undefined;
-				const load = reloading?.load ?? sessionCustomization.load;
-				const children = reloading?.children ?? sessionCustomization.children;
+				const children = lastLoadedChildren ?? sessionCustomization.children;
 
 				// Always show session customizations as distinct plugin entries.
 				// The synthetic bundle is an implementation detail and is not
@@ -530,8 +527,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				const pluginMeta = {
 					item,
 					nonce: (sessionCustomization as ClientPluginCustomization).nonce,
-					status: toStatusString(load),
-					statusMessage: toStatusMessage(load),
+					status: toStatusString(sessionCustomization.load),
+					statusMessage: toStatusMessage(sessionCustomization.load),
 					enabled: isCustomizationEnabled(sessionCustomization),
 					disabledReason: getCustomizationDisabledReason(sessionCustomization, isBundleItem ? undefined : sessionCustomization),
 					delivery,
@@ -541,8 +538,9 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				} satisfies PluginMeta;
 				plugins.push(pluginMeta);
 				if (children !== undefined) {
-					if (load?.kind === CustomizationLoadStatus.Loaded) {
-						lastLoadedPluginChildren.set(key, { load, children });
+					// Keep the contents while the host reloads the plugin again before it finishes.
+					if (lastLoadedChildren || sessionCustomization.load?.kind === CustomizationLoadStatus.Loaded) {
+						lastLoadedPluginChildren.set(key, children);
 					}
 					expandPromises.push(Promise.resolve(this.toPluginChildItems(pluginMeta, sessionCustomization, children)));
 				} else {
