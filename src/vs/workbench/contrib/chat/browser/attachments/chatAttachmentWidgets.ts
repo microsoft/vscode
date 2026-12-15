@@ -123,35 +123,41 @@ const KEY_ELEMENT_HOVER_COMPUTED_STYLE_PROPERTIES = [
 ];
 
 /**
- * Appends the container for an attachment pill's actions, which show while the pill is hovered or focused.
+ * Appends the container for an attachment pill's actions, which show while the pill is hovered or focused,
+ * or while its host marks it with `chat-attachment-pin-actions`, see {@link updateChatAttachmentActions}.
  */
 export function appendChatAttachmentActions(element: HTMLElement, store: DisposableStore): HTMLElement {
 	element.classList.add('chat-attachment-has-actions');
 	const actions = dom.append(element, $('span.chat-attachment-actions'));
-	// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
-	// It only grows when its label is too short to make room for them.
-	const show = () => {
-		if (!element.classList.contains('chat-attachment-show-actions')) {
-			const width = dom.getWindow(element).getComputedStyle(element).width;
-			element.style.setProperty('--chat-attachment-width', width);
-			element.classList.add('chat-attachment-show-actions');
-			const overflow = element.scrollWidth - element.clientWidth;
-			if (overflow > 0) {
-				element.style.setProperty('--chat-attachment-width', `${parseFloat(width) + overflow}px`);
-			}
-		}
-	};
-	const hide = () => {
-		if (!element.matches(':hover') && !dom.isAncestorOfActiveElement(element)) {
-			element.classList.remove('chat-attachment-show-actions');
-			element.style.removeProperty('--chat-attachment-width');
-		}
-	};
-	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_ENTER, show));
-	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_IN, show));
-	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_LEAVE, hide));
-	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_OUT, hide));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_ENTER, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_IN, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_LEAVE, () => updateChatAttachmentActions(element)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_OUT, () => updateChatAttachmentActions(element)));
 	return actions;
+}
+
+/**
+ * Shows the actions of an attachment pill while it is hovered, focused or pinned, and hides them otherwise.
+ */
+export function updateChatAttachmentActions(element: HTMLElement, show = false): void {
+	show ||= element.matches(':hover') || dom.isAncestorOfActiveElement(element) || element.classList.contains('chat-attachment-pin-actions');
+	if (show === element.classList.contains('chat-attachment-show-actions')) {
+		return;
+	}
+	if (show) {
+		// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
+		// It only grows when its label is too short to make room for them.
+		const width = dom.getWindow(element).getComputedStyle(element).width;
+		element.style.setProperty('--chat-attachment-width', width);
+		element.classList.add('chat-attachment-show-actions');
+		const overflow = element.scrollWidth - element.clientWidth;
+		if (overflow > 0) {
+			element.style.setProperty('--chat-attachment-width', `${parseFloat(width) + overflow}px`);
+		}
+	} else {
+		element.classList.remove('chat-attachment-show-actions');
+		element.style.removeProperty('--chat-attachment-width');
+	}
 }
 
 /**

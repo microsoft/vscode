@@ -2841,9 +2841,8 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		outline-offset: calc(-1 * var(--vscode-strokeThickness));
 	}
 
-	&.chat-attachment-show-actions,
-	.monaco-editor.focused .chat-inline-attachment.active & {
-		width: var(--chat-attachment-width, fit-content);
+	&.chat-attachment-show-actions {
+		width: var(--chat-attachment-width);
 
 		& > .chat-attachment-actions {
 			display: flex;

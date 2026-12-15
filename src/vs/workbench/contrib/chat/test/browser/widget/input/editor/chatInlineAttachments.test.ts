@@ -476,6 +476,23 @@ suite('ChatInlineAttachments', () => {
 		}, { dismissedOnRefresh: true, opensActiveReference: true, clicks: 1, draft: before });
 	});
 
+	test('the pill right before the cursor shows its actions, as hovering it does', async () => {
+		const input = createInput('a  b', true, true);
+		input.editor.setPosition(new Position(1, 3));
+		input.attachments.addContext(file('x.ts'));
+		await settle();
+		const pill = input.editor.getDomNode()!.querySelector<HTMLElement>('.chat-inline-attachment .chat-attached-context-attachment')!;
+		const showsActions = () => pill.classList.contains('chat-attachment-show-actions');
+
+		input.editor.focus();
+		const beforeActivation = showsActions();
+		input.editor.trigger('keyboard', 'cursorLeft', {});
+		input.editor.trigger('keyboard', 'cursorRight', {});
+		const active = showsActions();
+		input.editor.trigger('keyboard', 'cursorRight', {});
+		assert.deepStrictEqual({ beforeActivation, active, caretAway: showsActions() }, { beforeActivation: false, active: true, caretAway: false });
+	});
+
 	test('a pasted image can be opened from the caret when its widget offers image preview', async () => {
 		const input = createInput('', true, true, false, undefined, undefined, true);
 		input.attachments.addContext({ kind: 'image', id: 'preview-image', name: 'Pasted Image', value: new Uint8Array([1]) });
