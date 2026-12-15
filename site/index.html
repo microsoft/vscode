@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Action Studio · the IDE that ships</title>
+<meta name="description" content="An open source code editor based on Visual Studio Code with the Action Platform delivery workflow built in: agents in worktrees, pull request, CI, review and release across several repositories.">
+<meta property="og:title" content="Action Studio · the IDE that ships">
+<meta property="og:description" content="An open source code editor based on Visual Studio Code with the Action Platform delivery workflow built in: agents in worktrees, pull request, CI, review and release across several repositories.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top"><div class="container"><a class="brand" href="./"><svg viewBox="0 0 1254 1254" aria-hidden="true"><g transform="translate(0,1254) scale(0.1,-0.1)" fill="currentColor"><path d="M0 6270 m6603 3465 c46 -24 121 -96 393 -375 759 -778 1430 -1475 1969 -2045 203 -214 415 -437 470 -495 313 -324 375 -395 395 -448 30 -78 26 -154 -9 -227 -26 -54 -205 -236 -1662 -1692 -1353 -1352 -1643 -1636 -1684 -1655 l-50 -23 -1144 -3 -1143 -2 33 37 c18 21 341 353 719 738 377 385 771 790 875 900 104 110 306 324 450 475 385 404 515 544 515 552 0 5 -567 9 -1259 10 l-1259 3 237 246 c130 135 393 410 585 612 l349 367 906 2 905 3 -309 330 c-314 334 -730 780 -975 1045 -74 80 -355 382 -625 670 -269 289 -577 620 -684 735 -107 116 -208 225 -225 243 l-30 32 1099 -2 1100 -3 58 -30z m-2243 -589 c9 -6 148 -150 310 -321 162 -170 381 -400 487 -510 l192 -200 1 -602 0 -603 -1160 0 c-1121 0 -1162 1 -1198 19 -20 10 -87 70 -149 133 -96 99 -113 122 -127 168 -14 47 -16 156 -16 905 l0 851 28 55 c18 35 42 64 70 84 l44 30 701 5 c729 6 792 4 817 -14z m987 -4291 l3 -280 -413 -415 c-227 -228 -578 -583 -781 -788 -278 -282 -380 -379 -415 -395 -45 -21 -59 -22 -488 -25 -490 -3 -495 -3 -533 60 -19 32 -20 49 -20 538 0 330 4 519 11 545 9 34 80 109 472 503 254 255 482 475 507 490 83 50 100 51 905 49 l750 -2 2 -280z"/></g></svg>Action Studio</a>
+<nav><a class="hide" href="./#features">Features</a><a class="hide" href="./#how">How it works</a><a href="./#download">Download</a><a href="https://github.com/actionplatform/action-studio" rel="noopener">GitHub</a></nav></div></header>
+<main>
+<div class="container">
+<section class="hero">
+<div>
+<span class="pill">Open source · MIT · based on VS Code</span>
+<h1>The IDE that ships.</h1>
+<p class="lead">Action Studio is a code editor with the Action Platform delivery workflow built in. Hand a task to an agent and follow it through pull request, CI, review and release, across several repositories at once.</p>
+<div class="cta"><a class="btn primary" href="#download">Download</a><a class="btn" href="https://github.com/actionplatform/action-studio" rel="noopener">View on GitHub</a></div>
+<p class="note">macOS, Windows and Linux · pre-release builds</p>
+</div>
+<div class="panel" aria-label="Task view">
+<div class="bar"><i></i><i></i><i></i></div>
+<div class="body">
+<div class="ptitle">Add dark mode to the settings page</div>
+<div class="pmeta">T-14 · initiative Dark mode · running</div>
+<div class="steps16"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="r"></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="lane"><span class="dot ok"></span><span class="nm">api</span><span class="tt">Theme tokens in the API</span><span class="st ok">Merged</span></div>
+<div class="lane"><span class="dot run"></span><span class="nm">frontend</span><span class="tt">Dark mode in the settings page</span><span class="st run">Running</span></div>
+<div class="lane"><span class="dot bl"></span><span class="nm">mobile</span><span class="tt">after api merged</span><span class="st bl">Blocked</span></div>
+<div class="lane"><span class="dot bl"></span><span class="nm">docs</span><span class="tt">after frontend merged</span><span class="st bl">Blocked</span></div>
+</div></div>
+</section>
+</div>
+<div class="strip"><div class="container"><ul>
+<li><b>Worktrees</b><span>one per lane, never your checkout</span></li>
+<li><b>Gates</b><span>approve before any stage</span></li>
+<li><b>Self-heal</b><span>errors go back to the agent</span></li>
+<li><b>Initiatives</b><span>one goal, many repositories</span></li>
+</ul></div></div>
+<div class="container">
+<section class="block" id="features"><div class="kicker">What it does</div><h2>Everything between the idea and production.</h2><p class="sub">The editor you know, with a delivery workflow on top.</p><div class="grid"><div class="card"><div class="ic">01</div><h3>Tasks, not chats</h3><p>Describe the outcome once. A task fans out to every application it touches, each one a lane with its own branch, worktree and pull request.</p></div><div class="card"><div class="ic">02</div><h3>16-stage pipeline</h3><p>Issue, worktree, agent, tests, quality, commit, push, pull request, CI, auto review, release, deploy and merge. Pick a preset or choose the stages.</p></div><div class="card"><div class="ic">03</div><h3>Approval gates</h3><p>Mark any stage as Ask before. The lane waits until you approve it, then continues by itself.</p></div><div class="card"><div class="ic">04</div><h3>Self-healing</h3><p>A failed test, CI run or git step goes back to the agent with the error. You are only asked when it needs a decision.</p></div><div class="card"><div class="ic">05</div><h3>Initiatives</h3><p>One goal across many repositories. Lanes wait for each other, share context notes and roll up into one progress view.</p></div><div class="card"><div class="ic">06</div><h3>Isolated worktrees</h3><p>Every lane works in its own git worktree. Your checkout is never touched, and nothing is pushed to a protected branch.</p></div><div class="card"><div class="ic">07</div><h3>Bring your agent</h3><p>Claude Code, Codex, Gemini CLI and GitHub Copilot, behind one runtime with usage and cost tracking.</p></div><div class="card"><div class="ic">08</div><h3>Local or hosted</h3><p>Sign in to an Action Platform server, or use it locally with your own repositories, <code>git</code> and <code>gh</code>.</p></div></div></section>
+<section class="block" id="how"><div class="kicker">How it works</div><h2>Describe it. Approve it. Ship it.</h2>
+<div class="steps">
+<div class="step"><div class="n">01</div><h3>Create a task</h3><p>Write the outcome, pick the applications and a pipeline. Link an issue or let the Studio open one.</p></div>
+<div class="step"><div class="n">02</div><h3>Agents work in lanes</h3><p>Each application gets a worktree, a branch and an agent. Tests and quality checks run before anything is committed.</p></div>
+<div class="step"><div class="n">03</div><h3>Review and release</h3><p>Pull request, CI and an automatic review run for you. You approve the gates you chose, and the lane merges, releases and deploys.</p></div>
+</div></section>
+<section class="block" id="download"><div class="kicker">Download</div><h2>Get Action Studio.</h2><p class="sub" id="dl-sub">Pre-release builds for every platform. Loading the latest release…</p>
+<div class="dl" id="dl"><div class="head"><span class="pill" id="dl-ver">…</span><span style="color:var(--muted)">from GitHub Releases</span></div><div id="dl-rows"></div></div>
+<div class="callout"><b>These builds are not code signed yet.</b> On macOS, run <code>xattr -dr com.apple.quarantine "/Applications/Action Studio.app"</code> after copying the app, or right-click and choose Open. On Windows, SmartScreen may show an unknown publisher warning: choose More info, then Run anyway. Verify the download against its <code>.sha256</code> file. See the <a href="code-signing-policy.html">code signing policy</a>.</div>
+<pre><code>shasum -a 256 -c action-studio-&lt;version&gt;-&lt;target&gt;.tar.gz.sha256</code></pre>
+</section>
+</div></main>
+<script>
+(function(){
+var rows=document.getElementById('dl-rows'),ver=document.getElementById('dl-ver'),sub=document.getElementById('dl-sub');
+var LABEL={'darwin-arm64':'macOS · Apple silicon','darwin-x64':'macOS · Intel','win32-x64':'Windows · x64','win32-arm64':'Windows · Arm64','linux-x64':'Linux · x64','linux-arm64':'Linux · Arm64'};
+var ORDER=['darwin-arm64','darwin-x64','win32-x64','win32-arm64','linux-x64','linux-arm64'];
+function fallback(){sub.textContent='Pick a build from the releases page.';ver.textContent='releases';rows.innerHTML='<div class="row"><span class="os">All platforms</span><span class="fn"></span><a class="get" href="https://github.com/actionplatform/action-studio/releases">Open releases</a><span></span></div>';}
+fetch('https://api.github.com/repos/actionplatform/action-studio/releases?per_page=5').then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(list){
+var rel=list.filter(function(x){return !x.draft;})[0];if(!rel)throw 0;
+ver.textContent=rel.tag_name+(rel.prerelease?' · pre-release':'');sub.textContent='Latest build. Every file has a SHA-256 checksum.';
+var by={};rel.assets.forEach(function(a){var m=/^action-studio-.+?-(darwin|linux|win32)-(x64|arm64)\.(tar\.gz|zip)(\.sha256)?$/.exec(a.name);if(!m)return;var k=m[1]+'-'+m[2];by[k]=by[k]||{};if(m[4])by[k].sum=a;else by[k].file=a;});
+rows.innerHTML='';
+ORDER.forEach(function(k){var e=by[k];if(!e||!e.file)return;var d=document.createElement('div');d.className='row';
+d.innerHTML='<span class="os"></span><span class="fn"></span><a class="get">Download</a><a class="sum">sha256</a>';
+d.children[0].textContent=LABEL[k];d.children[1].textContent=e.file.name;d.children[2].href=e.file.browser_download_url;
+if(e.sum)d.children[3].href=e.sum.browser_download_url;else d.children[3].remove();rows.appendChild(d);});
+if(!rows.children.length)fallback();
+}).catch(fallback);
+})();
+</script>
+<footer><div class="container"><span>Action Studio · MIT · based on Visual Studio Code</span><a href="privacy.html">Privacy</a><a href="code-signing-policy.html">Code signing policy</a><a href="https://github.com/actionplatform/action-studio/releases">Releases</a><a href="https://github.com/actionplatform/action-studio/issues">Issues</a><a href="https://actionplatform.io">Action Platform</a></div></footer>
+</body></html>

@@ -106,20 +106,22 @@ Token accounting is provider neutral: uncached input, output, cache read and wri
 
 ## Roadmap
 
-- Stable release and signed builds for macOS arm64, Windows and Linux.
+- Stable release and signed builds (Windows signing is being applied for through the SignPath Foundation).
 - Wire the remaining Context Engine modules into the engine and measure the savings.
 - Registering Action Studio as an app in the platform (tracked with the platform dependencies issue).
 - Context Engine: output optimizer, execution guard, context ranking, memory, checkpoints, routing, budgets and dashboard, described in `docs/architecture/`.
 
 ## Install
 
-Download the latest build from [Releases](https://github.com/actionplatform/action-studio/releases).
+Download the latest build for your platform from the [project site](https://actionplatform.github.io/action-studio/) or from [Releases](https://github.com/actionplatform/action-studio/releases). Builds exist for macOS (Apple silicon and Intel), Windows (x64 and Arm64) and Linux (x64 and Arm64). Every file has a `.sha256` checksum.
 
-Current builds are macOS Intel (`darwin-x64`) and are not signed or notarized, so macOS blocks the first launch. Either right-click Action Studio in Applications and choose Open, or remove the quarantine flag:
+Current builds are not code signed. On macOS, right-click Action Studio in Applications and choose Open, or remove the quarantine flag:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Action Studio.app"
 ```
+
+On Windows, SmartScreen may show an unknown publisher warning: choose More info, then Run anyway. See the [code signing policy](https://actionplatform.github.io/action-studio/code-signing-policy.html) and the [privacy policy](https://actionplatform.github.io/action-studio/privacy.html). Telemetry is off.
 
 ## Build from source
 
