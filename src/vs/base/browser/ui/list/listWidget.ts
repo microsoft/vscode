@@ -1432,7 +1432,8 @@ class ListViewDragAndDrop<T> implements IListViewDragAndDrop<T> {
 export class List<T> implements ISpliceable<T>, IDisposable {
 
 	private focus = new Trait<T>('focused');
-	private focusClearCount = 0;
+	private explicitFocusClearCount = 0;
+	private clearingFocusForPageScroll = false;
 	private selection: Trait<T>;
 	private anchor = new Trait<T>('anchor');
 	private eventBufferer = new EventBufferer();
@@ -1836,9 +1837,11 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			}
 		}
 
-		if (indexes.length === 0) {
-			this.focusClearCount++;
+		if (indexes.length === 0 && !this.clearingFocusForPageScroll) {
+			this.explicitFocusClearCount++;
 		}
+		// A synchronous focus listener can issue its own explicit clear.
+		this.clearingFocusForPageScroll = false;
 		this.focus.set(indexes, browserEvent);
 	}
 
@@ -1865,11 +1868,16 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 	}
 
 	private async clearFocusAndWaitForScroll(): Promise<boolean> {
-		// Allow our own clear (which subclasses may ignore), but not another clear from a focus listener.
-		const expectedClearCount = this.focusClearCount + 1;
-		this.setFocus([]);
+		const clearCount = this.explicitFocusClearCount;
+		this.clearingFocusForPageScroll = true;
+		try {
+			this.setFocus([]);
+		} finally {
+			// Subclasses can ignore the clear without calling super.setFocus.
+			this.clearingFocusForPageScroll = false;
+		}
 		await timeout(0);
-		return !this.disposables.isDisposed && this.focusClearCount <= expectedClearCount;
+		return !this.disposables.isDisposed && this.explicitFocusClearCount === clearCount;
 	}
 
 	async focusNextPage(browserEvent?: UIEvent, filter?: (element: T) => boolean): Promise<void> {

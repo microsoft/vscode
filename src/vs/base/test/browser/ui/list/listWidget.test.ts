@@ -56,13 +56,17 @@ suite('ListWidget', function () {
 		await timeout(0);
 		assert.strictEqual(listWidget.getFocus()[0], 0, 'page down to previous page');
 
-		listWidget.setFocus([9]);
-		await Promise.all([listWidget.focusNextPage(), listWidget.focusNextPage()]);
-		assert.strictEqual(listWidget.getFocus()[0], 29, 'two rapid page downs move two pages');
+		for (const [count, expectedDown, expectedUp] of [[2, 29, 10], [3, 39, 0]]) {
+			listWidget.scrollTop = 0;
+			listWidget.setFocus([9]);
+			await Promise.all(range(count).map(() => listWidget.focusNextPage()));
+			const afterPageDown = listWidget.getFocus()[0];
 
-		listWidget.setFocus([20]);
-		await Promise.all([listWidget.focusPreviousPage(), listWidget.focusPreviousPage()]);
-		assert.strictEqual(listWidget.getFocus()[0], 0, 'two rapid page ups move two pages');
+			listWidget.scrollTop = 600;
+			listWidget.setFocus([30]);
+			await Promise.all(range(count).map(() => listWidget.focusPreviousPage()));
+			assert.deepStrictEqual({ afterPageDown, afterPageUp: listWidget.getFocus()[0] }, { afterPageDown: expectedDown, afterPageUp: expectedUp });
+		}
 	});
 
 	test('Page up and down with item taller than viewport #149502', async function () {
