@@ -19,7 +19,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mockObject, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
-import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
+import { setARIAContainer, status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CopyPasteController } from '../../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
@@ -230,7 +230,7 @@ suite('ChatWidget', () => {
 		});
 	});
 
-	test('announces next actions once when a completed response shows them, without moving focus', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('announces next actions once, after the completed response and without replacing it or moving focus', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const host = dom.append(mainWindow.document.body, dom.$('div'));
 		setARIAContainer(host);
 		store.add(toDisposable(() => host.remove()));
@@ -271,27 +271,36 @@ suite('ChatWidget', () => {
 		const focused = dom.append(host, dom.$('textarea'));
 		focused.focus();
 
-		const announced = async (act: () => void) => {
-			suggestNext.hide();
-			for (const region of host.querySelectorAll('.monaco-status')) {
-				region.textContent = '';
+		host.appendChild(suggestNext.statusNode);
+		const responseRegions = () => Array.from(host.querySelectorAll('.monaco-status'), region => region.textContent).filter(Boolean);
+		/** What the next actions region holds once a completion had time to be announced. */
+		const announced = async (act: () => void, hideFirst = true) => {
+			if (hideFirst) {
+				suggestNext.hide();
 			}
+			suggestNext.statusNode.textContent = '';
 			act();
 			await timeout(1000);
-			return Array.from(host.querySelectorAll('.monaco-status'), region => region.textContent).filter(Boolean);
+			return suggestNext.statusNode.textContent;
 		};
-		const completed = await announced(() => widget.onDidCompleteRequest());
+		// The response is spoken through the shared status region right after it completes.
+		suggestNext.hide();
+		widget.onDidCompleteRequest();
+		status('A response');
+		const whenResponseIsSpoken = { response: responseRegions(), nextActions: suggestNext.statusNode.textContent };
+		await timeout(1000);
+		const completed = { whenResponseIsSpoken, afterwards: { response: responseRegions(), nextActions: suggestNext.statusNode.textContent } };
 		const focusKept = mainWindow.document.activeElement === focused;
 		const visibilityReasserted = await announced(() => {
 			widget.onDidCompleteRequest();
 			widget.setVisible(true);
 		});
-		for (const region of host.querySelectorAll('.monaco-status')) {
-			region.textContent = '';
-		}
-		widget.onDidCompleteRequest();
-		await timeout(1000);
-		const alreadyShown = Array.from(host.querySelectorAll('.monaco-status'), region => region.textContent).filter(Boolean);
+		widget.renderChatSuggestNextWidget();
+		const clearedWhenRerendered = suggestNext.statusNode.textContent;
+		const alreadyShown = await announced(() => widget.onDidCompleteRequest(), false);
+		suggestNext.statusNode.textContent = 'Announced';
+		suggestNext.hide();
+		const clearedWhenHidden = suggestNext.statusNode.textContent;
 		const silent = {
 			alreadyShown,
 			restoredOrRerendered: await announced(() => widget.renderChatSuggestNextWidget()),
@@ -331,12 +340,16 @@ suite('ChatWidget', () => {
 			}),
 		};
 
-		assert.deepStrictEqual({ completed, focusKept, visibilityReasserted, silent, autoHandoffs: state.autoHandoffs }, {
-			completed: ['Next actions available: Start Implementation, Start with Autopilot, Open in Editor'], focusKept: true,
-			visibilityReasserted: ['Next actions available: Start Implementation, Start with Autopilot, Open in Editor'],
+		const nextActions = 'Next actions available: Start Implementation, Start with Autopilot, Open in Editor';
+		assert.deepStrictEqual({ completed, focusKept, visibilityReasserted, clearedWhenRerendered, clearedWhenHidden, silent, autoHandoffs: state.autoHandoffs }, {
+			completed: {
+				whenResponseIsSpoken: { response: ['A response'], nextActions: '' },
+				afterwards: { response: ['A response'], nextActions },
+			},
+			focusKept: true, visibilityReasserted: nextActions, clearedWhenRerendered: '', clearedWhenHidden: '',
 			silent: {
-				alreadyShown: [], restoredOrRerendered: [], cancelled: [], automaticHandoff: [], chatHiddenThenShown: [],
-				completedWhileChatHidden: [], actionsHiddenThenShown: [], otherChat: [], actionsNotPresented: [],
+				alreadyShown: '', restoredOrRerendered: '', cancelled: '', automaticHandoff: '', chatHiddenThenShown: '',
+				completedWhileChatHidden: '', actionsHiddenThenShown: '', otherChat: '', actionsNotPresented: '',
 			},
 			autoHandoffs: 1,
 		});

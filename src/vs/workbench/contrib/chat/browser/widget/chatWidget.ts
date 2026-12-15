@@ -238,7 +238,7 @@ export async function acceptAndAwaitSentRequest(result: ChatSendResult, onReques
 const REVEAL_REQUEST_TIMEOUT = 10_000;
 /** How many pages of older history {@link ChatWidget.revealRequest} reads for the request. */
 const REVEAL_REQUEST_MAX_HISTORY_PAGES = 10;
-/** How long the next actions status waits, so that the completed response, spoken through the same live region, is picked up first. */
+/** How long the next actions announcement waits, so that the status of the completed response is queued first. */
 const SUGGEST_NEXT_ANNOUNCEMENT_DELAY = 500;
 
 /** A request that {@link ChatWidget.revealRequest} shows once the chat has it. */
@@ -1366,6 +1366,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 			this.listContainer = dom.append(this.container, $(`.interactive-list`));
 			dom.append(this.container, this.chatSuggestNextWidget.domNode);
+			dom.append(this.container, this.chatSuggestNextWidget.statusNode);
 			if (this.readOnlyBanner && !this.viewOptions.readOnlyBannerAtTop) {
 				this.container.appendChild(this.readOnlyBanner.domNode);
 			}
@@ -2202,7 +2203,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const pending = new DisposableStore();
 		pending.add(disposableTimeout(() => {
 			if (isShown()) {
-				status(localize('chat.suggestNext.available', "Next actions available: {0}", this.chatSuggestNextWidget.actionLabels.join(', ')));
+				this.chatSuggestNextWidget.announce();
 			}
 		}, SUGGEST_NEXT_ANNOUNCEMENT_DELAY));
 		pending.add(this.chatSuggestNextWidget.onDidChangeHeight(() => {

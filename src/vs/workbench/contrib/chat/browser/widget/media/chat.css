@@ -5412,6 +5412,16 @@ have to be updated for changes to the rules above, or to support more deeply nes
 /* Chat Suggest Next Widget */
 /* Suggested Actions widget - reuses chat-welcome-view-suggested-prompts styling */
 
+/* Only for screen readers */
+.interactive-session > .chat-suggest-next-status {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
 .interactive-session > .chat-suggest-next-widget {
 	/* Override positioning from welcome view styles (relative instead of absolute) */
 	position: relative;
