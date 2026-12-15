@@ -719,28 +719,44 @@ suite('ExtHostTreeView', function () {
 		assert.deepStrictEqual(batchHandles(batch), [[0, '0/0:p1/0:a'], [2, '0/0:p3/0:c']]);
 	});
 
-	test('only the latest pending child request keeps a fetch token', async () => {
-		const first = new DeferredPromise<string[]>();
-		const second = new DeferredPromise<string[]>();
-		const requests = [first, second];
-		testObject.createTreeView<string>('pendingChildren', {
-			treeDataProvider: {
-				getChildren: element => element ? requests.shift()!.p : ['parent'],
-				getTreeItem: label => ({ label })
-			}
-		}, extensionsDescription);
-		const [parent] = unBatchChildren(await testObject.$getChildren('pendingChildren'))!;
-		const treeViews: Map<string, IDisposable> = Reflect.get(testObject, '_treeViews');
-		const tokens: ReadonlyMap<string | symbol, number> = Reflect.get(treeViews.get('pendingChildren')!, '_childrenFetchTokens');
+	for (const order of ['the stale request settles first', 'the current request settles first', 'the current request fails'] as const) {
+		test(`only the latest pending child request keeps a fetch token: ${order}`, async () => {
+			const first = new DeferredPromise<string[]>();
+			const second = new DeferredPromise<string[]>();
+			const requests = [first, second];
+			testObject.createTreeView<string>('pendingChildren', {
+				treeDataProvider: {
+					getChildren: element => element ? requests.shift()!.p : ['parent'],
+					getTreeItem: label => ({ label })
+				}
+			}, extensionsDescription);
+			const [parent] = unBatchChildren(await testObject.$getChildren('pendingChildren'))!;
+			const treeViews: Map<string, IDisposable> = Reflect.get(testObject, '_treeViews');
+			const tokens: ReadonlyMap<string | symbol, number> = Reflect.get(treeViews.get('pendingChildren')!, '_childrenFetchTokens');
 
-		const stale = testObject.$getChildren('pendingChildren', [parent.handle]);
-		const current = testObject.$getChildren('pendingChildren', [parent.handle]);
-		await first.complete(['old']);
-		assert.deepStrictEqual(await stale, []);
-		await second.complete(['new']);
-		assert.deepStrictEqual(unBatchChildren(await current)?.map(item => item.label?.label), ['new']);
-		assert.strictEqual(tokens.size, 0);
-	});
+			const stale = testObject.$getChildren('pendingChildren', [parent.handle]);
+			const current = testObject.$getChildren('pendingChildren', [parent.handle]);
+			if (order === 'the current request settles first') {
+				await second.complete(['new']);
+				await current;
+				await first.complete(['old']);
+			} else {
+				await first.complete(['old']);
+				await stale;
+				if (order === 'the current request fails') {
+					await second.error(new Error('Expected failure'));
+				} else {
+					await second.complete(['new']);
+				}
+			}
+
+			assert.deepStrictEqual({ stale: batchHandles(await stale), current: batchHandles(await current), tokens: tokens.size }, {
+				stale: [],
+				current: order === 'the current request fails' ? [{ index: 0, message: 'Expected failure' }] : [[0, '0/0:parent/0:new']],
+				tokens: 0
+			});
+		});
+	}
 
 	test('dispose and re-register tree view', async () => {
 		const disposeTreeSpy = sinon.spy(target, '$disposeTree');
