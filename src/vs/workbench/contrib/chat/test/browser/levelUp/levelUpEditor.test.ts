@@ -237,7 +237,10 @@ suite('Level Up editor', () => {
 
 	test('groups the topics as an experiment assigns, and goes through them in that order, after the trigger in every arm', async () => {
 		// The integrated browser is only on desktop
+		// The integrated browser and Computer Use are only on desktop
 		const browser = isWeb ? [] : ['Browser'];
+		const computerUse = isWeb ? [] : ['Computer Use'];
+		const automate = [...browser, ...computerUse];
 		const grouped = async (options: { grouping?: string; userGrouping?: string }) => {
 			const { parent, triggers, click, snapshot } = await createEditor(1000, { ...options, computerUse: {} });
 			click('.level-up-topic-button', 'Chat Editors');
@@ -263,21 +266,21 @@ suite('Level Up editor', () => {
 		}, {
 			level: {
 				subtitle: 'Techniques for working with agents, from beginner to advanced.',
-				groups: ['Beginner: Checkpoints, Queue and Steer, Chat Editors (selected)', `Intermediate: ${['Instructions', 'Skills', ...browser].join(', ')}`, 'Advanced: Computer Use'],
+				groups: ['Beginner: Checkpoints, Queue and Steer, Chat Editors (selected)', `Intermediate: ${['Instructions', 'Skills', ...browser].join(', ')}`, ...computerUse.map(topic => `Advanced: ${topic}`)],
 				eyebrow: '●○○ Beginner',
 				footer: ['Previous: Queue and Steer', 'Next: Instructions'],
 				triggers: ['config.chat.levelUp.grouping'],
 			},
 			goal: {
 				subtitle: 'Techniques for working with agents, by what they help you do.',
-				groups: ['Stay in Control: Checkpoints, Queue and Steer', 'Customize Your Agent: Instructions, Skills', 'Work in Parallel: Chat Editors (selected)', `Automate Your Work: ${[...browser, 'Computer Use'].join(', ')}`],
+				groups: ['Stay in Control: Checkpoints, Queue and Steer', 'Customize Your Agent: Instructions, Skills', 'Work in Parallel: Chat Editors (selected)', ...(automate.length ? [`Automate Your Work: ${automate.join(', ')}`] : [])],
 				eyebrow: 'codicon-split-horizontal Work in Parallel',
-				footer: ['Previous: Skills', `Next: ${browser[0] ?? 'Computer Use'}`],
+				footer: ['Previous: Skills', ...automate.slice(0, 1).map(topic => `Next: ${topic}`)],
 				triggers: ['config.chat.levelUp.grouping'],
 			},
 			stage: {
 				subtitle: 'Techniques for working with agents, from quick wins to working at scale.',
-				groups: [`Quick Wins: ${['Checkpoints', 'Queue and Steer', 'Chat Editors (selected)', ...browser].join(', ')}`, 'Make It Yours: Instructions, Skills', 'Scale Up: Computer Use'],
+				groups: [`Quick Wins: ${['Checkpoints', 'Queue and Steer', 'Chat Editors (selected)', ...browser].join(', ')}`, 'Make It Yours: Instructions, Skills', ...computerUse.map(topic => `Scale Up: ${topic}`)],
 				eyebrow: '●○○ Quick Wins',
 				footer: ['Previous: Queue and Steer', `Next: ${browser[0] ?? 'Instructions'}`],
 				triggers: ['config.chat.levelUp.grouping'],
@@ -286,7 +289,8 @@ suite('Level Up editor', () => {
 		});
 	});
 
-	test('offers to enable Computer Use while its setting is off, then to turn it on, and keeps the animation when the buttons change', async () => {
+	// Computer Use needs a local Agent Host, which the web doesn't have
+	(isWeb ? test.skip : test)('offers to enable Computer Use while its setting is off, then to turn it on, and keeps the animation when the buttons change', async () => {
 		/** The buttons of the Computer Use topic, or `hidden` when it doesn't show. */
 		const buttons = async (computerUse?: { enabled?: boolean; availability?: string }) => {
 			const { click, snapshot } = await createEditor(1000, { computerUse });
