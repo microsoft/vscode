@@ -300,6 +300,7 @@ export const defaultThinkingMessages = [
 	localize('chat.thinking.thinking.4', 'Analyzing'),
 	localize('chat.thinking.thinking.5', 'Evaluating'),
 	localize('chat.thinking.thinking.6', 'Working'),
+	localize('chat.thinking.thinking.7', "The process is processing..."),
 ];
 
 const terminalMessages = [
