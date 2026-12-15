@@ -9,10 +9,12 @@ import { isLinux, isWindows, OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IResolveFileOptions } from '../../../../../platform/files/common/files.js';
 import { TestPathService } from '../../../../test/browser/workbenchTestServices.js';
-import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { createFileStat, NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { validateFileName } from '../../browser/fileActions.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
+import { SortOrder } from '../../common/files.js';
 
 
 suite('Files - View Model', function () {
@@ -37,6 +39,31 @@ suite('Files - View Model', function () {
 		assert.strictEqual(s.mtime, new Date(d).getTime());
 
 		s = createStat.call(this, '/path/to/stat', 'sName', false, false, 8096, d);
+	});
+
+	test('large folders require explicit expansion and are guarded again after restoring the model', async () => {
+		const resource = URI.file('/folder');
+		const file = URI.joinPath(resource, 'file.txt');
+		const config = new TestConfigurationService({ explorer: { fileNesting: { enabled: true, patterns: {} } } });
+		const service = new class extends TestFileService {
+			override async resolve(resource: URI, options?: IResolveFileOptions) {
+				if (options?.maxChildren !== undefined) {
+					return { ...createFileStat(resource, false, false, true), childrenLimitExceeded: true };
+				}
+				assert.ok(!options?.resolveSingleChildDescendants);
+				return createFileStat(resource, false, false, true, false, [{ resource: file }]);
+			}
+		};
+		const folder = new ExplorerItem(resource, service, config, NullFilesConfigurationService, undefined, true);
+		const [warning] = await folder.fetchChildren(SortOrder.Default);
+		assert.ok(warning instanceof LargeFolderExplorerItem && !folder.isDirectoryResolved && folder.children.size === 0);
+
+		warning.folder.allowLargeFolder();
+		const expanded = await folder.fetchChildren(SortOrder.Default);
+		assert.deepStrictEqual(expanded.map(item => item.resource), [file]);
+		folder.forgetChildren();
+		const restored = await folder.fetchChildren(SortOrder.Default);
+		assert.ok(restored.length === 1 && restored[0] instanceof LargeFolderExplorerItem);
 	});
 
 	test('Add and Remove Child, check for hasChild', function () {

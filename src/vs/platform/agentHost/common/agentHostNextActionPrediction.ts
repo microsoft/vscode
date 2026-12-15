@@ -5,6 +5,7 @@
 
 import { vArray, vBoolean, vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
 import { servesAgentHostConnectionChannel } from './meta/agentHostConnectionChannelsMeta.js';
+import { supportsNextActionPredictionSuggest } from './meta/agentNextActionPredictionMeta.js';
 
 const answerFieldValidator = vObj({
 	field: vOptionalProp(vString()),
@@ -27,6 +28,8 @@ const suggestionValidator = vObj({
 	})),
 	continues: vOptionalProp(vObj({ inputId: vString(), version: vNumber() })),
 	applied: vOptionalProp(vBoolean()),
+	/** The user took it into an input: it isn't offered there again once they clear it. */
+	taken: vOptionalProp(vBoolean()),
 	externalInstruction: vOptionalProp(vBoolean()),
 });
 
@@ -110,6 +113,11 @@ export function supportsAgentHostNextActionPrediction(result: { readonly _meta?:
 	return servesAgentHostConnectionChannel(result, NextActionPredictionChannelScheme);
 }
 
+/** Whether the host's `x-vscode-nap:` channels settle a `SuggestionRequested`. */
+export function supportsRequestedNextActionSuggestions(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
+	return supportsAgentHostNextActionPrediction(result) && supportsNextActionPredictionSuggest(result);
+}
+
 export function nextActionPredictionChannel(chat: string): string {
 	return `${NextActionPredictionChannelScheme}:/${encodeURIComponent(chat)}`;
 }
@@ -133,10 +141,23 @@ export const enum NextActionPredictionActionType {
 	PresenceChanged = 'x-vscode-nap/presenceChanged',
 	/** Client: what the user did with a suggestion. */
 	InteractionReported = 'x-vscode-nap/interactionReported',
+	/** Client: the user asks for a suggestion for the chat's current input now. */
+	SuggestionRequested = 'x-vscode-nap/suggestionRequested',
+	/** Host, to the client that asked only: what came of its request. The suggestion itself arrives in `suggestionsChanged`. */
+	SuggestionRequestSettled = 'x-vscode-nap/suggestionRequestSettled',
 }
 
 export const nextActionPredictionPresenceChangedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.PresenceChanged), presence: vOptionalProp(chatPresenceValidator) });
 export const nextActionPredictionInteractionReportedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.InteractionReported), report: agentHostNextActionPredictionReportValidator });
+export const nextActionPredictionSuggestionRequestedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.SuggestionRequested), id: vString() });
+/** The suggestion's `suggestionId`, or the `reason` there is none: `disabled`, `ineligible`, `declined`, `failed` or `cancelled`, as the runtime documents them. An older runtime's `outcome` is dropped. */
+export const nextActionPredictionSuggestionRequestSettledValidator = vObj({
+	type: vLiteral(NextActionPredictionActionType.SuggestionRequestSettled),
+	id: vString(),
+	suggestionId: vOptionalProp(vString()),
+	reason: vOptionalProp(vString()),
+});
+export type IAgentHostNextActionPredictionSuggestOutcome = Omit<ValidatorType<typeof nextActionPredictionSuggestionRequestSettledValidator>, 'type' | 'id'>;
 
 export type AgentHostNextActionPredictionInput =
 	| { readonly kind: 'composer'; readonly text: string }

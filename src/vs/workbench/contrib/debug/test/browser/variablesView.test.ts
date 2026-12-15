@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -15,7 +15,7 @@ import { NullHoverService } from '../../../../../platform/hover/test/browser/nul
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
-import { VariablesRenderer } from '../../browser/variablesView.js';
+import { getScopesToAutoExpand, VariablesRenderer } from '../../browser/variablesView.js';
 import { IDebugService, IViewModel } from '../../common/debug.js';
 import { Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
 import { MockDebugService, MockSession } from '../common/mockDebug.js';
@@ -64,7 +64,8 @@ function assertVariable(disposables: Pick<DisposableStore, 'add'>, variablesRend
 		inputBoxContainer,
 		elementDisposable,
 		templateDisposable,
-		currentElement
+		currentElement,
+		typeHover: templateDisposable.add(new MutableDisposable())
 	};
 	variablesRenderer.renderElement(node, 0, data);
 	assert.strictEqual(value.textContent, '');
@@ -110,5 +111,25 @@ suite('Debug - Variable Debug View', () => {
 		instantiationService.stub(IConfigurationService, configurationService);
 		variablesRenderer = instantiationService.createInstance(VariablesRenderer, expressionRenderer);
 		assertVariable(disposables, variablesRenderer, false);
+	});
+
+	test('auto-expands non-expensive scopes among the first three', () => {
+		const session = new MockSession();
+		const thread = new Thread(session, 'mockthread', 1);
+		const range = {
+			startLineNumber: 1,
+			startColumn: 1,
+			endLineNumber: 1,
+			endColumn: 1
+		};
+		const frame = new StackFrame(thread, 1, null!, 'app.js', 'normal', range, 0, true);
+		const scopes = [
+			new Scope(frame, 1, 'Local', 1, false),
+			new Scope(frame, 2, 'Closure', 2, false),
+			new Scope(frame, 3, 'Global', 3, true),
+			new Scope(frame, 4, 'Module', 4, false)
+		];
+
+		assert.deepStrictEqual(getScopesToAutoExpand(scopes), [scopes[0], scopes[1]]);
 	});
 });

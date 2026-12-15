@@ -303,7 +303,6 @@ import './contrib/searchEditor/browser/searchEditor.contribution.js';
 import './contrib/sash/browser/sash.contribution.js';
 
 // Git
-import './contrib/git/browser/git.contributions.js';
 import './contrib/github/browser/githubLinkPresentation.contribution.js';
 
 // SCM

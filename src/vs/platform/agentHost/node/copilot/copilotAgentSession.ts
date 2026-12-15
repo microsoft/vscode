@@ -367,8 +367,27 @@ interface ITaskCompletion {
 const AssistedApprovalRepositoryContextSource = 'vscode.repository';
 
 type PendingPermissionResponse =
-	| { readonly kind: 'decision'; readonly result: PermissionRequestResult; readonly source?: PermissionDecisionSource; readonly userFeedback?: string; readonly selectedOptionId?: string }
+	| { readonly kind: 'decision'; readonly result: PermissionRequestResult; readonly source?: PermissionDecisionSource; readonly userFeedback?: string; readonly selectedOptionId?: string; readonly confirmed?: ToolCallConfirmationReason }
 	| { readonly kind: 'grant-sandbox-path'; readonly context: IAgentPermissionResponseContext };
+
+/** What a pending permission request records about itself until it is answered. */
+interface IPendingPermissionMetadata {
+	readonly managedApprovalRequired: boolean;
+	readonly sandboxPathGrant?: ISandboxPathGrant;
+	readonly samplingServerIdentity?: string;
+	/** The prompt offered optional feedback about the Assisted permissions review. */
+	readonly acceptsFeedback?: true;
+	readonly isPlaywrightClientTool?: true;
+	/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
+	readonly skippedResult?: string;
+	/**
+	 * Set once the confirmation is published. A tool start arriving afterwards must not mark the call
+	 * ready, as that would replace the confirmation with a running row the user can no longer approve.
+	 */
+	confirmationPublished?: true;
+	/** Publishes the ready of a tool that started while its confirmation was published, once the request is answered. */
+	heldToolReady?: (confirmed: ToolCallConfirmationReason) => void;
+}
 
 function isCopilotSdkAuthRejection(error: { readonly errorType: string; readonly statusCode?: number }): boolean {
 	return (error.errorType === 'authentication' || error.errorType === 'authorization') && error.statusCode === 401;
@@ -1575,6 +1594,10 @@ export class CopilotAgentSession extends Disposable {
 		return (await this._pluginCommandApi.marketplaces.refresh(name ? { name } : {})).results;
 	}
 
+	async updatePlugin(name: string) {
+		return this._pluginCommandApi.update({ name });
+	}
+
 	private get _pluginCommandApi(): ICopilotPluginCommandApi {
 		return this._pluginMutations.wrap(this._wrapper.session.rpc.plugins);
 	}
@@ -1679,16 +1702,7 @@ export class CopilotAgentSession extends Disposable {
 	/** Subagent permissions can arrive before their bridged tool start, so retain their agent IDs for routing. */
 	private readonly _permissionRequestAgentIds = new Map<string, string>();
 	/** Pending permission requests awaiting a renderer-side decision. */
-	private readonly _pendingPermissions = new PendingRequestRegistry<PendingPermissionResponse, {
-		readonly managedApprovalRequired: boolean;
-		readonly sandboxPathGrant?: ISandboxPathGrant;
-		readonly samplingServerIdentity?: string;
-		/** The prompt offered optional feedback about the Assisted permissions review. */
-		readonly acceptsFeedback?: true;
-		readonly isPlaywrightClientTool?: true;
-		/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
-		readonly skippedResult?: string;
-	}>();
+	private readonly _pendingPermissions = new PendingRequestRegistry<PendingPermissionResponse, IPendingPermissionMetadata>();
 	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
 	private readonly _skippedServerToolResults = new Map<string, string>();
 	private readonly _extensionSessionApprovals: Set<string>;
@@ -7421,7 +7435,8 @@ export class CopilotAgentSession extends Disposable {
 		if (enabled === undefined) {
 			this._logService.trace(`[Copilot:${this.sessionId}] Allowing authentication request from MCP server '${request.serverName}' without resolved enablement`);
 		}
-		const githubToken = request.reason === 'initial' && this._scopesFromChallenge(request.wwwAuthenticateParams?.scope).length === 0
+		const challengeScopes = this._parseScopes(request.wwwAuthenticateParams?.scope);
+		const githubToken = request.reason === 'initial' && challengeScopes.length === 0
 			? await this._initialGitHubMcpToken(request)
 			: undefined;
 		if (githubToken) {
@@ -7429,7 +7444,8 @@ export class CopilotAgentSession extends Disposable {
 			return { kind: 'token', accessToken: githubToken };
 		}
 		const resource = this._protectedResourceFromMcpAuthRequest(request);
-		const requiredScopes = this._scopesFromChallenge(request.wwwAuthenticateParams?.scope);
+		// Like the Copilot CLI, a challenge without scopes asks for the server's configured `oauthScopes`, not every supported scope.
+		const requiredScopes = challengeScopes.length ? challengeScopes : this._parseScopes(request.configuredScope);
 		const oauthClient: McpAuthRequirement['oauthClient'] = request.staticClientConfig?.clientSecret
 			? { clientId: request.staticClientConfig.clientId, clientSecret: request.staticClientConfig.clientSecret }
 			: request.staticClientConfig && request.staticClientConfig.publicClient !== false
@@ -7549,7 +7565,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Failed to parse MCP protected-resource metadata for '${request.serverName}'`, err);
 			}
 		}
-		const scopes = this._scopesFromChallenge(request.wwwAuthenticateParams?.scope);
+		const scopes = this._parseScopes(request.wwwAuthenticateParams?.scope);
 		return {
 			resource: request.serverUrl,
 			resource_name: request.serverName,
@@ -7557,7 +7573,7 @@ export class CopilotAgentSession extends Disposable {
 		};
 	}
 
-	private _scopesFromChallenge(scope: string | undefined): readonly string[] {
+	private _parseScopes(scope: string | undefined): readonly string[] {
 		return scope?.split(/\s+/).map(s => s.trim()).filter(s => s.length > 0) ?? [];
 	}
 
@@ -8440,9 +8456,8 @@ export class CopilotAgentSession extends Disposable {
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
 					// Next Action Prediction counts only a person's messages.
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
-					if (reported) {
-						await reported;
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(nextActionSuggestion);
 					}
 					return await this._wrapper.session.send({ ...sent, attachments: sdkAttachments?.length ? sdkAttachments : undefined, ...toCopilotMessageSourceOptions(messageSource, sendingTurn?.id) });
 				}
@@ -9092,6 +9107,7 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,
+			() => this._nextActionPredictionSync,
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
@@ -9198,15 +9214,12 @@ export class CopilotAgentSession extends Disposable {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
 					}
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
-					if (reported) {
-						await reported;
-						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
-							return undefined;
-						}
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta));
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,
+						...(snapshotReminder && steeringMessage.message.text ? { displayPrompt: steeringMessage.message.text } : {}),
 						attachments: sdkAttachments?.length ? sdkAttachments : undefined,
 						mode: 'immediate',
 						...toCopilotMessageSourceOptions(messageSource, steeringMessage.id),
@@ -10481,7 +10494,7 @@ export class CopilotAgentSession extends Disposable {
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
 			const isPlaywrightClientTool = request.kind === 'custom-tool' && this._sandbox.playwright.tracksPermission(request.toolName);
 			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
-			const permissionMetadata = {
+			const permissionMetadata: IPendingPermissionMetadata = {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
@@ -10594,6 +10607,7 @@ export class CopilotAgentSession extends Disposable {
 				...(assistedApprovalNotice ? { 'vscode.assistedApprovalNotice': assistedApprovalNotice } : {}),
 				...(acceptsFeedback ? { 'vscode.assistedApprovalFeedbackAccepted': true } : {}),
 			});
+			permissionMetadata.confirmationPublished = true;
 			this._emitProgress({
 				kind: 'pending_confirmation',
 				chat: this._chatChannelUri,
@@ -10642,6 +10656,16 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingPermission;
+			const heldReady = permissionMetadata.heldToolReady;
+			// A call that started meanwhile still needs its ready: after an approval it refines the running row the
+			// approval left (or runs one the approval could not reach), and otherwise it lets the failed completion settle it.
+			if (heldReady && !this._store.isDisposed && !abortToken.isCancellationRequested) {
+				const approved = result.kind === 'grant-sandbox-path' || result.result.kind === 'approve-once';
+				const confirmedByUser = result.kind === 'grant-sandbox-path' || result.source === undefined || result.source === 'human_response';
+				heldReady(!approved
+					? ToolCallConfirmationReason.NotNeeded
+					: (result.kind === 'decision' ? result.confirmed : undefined) ?? (confirmedByUser ? ToolCallConfirmationReason.UserAction : ToolCallConfirmationReason.NotNeeded));
+			}
 			if (result.kind === 'grant-sandbox-path') {
 				return await this._sandbox.grantPathForPendingRequest(toolCallId, sandboxRequestId, sandboxPathGrant, result.context, abortToken);
 			}
@@ -11399,7 +11423,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		// The runtime reads a denial without a source as the user's.
 		const denial = source === undefined || source === 'human_response' ? USER_DENIED_PERMISSION_RESULT : AUTOMATIC_PERMISSION_DENIAL_RESULT;
-		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
+		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId, ...(approved && context?.confirmed ? { confirmed: context.confirmed } : {}) } as const;
 		if (this._pendingPermissions.respond(requestId, result)) {
 			if (approved && metadata?.samplingServerIdentity && context?.selectedOptionId === ALLOW_SAMPLING_ALWAYS_OPTION_ID) {
 				const servers = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSamplingAllowedServersConfigKey) ?? [];
@@ -13129,9 +13153,13 @@ export class CopilotAgentSession extends Disposable {
 				}
 				return;
 			}
+			const pendingPermission = this._pendingPermissions.getMetadata(e.data.toolCallId);
 			// Native image tool start precedes its permission request, not image generation.
 			if (tracked && e.data.toolName === CopilotToolName.ImageGeneration && !isClientTool && !mcpServerName) {
 				tracked.pendingImageReady = ready;
+			} else if (pendingPermission?.confirmationPublished) {
+				this._logService.trace(`[Copilot:${sessionId}] Holding the ready of a tool that started while its permission confirmation is pending: ${e.data.toolCallId}`);
+				pendingPermission.heldToolReady = confirmed => this._emitAction({ ...ready, confirmed }, parentToolCallId);
 			} else {
 				this._emitAction(ready, parentToolCallId);
 			}
