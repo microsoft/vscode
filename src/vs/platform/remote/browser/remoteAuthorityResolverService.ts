@@ -127,7 +127,7 @@ export class RemoteAuthorityResolverService extends Disposable implements IRemot
 		}
 	}
 
-	_setAuthorityConnectionToken(authority: string, connectionToken: string): void {
+	async _setAuthorityConnectionToken(authority: string, connectionToken: string): Promise<void> {
 		this._connectionTokens.set(authority, connectionToken);
 		RemoteAuthorities.setConnectionToken(authority, connectionToken);
 		this._onDidChangeConnectionData.fire();

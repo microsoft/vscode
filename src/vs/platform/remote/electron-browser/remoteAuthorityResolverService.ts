@@ -97,11 +97,8 @@ export class RemoteAuthorityResolverService extends Disposable implements IRemot
 				RemoteAuthorities.setDelegate(this.remoteResourceLoader.getResourceUriProvider());
 			}
 			const connectionToken = this._connectionTokens.get(resolvedAuthority.authority) ?? resolvedAuthority.connectionToken;
-			if (connectionToken !== undefined) {
-				RemoteAuthorities.setConnectionToken(resolvedAuthority.authority, connectionToken);
-			}
 			const resource = resolvedAuthority.connectTo.type === RemoteConnectionType.WebSocket
-				? this.getRemoteResourceUrl(resolvedAuthority.authority)
+				? this.getRemoteResourceUrl(resolvedAuthority.authority, connectionToken)
 				: undefined;
 			const registered = this.registerRemoteResource(resolvedAuthority.authority, resource);
 			this._remoteResourceRegistrations.set(resolvedAuthority.authority, registered);
@@ -110,6 +107,9 @@ export class RemoteAuthorityResolverService extends Disposable implements IRemot
 					if (connectionToken !== (this._connectionTokens.get(resolvedAuthority.authority) ?? resolvedAuthority.connectionToken)) {
 						this._setResolvedAuthority(resolvedAuthority, options);
 						return;
+					}
+					if (connectionToken !== undefined) {
+						RemoteAuthorities.setConnectionToken(resolvedAuthority.authority, connectionToken);
 					}
 					request.complete({ authority: resolvedAuthority, options });
 					this._onDidChangeConnectionData.fire();
@@ -132,23 +132,29 @@ export class RemoteAuthorityResolverService extends Disposable implements IRemot
 		}
 	}
 
-	_setAuthorityConnectionToken(authority: string, connectionToken: string): void {
-		this._connectionTokens.set(authority, connectionToken);
-		RemoteAuthorities.setConnectionToken(authority, connectionToken);
+	async _setAuthorityConnectionToken(authority: string, connectionToken: string): Promise<void> {
 		const connectionData = this.getConnectionData(authority);
 		if (connectionData?.connectTo.type === RemoteConnectionType.WebSocket) {
-			this.registerRemoteResource(authority, this.getRemoteResourceUrl(authority)).then(
-				() => this._onDidChangeConnectionData.fire(),
-				errors.onUnexpectedError
-			);
-		} else {
-			this._onDidChangeConnectionData.fire();
+			await this.registerRemoteResource(authority, this.getRemoteResourceUrl(authority, connectionToken));
+		} else if (this._resolveAuthorityRequests.get(authority)?.isResolved === false) {
+			this._connectionTokens.set(authority, connectionToken);
+			return;
 		}
+		this._connectionTokens.set(authority, connectionToken);
+		RemoteAuthorities.setConnectionToken(authority, connectionToken);
+		this._onDidChangeConnectionData.fire();
 	}
 
-	private getRemoteResourceUrl(authority: string): string | undefined {
+	private getRemoteResourceUrl(authority: string, connectionToken: string | undefined): string | undefined {
 		const resource = RemoteAuthorities.rewrite(URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/' }));
-		return resource.scheme === Schemas.vscodeRemoteResource ? resource.toString() : undefined;
+		if (resource.scheme !== Schemas.vscodeRemoteResource) {
+			return undefined;
+		}
+		const query = new URLSearchParams({ path: '/' });
+		if (connectionToken !== undefined) {
+			query.set('tkn', connectionToken);
+		}
+		return resource.with({ query: query.toString() }).toString(true);
 	}
 
 	_setCanonicalURIProvider(provider: (uri: URI) => Promise<URI>): void {
