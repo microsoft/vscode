@@ -25,7 +25,7 @@ import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../platform/a
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
-import { CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LocalSelectionTransfer } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ColorScheme } from '../../../platform/theme/common/theme.js';
@@ -1699,6 +1699,39 @@ suite('Sessions - ChatGroupsView', () => {
 			parent: main.resource.toString(),
 			activeChat: child.resource.toString(),
 			closedSessions: [],
+		});
+	});
+
+	test('double-clicking the empty tab row of an inactive split group adds the chat to that group', async () => {
+		disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
+		const { commandService, sessionsService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const secondary = createChat('secondary');
+		const next = createChat('next');
+		const session = new TestActiveSession([main, secondary, next], [main, secondary]);
+		view.setSession(paneContent(view, session), options);
+		view.splitChatToSide(secondary.resource);
+		await timeout(0);
+		// The command opens the new chat, as New Nested Session does.
+		commandService.handler = async id => {
+			if (id === ADD_CHAT_TO_SESSION_COMMAND_ID) {
+				await sessionsService.openChat(session, next.resource);
+			}
+		};
+		const activeBefore = view['_activeGroup']?.activeResourceId.get();
+
+		view['_groups'][0].view.element.querySelector<HTMLElement>('.chat-composite-bar-tabs-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			activeBefore,
+			groups: view['_groups'].map(group => group.resourceIds.get()),
+		}, {
+			activeBefore: secondary.resource.toString(),
+			groups: [
+				[main.resource.toString(), next.resource.toString()],
+				[secondary.resource.toString()],
+			],
 		});
 	});
 

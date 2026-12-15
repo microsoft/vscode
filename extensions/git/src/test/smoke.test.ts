@@ -419,6 +419,50 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('reports branch and detached worktree refs in a reftable repository', async function () {
+		const model = getModel();
+		if (model.git.compareGitVersionTo('2.45.0') < 0) {
+			this.skip();
+		}
+
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, '.git-worktrees', 'linked checkout');
+		const worktrees = async (repository: Repository) => {
+			await repository.status();
+			return repository.state.worktrees.map(({ ref, detached, main }) => ({ ref, detached, main }));
+		};
+
+		try {
+			await model.git.exec(base, ['init', '--ref-format=reftable', '-b', 'main', parentPath]);
+			const parent = await git.openRepository(Uri.file(parentPath));
+			assert.ok(parent);
+			const unborn = await worktrees(parent);
+
+			await model.git.exec(parentPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			await model.git.exec(parentPath, ['worktree', 'add', '-b', 'feature', worktreePath]);
+			const attached = await worktrees(parent);
+
+			await model.git.exec(worktreePath, ['checkout', '--detach']);
+			const linked = await git.openRepository(Uri.file(worktreePath));
+			assert.ok(linked);
+			const main = { ref: 'refs/heads/main', detached: false, main: true };
+			assert.deepStrictEqual({ unborn, attached, detached: await worktrees(linked) }, {
+				unborn: [main],
+				attached: [main, { ref: 'refs/heads/feature', detached: false, main: false }],
+				detached: [main, { ref: (await linked.getCommit('HEAD')).hash, detached: true, main: false }]
+			});
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('closing a parent repository closes its worktree', async function () {
 		const model = getModel();
 
