@@ -9203,6 +9203,7 @@ export class CopilotAgentSession extends Disposable {
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,
+						...(snapshotReminder && steeringMessage.message.text ? { displayPrompt: steeringMessage.message.text } : {}),
 						attachments: sdkAttachments?.length ? sdkAttachments : undefined,
 						mode: 'immediate',
 						...toCopilotMessageSourceOptions(messageSource, steeringMessage.id),

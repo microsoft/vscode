@@ -19,7 +19,7 @@ import type { IAgentHostSavedChatReadContext } from '../../../node/agentHostSave
 import { IAgentSdkDownloader } from '../../../node/agentSdkDownloader.js';
 import { encodeCodexChat } from '../../../node/codex/codexChatBacking.js';
 import { CodexSavedChatReader } from '../../../node/codex/codexSavedChatReader.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createSessionDataService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
 
 function savedThread(id: string): Thread {
