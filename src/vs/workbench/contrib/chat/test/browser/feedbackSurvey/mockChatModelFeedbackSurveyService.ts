@@ -22,8 +22,7 @@ export class MockChatModelFeedbackSurveyService implements IChatModelFeedbackSur
 
 	toggle(_response: IChatResponseViewModel): void { }
 	notifyModelSwitchedAway(_sessionResource: URI, _fromModelId: string, _toModelId: string): void { }
-	answerChoice(_response: IChatResponseViewModel, _stepId: string, _optionId: string): void { }
-	submit(_response: IChatResponseViewModel, _comment?: string): void { }
-	dismiss(_response: IChatResponseViewModel, _comment?: string): void { }
-	setCommentDraft(_response: IChatResponseViewModel, _comment: string): void { }
+	updateDraft(_response: IChatResponseViewModel, _answers: ReadonlyMap<string, string>, _stepIndex: number): void { }
+	submit(_response: IChatResponseViewModel, _answers: ReadonlyMap<string, string>): void { }
+	dismiss(_response: IChatResponseViewModel): void { }
 }

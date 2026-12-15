@@ -7,9 +7,10 @@ applyTo: src/vs/**
 
 ## Shared UI Boundaries
 
-- Reuse shared controls through existing extension points. Keep feature-specific UI customization in the feature or composed widget, preserving existing consumers' defaults.
+- **Find the API for the whole interaction first.** For new UI and consistency bugs, search by the user task, not just the control named in the request. Trace a matching surface to the code that constructs it. Read the API and a caller that supplies different content, if there is one, to see what callers can configure.
+- **Reuse at the highest level that fits.** When the API supports the required behavior, make the feature a caller: pass content, state and callbacks, and leave layout, navigation and accessibility to the shared UI. For a consistency bug, migrate equivalent local UI that bypasses that API rather than making it look alike. If the feature already uses the shared API, fix its incorrect input or the shared defect, whichever caused the mismatch.
+- **An API gap is not a reason to stop at a visual patch.** Try an existing entry point or a narrow extension that preserves required hosting, state, keyboard/focus, and completion behavior. If the full API still cannot fit, share the smallest composite that owns the divergent behavior and use it from both surfaces. Verify both callers through their production entry points: a screenshot or sizing test alone can pass while the duplication remains. If sharing cannot be done safely in scope, report the blocker; label any local patch as a mitigation, not the fix.
 - Before expanding a shared API, explain the general need, why existing options aren't enough, and how affected consumers will be tested.
-- A requested feature or UI outcome doesn't by itself justify broader API changes. If a local refinement requires shared navigation, accessibility, or lifecycle exceptions, reconsider the composition.
 
 ## Buttons & Actions
 

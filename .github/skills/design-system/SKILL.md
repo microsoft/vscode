@@ -13,7 +13,7 @@ Use existing product conventions and shared components for UI implementation, pr
 Identify these in the task context before editing; no separate report is needed:
 
 1. **Product precedent.** Find the closest existing surface for the same user task. Inspect its implementation or live fixture rather than copying its appearance from memory.
-2. **Reusable component or service.** Find the existing control and its supported extension points before writing custom DOM or styling. Follow [shared UI boundaries](../../instructions/best-practices.instructions.md#shared-ui-boundaries); keep feature-specific composition local and preserve shared defaults. If reuse does not fit, explain the missing capability before introducing a custom alternative or expanding a shared API.
+2. **Reusable component or service.** Apply the [shared UI boundaries](../../instructions/best-practices.instructions.md#shared-ui-boundaries) before choosing a fix. Record the two construction sites (or the precedent for a new surface), the highest-level API that fits, and any specific capability it lacks. Finding a shared button or input is not enough when the surrounding interaction is assembled twice.
 3. **Owning guidance.** Read the relevant foundation, pattern, and any existing code-local component specification. Use the routes below; follow their applicability and draft status rather than treating every example as a product-wide rule.
 
 Keep the lookup proportional: a focused styling fix needs the affected component and guidance, not a survey of the whole system.
@@ -35,7 +35,7 @@ Keep the lookup proportional: a focused styling fix needs the affected component
 
 Before presenting the UI as ready, inspect the affected surface against its product precedent and owning guidance:
 
-- **Reuse and scope:** the host and controls fit the task; local styling does not change unrelated consumers.
+- **Reuse and scope:** the diff uses the interaction owner identified above, or explains the concrete exception. Local styling does not change unrelated consumers.
 - **Visual structure:** hierarchy, typography, spacing, alignment, and nested corners use the owning roles and component conventions.
 - **States and themes:** hover, keyboard focus, selection, and disabled states remain distinct and legible in the affected light, dark, and high-contrast treatments.
 - **Interaction:** keyboard users can reach and operate controls, scroll content, and leave the surface with appropriate focus restoration.

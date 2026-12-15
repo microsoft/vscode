@@ -75,7 +75,13 @@ export interface IChatQuestionCarouselOptions {
 	/** `byUser` is `true` only when the person submitted or dismissed the carousel themselves. */
 	onSubmit: (answers: Map<string, IChatQuestionAnswerValue> | undefined, byUser?: boolean) => void;
 	onDidDismiss?: (answers: ReadonlyMap<string, IChatQuestionAnswerValue>) => void;
+	/**
+	 * Called whenever the in-progress answers or current question change, before submission. Hosts that keep
+	 * their own state use it to record partial answers and to restore the draft when the carousel is rebuilt.
+	 */
+	onDidChangeDraft?: (answers: ReadonlyMap<string, IChatQuestionAnswerValue>, currentIndex: number) => void;
 	dismissLabel?: string;
+	/** Shown in place of the answer summary once the carousel is submitted, including when a submitted carousel is rendered again. */
 	submissionAcknowledgement?: {
 		readonly message: string;
 		readonly description?: IMarkdownString;
@@ -305,7 +311,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		if (carousel.isUsed || responseIsComplete) {
 			this._isSkipped = true;
 			this.domNode.classList.add('chat-question-carousel-used');
-			this.renderSummary();
+			if (carousel.isUsed && this._options.submissionAcknowledgement && carousel.data && Object.keys(carousel.data).length > 0) {
+				this.renderSubmissionAcknowledgement(this._options.submissionAcknowledgement, false);
+			} else {
+				this.renderSummary();
+			}
 			return;
 		}
 
@@ -474,7 +484,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	private persistDraftState(): void {
-		if (this.carousel.isUsed || !(this.carousel instanceof ChatQuestionCarouselData)) {
+		if (this.carousel.isUsed) {
 			return;
 		}
 
@@ -483,6 +493,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		if (question && !this._touched.has(question.id) && this.suggestionFor(question)) {
 			// Restored draft answers are user choices, not a pending suggestion's initial selection.
 			draft.delete(question.id);
+		}
+		this._options.onDidChangeDraft?.(draft, this._currentIndex);
+		if (!(this.carousel instanceof ChatQuestionCarouselData)) {
+			return;
 		}
 		this.carousel.draftAnswers = Object.fromEntries(draft);
 		this.carousel.draftCurrentIndex = this._currentIndex;
@@ -679,14 +693,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// Render summary
 		if (this._options.submissionAcknowledgement) {
-			this.renderSubmissionAcknowledgement(this._options.submissionAcknowledgement);
+			this.renderSubmissionAcknowledgement(this._options.submissionAcknowledgement, true);
 		} else {
 			this.renderSummary();
 		}
 		this._onDidChangeHeight.fire();
 	}
 
-	private renderSubmissionAcknowledgement(acknowledgement: NonNullable<IChatQuestionCarouselOptions['submissionAcknowledgement']>): void {
+	/** @param announce Whether the acknowledgement replaces answers just submitted, so it is announced and takes focus. */
+	private renderSubmissionAcknowledgement(acknowledgement: NonNullable<IChatQuestionCarouselOptions['submissionAcknowledgement']>, announce: boolean): void {
 		const acknowledgementStore = new DisposableStore();
 		this._interactiveUIStore.value = acknowledgementStore;
 
@@ -711,8 +726,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			description.appendChild(renderedDescription.element);
 		}
 		this.domNode.setAttribute('aria-label', acknowledgement.message);
-		this._accessibilityService.status(acknowledgement.message);
-		closeButton.focus();
+		if (announce) {
+			this._accessibilityService.status(acknowledgement.message);
+			closeButton.focus();
+		}
 
 		acknowledgementStore.add(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, event => {
 			const keyboardEvent = new StandardKeyboardEvent(event);

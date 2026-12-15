@@ -97,11 +97,15 @@ export interface IChatModelFeedbackSurveyService {
 	 * model for an unsurveyed one is the strongest signal that the model was wrong.
 	 */
 	notifyModelSwitchedAway(sessionResource: URI, fromModelId: string, toModelId: string): void;
-	answerChoice(response: IChatResponseViewModel, stepId: string, optionId: string): void;
-	submit(response: IChatResponseViewModel, comment?: string): void;
+	/**
+	 * Records in-progress answers, keyed by step id, and the step being shown. Each newly chosen
+	 * option is reported as it is picked, so partial answers count even if the survey is never
+	 * finished. Fires no change event, so the UI showing the draft is not rebuilt under the user.
+	 */
+	updateDraft(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>, stepIndex: number): void;
+	/** Records the final answers, keyed by step id, and completes the survey. */
+	submit(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>): void;
 	dismiss(response: IChatResponseViewModel): void;
-	/** Records in-progress free text without re-rendering, so it survives row recycling. */
-	setCommentDraft(response: IChatResponseViewModel, comment: string): void;
 }
 
 interface IMutableSurveyState {
@@ -364,45 +368,45 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 		return metadata ? modelSelectorAliases(metadata) : undefined;
 	}
 
-	answerChoice(response: IChatResponseViewModel, stepId: string, optionId: string): void {
+	updateDraft(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>, stepIndex: number): void {
 		const state = this._states.get(this.getKey(response));
 		if (!state || state.status !== ChatModelFeedbackSurveyStatus.Open || state.isSubmitted) {
 			return;
 		}
-
-		const stepIndex = state.config.steps.findIndex(step => step.id === stepId);
-		const step = state.config.steps[stepIndex];
-		if (!step || step.kind !== ChatModelFeedbackSurveyStepKind.Choice) {
-			return;
-		}
-		// Only ids that came from the config may reach telemetry.
-		if (!step.options.some(option => option.id === optionId)) {
-			return;
-		}
-
-		state.answers.set(stepId, optionId);
-		this.report(state, 'step', { stepId, stepIndex, answerId: optionId });
-
-		const isLastStep = stepIndex === state.config.steps.length - 1;
-		if (isLastStep) {
-			// A survey that ends on a choice has no Submit button, so the final selection is the
-			// submission. Without this the panel would re-render the same question forever.
-			this.finish(state, true, 'submitted');
-			return;
-		}
-
-		state.stepIndex = stepIndex + 1;
-		this._onDidChangeSurveyState.fire(this.toChangeEvent(state));
+		this.recordDraft(state, answers, stepIndex);
 	}
 
-	submit(response: IChatResponseViewModel, comment?: string): void {
+	submit(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>): void {
 		const state = this._states.get(this.getKey(response));
 		if (!state || state.status !== ChatModelFeedbackSurveyStatus.Open || state.isSubmitted) {
 			return;
 		}
 
-		this.reportCommentOnce(state, comment);
+		this.recordDraft(state, answers, state.stepIndex);
+		this.reportCommentOnce(state, state.commentDraft);
 		this.finish(state, true, 'submitted');
+	}
+
+	private recordDraft(state: IMutableSurveyState, answers: ReadonlyMap<string, string>, stepIndex: number): void {
+		state.config.steps.forEach((step, index) => {
+			const answer = answers.get(step.id);
+			if (answer === undefined) {
+				return;
+			}
+			if (step.kind === ChatModelFeedbackSurveyStepKind.Text) {
+				// Free text is reported once, when the survey is submitted or dismissed.
+				state.commentDraft = answer;
+				return;
+			}
+			// Only ids that came from the config may reach telemetry.
+			if (state.answers.get(step.id) !== answer && step.options.some(option => option.id === answer)) {
+				state.answers.set(step.id, answer);
+				this.report(state, 'step', { stepId: step.id, stepIndex: index, answerId: answer });
+			}
+		});
+		if (stepIndex >= 0 && stepIndex < state.config.steps.length) {
+			state.stepIndex = stepIndex;
+		}
 	}
 
 	dismiss(response: IChatResponseViewModel): void {
@@ -421,16 +425,6 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 
 		this.reportCommentOnce(state, state.commentDraft);
 		this.finish(state, false, 'dismissed');
-	}
-
-	setCommentDraft(response: IChatResponseViewModel, comment: string): void {
-		const state = this._states.get(this.getKey(response));
-		if (!state || state.status !== ChatModelFeedbackSurveyStatus.Open) {
-			return;
-		}
-		// No change event, because re-rendering on every keystroke would fight the input. The
-		// draft lives here so recycling the widget cannot discard it.
-		state.commentDraft = comment;
 	}
 
 	// --- automatic prompting

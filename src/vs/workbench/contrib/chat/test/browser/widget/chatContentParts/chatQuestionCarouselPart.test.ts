@@ -2324,6 +2324,45 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
+		test('shows the acknowledgement when a submitted carousel renders again', () => {
+			const carousel = new ChatQuestionCarouselData([
+				{ id: 'q1', type: 'text', title: 'Any feedback?' }
+			], true, undefined, { q1: 'Great' }, true);
+			createWidget(carousel, undefined, mainWindow.document.body, undefined, {
+				submissionAcknowledgement: {
+					message: 'Thanks, your feedback has been recorded.',
+					dismissLabel: 'Dismiss Feedback Acknowledgement',
+					onDidDismiss: () => { },
+				},
+			});
+
+			assert.deepStrictEqual({
+				text: widget.domNode.textContent,
+				hasSummary: !!widget.domNode.querySelector('.chat-question-carousel-summary'),
+			}, {
+				text: 'Thanks, your feedback has been recorded.',
+				hasSummary: false,
+			});
+		});
+
+		test('reports draft answers as the user moves between questions', () => {
+			const carousel = createMockCarousel([
+				{ id: 'q1', type: 'singleSelect', title: 'Pick one', options: [{ id: 'a', label: 'A', value: 'a' }, { id: 'b', label: 'B', value: 'b' }] },
+				{ id: 'q2', type: 'text', title: 'Why?' },
+			]);
+			const drafts: { answers: [string, IChatQuestionAnswerValue][]; index: number }[] = [];
+			createWidget(carousel, undefined, mainWindow.document.body, undefined, {
+				onDidChangeDraft: (answers, index) => drafts.push({ answers: [...answers], index }),
+			});
+
+			widget.domNode.querySelectorAll<HTMLElement>('.chat-question-list-item')[1].click();
+
+			assert.deepStrictEqual(drafts.at(-1), {
+				answers: [['q1', { selectedValue: 'b', freeformValue: undefined }]],
+				index: 1,
+			});
+		});
+
 		test('submits a single-choice survey and exposes a keyboard-accessible feedback link', async () => {
 			const carousel = createMockCarousel([{
 				id: 'reason',
