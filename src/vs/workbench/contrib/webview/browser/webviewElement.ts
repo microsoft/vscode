@@ -800,8 +800,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		// Electron: workaround for https://github.com/electron/electron/issues/14258
 		// We have to detect keyboard events in the <webview> and dispatch them to our
 		// keybinding service because these events do not bubble to the parent window anymore.
-		// Create a fake KeyboardEvent from the data provided
-		const emulatedKeyboardEvent = new KeyboardEvent(type, event);
+		// Let keybindings prevent the menu bar from also handling the same shortcut.
+		const emulatedKeyboardEvent = new KeyboardEvent(type, { ...event, cancelable: true });
 		// Force override the target
 		Object.defineProperty(emulatedKeyboardEvent, 'target', {
 			get: () => this.element,
