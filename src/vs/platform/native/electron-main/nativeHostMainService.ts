@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import { exec } from 'child_process';
-import { app, BrowserWindow, clipboard, contentTracing, desktopCapturer, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, nativeImage, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, SaveDialogOptions, SaveDialogReturnValue, screen, shell, systemPreferences, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, contentTracing, desktopCapturer, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, SaveDialogOptions, SaveDialogReturnValue, screen, shell, systemPreferences, webContents } from 'electron';
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, type } from 'os';
 import { promisify } from 'util';
 import { memoize } from '../../../base/common/decorators.js';
@@ -1280,9 +1280,31 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 	//#region Clipboard
 
+	private static readonly FIND_TEXT_MIME_TYPE = 'electron application/findtext';
+
+	private getClipboard(type?: 'selection' | 'clipboard'): Electron.Clipboard {
+		if (type === 'selection' && clipboard.selection) {
+			return clipboard.selection;
+		}
+
+		return clipboard;
+	}
+
+	private toRawClipboardMimeType(format: string): `electron application/osclipboard;format="${string}"` {
+		return `electron application/osclipboard;format="${format}"`;
+	}
+
+	private toBlobPart(buffer: VSBuffer): Uint8Array<ArrayBuffer> {
+		if (buffer.buffer.buffer instanceof ArrayBuffer) {
+			return buffer.buffer as Uint8Array<ArrayBuffer>;
+		}
+
+		return new Uint8Array(buffer.buffer);
+	}
+
 	async readClipboardText(windowId: number | undefined, type?: 'selection' | 'clipboard'): Promise<string> {
 		this.logService.trace(`readClipboardText in window ${windowId} with type:`, type);
-		const clipboardText = clipboard.readText(type);
+		const clipboardText = await this.getClipboard(type).readText();
 		this.logService.trace(`clipboardText.length :`, clipboardText.length);
 		return clipboardText;
 	}
@@ -1294,35 +1316,82 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	}
 
 	async readImage(): Promise<Uint8Array> {
-		return clipboard.readImage().toPNG();
+		const items = await clipboard.read();
+		const pngItem = items.find(item => item.types.includes('image/png'));
+		if (!pngItem) {
+			return new Uint8Array(0);
+		}
+
+		const blob = await pngItem.getType('image/png');
+		return blob.bytes();
 	}
 
 	async writeImage(windowId: number | undefined, data: VSBuffer): Promise<void> {
-		clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(data.buffer)));
+		if (data.byteLength === 0) {
+			return;
+		}
+
+		return clipboard.write([
+			new ClipboardItem({
+				'image/png': new Blob([this.toBlobPart(data)], { type: 'image/png' })
+			})
+		]);
 	}
 
 	async writeClipboardText(windowId: number | undefined, text: string, type?: 'selection' | 'clipboard'): Promise<void> {
-		return clipboard.writeText(text, type);
+		return this.getClipboard(type).writeText(text);
 	}
 
-	async readClipboardFindText(windowId: number | undefined,): Promise<string> {
-		return clipboard.readFindText();
+	async readClipboardFindText(windowId: number | undefined): Promise<string> {
+		if (!isMacintosh) {
+			return '';
+		}
+
+		const items = await clipboard.read();
+		const foundItem = items.find(item => item.types.includes(NativeHostMainService.FIND_TEXT_MIME_TYPE));
+		if (!foundItem) {
+			return '';
+		}
+
+		const blob = await foundItem.getType(NativeHostMainService.FIND_TEXT_MIME_TYPE);
+		return blob.text();
 	}
 
 	async writeClipboardFindText(windowId: number | undefined, text: string): Promise<void> {
-		return clipboard.writeFindText(text);
+		if (!isMacintosh) {
+			return;
+		}
+
+		return clipboard.write([
+			new ClipboardItem({
+				[NativeHostMainService.FIND_TEXT_MIME_TYPE]: text
+			})
+		]);
 	}
 
 	async writeClipboardBuffer(windowId: number | undefined, format: string, buffer: VSBuffer, type?: 'selection' | 'clipboard'): Promise<void> {
-		return clipboard.writeBuffer(format, Buffer.from(buffer.buffer), type);
+		const mimeType = this.toRawClipboardMimeType(format);
+		return this.getClipboard(type).write([
+			new ClipboardItem({
+				[mimeType]: new Blob([this.toBlobPart(buffer)])
+			})
+		]);
 	}
 
 	async readClipboardBuffer(windowId: number | undefined, format: string): Promise<VSBuffer> {
-		return VSBuffer.wrap(clipboard.readBuffer(format));
+		const mimeType = this.toRawClipboardMimeType(format);
+		const items = await clipboard.read();
+		const foundItem = items.find(item => item.types.includes(mimeType));
+		if (!foundItem) {
+			return VSBuffer.alloc(0);
+		}
+
+		const blob = await foundItem.getType(mimeType);
+		return VSBuffer.wrap(await blob.bytes());
 	}
 
 	async hasClipboard(windowId: number | undefined, format: string, type?: 'selection' | 'clipboard'): Promise<boolean> {
-		return clipboard.has(format, type);
+		return this.getClipboard(type).has(this.toRawClipboardMimeType(format));
 	}
 
 	//#endregion
