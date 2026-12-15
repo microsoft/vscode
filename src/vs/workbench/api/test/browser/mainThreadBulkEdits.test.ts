@@ -24,6 +24,7 @@ suite('MainThreadBulkEdits', function () {
 		const fileService = new class extends mock<IFileService>() {
 			override onDidChangeFileSystemProviderCapabilities = Event.None;
 			override onDidChangeFileSystemProviderRegistrations = Event.None;
+			override onDidRunOperation = Event.None;
 
 			override hasProvider(uri: URI) {
 				return true;

@@ -1833,6 +1833,18 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this._onDidChangeBreakpoints.fire({ removed: toRemove, sessionOnly: false });
 	}
 
+	/**
+	 * Moves breakpoints at or below `source` to the corresponding location below `target`.
+	 */
+	moveBreakpoints(source: uri, target: uri): void {
+		const extUri = this.uriIdentityService.extUri;
+		const removed = this.breakpoints.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
+		const added = removed.map(bp => new Breakpoint({ ...bp.toJSON(), uri: extUri.joinPath(target, extUri.relativePath(source, bp.originalUri)!) }, this.textFileService, this.uriIdentityService, this.logService, bp.getId()));
+		this.breakpoints = this.breakpoints.filter(bp => !removed.includes(bp)).concat(added);
+		this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ added, removed, sessionOnly: false });
+	}
+
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
 		const updated: IBreakpoint[] = [];
 		this.breakpoints.forEach(bp => {

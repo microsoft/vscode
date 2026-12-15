@@ -6,7 +6,7 @@
 import { IUriIdentityService } from './uriIdentity.js';
 import { URI } from '../../../base/common/uri.js';
 import { InstantiationType, registerSingleton } from '../../instantiation/common/extensions.js';
-import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent } from '../../files/common/files.js';
+import { IFileService, FileOperation, FileSystemProviderCapabilities, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent } from '../../files/common/files.js';
 import { ExtUri, IExtUri, normalizePath } from '../../../base/common/resources.js';
 import { Event } from '../../../base/common/event.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
@@ -73,6 +73,17 @@ export class UriIdentityService implements IUriIdentityService {
 
 		this.extUri = new ExtUri(ignorePathCasing);
 		this._canonicalUris = new Map();
+
+		// a case-only rename changes the canonical form of the resource and everything below it
+		this._dispooables.add(_fileService.onDidRunOperation(e => {
+			if (e.isOperation(FileOperation.MOVE) && this.extUri.isEqual(e.resource, e.target.resource)) {
+				for (const [key, entry] of this._canonicalUris) {
+					if (this.extUri.isEqualOrParent(entry.uri, e.resource)) {
+						this._canonicalUris.delete(key);
+					}
+				}
+			}
+		}));
 	}
 
 	dispose(): void {

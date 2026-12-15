@@ -160,6 +160,19 @@ suite('Debug - Breakpoints', () => {
 		assert.strictEqual(model.getBreakpoints().length, 0);
 	});
 
+	test('move breakpoints', () => {
+		model.addBreakpoints(uri.file('/myfolder/a.js'), [{ lineNumber: 5, condition: 'i < 5', enabled: false }]);
+		model.addBreakpoints(uri.file('/other/b.js'), [{ lineNumber: 1 }]);
+		const id = model.getBreakpoints({ uri: uri.file('/myfolder/a.js') })[0].getId();
+
+		model.moveBreakpoints(uri.file('/myfolder'), uri.file('/MyFolder'));
+
+		assert.deepStrictEqual(model.getBreakpoints().map(bp => ({ path: bp.originalUri.path, lineNumber: bp.lineNumber, condition: bp.condition, enabled: bp.enabled, sameId: bp.getId() === id })), [
+			{ path: '/MyFolder/a.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
+			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
+		]);
+	});
+
 	test('function breakpoints', () => {
 		model.addFunctionBreakpoint({ name: 'foo' }, '1');
 		model.addFunctionBreakpoint({ name: 'bar' }, '2');

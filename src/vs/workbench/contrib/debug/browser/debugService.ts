@@ -25,7 +25,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IExtensionHostDebugService } from '../../../../platform/debug/common/extensionHostDebug.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { FileChangeType, FileChangesEvent, IFileService } from '../../../../platform/files/common/files.js';
+import { FileChangeType, FileChangesEvent, FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
@@ -143,6 +143,14 @@ export class DebugService implements IDebugService {
 		this.taskRunner = this.instantiationService.createInstance(DebugTaskRunner);
 
 		this.disposables.add(this.fileService.onDidFilesChange(e => this.onFileChanges(e)));
+		this.disposables.add(this.fileService.onDidRunOperation(e => {
+			if (e.isOperation(FileOperation.MOVE) && this.uriIdentityService.extUri.isEqual(e.resource, e.target.resource)) {
+				// a case-only rename keeps the file, so keep its breakpoints but adopt the new casing
+				this.model.moveBreakpoints(e.resource, e.target.resource);
+				this.debugStorage.storeBreakpoints(this.model);
+				this.sendAllBreakpoints();
+			}
+		}));
 		this.disposables.add(this.lifecycleService.onWillShutdown(this.dispose, this));
 
 		this.disposables.add(this.extensionHostDebugService.onAttachSession(event => {
