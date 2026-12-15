@@ -75,7 +75,7 @@ suite('SessionLinkAttachmentWidget', () => {
 		const codiconClass = (element: Element | null | undefined) => Array.from(element?.classList ?? []).find(className => className.startsWith('codicon-'));
 		const render = () => {
 			const label = widget.element.querySelector('.chat-attached-context-custom-text')!;
-			const status = label.nextElementSibling;
+			const status = widget.element.querySelector('.chat-session-link-attachment-status');
 			const glyph = Array.from(status?.children ?? []).findLast(child => !child.hasAttribute('data-icon-fading-out'));
 			return {
 				leadingIcon: codiconClass(label.previousElementSibling),

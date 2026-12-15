@@ -2812,19 +2812,23 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	align-items: center;
 	justify-content: center;
 	flex: 0 0 var(--vscode-codiconFontSize);
-	margin-inline-start: var(--vscode-spacing-size20);
 
 	& > .codicon {
 		font-size: var(--vscode-codiconFontSize-compact);
 	}
 }
 
+.interactive-session .chat-attached-context .chat-attached-context-attachment > .chat-session-link-attachment-status {
+	margin-inline-start: var(--vscode-spacing-size20);
+}
+
 .interactive-session .chat-attached-context .chat-attachment-has-actions {
 	padding-inline: var(--vscode-spacing-size20);
 
 	& > .chat-attachment-actions {
-		display: none;
+		display: flex;
 		order: 1;
+		flex-shrink: 0;
 		align-self: stretch;
 		gap: var(--vscode-spacing-size20);
 		padding-block: var(--vscode-spacing-size20);
@@ -2832,6 +2836,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 
 	& > .chat-attachment-actions > .chat-attachment-action {
+		display: none;
 		width: var(--vscode-spacing-size160);
 		height: auto;
 		margin: 0;
@@ -2844,11 +2849,11 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	&.chat-attachment-show-actions {
 		width: var(--chat-attachment-width);
 
-		& > .chat-attachment-actions {
+		& > .chat-attachment-actions > .chat-attachment-action {
 			display: flex;
 		}
 
-		& > .chat-session-link-attachment-status {
+		& > .chat-attachment-actions > .chat-session-link-attachment-status {
 			display: none;
 		}
 	}

@@ -119,12 +119,11 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		const typeIcon = this._chatId ? Codicon.commentDiscussion : Codicon.agent;
 		dom.append(this.element, dom.$(`span.chat-attached-context-icon${ThemeIcon.asCSSSelector(typeIcon)}`, { 'aria-hidden': 'true' }));
 		const label = dom.append(this.element, dom.$('span.chat-attached-context-custom-text'));
-		const statusContainer = dom.append(this.element, dom.$('span.chat-session-link-attachment-status', { 'aria-hidden': 'true' }));
+		// The status takes the place of the actions while they are hidden.
+		const actions = options.supportsDeletion ? this._addRemoveHandlers(options.shouldFocusClearButton) : undefined;
+		const statusContainer = dom.append(actions ?? this.element, dom.$('span.chat-session-link-attachment-status', { 'aria-hidden': 'true' }));
 		const statusIcon = this._register(instantiationService.createInstance(SessionStatusIcon, statusContainer));
 		statusIcon.setCompact(true);
-		if (options.supportsDeletion) {
-			this._addRemoveHandlers(options.shouldFocusClearButton);
-		}
 
 		const sessionsChanged = observableSignalFromEvent(this, sessionsManagementService.onDidChangeSessions);
 		const session = derived(this, reader => {
@@ -210,9 +209,10 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		};
 	}
 
-	/** Removes the pill as the other attachment pills do: with its clear button, Delete or Backspace, or a middle click. */
-	private _addRemoveHandlers(shouldFocusClearButton: boolean): void {
-		const clearButton = addChatAttachmentAction(appendChatAttachmentActions(this.element, this._store), this._store, 'chat-attachment-remove', localize('sessionLinkAttachment.remove', "Remove"), Codicon.closeCompact);
+	/** Removes the pill as the other attachment pills do: with its clear button, Delete or Backspace, or a middle click. Returns the container of the pill's actions. */
+	private _addRemoveHandlers(shouldFocusClearButton: boolean): HTMLElement {
+		const actions = appendChatAttachmentActions(this.element, this._store);
+		const clearButton = addChatAttachmentAction(actions, this._store, 'chat-attachment-remove', localize('sessionLinkAttachment.remove', "Remove"), Codicon.closeCompact);
 		this._register(clearButton.onDidClick(e => this._onDidDelete.fire(e)));
 		this._register(dom.addStandardDisposableListener(this.element, dom.EventType.KEY_DOWN, e => {
 			if (e.keyCode === KeyCode.Backspace || e.keyCode === KeyCode.Delete) {
@@ -229,6 +229,7 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		if (shouldFocusClearButton) {
 			clearButton.focus();
 		}
+		return actions;
 	}
 
 	private async _open(): Promise<void> {

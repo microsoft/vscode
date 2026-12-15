@@ -146,14 +146,9 @@ export function updateChatAttachmentActions(element: HTMLElement, show = false):
 	}
 	if (show) {
 		// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
-		// It only grows when its label is too short to make room for them.
-		const width = dom.getWindow(element).getComputedStyle(element).width;
-		element.style.setProperty('--chat-attachment-width', width);
+		// Its label is shortened to make room for them instead.
+		element.style.setProperty('--chat-attachment-width', dom.getWindow(element).getComputedStyle(element).width);
 		element.classList.add('chat-attachment-show-actions');
-		const overflow = element.scrollWidth - element.clientWidth;
-		if (overflow > 0) {
-			element.style.setProperty('--chat-attachment-width', `${parseFloat(width) + overflow}px`);
-		}
 	} else {
 		element.classList.remove('chat-attachment-show-actions');
 		element.style.removeProperty('--chat-attachment-width');

@@ -870,7 +870,7 @@ suite('ChatAttachmentsContentPart', () => {
 			});
 		});
 
-		test('should keep the width of a pill while it shows its actions, unless they would not fit', () => {
+		test('should keep the width of a pill while it shows its actions', () => {
 			const workbench = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 			disposables.add(toDisposable(() => workbench.remove()));
 			const theme = new TestColorTheme();
@@ -883,13 +883,13 @@ suite('ChatAttachmentsContentPart', () => {
 			const session = dom.append(workbench, dom.$('.interactive-session'));
 			const container = dom.append(session, dom.$('.chat-attached-context'));
 			const contextResourceLabels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
-			const hover = (name: string) => {
+			const hover = (name: string, markUp?: () => Promise<void>) => {
 				const widget = disposables.add(instantiationService.createInstance(
 					ImageAttachmentWidget,
 					undefined,
 					{ kind: 'image', id: name, name, value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png' },
 					undefined,
-					{ shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true, markUp: async () => { } },
+					{ shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true, markUp },
 					container,
 					contextResourceLabels
 				));
@@ -903,12 +903,13 @@ suite('ChatAttachmentsContentPart', () => {
 					actionsFit: shown.width > 0 && shown.right <= pill.right,
 				};
 				widget.element.dispatchEvent(new MouseEvent('mouseleave'));
-				return { ...result, hidesActions: actions.getBoundingClientRect().width === 0 };
+				return { ...result, hidesActions: actions.getBoundingClientRect().width === 0, restoresWidth: widget.element.getBoundingClientRect().width === resting };
 			};
 
-			assert.deepStrictEqual({ long: hover('A screenshot of the settings editor'), short: hover('a') }, {
-				long: { keepsWidth: true, actionsFit: true, hidesActions: true },
-				short: { keepsWidth: false, actionsFit: true, hidesActions: true },
+			const markUp = async () => { };
+			assert.deepStrictEqual({ long: hover('A screenshot of the settings editor', markUp), short: hover('a.png') }, {
+				long: { keepsWidth: true, actionsFit: true, hidesActions: true, restoresWidth: true },
+				short: { keepsWidth: true, actionsFit: true, hidesActions: true, restoresWidth: true },
 			});
 		});
 
