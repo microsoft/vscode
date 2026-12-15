@@ -11,8 +11,12 @@ import { sep } from '../../../base/common/path.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
 import { Event } from '../../../base/common/event.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
 import { IServerChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { isLinux, isMacintosh } from '../../../base/common/platform.js';
+import { ILogService } from '../../log/common/log.js';
+import { IActionPlatformCliPin } from '../common/actionPlatformCliVersion.js';
+import { ActionPlatformCliManager } from './actionPlatformCliInstall.js';
 import {
 	ACTION_PLATFORM_CLI_SERVICE,
 	cliCredentialsFromEnv,
@@ -25,6 +29,7 @@ import {
 	ActionPlatformRequestCommand,
 	ACTION_PLATFORM_REQUEST_TIMEOUT,
 	ACTION_PLATFORM_RESPONSE_LIMIT,
+	CLI_RESOLUTION_EVENT,
 	IActionPlatformRequest,
 	IActionPlatformResponse,
 	isAllowedActionPlatformUrl,
@@ -34,13 +39,25 @@ import { AGENT_PROCESS_EVENT, IAgentSignalRequest, IAgentSpawnRequest, IAgentWri
 import { gitClone, gitPull, gitStatus, taskGit } from './actionPlatformGit.js';
 import { AgentProcesses, detectTools, runCommand } from './actionPlatformAgents.js';
 
-export class ActionPlatformRequestChannel implements IServerChannel {
+export class ActionPlatformRequestChannel extends Disposable implements IServerChannel {
 
-	private readonly agents = new AgentProcesses();
+	private readonly cli: ActionPlatformCliManager;
+	private readonly agents: AgentProcesses;
+
+	constructor(userDataPath: string, pin: IActionPlatformCliPin | undefined, logService: ILogService) {
+		super();
+		this.cli = this._register(new ActionPlatformCliManager(userDataPath, pin, logService));
+		this.agents = this._register(new AgentProcesses(this.cli));
+		this.cli.start();
+	}
 
 	listen<T>(_ctx: unknown, event: string): Event<T> {
 		if (event === AGENT_PROCESS_EVENT) {
 			return this.agents.onEvent as Event<unknown> as Event<T>;
+		}
+
+		if (event === CLI_RESOLUTION_EVENT) {
+			return this.cli.onDidChange as Event<unknown> as Event<T>;
 		}
 
 		throw new Error(`Unknown event: ${event}`);
@@ -63,17 +80,21 @@ export class ActionPlatformRequestChannel implements IServerChannel {
 			case ActionPlatformRequestCommand.GitPull:
 				return await gitPull(arg as IActionPlatformGitStatusRequest) as T;
 			case ActionPlatformRequestCommand.DetectTools:
-				return await detectTools() as T;
+				return await detectTools(this.cli) as T;
 			case ActionPlatformRequestCommand.TaskGit:
 				return await taskGit(arg as TaskGitRequest) as T;
 			case ActionPlatformRequestCommand.RunCommand:
-				return await runCommand(arg as ICommandRunRequest) as T;
+				return await runCommand(arg as ICommandRunRequest, this.cli) as T;
 			case ActionPlatformRequestCommand.AgentSpawn:
 				return await this.agents.spawn(arg as IAgentSpawnRequest) as T;
 			case ActionPlatformRequestCommand.AgentWrite:
 				return this.agents.write(arg as IAgentWriteRequest) as T;
 			case ActionPlatformRequestCommand.AgentSignal:
 				return this.agents.signal(arg as IAgentSignalRequest) as T;
+			case ActionPlatformRequestCommand.CliResolution:
+				return await this.cli.resolve((arg as { refresh?: boolean } | undefined)?.refresh === true) as T;
+			case ActionPlatformRequestCommand.CliInstall:
+				return await this.cli.install() as T;
 			default:
 				throw new Error(`Unknown command: ${command}`);
 		}

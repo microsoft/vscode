@@ -138,12 +138,12 @@ export interface IMissionCounters {
 	readonly cost: number;
 }
 
-export function laneBucket(lane: Pick<ITaskApp, 'stage' | 'status'>): keyof Pick<IMissionCounters, 'running' | 'waiting' | 'review' | 'blocked' | 'failed'> | undefined {
+export function laneBucket(lane: Pick<ITaskApp, 'stage' | 'status' | 'dependencyWait'>): keyof Pick<IMissionCounters, 'running' | 'waiting' | 'review' | 'blocked' | 'failed'> | undefined {
 	if (lane.status === 'waiting') {
 		return 'waiting';
 	}
 
-	if (lane.status === 'running' || lane.status === 'queued') {
+	if (lane.status === 'running' || lane.status === 'queued' || (lane.status === 'blocked' && lane.dependencyWait)) {
 		return 'running';
 	}
 
@@ -215,7 +215,7 @@ export interface ILaneContext {
 /**
  * Whether a lane action is available for the lane state and the token scope.
  */
-export function canRunLaneAction(action: LaneAction, lane: Pick<ITaskApp, 'stage' | 'status' | 'worktreePath' | 'pullRequest' | 'pendingPermission'>, context: ILaneContext): boolean {
+export function canRunLaneAction(action: LaneAction, lane: Pick<ITaskApp, 'stage' | 'status' | 'worktreePath' | 'pullRequest' | 'pendingPermission' | 'dependencyWait'>, context: ILaneContext): boolean {
 	if (context.readOnly && action !== LaneAction.OpenWorktree && action !== LaneAction.ReviewDiff) {
 		return false;
 	}
@@ -227,7 +227,7 @@ export function canRunLaneAction(action: LaneAction, lane: Pick<ITaskApp, 'stage
 		case LaneAction.ReviewDiff:
 			return !!lane.worktreePath;
 		case LaneAction.Retry:
-			return lane.status === 'blocked' || lane.status === 'failed' || lane.status === 'stopped';
+			return (lane.status === 'blocked' && !lane.dependencyWait) || lane.status === 'failed' || lane.status === 'stopped';
 		case LaneAction.SendInstruction:
 			return context.agentRunning && !context.paused;
 		case LaneAction.Pause:
@@ -601,7 +601,7 @@ export interface ILaneError {
  * Error of a failed or blocked lane: the failed stage record, else the blocked reason.
  */
 export function laneError(lane: ITaskApp): ILaneError | undefined {
-	if (lane.status !== 'failed' && lane.status !== 'blocked' && lane.status !== 'stopped') {
+	if ((lane.status !== 'failed' && lane.status !== 'blocked' && lane.status !== 'stopped') || (lane.status === 'blocked' && lane.dependencyWait)) {
 		return undefined;
 	}
 

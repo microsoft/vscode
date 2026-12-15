@@ -239,5 +239,9 @@
 		}
 	],
 	"builtInExtensionsEnabledWithAutoUpdates": [],
-	"sessionsWindowAllowedExtensions": []
+	"sessionsWindowAllowedExtensions": [],
+	"actionPlatformCli": {
+		"pinned": "0.87.1",
+		"range": ">=0.87.0 <0.88.0"
+	}
 }

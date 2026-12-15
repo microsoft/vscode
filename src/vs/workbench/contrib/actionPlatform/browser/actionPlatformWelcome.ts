@@ -23,7 +23,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ActionPlatformApiError, ActionPlatformSettings, normalizeServerUrl } from '../common/actionPlatform.js';
+import { ActionPlatformApiError, ActionPlatformCommands, ActionPlatformSettings, normalizeServerUrl } from '../common/actionPlatform.js';
 import { hostOf } from '../common/actionPlatformHttp.js';
 import {
 	ACTION_PLATFORM_WELCOME_DISMISSED_KEY,
@@ -31,6 +31,7 @@ import {
 	ActionPlatformSignInState,
 	resolveSignInServer,
 } from '../common/actionPlatformSignIn.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSignInResult } from './actionPlatformAuthenticationProvider.js';
 import { ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND } from './actionPlatformWorkspacesEditor.js';
 import './media/actionPlatformWelcome.css';
@@ -74,6 +75,7 @@ export class ActionPlatformWelcome extends Disposable {
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 
@@ -157,6 +159,14 @@ export class ActionPlatformWelcome extends Disposable {
 		this.previouslyFocused = undefined;
 	}
 
+	private useLocally(): void {
+		this.cancelFlow();
+		this.backend.setMode('local');
+		this.storageService.store(ACTION_PLATFORM_WELCOME_DISMISSED_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
+		this.hide();
+		this.commandService.executeCommand(ActionPlatformCommands.AddLocalFolder);
+	}
+
 	private onEscape(): void {
 		if (this.model.isBusy) {
 			this.cancelFlow();
@@ -195,6 +205,7 @@ export class ActionPlatformWelcome extends Disposable {
 		this.focusFirst();
 
 		if (state.kind === 'success') {
+			this.backend.setMode('remote');
 			this.storageService.store(ACTION_PLATFORM_WELCOME_DISMISSED_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
 			this.closeTimer.value = disposableTimeout(() => this.hide(), SUCCESS_CLOSE_DELAY);
 		}
@@ -290,6 +301,7 @@ export class ActionPlatformWelcome extends Disposable {
 		}
 
 		this.button(actions, localize('actionPlatform.welcome.signIn', "Sign in with Action Platform"), 'primary', store, () => this.signInWithBrowser());
+		this.button(actions, localize('actionPlatform.welcome.useLocally', "Use Locally"), 'secondary', store, () => this.useLocally()).title = localize('actionPlatform.welcome.useLocallyTitle', "Work with folders on this machine, without an Action Platform server");
 
 		if (this.serverFieldVisible()) {
 			const field = append(actions, $('.action-platform-welcome-field'));

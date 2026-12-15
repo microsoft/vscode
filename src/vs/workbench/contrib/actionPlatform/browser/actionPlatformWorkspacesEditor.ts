@@ -49,6 +49,7 @@ import {
 } from '../common/actionPlatformWorkspacesPage.js';
 import { ACTION_PLATFORM_OPEN_APP_COMMAND } from './actionPlatformAppEditor.js';
 import { IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp, IWorkspaceOrganization } from './actionPlatformWorkspaces.js';
 import {
@@ -130,6 +131,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super(ActionPlatformWorkspacesEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -138,6 +140,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		this.root = append(parent, $('.action-platform-workspaces'));
 		this._register(this.workspaces.onDidChange(() => this.render()));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.backend.onDidChange(() => this.render()));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('actionPlatform')) {
 				this.render();
@@ -166,6 +169,10 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		const target = this.focusTargets.get('search') ?? this.focusTargets.values().next().value;
 
 		target?.focus();
+	}
+
+	private get connected(): boolean {
+		return this.backend.mode === 'local' || !!this.session;
 	}
 
 	private async loadSession(): Promise<void> {
@@ -199,7 +206,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		const body = append(this.root, $('.ap-ws-body'));
 		const organization = this.current;
 
-		if (!this.session || !organization) {
+		if (!this.connected || !organization) {
 			this.renderEmptyMain(body, store);
 		} else {
 			this.renderMain(body, organization, store);
@@ -214,9 +221,11 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		const strip = append(container, $('.ap-ws-strip'));
 		const dot = append(strip, $('span.ap-ws-dot'));
 
-		dot.classList.toggle('off', !this.session);
+		dot.classList.toggle('off', !this.connected);
 
-		if (this.session) {
+		if (this.backend.mode === 'local') {
+			append(strip, $('span')).textContent = localize('actionPlatform.ws.localMode', "Local mode, no Action Platform server");
+		} else if (this.session) {
 			const who = append(strip, $('span'));
 
 			who.append(localize('actionPlatform.ws.signedInAs', "Signed in as "));
@@ -233,7 +242,14 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		const main = append(container, $('.ap-ws-main'));
 		const empty = append(main, $('.ap-ws-empty'));
 
-		if (!this.session) {
+		if (this.backend.mode === 'local' && !this.workspaces.loading && !this.workspaces.apps().length) {
+			append(empty, $('div')).textContent = localize('actionPlatform.ws.localEmpty', "Add the folders of your repositories to work with them locally.");
+			this.button(append(empty, $('.ap-ws-empty-actions')), '.ap-ws-btn.primary', 'addFolder', store, () => this.commandService.executeCommand(ActionPlatformCommands.AddLocalFolder)).textContent = localize('actionPlatform.ws.addFolder', "Add Local Folder");
+
+			return;
+		}
+
+		if (!this.connected) {
 			append(empty, $('div')).textContent = localize('actionPlatform.ws.signInText', "Sign in to see the organizations, projects and apps you can work on.");
 			this.button(append(empty, $('.ap-ws-empty-actions')), '.ap-ws-btn.primary', 'signIn', store, () => this.commandService.executeCommand(ActionPlatformCommands.ShowWelcome)).textContent = localize('actionPlatform.ws.signIn', "Sign In");
 
@@ -591,6 +607,7 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 		@IEditorService editorService: IEditorService,
 		@IViewsService viewsService: IViewsService,
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@IActionPlatformBackend backend: IActionPlatformBackend,
 	) {
 		super();
 
@@ -610,7 +627,7 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 		}));
 
 		const openWhenSignedIn = async () => {
-			if (await platform.session()) {
+			if (await backend.isConnected()) {
 				openWorkspacesEditor(editorService);
 			}
 		};
@@ -618,6 +635,7 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 		openWhenSignedIn();
 
 		this._register(platform.onDidChangeSessions(() => openWhenSignedIn()));
+		this._register(backend.onDidChange(() => openWhenSignedIn()));
 	}
 }
 

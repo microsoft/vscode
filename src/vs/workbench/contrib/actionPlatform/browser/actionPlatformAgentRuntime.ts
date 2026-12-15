@@ -11,6 +11,7 @@ import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentCliId, AgentProcessEvent } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
+import { cliFeaturesEnabled } from '../../../../platform/actionPlatformRequest/common/actionPlatformCliVersion.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -155,7 +156,8 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 
 	private async launch(runId: string, run: IRun, options: IAgentLaunchOptions): Promise<void> {
 		const worktree = URI.file(options.worktree);
-		const files = run.provider.configureMcp(DEFAULT_MCP_SERVER);
+		const cli = await this.platform.cliResolution().catch(() => undefined);
+		const files = cli && cliFeaturesEnabled(cli) && cli.path ? run.provider.configureMcp({ ...DEFAULT_MCP_SERVER, command: cli.path }) : [];
 
 		for (const file of files) {
 			await this.fileService.writeFile(joinPath(worktree, file.relativePath), VSBuffer.fromString(file.content));

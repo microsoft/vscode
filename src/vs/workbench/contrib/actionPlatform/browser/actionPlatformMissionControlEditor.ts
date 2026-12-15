@@ -6,6 +6,7 @@
 import './media/actionPlatformTasks.css';
 import './media/actionPlatformMissionControl.css';
 import './media/actionPlatformTaskDetails.css';
+import './media/actionPlatformInitiatives.css';
 import { $, addDisposableListener, append, clearNode, Dimension, EventType, getActiveElement, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IAction, toAction } from '../../../../base/common/actions.js';
@@ -72,12 +73,16 @@ import {
 	splitContextUpdates,
 	StepState,
 } from '../common/actionPlatformMissionControl.js';
-import { ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, readyToSend, TaskState } from '../common/actionPlatformTasks.js';
+import { initiativeLaneGraph, taskLaneRelations } from '../common/actionPlatformInitiatives.js';
+import { initiativeSiblingLanes, ITask, ITaskApp, LANE_STAGES, laneDependencyState, LaneStage, LaneStatus, readyToSend, TaskState } from '../common/actionPlatformTasks.js';
 import { IActionPlatformContextUpdates } from './actionPlatformContextUpdates.js';
 import { renderErrorAlert } from './actionPlatformErrorAlert.js';
 import { IActionPlatformEventBus } from './actionPlatformEventBus.js';
+import { renderLaneGraph } from './actionPlatformInitiativeParts.js';
+import { IActionPlatformInitiativesService } from './actionPlatformInitiativesService.js';
 import { button, formatElapsed, formatTokens, laneElapsed, laneStatusClass, laneStatusLabel, laneUsageLabel, stageLabel } from './actionPlatformMissionControlParts.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { describeEvent, IActionPlatformTaskEngine } from './actionPlatformTaskEngineService.js';
 import { ActionPlatformTaskCommands, stateLabel } from './actionPlatformTasksEditor.js';
@@ -380,10 +385,12 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		@IThemeService themeService: IThemeService,
 		@IStorageService private readonly storage: IStorageService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
+		@IActionPlatformInitiativesService private readonly initiatives: IActionPlatformInitiativesService,
 		@IActionPlatformTaskEngine private readonly engine: IActionPlatformTaskEngine,
 		@IActionPlatformContextUpdates private readonly contextUpdates: IActionPlatformContextUpdates,
 		@IActionPlatformEventBus private readonly bus: IActionPlatformEventBus,
 		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IEditorService private readonly editorService: IEditorService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -417,6 +424,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 				this.renderScheduler.schedule();
 			}
 		}));
+		this._register(this.initiatives.onDidChange(() => this.renderScheduler.schedule()));
 		this._register(this.engine.onDidChangePause(() => this.renderScheduler.schedule()));
 		this._register(this.engine.onDidAgentEvent(({ taskId, appId, event }) => {
 			const text = describeEvent(event);
@@ -430,6 +438,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			}
 		}));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.backend.onDidChange(() => this.loadSession()));
 		this.loadSession();
 	}
 
@@ -582,10 +591,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	}
 
 	private async loadSession(): Promise<void> {
-		const session = await this.platform.session().catch(() => undefined);
+		const access = await this.backend.access();
 
-		this.signedIn = !!session;
-		this.canWrite = !!session?.scopes.includes('write');
+		this.signedIn = access.connected;
+		this.canWrite = access.canWrite;
 		this.render();
 	}
 
@@ -657,6 +666,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 			this.renderMetrics(this.main, task, store);
 			this.renderPipeline(this.main, task, store);
+			this.renderInitiative(this.main, task, store);
 			this.renderLanes(this.main, task, store);
 			this.renderInspector(this.main, task, store);
 		}
@@ -693,6 +703,17 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		append(titleRow, $('h1')).textContent = task.title;
 		append(titleRow, $(`span.ap-t-status.${tone || 'neutral'}`)).textContent = stateLabel(task.state);
+
+		const initiative = task.initiativeId ? this.initiatives.get(task.initiativeId) : undefined;
+
+		if (initiative) {
+			const chip = button(titleRow, '.ap-ini-chip', '', store, () => this.commandService.executeCommand(ActionPlatformTaskCommands.OpenInitiative, initiative.id));
+
+			append(chip, $('span.ap-ini-diamond'));
+			append(chip, $('span')).textContent = initiative.name;
+			chip.title = localize('actionPlatform.mc.openInitiative', "Open Initiative");
+			chip.dataset.focusKey = 'initiative';
+		}
 
 		const sub = append(titles, $('.ap-td-sub'));
 
@@ -747,7 +768,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const anyPaused = task.apps.some(lane => this.engine.isPaused(task.id, lane.appId));
 		const anyActive = task.apps.some(lane => lane.status === 'running' || lane.status === 'queued' || lane.status === 'waiting');
 
-		const needsRetry = task.apps.some(lane => lane.status === 'blocked' || lane.status === 'failed' || lane.status === 'stopped');
+		const needsRetry = task.apps.some(lane => (lane.status === 'blocked' && !lane.dependencyWait) || lane.status === 'failed' || lane.status === 'stopped');
 
 		if (needsRetry && !anyActive) {
 			iconButton(actions, '.ap-td-btn.primary', Codicon.debugRerun, localize('actionPlatform.mc.retryAll', "Retry"), store, () => this.engine.retry([task.id])).dataset.focusKey = 'retry';
@@ -824,6 +845,65 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 				await this.tasksService.archive([task.id]);
 			}
 		});
+	}
+
+	private renderInitiative(container: HTMLElement, task: ITask, store: DisposableStore): void {
+		const initiative = task.initiativeId ? this.initiatives.get(task.initiativeId) : undefined;
+
+		if (!initiative) {
+			return;
+		}
+
+		const graph = initiativeLaneGraph(this.tasksService.tasks.filter(candidate => candidate.initiativeId === initiative.id));
+
+		if (!graph.nodes.length) {
+			return;
+		}
+
+		const section = append(container, $('.ap-ini-section.ap-td-initiative'));
+		const head = append(section, $('.ap-ini-section-head'));
+
+		append(head, $('h2')).textContent = localize('actionPlatform.mc.initiativeLanes', "Initiative lanes");
+		append(head, $('span.ap-ini-spacer'));
+		button(head, '.ap-ini-link', localize('actionPlatform.mc.openInitiativeLink', "Open Initiative"), store, () => this.commandService.executeCommand(ActionPlatformTaskCommands.OpenInitiative, initiative.id)).dataset.focusKey = 'initiativeLink';
+		renderLaneGraph(append(section, $('.ap-ini-box.ap-ini-graph-box')), graph, task.id, store, taskId => this.commandService.executeCommand(ActionPlatformTaskCommands.Open, taskId));
+
+		const relations = taskLaneRelations(task.id, graph);
+		const boxes = append(section, $('.ap-ini-relations'));
+		const waiting = append(boxes, $('.ap-ini-relation'));
+		const blocking = append(boxes, $('.ap-ini-relation'));
+
+		append(waiting, $('h2')).textContent = localize('actionPlatform.mc.waitingOn', "Waiting on");
+		append(blocking, $('h2')).textContent = localize('actionPlatform.mc.blocking', "Blocking");
+
+		const row = (host: HTMLElement, satisfied: boolean, text: string, status?: string) => {
+			const item = append(host, $('.ap-ini-relation-row'));
+
+			append(item, $(`span.ap-ini-dot.${satisfied ? 'ok' : 'warn'}`));
+			append(item, $('span')).textContent = text;
+
+			if (status) {
+				append(item, $(`span.ap-ini-relation-status.${satisfied ? 'ok' : 'warn'}`)).textContent = status;
+			}
+		};
+
+		for (const edge of relations.waitingOn) {
+			row(append(waiting, $('.ap-ini-box')), edge.satisfied, edge.satisfied
+				? localize('actionPlatform.mc.waitingOnReached', "{0} reached {1}", edge.from.lane.appName, stageLabel(edge.stage))
+				: localize('actionPlatform.mc.waitingOnPending', "{0} has not reached {1}", edge.from.lane.appName, stageLabel(edge.stage)), edge.satisfied ? localize('actionPlatform.mc.satisfied', "satisfied") : localize('actionPlatform.mc.pending', "waiting"));
+		}
+
+		for (const edge of relations.blocking) {
+			row(append(blocking, $('.ap-ini-box')), edge.satisfied, localize('actionPlatform.mc.blockingLane', "{0} starts after {1} reaches {2}", edge.to.lane.appName, edge.from.lane.appName, stageLabel(edge.stage)));
+		}
+
+		if (!relations.waitingOn.length) {
+			append(waiting, $('.ap-ini-hint')).textContent = localize('actionPlatform.mc.noWaiting', "This task waits for nothing.");
+		}
+
+		if (!relations.blocking.length) {
+			append(blocking, $('.ap-ini-hint')).textContent = localize('actionPlatform.mc.noBlocking', "Nothing waits for this task.");
+		}
 	}
 
 	private renderMetrics(container: HTMLElement, task: ITask, store: DisposableStore): void {
@@ -1061,12 +1141,14 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		for (const lane of lanes) {
 			const context = this.laneContext(task, lane);
 			const expanded = this.isExpanded(task, lane);
-			const tone = laneStatusClass(lane.status);
+			const waitingOnLane = lane.status === 'blocked' && !!lane.dependencyWait;
+			const tone = waitingOnLane ? '' : laneStatusClass(lane.status);
 			const card = append(list, $(`.ap-td-lane.${lane.status}${tone ? `.${tone}` : ''}${lane.appId === this.selectedApp ? '.selected' : ''}${expanded ? '.expanded' : ''}`));
 			const head = append(card, $('.ap-td-lane-head'));
 			const retry = retryInfo(lane, max);
 			const elapsed = laneElapsed(lane, now);
-			const status = context.paused ? localize('actionPlatform.mc.paused', "Paused") : laneStatusLabel(lane.status);
+			const dependency = waitingOnLane ? laneDependencyState(task, lane, initiativeSiblingLanes(task, this.tasksService.tasks)) : undefined;
+			const status = context.paused ? localize('actionPlatform.mc.paused', "Paused") : dependency?.waitingFor ?? laneStatusLabel(lane.status);
 
 			card.setAttribute('role', 'listitem');
 			store.add(addDisposableListener(head, EventType.CLICK, () => this.toggleLane(task, lane)));
@@ -1082,7 +1164,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 			const icon = append(toggle, $('span.ap-td-lane-icon'));
 
-			icon.appendChild(renderIcon(context.paused ? Codicon.debugPause : laneIcon(lane.status)));
+			icon.appendChild(renderIcon(context.paused ? Codicon.debugPause : waitingOnLane ? Codicon.clock : laneIcon(lane.status)));
 			append(toggle, $('strong.ap-td-lane-name')).textContent = lane.appName;
 
 			const facts = [

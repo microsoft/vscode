@@ -42,6 +42,7 @@ import {
 	setupChecks,
 } from '../common/actionPlatformDefaults.js';
 import { ActionPlatformWorkspaceSettings } from '../common/actionPlatformWorkspaces.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces } from './actionPlatformWorkspaces.js';
 
@@ -217,7 +218,7 @@ export class ActionPlatformQuickSetupEditor extends EditorPane {
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
 		@IStorageService private readonly storage: IStorageService,
-		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -245,12 +246,12 @@ export class ActionPlatformQuickSetupEditor extends EditorPane {
 		this.checks = undefined;
 		this.render();
 
-		const [session, tools] = await Promise.all([this.platform.session(), this.detection.detect(force)]);
+		const [access, tools] = await Promise.all([this.backend.access(), this.detection.detect(force)]);
 		const root = this.configurationService.getValue<string>(ActionPlatformWorkspaceSettings.Root);
 
 		this.checks = setupChecks({
-			signedIn: !!session,
-			scopes: session?.scopes ?? [],
+			signedIn: access.connected,
+			scopes: access.scopes,
 			root: root || (this.workspaces.apps().length ? '~' : undefined),
 			clonedApps: this.workspaces.apps().filter(app => this.workspaces.isCloned(app)).length,
 			tools

@@ -12,6 +12,7 @@ import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { ITaskGitResult, parsePorcelainStatus, parseWorktreeList, TaskGitRequest } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
+import { cliFeaturesEnabled } from '../../../../platform/actionPlatformRequest/common/actionPlatformCliVersion.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -20,10 +21,11 @@ import { createDecorator, ServicesAccessor } from '../../../../platform/instanti
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AgentEvent, IToolCall } from '../common/actionPlatformAgents.js';
-import { IActionPlatformContextEntries } from '../common/actionPlatformContextEntries.js';
+import { GH_WORKFLOWS_ARGV, ghRunsArgv, hasGhWorkflows, parseCreatedIssue, parseGhRuns } from '../common/actionPlatformBackend.js';
 import { routeCandidates } from '../common/actionPlatformDefaults.js';
 import { detectQualityCommands } from '../common/actionPlatformAutomation.js';
 import { IActionPlatformPipelines } from '../common/actionPlatformPipelines.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import {
 	detectInstallCommand,
 	detectTestCommand,
@@ -37,13 +39,14 @@ import {
 	parseLog,
 	TaskEngine,
 } from '../common/actionPlatformTaskEngine.js';
-import { ITask, LaneStage } from '../common/actionPlatformTasks.js';
+import { ITask, LaneStage, lanesReadyToStart } from '../common/actionPlatformTasks.js';
 import { allowOncePattern, IActionPlatformAgentRuntime } from './actionPlatformAgentRuntime.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { ActionPlatformTaskCommands } from './actionPlatformTasksEditor.js';
+import { IActionPlatformInitiativesService } from './actionPlatformInitiativesService.js';
 import { IActionPlatformTasksService, ITaskEventRecord } from './actionPlatformTasksService.js';
-import { IActionPlatformWorkspaces } from './actionPlatformWorkspaces.js';
+import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
 export const IActionPlatformTaskEngine = createDecorator<IActionPlatformTaskEngine>('actionPlatformTaskEngine');
 
@@ -113,12 +116,15 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IFileService private readonly fileService: IFileService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IActionPlatformInitiativesService private readonly initiatives: IActionPlatformInitiativesService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 		this.enginePorts = this.ports();
 		this.engine = new TaskEngine(this.enginePorts);
 		this._register(toDisposable(() => this.engine.dispose()));
 		this.onDidChangeLane = this.engine.onDidChangeLane;
+		this._register(this.engine.onDidChangeLane(() => this.startReadyDependents()));
 		this.limiter = new Limiter(detection.defaults().maxParallel);
 		this._register(detection.onDidChange(() => this.limiter = new Limiter(detection.defaults().maxParallel)));
 		this._register(runtime.onDidEvent(({ runId, event }) => this.onAgentEvent(runId, event)));
@@ -144,8 +150,12 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				addExclude: (repo, entry) => this.addExclude(repo, entry),
 			},
 			platform: {
-				canWrite: async () => !!(await this.platform.session())?.scopes.includes('write'),
+				canWrite: async () => this.backend.mode === 'local' || !!(await this.platform.session())?.scopes.includes('write'),
 				createIssue: async (task, appId, body) => {
+					if (this.backend.mode === 'local') {
+						return this.createIssueWithGh(task, appId, body);
+					}
+
 					const path = `${this.appPath(task, this.registryId(task, appId))}/issues`;
 
 					try {
@@ -156,18 +166,43 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				},
 				findIssuePullRequests: (task, appId, issueNumber) => this.findIssuePullRequestsWithGh(task, appId, issueNumber),
 				findPullRequest: async (task, appId, branch) => {
+					if (this.backend.mode === 'local') {
+						return this.findPullRequestWithGh(task, appId, branch);
+					}
+
 					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
 					return asPullRequest(result) ?? await this.findPullRequestWithGh(task, appId, branch);
 				},
-				push: async (task, appId, body) => asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, this.registryId(task, appId))}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
-				ciRuns: async (task, appId, branch) => (await this.platform.request<IActionPlatformPipelines>(`${this.appPath(task, appId)}/ci/runs?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None)).runs ?? [],
+				push: async (task, appId, body) => this.backend.mode === 'local' ? this.pushWithGh(task, appId, body) : asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, this.registryId(task, appId))}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
+				ciRuns: async (task, appId, branch) => this.backend.mode === 'local' ? parseGhRuns((await this.ghInApp(task, appId, ghRunsArgv(branch))).output) : (await this.platform.request<IActionPlatformPipelines>(`${this.appPath(task, appId)}/ci/runs?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None)).runs ?? [],
+				ciConfigured: async (task, appId) => {
+					if (this.backend.mode !== 'local') {
+						return undefined;
+					}
+
+					const result = await this.ghInApp(task, appId, GH_WORKFLOWS_ARGV);
+
+					return result.code === 0 ? hasGhWorkflows(result.output) : undefined;
+				},
 				ciPrompt: async (task, appId, run) => {
+					if (this.backend.mode === 'local') {
+						return (await this.ghInApp(task, appId, ['gh', 'run', 'view', String(run), '--log-failed'])).output.split('\n').slice(-200).join('\n');
+					}
+
 					const result = await this.platform.request<{ prompt?: string } | string>(`${this.appPath(task, appId)}/ci/runs/${run}/prompt`, { organization: task.organizationId }, CancellationToken.None);
 
 					return typeof result === 'string' ? result : result?.prompt ?? '';
 				},
-				contextNotes: async (task, appId) => (await this.platform.request<IActionPlatformContextEntries>(`${this.appPath(task, appId)}/context`, { organization: task.organizationId }, CancellationToken.None)).items.map(entry => ({ id: entry.id, title: entry.title, body: entry.body })),
+				contextNotes: async (task, appId) => {
+					const entry = this.appEntry(task, appId);
+
+					if (!entry) {
+						return [];
+					}
+
+					return (await this.backend.current.contextNotes(entry, CancellationToken.None)).items.map(note => ({ id: note.id, title: note.title, body: note.body }));
+				},
 				gitflowRules: async () => undefined,
 			},
 			agent: {
@@ -181,7 +216,8 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				run: (worktree, argv) => this.platform.runCommand({ cwd: worktree, argv, timeoutMs: 30 * 60_000 }),
 			},
 			cli: {
-				appRef: (task, appId) => this.registryId(task, appId),
+				appRef: (task, appId) => this.backend.mode === 'local' ? '' : this.registryId(task, appId),
+				available: async () => this.backend.mode !== 'local' || cliFeaturesEnabled(await this.platform.cliResolution().catch(() => undefined)),
 				profile: cwd => this.cliProfile(cwd),
 				run: async (cwd, argv, timeoutMs) => {
 					const profile = await this.cliProfile(cwd);
@@ -223,6 +259,11 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			defaults: () => this.detection.defaults(),
 			sleep: (ms, token) => timeout(ms, token),
+			initiative: task => {
+				const initiative = task.initiativeId ? this.initiatives.get(task.initiativeId) : undefined;
+
+				return initiative ? { initiative, tasks: this.tasks.tasks.filter(other => other.initiativeId === initiative.id && !other.archived) } : undefined;
+			},
 			warn: (taskId, appId, message) => this.log(taskId, { at: Date.now(), appId, kind: 'warning', text: message }),
 			memory: {
 				load: taskId => this.tasks.readMemory(taskId),
@@ -316,6 +357,59 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		} catch {
 			return [];
 		}
+	}
+
+	private appEntry(task: ITask, appId: string): IWorkspaceApp | undefined {
+		return this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
+	}
+
+	private async ghInApp(task: ITask, appId: string, argv: readonly string[], timeoutMs = 60_000): Promise<{ code: number | null; output: string }> {
+		const entry = this.appEntry(task, appId);
+
+		if (!entry) {
+			throw new Error(`Unknown app ${appId}`);
+		}
+
+		return this.platform.runCommand({ cwd: entry.folder.fsPath, argv, timeoutMs });
+	}
+
+	private async createIssueWithGh(task: ITask, appId: string, request: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {
+		const argv = ['gh', 'issue', 'create', '--title', request.title, '--body', request.body];
+		let result = await this.ghInApp(task, appId, [...argv, ...request.labels.flatMap(label => ['--label', label])]);
+
+		if (result.code !== 0 && request.labels.length) {
+			result = await this.ghInApp(task, appId, argv);
+		}
+
+		const issue = result.code === 0 ? parseCreatedIssue(result.output) : undefined;
+
+		if (!issue) {
+			throw new Error(`gh issue create failed: ${result.output.trim().split('\n').slice(-3).join(' ')}`);
+		}
+
+		return issue;
+	}
+
+	private async pushWithGh(task: ITask, appId: string, request: { branch: string; pull_request: boolean; title?: string; body?: string; draft?: boolean }): Promise<IEnginePullRequest | undefined> {
+		const push = await this.ghInApp(task, appId, ['git', 'push', '--set-upstream', 'origin', request.branch], 5 * 60_000);
+
+		if (push.code !== 0) {
+			throw new Error(`git push failed: ${push.output.trim().split('\n').slice(-3).join(' ')}`);
+		}
+
+		const existing = await this.findPullRequestWithGh(task, appId, request.branch);
+
+		if (!request.pull_request || existing) {
+			return existing;
+		}
+
+		const create = await this.ghInApp(task, appId, ['gh', 'pr', 'create', '--head', request.branch, '--title', request.title ?? request.branch, '--body', request.body ?? '', ...(request.draft ? ['--draft'] : [])]);
+
+		if (create.code !== 0) {
+			throw new Error(`gh pr create failed: ${create.output.trim().split('\n').slice(-3).join(' ')}`);
+		}
+
+		return this.findPullRequestWithGh(task, appId, request.branch);
 	}
 
 	private appPath(task: ITask, appId: string): string {
@@ -616,7 +710,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			throw new Error(localize('actionPlatform.engine.desktopOnly', "Tasks run agents and git through the desktop app."));
 		}
 
-		if (!await this.platform.session()) {
+		if (!await this.backend.isConnected()) {
 			throw new Error(localize('actionPlatform.engine.signIn', "Sign in to Action Platform first."));
 		}
 
@@ -776,8 +870,15 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		}
 	}
 
+	private startReadyDependents(): void {
+		for (const { taskId, appId } of lanesReadyToStart(this.tasks.tasks)) {
+			this.startLane(taskId, appId);
+		}
+	}
+
 	resumeInterrupted(): void {
 		this.syncMergedPullRequests();
+		this.startReadyDependents();
 
 		for (const task of this.tasks.tasks) {
 			for (const lane of task.apps) {

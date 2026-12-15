@@ -32,6 +32,7 @@ import {
 	normalizeServerUrl,
 } from '../common/actionPlatform.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import './actionPlatformWorkspacesView.js';
 import './actionPlatformOrganizationsView.js';
@@ -42,6 +43,8 @@ import './actionPlatformContext.js';
 import './actionPlatformLook.js';
 import './actionPlatformQuickSetup.js';
 import './actionPlatformTasksService.js';
+import './actionPlatformInitiativesService.js';
+import './actionPlatformInitiativeEditor.js';
 import './actionPlatformTasksEditor.js';
 import './actionPlatformNewTaskEditor.js';
 import './actionPlatformTasksView.js';
@@ -55,7 +58,9 @@ import './actionPlatformAppIssues.js';
 import './actionPlatformWorktrees.js';
 import './actionPlatformWorktreesWorkbench.js';
 import './actionPlatformAgentChanges.js';
+import './actionPlatformCliStatus.js';
 import './actionPlatformTaskDetailView.js';
+import './actionPlatformLocalMode.js';
 import './actionPlatformDirtyGuard.js';
 import './actionPlatformUsageDashboard.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';
@@ -134,6 +139,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IWalkthroughsService walkthroughsService: IWalkthroughsService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 
@@ -150,7 +156,14 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 
 		const signedIn = SignedInContext.bindTo(contextKeyService);
 
-		this._register(this.authProvider.onDidChangeSessions(() => this.update(signedIn)));
+		this._register(this.authProvider.onDidChangeSessions(e => {
+			if (e.added?.length) {
+				this.backend.setMode('remote');
+			}
+
+			this.update(signedIn);
+		}));
+		this._register(this.backend.onDidChange(() => this.update(signedIn)));
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(ActionPlatformSettings.Organization)) {
 				this.update(signedIn);
@@ -170,6 +183,18 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 		const cts = new CancellationTokenSource();
 
 		this.updateCts.value = cts;
+
+		if (this.backend.mode === 'local') {
+			signedIn.set(true);
+			this.maybeShowWelcome(true);
+			this.setEntry(
+				`$(device-desktop) ${localize('actionPlatform.localMode', "Local")}`,
+				localize('actionPlatform.localTooltip', "Action Studio works locally, without an Action Platform server."),
+				ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND
+			);
+
+			return;
+		}
 
 		const [session] = await this.authProvider.getSessions(undefined);
 
@@ -228,7 +253,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 		const entry = {
 			name: localize('actionPlatform.statusName', "Action Platform"),
 			text,
-			ariaLabel: text.replace('$(account) ', ''),
+			ariaLabel: text.replace(/^\$\([^)]+\) /, ''),
 			tooltip,
 			command
 		};
@@ -311,7 +336,15 @@ registerAction2(class extends Action2 {
 		super({ id: ActionPlatformCommands.SignOut, title: localize2('actionPlatform.signOut', "Sign Out"), category, f1: true, precondition: SignedInContext });
 	}
 
-	async run(): Promise<void> {
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const backend = accessor.get(IActionPlatformBackend);
+
+		if (backend.mode === 'local') {
+			backend.setMode('remote');
+
+			return;
+		}
+
 		await provider?.removeAllSessions();
 	}
 });

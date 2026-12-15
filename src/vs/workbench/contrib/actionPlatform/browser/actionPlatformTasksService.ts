@@ -16,6 +16,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ITaskDefaults } from '../common/actionPlatformDefaults.js';
+import { readJsonWithBackup, writeJsonSafely } from '../common/actionPlatformSafeJson.js';
 import { ICheckpoint } from '../common/contextEngine/checkpoints.js';
 import { IMemoryState } from '../common/contextEngine/memory.js';
 import {
@@ -29,6 +30,8 @@ import {
 	filterTasks,
 	TASK_SCHEMA_VERSION,
 	ITaskPipeline,
+	initiativeSiblingLanes,
+	validateLaneOrder,
 } from '../common/actionPlatformTasks.js';
 
 export const IActionPlatformTasksService = createDecorator<IActionPlatformTasksService>('actionPlatformTasks');
@@ -44,6 +47,7 @@ export interface INewTask {
 	readonly createIssue?: boolean;
 	readonly issue?: { readonly number: number; readonly url: string };
 	readonly pipeline?: ITaskPipeline;
+	readonly initiativeId?: string;
 }
 
 export interface ITaskEventRecord {
@@ -126,8 +130,7 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 				}
 
 				try {
-					const content = await this.fileService.readFile(child.resource);
-					const { task, readOnly } = migrateTask(JSON.parse(content.value.toString()));
+					const { task, readOnly } = migrateTask(await readJsonWithBackup(async resource => (await this.fileService.readFile(resource)).value.toString(), child.resource));
 
 					if (!task) {
 						continue;
@@ -181,6 +184,13 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 			throw new Error(localize('actionPlatform.tasks.descriptionRequired', "Describe the outcome first."));
 		}
 
+		const siblings = initiativeSiblingLanes({ id: '', initiativeId: input.initiativeId }, this.tasks);
+		const invalid = validateLaneOrder(input.apps, appKey => siblings.some(lane => (lane.appKey ?? lane.appId) === appKey));
+
+		if (invalid) {
+			throw new Error(invalid);
+		}
+
 		const now = Date.now();
 		const task: ITask = {
 			id: nextTaskId([...this.byId.keys()]),
@@ -189,6 +199,7 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 			description,
 			organizationId: input.organizationId,
 			projectId: input.projectId,
+			initiativeId: input.initiativeId,
 			apps: input.apps,
 			state: deriveTaskState({ archived: false, apps: input.apps }),
 			createdAt: now,
@@ -297,7 +308,7 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 
 	private async write(task: ITask): Promise<void> {
 		this.byId.set(task.id, task);
-		await this.fileService.writeFile(joinPath(this.folder, `${task.id}.json`), VSBuffer.fromString(JSON.stringify(task, undefined, '\t')), { atomic: { postfix: '.tmp' } });
+		await writeJsonSafely(this.fileService, joinPath(this.folder, `${task.id}.json`), task);
 		await this.fileService.writeFile(joinPath(this.folder, 'index.json'), VSBuffer.fromString(JSON.stringify(this.tasks.map(entry => ({ id: entry.id, title: entry.title, state: entry.state, updatedAt: entry.updatedAt })))), { atomic: { postfix: '.tmp' } });
 		this._onDidChangeTasks.fire([task.id]);
 	}

@@ -16,6 +16,7 @@ export const enum ActionPlatformTaskCommands {
 	Stop = 'actionPlatform.tasks.stop',
 	Retry = 'actionPlatform.tasks.retry',
 	Open = 'actionPlatform.tasks.open',
+	OpenInitiative = 'actionPlatform.initiatives.open',
 }
 
 /**
@@ -27,6 +28,7 @@ export interface INewTaskOptions {
 	readonly editTaskId?: string;
 	readonly issue?: { readonly number: number; readonly url: string; readonly title: string };
 	readonly repoUrl?: string;
+	readonly initiativeId?: string;
 }
 
 export function stateLabel(state: TaskState | 'all'): string {

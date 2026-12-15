@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { deriveTaskState, draftLane, ITask, LaneStage, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
-import { appSummary, DEFAULT_TASK_LIST_FILTER, filterTaskList, groupAppsByProject, groupByPeriod, periodOf, relativeAge, selectionState, TaskPeriod } from '../../common/actionPlatformTaskList.js';
+import { appSummary, DEFAULT_TASK_LIST_FILTER, filterTaskList, groupAppsByProject, groupByPeriod, groupTaskListByInitiative, periodOf, relativeAge, selectionState, TaskPeriod } from '../../common/actionPlatformTaskList.js';
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -16,6 +16,9 @@ function task(id: string, updatedAt: number, extra: Partial<ITask> = {}): ITask 
 
 	return { ...base, state: deriveTaskState(base) };
 }
+
+const I1 = { id: 'I-1', name: 'One', description: '', organizationId: 'o', projectId: 'p', contextNotes: [], contextFiles: [], createdAt: 1, updatedAt: 1, archived: false };
+const I2 = { ...I1, id: 'I-2', name: 'Two' };
 
 suite('ActionPlatform task list', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,5 +86,18 @@ suite('ActionPlatform task list', () => {
 			ids({ appKey: 'k-api' }),
 			ids({ search: 'web' }),
 		], [['T-2', 'T-1'], ['T-1', 'T-2'], ['T-2'], ['T-3'], ['T-1'], ['T-2']]);
+	});
+
+	test('grouping by initiative keeps standalone tasks apart and counts all tasks for progress', () => {
+		const initiatives = [I1, I2];
+		const merged = [{ ...task('T-1', 10).apps[0], stage: LaneStage.Merged, status: 'done' as const }];
+		const all = [task('T-1', 10, { initiativeId: 'I-1', createdAt: 2, apps: merged }), task('T-2', 20, { initiativeId: 'I-1', createdAt: 1 }), task('T-3', 30)];
+		const shown = all.slice(0, 1).concat(all.slice(2));
+		const ids = (keepEmpty: boolean) => groupTaskListByInitiative(shown, all, initiatives, keepEmpty);
+
+		assert.deepStrictEqual([ids(false), ids(true)].map(group => ({ initiatives: group.initiatives.map(entry => [entry.initiative.id, entry.tasks.map(item => item.id), entry.progress]), standalone: group.standalone.map(item => item.id) })), [
+			{ initiatives: [['I-1', ['T-1'], 50]], standalone: ['T-3'] },
+			{ initiatives: [['I-1', ['T-1'], 50], ['I-2', [], 0]], standalone: ['T-3'] },
+		]);
 	});
 });

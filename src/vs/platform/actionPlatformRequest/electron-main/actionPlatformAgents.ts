@@ -66,11 +66,19 @@ function loginShellPath(): Promise<string> {
 	return shellPath;
 }
 
-async function childEnv(extra?: Readonly<Record<string, string>>): Promise<NodeJS.ProcessEnv> {
-	return { ...process.env, PATH: await loginShellPath(), NO_COLOR: '1', ...sanitizeExtraEnv(extra) };
+/** Where the resolved action-platform CLI lives, so child processes find it before any other copy. */
+export interface ICliLocator {
+	executable(): Promise<string | undefined>;
+	binDir(): Promise<string | undefined>;
 }
 
-async function which(command: string): Promise<string | undefined> {
+export async function childEnv(extra?: Readonly<Record<string, string>>, cliDir?: string): Promise<NodeJS.ProcessEnv> {
+	const path = await loginShellPath();
+
+	return { ...process.env, PATH: cliDir ? `${cliDir}${delimiter}${path}` : path, NO_COLOR: '1', ...sanitizeExtraEnv(extra) };
+}
+
+export async function which(command: string): Promise<string | undefined> {
 	const path = await loginShellPath();
 	const names = isWindows ? [`${command}.cmd`, `${command}.exe`, command] : [command];
 
@@ -99,7 +107,7 @@ function launchTarget(file: string, args: readonly string[]): { readonly file: s
 	return { file, args: [...args], verbatim: false };
 }
 
-function run(file: string, args: readonly string[], cwd: string | undefined, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ICommandRunResult> {
+export function run(file: string, args: readonly string[], cwd: string | undefined, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ICommandRunResult> {
 	const target = launchTarget(file, args);
 
 	return new Promise(resolve => {
@@ -124,29 +132,35 @@ async function detectCli(id: AgentCliId): Promise<ICliDetection> {
 	return result.code === 0 || version ? { id, installed: true, path, version } : { id, installed: true, path, error: result.output.trim().slice(0, 200) };
 }
 
-export async function detectTools(): Promise<IToolDetection> {
+export async function cliVersion(path: string): Promise<string | undefined> {
+	const result = await run(path, ['--version'], undefined, await childEnv(), AGENT_DETECT_TIMEOUT);
+
+	return parseCliVersion(result.output);
+}
+
+export async function detectTools(cli: ICliLocator): Promise<IToolDetection> {
 	const [clis, git, actionPlatform] = await Promise.all([
 		Promise.all(AGENT_CLIS.map(id => detectCli(id).catch(err => ({ id, installed: false, error: String(err) })))),
 		gitVersion(),
-		which('action-platform').then(async path => path ? parseCliVersion((await run(path, ['--version'], undefined, await childEnv(), AGENT_DETECT_TIMEOUT)).output) ?? 'unknown' : undefined),
+		cli.executable().then(async path => path ? await cliVersion(path) ?? 'unknown' : undefined),
 	]);
 
 	return { clis, git, actionPlatform };
 }
 
-export async function runCommand(request: ICommandRunRequest): Promise<ICommandRunResult> {
+export async function runCommand(request: ICommandRunRequest, cli: ICliLocator): Promise<ICommandRunResult> {
 	if (!isAbsoluteFolder(request?.cwd) || !isSafeArgv(request?.argv)) {
 		throw new Error('Command not allowed');
 	}
 
 	const [command, ...args] = request.argv;
-	const file = command.includes('/') ? command : await which(command);
+	const file = command.includes('/') ? command : command === 'action-platform' ? await cli.executable() : await which(command);
 
 	if (!file) {
 		return { code: 127, output: `${command}: command not found`, timedOut: false };
 	}
 
-	return run(file, args, request.cwd, await childEnv({ CI: '1' }), Math.min(request.timeoutMs ?? 30 * 60_000, MAX_TIMEOUT));
+	return run(file, args, request.cwd, await childEnv({ CI: '1' }, await cli.binDir()), Math.min(request.timeoutMs ?? 30 * 60_000, MAX_TIMEOUT));
 }
 
 export class AgentProcesses {
@@ -155,6 +169,8 @@ export class AgentProcesses {
 	private readonly emitter = new Emitter<AgentProcessEvent>();
 
 	readonly onEvent: Event<AgentProcessEvent> = this.emitter.event;
+
+	constructor(private readonly cli: ICliLocator) { }
 
 	async spawn(request: IAgentSpawnRequest): Promise<number | undefined> {
 		if (!request || typeof request.id !== 'string' || !isAgentCli(request.command) || !isAbsoluteFolder(request.cwd) || !Array.isArray(request.args) || !request.args.every(arg => typeof arg === 'string')) {
@@ -172,7 +188,7 @@ export class AgentProcesses {
 		}
 
 		const target = launchTarget(file, request.args);
-		const child = spawn(target.file, target.args, { cwd: request.cwd, env: await childEnv(request.env), detached: !isWindows, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: target.verbatim });
+		const child = spawn(target.file, target.args, { cwd: request.cwd, env: await childEnv(request.env, await this.cli.binDir()), detached: !isWindows, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: target.verbatim });
 		const entry: { child: ChildProcess; timer?: ReturnType<typeof setTimeout> } = { child };
 		let timedOut = false;
 

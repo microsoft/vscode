@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildBriefing, contextUpdateRequest, estimateTokens, isSecretLine, parseContextUpdates } from '../../common/actionPlatformBriefing.js';
+import { buildBriefing, contextUpdateNote, estimateTokens, isSecretLine, parseContextUpdates } from '../../common/actionPlatformBriefing.js';
 
 const FAKE_KEY = ['ghp', '_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
 
@@ -119,11 +119,11 @@ suite('ActionPlatform briefing', () => {
 			missing: [],
 		});
 		assert.deepStrictEqual([
-			contextUpdateRequest({ kind: 'add', title: 'a', body: 'b', tags: [] }, 'p', 'a1'),
-			contextUpdateRequest({ kind: 'edit', entryId: 'e/1', title: 'a', body: 'b', tags: ['t'] }, 'p', 'a1'),
+			contextUpdateNote({ kind: 'add', title: 'a', body: 'b', tags: [] }),
+			contextUpdateNote({ kind: 'edit', entryId: 'e/1', title: 'a', body: 'b', tags: ['t'] }),
 		], [
-			{ method: 'POST', path: '/api/v1/projects/p/apps/a1/context', body: { title: 'a', body: 'b', tags: [] } },
-			{ method: 'PATCH', path: '/api/v1/projects/p/apps/a1/context/e%2F1', body: { title: 'a', body: 'b', tags: ['t'] } },
+			{ id: undefined, note: { title: 'a', body: 'b', tags: [] } },
+			{ id: 'e/1', note: { title: 'a', body: 'b', tags: ['t'] } },
 		]);
 	});
 });

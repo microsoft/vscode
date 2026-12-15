@@ -46,6 +46,9 @@ import { IActionPlatformSession } from './actionPlatformAuthenticationProvider.j
 import { webPath } from './actionPlatformDelivery.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
 import { appPath } from './actionPlatformPipelines.js';
+import { IActionPlatformAppIssues } from './actionPlatformAppIssues.js';
+import { AppIssuesTab, AppServerOnlyTab } from './actionPlatformAppLocalTabs.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 import { ACTION_PLATFORM_WORKSPACES_VIEW_ID, appFromHandle } from './actionPlatformWorkspacesView.js';
@@ -58,6 +61,12 @@ const appEditorIcon = registerIcon('action-platform-app-editor-icon', Codicon.pa
 
 const TAB_FACTORIES: readonly ((host: IAppPageHost) => AppTab)[] = [
 	host => new AppContextTab(host),
+	host => new AppIssuesTab(host),
+];
+
+const LOCAL_TAB_FACTORIES: readonly ((host: IAppPageHost) => AppTab)[] = [
+	...TAB_FACTORIES,
+	host => new AppServerOnlyTab(host),
 ];
 
 export class ActionPlatformAppInput extends EditorInput {
@@ -130,6 +139,8 @@ export class ActionPlatformAppEditor extends EditorPane {
 		@IOpenerService private readonly openerService: IOpenerService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IMarkdownRendererService private readonly markdownRenderer: IMarkdownRendererService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
+		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
 	) {
 		super(ActionPlatformAppEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -137,6 +148,7 @@ export class ActionPlatformAppEditor extends EditorPane {
 	protected override createEditor(parent: HTMLElement): void {
 		this.root = append(parent, $('.action-platform-app'));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.backend.onDidChange(() => this.loadSession()));
 		this._register(this.workspaces.onDidChange(() => {
 			if (!this.app && this.input instanceof ActionPlatformAppInput) {
 				this.bind(this.input);
@@ -184,6 +196,14 @@ export class ActionPlatformAppEditor extends EditorPane {
 		this.focusTargets.get(`tab:${this.tabIndex}`)?.focus();
 	}
 
+	private get local(): boolean {
+		return this.backend.mode === 'local';
+	}
+
+	private get connected(): boolean {
+		return this.local || !!this.session;
+	}
+
 	private async loadSession(): Promise<void> {
 		this.session = await this.platform.session();
 		this.sessionLoaded = true;
@@ -204,11 +224,11 @@ export class ActionPlatformAppEditor extends EditorPane {
 		this.defaultBranch = undefined;
 		this.message = undefined;
 		this.tabStore.value = store;
-		this.tabs = app && this.session ? TAB_FACTORIES.map(create => store.add(create(this.host(app)))) : [];
+		this.tabs = app && this.connected ? (this.local ? LOCAL_TAB_FACTORIES : TAB_FACTORIES).map(create => store.add(create(this.host(app)))) : [];
 		this.tabIndex = Math.min(this.tabIndex, Math.max(0, this.tabs.length - 1));
 		this.render();
 
-		if (app && this.session) {
+		if (app && this.connected) {
 			this.loadHeader(app);
 			this.delay = POLL_BACKOFF.min;
 			this.poller.schedule(0);
@@ -219,6 +239,9 @@ export class ActionPlatformAppEditor extends EditorPane {
 		return {
 			app,
 			access: () => scopeAccess(this.me),
+			backend: () => this.backend.current,
+			issues: () => this.appIssues.list(app, CancellationToken.None),
+			openUrl: async url => { await this.openerService.open(URI.parse(url), { openExternal: true }); },
 			request: <T>(path: string, options?: IAppRequestOptions) => this.platform.request<T>(`${appPath(app)}/${path}`, { organization: app.organization.id, method: options?.method, body: options?.body }, CancellationToken.None),
 			render: () => {
 				if (this.app === app) {
@@ -239,7 +262,10 @@ export class ActionPlatformAppEditor extends EditorPane {
 
 	private async loadHeader(app: IWorkspaceApp): Promise<void> {
 		const organization = app.organization.id;
-		const [me, view] = await Promise.all([
+		const [me, view] = this.local ? await Promise.all([
+			this.backend.current.identity(CancellationToken.None),
+			this.backend.current.appView(app, CancellationToken.None),
+		]) : await Promise.all([
 			this.platform.request<IActionPlatformMe>('/api/v1/me', { organization }, CancellationToken.None).catch(() => undefined),
 			this.platform.request<IActionPlatformAppView>(`${appPath(app)}/view?commits=1`, { organization }, CancellationToken.None).catch(() => undefined),
 		]);
@@ -317,7 +343,7 @@ export class ActionPlatformAppEditor extends EditorPane {
 
 		if (!this.sessionLoaded) {
 			append(main, $('.ap-app-state')).textContent = localize('actionPlatform.app.loading', "Loading…");
-		} else if (!this.session) {
+		} else if (!this.connected) {
 			const empty = append(main, $('.ap-app-state'));
 
 			append(empty, $('div')).textContent = localize('actionPlatform.app.signIn', "Sign in to Action Platform to see this app.");
@@ -345,9 +371,11 @@ export class ActionPlatformAppEditor extends EditorPane {
 		const strip = append(container, $('.ap-app-strip'));
 		const dot = append(strip, $('span.ap-app-dot'));
 
-		dot.classList.toggle('off', !this.session);
+		dot.classList.toggle('off', !this.connected);
 
-		if (this.session) {
+		if (this.local) {
+			append(strip, $('span')).textContent = localize('actionPlatform.app.localMode', "Local mode, no Action Platform server");
+		} else if (this.session) {
 			const who = append(strip, $('span'));
 
 			who.append(localize('actionPlatform.app.signedInAs', "Signed in as "));
@@ -462,7 +490,9 @@ export class ActionPlatformAppEditor extends EditorPane {
 		const open = ui.button(buttons, '.ap-app-btn.primary', 'header:open', localize('actionPlatform.app.openWorkspace', "Open Workspace"), () => this.workspaces.openApp(app, false));
 
 		ui.block(open, cloned ? undefined : localize('actionPlatform.app.notCloned', "Clone this app from the Workspaces page first"));
-		ui.button(buttons, '.ap-app-btn', 'header:web', localize('actionPlatform.app.openOnWeb', "Open on Web"), () => this.openWeb(app, ''));
+		const web = ui.button(buttons, '.ap-app-btn', 'header:web', localize('actionPlatform.app.openOnWeb', "Open on Web"), () => this.openWeb(app, ''));
+
+		ui.block(web, this.local ? localize('actionPlatform.app.webRequiresServer', "Requires an Action Platform server") : undefined);
 
 		const task = ui.button(buttons, '.ap-app-btn', 'header:task', localize('actionPlatform.app.newTask', "New Task"), () => this.commandService.executeCommand(ACTION_PLATFORM_NEW_TASK_COMMAND, { appKey: app.key }));
 

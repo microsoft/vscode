@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/actionPlatformTaskList.css';
+import './media/actionPlatformInitiatives.css';
 import { $, addDisposableListener, append, clearNode, disposableWindowInterval, EventType, getActiveElement, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { IAction, Separator, toAction } from '../../../../base/common/actions.js';
@@ -42,8 +43,11 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { VIEWLET_ID } from '../../files/common/files.js';
 import { IAppIssue, issueMatches, pageIssues } from '../common/actionPlatformAppIssues.js';
 import { canRunAction, ITask, TaskAction, TaskState } from '../common/actionPlatformTasks.js';
-import { appSummary, DEFAULT_TASK_LIST_FILTER, filterTaskList, groupByPeriod, IRelativeAge, ITaskListFilter, relativeAge, TaskListSort, TaskPeriod } from '../common/actionPlatformTaskList.js';
+import { appSummary, DEFAULT_TASK_LIST_FILTER, filterTaskList, groupByPeriod, groupTaskListByInitiative, IInitiativeListGroup, IRelativeAge, ITaskListFilter, relativeAge, TaskGrouping, TaskListSort, TaskPeriod } from '../common/actionPlatformTaskList.js';
 import { IActionPlatformAppIssues, IAppIssuesResult } from './actionPlatformAppIssues.js';
+import { ActionPlatformInitiativeInput } from './actionPlatformInitiativeEditor.js';
+import { renderProgressBar } from './actionPlatformInitiativeParts.js';
+import { IActionPlatformInitiativesService } from './actionPlatformInitiativesService.js';
 import { ActionPlatformTaskInput } from './actionPlatformMissionControlEditor.js';
 import { ActionPlatformNewTaskInput } from './actionPlatformNewTaskEditor.js';
 import { ACTION_PLATFORM_QUICK_SETUP_COMMAND, isQuickSetupDone } from './actionPlatformQuickSetup.js';
@@ -63,6 +67,7 @@ type TasksTab = 'tasks' | 'issues';
 
 const ISSUE_PAGE_SIZE = 100;
 const ISSUE_GROUPS_COLLAPSED_KEY = 'actionPlatform.issues.collapsedGroups';
+const GROUPING_KEY = 'actionPlatform.taskList.grouping';
 
 function stateIcon(state: TaskState): { icon: ThemeIcon; tone: string } {
 	switch (state) {
@@ -116,6 +121,11 @@ interface IGroupHeader {
 	readonly store: DisposableStore;
 }
 
+interface IInitiativeRow {
+	readonly element: HTMLElement;
+	readonly store: DisposableStore;
+}
+
 interface IIssueGroup {
 	readonly app: IWorkspaceApp;
 	readonly issues: readonly IAppIssue[];
@@ -140,6 +150,7 @@ class TasksPane extends ViewPane {
 	private issuesHost: HTMLElement | undefined;
 	private tabButtons = new Map<TasksTab, HTMLButtonElement>();
 	private stateSelect: HTMLSelectElement | undefined;
+	private selectsHost: HTMLElement | undefined;
 	private filterPanel: HTMLElement | undefined;
 	private filterButton: HTMLButtonElement | undefined;
 	private appSelect: HTMLSelectElement | undefined;
@@ -150,7 +161,11 @@ class TasksPane extends ViewPane {
 	private tab: TasksTab = 'tasks';
 	private filter: ITaskListFilter = DEFAULT_TASK_LIST_FILTER;
 	private selectedTask: string | undefined;
+	private selectedInitiative: string | undefined;
+	private grouping: TaskGrouping = 'date';
 	private readonly collapsed = new Set<TaskPeriod>();
+	private readonly collapsedInitiatives = new Set<string>();
+	private initiativeNodes: IInitiativeRow[] = [];
 	private readonly rows = new Map<string, ITaskRow>();
 	private readonly headers = new Map<TaskPeriod, IGroupHeader>();
 	private readonly emptyStore = this._register(new MutableDisposable<DisposableStore>());
@@ -177,6 +192,7 @@ class TasksPane extends ViewPane {
 		@IThemeService themeService: IThemeService,
 		@IHoverService hoverService: IHoverService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
+		@IActionPlatformInitiativesService private readonly initiativesService: IActionPlatformInitiativesService,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
 		@IEditorService private readonly editorService: IEditorService,
@@ -213,7 +229,10 @@ class TasksPane extends ViewPane {
 			}
 		}));
 		this.collapsedIssueGroups = this.readCollapsedIssueGroups();
+		this.grouping = this.storageService.get(GROUPING_KEY, StorageScope.WORKSPACE) === 'initiative' ? 'initiative' : 'date';
 		this._register(this.tasksService.onDidChangeTasks(() => this.refresh()));
+		this._register(this.initiativesService.onDidChange(() => this.refresh()));
+		this.initiativesService.ready.then(() => this.refresh());
 		this._register(this.workspaces.onDidChange(() => {
 			this.fillAppSelect();
 
@@ -347,7 +366,8 @@ class TasksPane extends ViewPane {
 
 		this._register(addDisposableListener(sort, EventType.CHANGE, () => this.setFilter({ sort: sort.value as TaskListSort })));
 
-		const state = this.stateSelect = append(filters, $('select.ap-tl-select.ap-tl-state')) as HTMLSelectElement;
+		const selects = this.selectsHost = append(filters, $('.ap-tl-selects'));
+		const state = this.stateSelect = append(selects, $('select.ap-tl-select.ap-tl-state')) as HTMLSelectElement;
 		const all = append(state, $('option')) as HTMLOptionElement;
 
 		state.setAttribute('aria-label', localize('actionPlatform.taskList.status', "Status"));
@@ -362,6 +382,28 @@ class TasksPane extends ViewPane {
 		}
 
 		this._register(addDisposableListener(state, EventType.CHANGE, () => this.setFilter({ state: state.value as TaskState | 'all' })));
+
+		const group = append(selects, $('select.ap-tl-select.ap-tl-group-by')) as HTMLSelectElement;
+		const groupings: [TaskGrouping, string][] = [
+			['date', localize('actionPlatform.taskList.groupDate', "Group: Date")],
+			['initiative', localize('actionPlatform.taskList.groupInitiative', "Group: Initiative")],
+		];
+
+		group.setAttribute('aria-label', localize('actionPlatform.taskList.groupBy', "Group Tasks By"));
+
+		for (const [value, label] of groupings) {
+			const option = append(group, $('option')) as HTMLOptionElement;
+
+			option.value = value;
+			option.textContent = label;
+		}
+
+		group.value = this.grouping;
+		this._register(addDisposableListener(group, EventType.CHANGE, () => {
+			this.grouping = group.value === 'initiative' ? 'initiative' : 'date';
+			this.storageService.store(GROUPING_KEY, this.grouping, StorageScope.WORKSPACE, StorageTarget.USER);
+			this.refresh();
+		}));
 		this.updateFilterChrome();
 	}
 
@@ -395,8 +437,8 @@ class TasksPane extends ViewPane {
 
 		this.filterButton?.classList.toggle('active', !!this.filter.appKey || this.filter.sort !== DEFAULT_TASK_LIST_FILTER.sort);
 
-		if (this.stateSelect) {
-			this.stateSelect.hidden = this.tab !== 'tasks';
+		if (this.selectsHost) {
+			this.selectsHost.hidden = this.tab !== 'tasks';
 		}
 
 		if (this.searchInput) {
@@ -448,6 +490,16 @@ class TasksPane extends ViewPane {
 	private syncWithEditor(): void {
 		const active = this.editorService.activeEditor;
 
+		if (active instanceof ActionPlatformInitiativeInput) {
+			this.selectedTask = undefined;
+			this.selectedInitiative = active.initiativeId;
+			this.updateSelection();
+
+			return;
+		}
+
+		this.selectedInitiative = undefined;
+
 		if (active instanceof ActionPlatformTaskInput) {
 			this.selectedTask = active.taskId;
 			this.selectedIssueUrl = this.tasksService.get(active.taskId)?.issue?.url.trim().toLowerCase();
@@ -473,6 +525,13 @@ class TasksPane extends ViewPane {
 			row.element.setAttribute('aria-selected', String(selected));
 			row.element.tabIndex = row === focusable ? 0 : -1;
 		}
+
+		for (const node of this.initiativeNodes) {
+			const selected = !!node.element.dataset.initiativeId && node.element.dataset.initiativeId === this.selectedInitiative;
+
+			node.element.classList.toggle('selected', selected);
+			node.element.setAttribute('aria-selected', String(selected));
+		}
 	}
 
 	private refresh(): void {
@@ -485,30 +544,21 @@ class TasksPane extends ViewPane {
 
 		const now = Date.now();
 		const tasks = filterTaskList(this.tasksService.tasks, this.filter);
-		const groups = groupByPeriod(tasks, now, this.filter.sort === 'created' ? task => task.createdAt : task => task.updatedAt);
 		const order: HTMLElement[] = [];
 		const seenRows = new Set<string>();
 		const seenGroups = new Set<TaskPeriod>();
 
-		for (const group of groups) {
-			const header = this.headers.get(group.period) ?? this.createHeader(group.period);
-			const collapsed = this.collapsed.has(group.period);
+		for (const node of this.initiativeNodes) {
+			node.element.remove();
+			node.store.dispose();
+		}
 
-			seenGroups.add(group.period);
-			header.count.textContent = String(group.tasks.length);
-			header.element.setAttribute('aria-expanded', String(!collapsed));
-			header.chevron.className = `ap-tl-chevron ${ThemeIcon.asClassName(collapsed ? Codicon.chevronRight : Codicon.chevronDown)}`;
-			order.push(header.element);
+		this.initiativeNodes = [];
 
-			for (const task of group.tasks) {
-				const row = this.rows.get(task.id) ?? this.createRow(task);
-
-				seenRows.add(task.id);
-				row.task = task;
-				row.element.hidden = collapsed;
-				this.updateRow(row, now);
-				order.push(row.element);
-			}
+		if (this.grouping === 'initiative') {
+			this.fillInitiativeOrder(tasks, now, order, seenRows);
+		} else {
+			this.fillDateOrder(tasks, now, order, seenRows, seenGroups);
 		}
 
 		for (const [id, row] of this.rows) {
@@ -539,7 +589,133 @@ class TasksPane extends ViewPane {
 
 		this.order = order;
 		this.updateSelection();
-		this.renderEmpty(empty, tasks.length);
+		this.renderEmpty(empty, order.length);
+	}
+
+	private fillDateOrder(tasks: readonly ITask[], now: number, order: HTMLElement[], seenRows: Set<string>, seenGroups: Set<TaskPeriod>): void {
+		const groups = groupByPeriod(tasks, now, this.filter.sort === 'created' ? task => task.createdAt : task => task.updatedAt);
+
+		for (const group of groups) {
+			const header = this.headers.get(group.period) ?? this.createHeader(group.period);
+			const collapsed = this.collapsed.has(group.period);
+
+			seenGroups.add(group.period);
+			header.count.textContent = String(group.tasks.length);
+			header.element.setAttribute('aria-expanded', String(!collapsed));
+			header.chevron.className = `ap-tl-chevron ${ThemeIcon.asClassName(collapsed ? Codicon.chevronRight : Codicon.chevronDown)}`;
+			order.push(header.element);
+
+			for (const task of group.tasks) {
+				const row = this.rows.get(task.id) ?? this.createRow(task);
+
+				seenRows.add(task.id);
+				row.task = task;
+				row.element.hidden = collapsed;
+				this.updateRow(row, now, false);
+				order.push(row.element);
+			}
+		}
+	}
+
+	private fillInitiativeOrder(tasks: readonly ITask[], now: number, order: HTMLElement[], seenRows: Set<string>): void {
+		const filtered = !!this.filter.search || !!this.filter.appKey || this.filter.state !== 'all';
+		const grouped = groupTaskListByInitiative(tasks, this.tasksService.tasks, this.initiativesService.list(), !filtered);
+
+		if (grouped.initiatives.length) {
+			order.push(this.createSectionLabel(localize('actionPlatform.taskList.initiatives', "Initiatives"), grouped.initiatives.length));
+		}
+
+		for (const group of grouped.initiatives) {
+			const collapsed = this.collapsedInitiatives.has(group.initiative.id);
+
+			order.push(this.createInitiativeRow(group, collapsed));
+
+			for (const task of group.tasks) {
+				const row = this.rows.get(task.id) ?? this.createRow(task);
+
+				seenRows.add(task.id);
+				row.task = task;
+				row.element.hidden = collapsed;
+				this.updateRow(row, now, true);
+				order.push(row.element);
+			}
+		}
+
+		if (grouped.standalone.length) {
+			order.push(this.createSectionLabel(localize('actionPlatform.taskList.noInitiative', "No Initiative"), grouped.standalone.length));
+		}
+
+		for (const task of grouped.standalone) {
+			const row = this.rows.get(task.id) ?? this.createRow(task);
+
+			seenRows.add(task.id);
+			row.task = task;
+			row.element.hidden = false;
+			this.updateRow(row, now, false);
+			order.push(row.element);
+		}
+	}
+
+	private createSectionLabel(label: string, count: number): HTMLElement {
+		const element = $('.ap-tl-group.ap-tl-static');
+		const store = new DisposableStore();
+
+		append(element, $('span.ap-tl-group-label')).textContent = label;
+		append(element, $('span.ap-tl-group-count')).textContent = String(count);
+		this.initiativeNodes.push({ element, store });
+
+		return element;
+	}
+
+	private createInitiativeRow(group: IInitiativeListGroup, collapsed: boolean): HTMLElement {
+		const id = group.initiative.id;
+		const store = new DisposableStore();
+		const element = $('.ap-tl-init.ap-tl-nav');
+		const head = append(element, $('.ap-tl-init-head'));
+		const chevron = append(head, $(`span.ap-tl-chevron${ThemeIcon.asCSSSelector(collapsed ? Codicon.chevronRight : Codicon.chevronDown)}`));
+
+		append(head, $('span.ap-ini-diamond'));
+
+		const name = append(head, $('span.ap-tl-init-name'));
+		const progress = append(element, $('.ap-tl-init-progress'));
+		const label = localize('actionPlatform.taskList.initiativeLabel', "{0}, {1} tasks, {2}% done", group.initiative.name, group.tasks.length, group.progress);
+
+		element.tabIndex = -1;
+		element.dataset.initiativeId = id;
+		element.setAttribute('role', 'option');
+		element.setAttribute('aria-expanded', String(!collapsed));
+		element.setAttribute('aria-label', label);
+		name.textContent = group.initiative.name;
+		append(head, $('span.ap-tl-init-count')).textContent = group.tasks.length === 1 ? localize('actionPlatform.taskList.oneTask', "1 task") : localize('actionPlatform.taskList.manyTasks', "{0} tasks", group.tasks.length);
+		renderProgressBar(progress, group.progress);
+		append(progress, $('span.ap-tl-init-percent')).textContent = `${group.progress}%`;
+		store.add(this.hoverService.setupDelayedHover(name, { content: group.initiative.name }));
+		store.add(addDisposableListener(chevron, EventType.CLICK, e => {
+			e.stopPropagation();
+			this.toggleInitiative(id);
+		}));
+		store.add(addDisposableListener(element, EventType.CLICK, () => this.openInitiative(id)));
+		this.initiativeNodes.push({ element, store });
+
+		return element;
+	}
+
+	private toggleInitiative(id: string, collapse?: boolean): void {
+		if (collapse ?? !this.collapsedInitiatives.has(id)) {
+			this.collapsedInitiatives.add(id);
+		} else {
+			this.collapsedInitiatives.delete(id);
+		}
+
+		this.refresh();
+		this.navigable().find(element => element.dataset.initiativeId === id)?.focus();
+	}
+
+	private async openInitiative(id: string): Promise<void> {
+		this.selectedInitiative = id;
+		this.selectedTask = undefined;
+		this.updateSelection();
+		await this.run(() => this.commandService.executeCommand(ActionPlatformTaskCommands.OpenInitiative, id));
 	}
 
 	private renderEmpty(empty: HTMLElement, count: number): void {
@@ -641,7 +817,7 @@ class TasksPane extends ViewPane {
 		return row;
 	}
 
-	private updateRow(row: ITaskRow, now: number): void {
+	private updateRow(row: ITaskRow, now: number, nested: boolean): void {
 		const task = row.task;
 		const { icon, tone } = stateIcon(task.state);
 		const time = this.filter.sort === 'created' ? task.createdAt : task.updatedAt;
@@ -650,13 +826,23 @@ class TasksPane extends ViewPane {
 		row.icon.className = `ap-tl-status ${tone} ${ThemeIcon.asClassName(icon)}`;
 		row.icon.title = stateLabel(task.state);
 		row.title.textContent = task.title;
-		row.apps.textContent = apps;
+		row.element.classList.toggle('ap-tl-nested', nested);
+		clearNode(row.apps);
+
+		if (nested) {
+			for (const name of new Set(task.apps.map(app => app.appName))) {
+				append(row.apps, $('span.ap-tl-chip')).textContent = name;
+			}
+		} else {
+			row.apps.textContent = apps;
+		}
+
 		row.time.textContent = ageLabel(relativeAge(time, now));
 		row.element.setAttribute('aria-label', localize('actionPlatform.taskList.rowLabel', "{0}, {1}, {2}", task.title, stateLabel(task.state), apps));
 	}
 
 	private navigable(): HTMLElement[] {
-		return this.order.filter(element => !element.hidden);
+		return this.order.filter(element => !element.hidden && element.classList.contains('ap-tl-nav'));
 	}
 
 	private onListKey(e: KeyboardEvent): void {
@@ -671,7 +857,22 @@ class TasksPane extends ViewPane {
 
 		const current = items[index];
 		const task = current.dataset.taskId ? this.tasksService.get(current.dataset.taskId) : undefined;
+		const initiativeId = current.dataset.initiativeId;
 		let next: HTMLElement | undefined;
+
+		if (initiativeId && (event.keyCode === KeyCode.Enter || event.keyCode === KeyCode.Space)) {
+			event.preventDefault();
+			this.openInitiative(initiativeId);
+
+			return;
+		}
+
+		if (initiativeId && (event.keyCode === KeyCode.LeftArrow || event.keyCode === KeyCode.RightArrow)) {
+			event.preventDefault();
+			this.toggleInitiative(initiativeId, event.keyCode === KeyCode.LeftArrow);
+
+			return;
+		}
 
 		if (event.keyCode === KeyCode.DownArrow) {
 			next = items[Math.min(items.length - 1, index + 1)];
@@ -1115,6 +1316,11 @@ class TasksPane extends ViewPane {
 			header.store.dispose();
 		}
 
+		for (const node of this.initiativeNodes) {
+			node.store.dispose();
+		}
+
+		this.initiativeNodes = [];
 		this.rows.clear();
 		this.headers.clear();
 		super.dispose();

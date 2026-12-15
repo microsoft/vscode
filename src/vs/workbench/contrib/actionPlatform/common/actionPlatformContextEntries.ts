@@ -13,6 +13,8 @@ export interface IActionPlatformContextEntry {
 
 export interface IActionPlatformContextEntries {
 	readonly items: readonly IActionPlatformContextEntry[];
+	readonly can_write?: boolean;
+	readonly can_delete?: boolean;
 }
 
 export function contextDocument(entry: IActionPlatformContextEntry): string {

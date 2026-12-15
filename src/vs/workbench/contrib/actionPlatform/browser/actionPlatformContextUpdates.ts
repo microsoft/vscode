@@ -7,9 +7,11 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { localize } from '../../../../nls.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { contextUpdateRequest } from '../common/actionPlatformBriefing.js';
+import { contextUpdateNote } from '../common/actionPlatformBriefing.js';
 import { IProposedContextUpdate, ITask } from '../common/actionPlatformTasks.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
+import { IActionPlatformWorkspaces } from './actionPlatformWorkspaces.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 
 export const IActionPlatformContextUpdates = createDecorator<IActionPlatformContextUpdates>('actionPlatformContextUpdates');
@@ -31,9 +33,15 @@ class ActionPlatformContextUpdates implements IActionPlatformContextUpdates {
 	constructor(
 		@IActionPlatformService private readonly platform: IActionPlatformService,
 		@IActionPlatformTasksService private readonly tasks: IActionPlatformTasksService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
+		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 	) { }
 
 	async canSave(): Promise<boolean> {
+		if (this.backend.mode === 'local') {
+			return true;
+		}
+
 		const session = await this.platform.session();
 
 		return !!session && session.scopes.includes('write');
@@ -52,9 +60,15 @@ class ActionPlatformContextUpdates implements IActionPlatformContextUpdates {
 		}
 
 		const final = { ...update, ...edited };
-		const request = contextUpdateRequest(final, task.projectId, appId);
+		const app = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
 
-		await this.platform.request(request.path, { method: request.method, body: request.body, organization: task.organizationId }, CancellationToken.None);
+		if (!app) {
+			throw new Error(localize('actionPlatform.context.missingApp', "This app is no longer available."));
+		}
+
+		const { id, note } = contextUpdateNote(final);
+
+		await this.backend.current.saveContextNote(app, id, note, CancellationToken.None);
 
 		return this.resolve(taskId, appId, index, { ...final, resolution: 'saved' });
 	}

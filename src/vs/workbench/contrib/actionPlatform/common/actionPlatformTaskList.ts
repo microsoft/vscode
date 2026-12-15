@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { groupTasksByInitiative, IInitiative, initiativeProgress } from './actionPlatformInitiatives.js';
 import { ITask, sortTasks, TaskState } from './actionPlatformTasks.js';
 
 export const enum TaskPeriod {
@@ -192,4 +193,32 @@ export function groupAppsByProject<T extends { readonly key: string; readonly pr
 	}
 
 	return [...groups].map(([project, list]) => ({ project, apps: list }));
+}
+
+export type TaskGrouping = 'date' | 'initiative';
+
+export interface IInitiativeListGroup {
+	readonly initiative: IInitiative;
+	readonly tasks: readonly ITask[];
+	readonly progress: number;
+}
+
+export interface IInitiativeList {
+	readonly initiatives: readonly IInitiativeListGroup[];
+	readonly standalone: readonly ITask[];
+}
+
+/**
+ * Splits the shown tasks into initiatives, each with its tasks in creation order and the progress of all its tasks, and the tasks without one. Empty initiatives are kept only when asked.
+ */
+export function groupTaskListByInitiative(shown: readonly ITask[], all: readonly ITask[], initiatives: readonly IInitiative[], keepEmpty: boolean): IInitiativeList {
+	const groups = groupTasksByInitiative(shown, initiatives);
+	const everything = groupTasksByInitiative(all, initiatives);
+
+	return {
+		initiatives: groups.initiatives
+			.map((group, index) => ({ initiative: group.initiative, tasks: [...group.tasks].sort((a, b) => a.createdAt - b.createdAt), progress: initiativeProgress(everything.initiatives[index].tasks) }))
+			.filter(group => keepEmpty || group.tasks.length > 0),
+		standalone: groups.standalone,
+	};
 }

@@ -19,12 +19,16 @@ export const enum ActionPlatformRequestCommand {
 	AgentSpawn = 'agentSpawn',
 	AgentWrite = 'agentWrite',
 	AgentSignal = 'agentSignal',
+	CliResolution = 'cliResolution',
+	CliInstall = 'cliInstall',
 }
 
 export type ActionPlatformKeyringResult =
 	| { readonly kind: 'token'; readonly token: string }
 	| { readonly kind: 'notFound' }
 	| { readonly kind: 'unsupported' };
+
+export const CLI_RESOLUTION_EVENT = 'cliResolution';
 
 export const ACTION_PLATFORM_REQUEST_TIMEOUT = 30_000;
 export const ACTION_PLATFORM_RESPONSE_LIMIT = 1024 * 1024;

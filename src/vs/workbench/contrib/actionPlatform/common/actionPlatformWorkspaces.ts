@@ -32,6 +32,7 @@ export interface IActionPlatformAppInProject {
 	readonly ci?: string | null;
 	readonly url?: string;
 	readonly default_branch?: string;
+	readonly path?: string;
 }
 
 export interface IActionPlatformProjectRow {

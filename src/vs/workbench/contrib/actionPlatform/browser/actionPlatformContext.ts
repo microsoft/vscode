@@ -20,11 +20,10 @@ import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/com
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { ITreeItem, TreeItemCollapsibleState } from '../../../common/views.js';
-import { contextDocument, IActionPlatformContextEntries, IActionPlatformContextEntry } from '../common/actionPlatformContextEntries.js';
+import { contextDocument, IActionPlatformContextEntry } from '../common/actionPlatformContextEntries.js';
 import { keysForSection, PLATFORM_TOML_FILENAME, sectionAt, sectionHeaders, validatePlatformToml } from '../common/actionPlatformToml.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
-import { appPath } from './actionPlatformPipelines.js';
-import { IActionPlatformService } from './actionPlatformService.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 import { appHandle, appTreeContributors } from './actionPlatformWorkspacesView.js';
 
@@ -37,7 +36,7 @@ class ActionPlatformContextContribution extends Disposable implements IWorkbench
 	static readonly ID = 'workbench.contrib.actionPlatformContext';
 
 	constructor(
-		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 		this._register(appTreeContributors.register({ children: (app, handle) => this.children(app, handle) }));
@@ -55,7 +54,7 @@ class ActionPlatformContextContribution extends Disposable implements IWorkbench
 		}
 
 		try {
-			const entries = await this.platform.request<IActionPlatformContextEntries>(`${appPath(app)}/context`, { organization: app.organization.id }, CancellationToken.None);
+			const entries = await this.backend.current.contextNotes(app, CancellationToken.None);
 
 			if (!entries.items.length) {
 				return [{ handle: `${handle}#message`, label: { label: localize('actionPlatform.noContext', "No context entries") }, collapsibleState: TreeItemCollapsibleState.None }];

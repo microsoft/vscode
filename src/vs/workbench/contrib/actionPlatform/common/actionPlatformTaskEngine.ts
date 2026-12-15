@@ -16,7 +16,8 @@ import { createCheckpoint, ICheckpointPort, restoreCheckpoint } from './contextE
 import { EMPTY_MEMORY, IMemoryPort, pruneMemory, rememberFact, renderMemory } from './contextEngine/memory.js';
 import { optimizeOutput } from './contextEngine/outputOptimizer.js';
 import { IRouteCandidate, routeTask } from './contextEngine/router.js';
-import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind, pipelineStopsBefore } from './actionPlatformTasks.js';
+import { IInitiative, initiativeBriefingSection } from './actionPlatformInitiatives.js';
+import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind, initiativeSiblingLanes, laneDependencyState, pipelineStopsBefore } from './actionPlatformTasks.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
 
@@ -160,6 +161,7 @@ export interface IEngineCli {
 	run(cwd: string, argv: readonly string[], timeoutMs: number): Promise<{ readonly code: number; readonly output: string }>;
 	pullRequestMerged(task: ITask, appId: string, number: number): Promise<boolean>;
 	profile?(cwd: string): Promise<string | undefined>;
+	available?(cwd: string): Promise<boolean>;
 }
 
 export interface IEnginePlatform {
@@ -169,6 +171,7 @@ export interface IEnginePlatform {
 	findPullRequest(task: ITask, appId: string, branch: string): Promise<IEnginePullRequest | undefined>;
 	push(task: ITask, appId: string, request: { branch: string; bundle: string; pull_request: boolean; title?: string; body?: string; draft?: boolean }): Promise<IEnginePullRequest | undefined>;
 	ciRuns(task: ITask, appId: string, branch: string): Promise<readonly IActionPlatformPipelineRun[]>;
+	ciConfigured?(task: ITask, appId: string): Promise<boolean | undefined>;
 	ciPrompt(task: ITask, appId: string, run: number): Promise<string>;
 	contextNotes(task: ITask, appId: string): Promise<IBriefingNote[]>;
 	gitflowRules(task: ITask, appId: string): Promise<string[] | undefined>;
@@ -238,6 +241,7 @@ export interface IEnginePorts {
 	readonly memory?: IMemoryPort;
 	routeCandidates?(): readonly IRouteCandidate[];
 	event?(taskId: string, appId: string, kind: string, text: string): void;
+	initiative?(task: ITask): { readonly initiative: IInitiative; readonly tasks: readonly ITask[] } | undefined;
 }
 
 export interface ILaneChange {
@@ -257,6 +261,22 @@ const DELIVERY_NEXT = new Map<LaneStage, LaneStage>([
 const MAX_AGENT_LAUNCHES = 6;
 const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
+const CI_NO_RUN_GRACE = 5 * 60_000;
+
+/**
+ * Why the CI stage can be skipped: the repository has no workflows, or none started within the grace period. Undefined keeps waiting; so does a backend that cannot tell.
+ */
+export function ciSkipReason(configured: boolean | undefined, sawRun: boolean, elapsedMs: number): string | undefined {
+	if (configured === undefined || sawRun) {
+		return undefined;
+	}
+
+	if (!configured) {
+		return 'CI skipped: the repository has no CI workflows';
+	}
+
+	return elapsedMs > CI_NO_RUN_GRACE ? `CI skipped: no CI run started within ${CI_NO_RUN_GRACE / 60_000} minutes` : undefined;
+}
 const BUDGET_WARN_RATIO = 0.8;
 const MEMORY_MAX_FACTS = 20;
 const CHECKPOINT_STAGES: ReadonlyMap<LaneStage, LaneStage> = new Map([[LaneStage.Tests, LaneStage.Quality], [LaneStage.Quality, LaneStage.Commit]]);
@@ -294,10 +314,16 @@ export class TaskEngine {
 
 	async runLane(taskId: string, appId: string, token: CancellationToken): Promise<ITaskApp> {
 		try {
+			const waitingFor = this.dependencyWait(taskId, appId);
+
+			if (waitingFor) {
+				return this.setLane(taskId, appId, current => ({ ...current, status: 'blocked', dependencyWait: true, blockedReason: waitingFor }));
+			}
+
 			await this.ports.ensureCloned?.(this.task(taskId), this.lane(taskId, appId)).catch(err => {
 				throw new TaskEngineError('git', `The application could not be cloned into the workspace: ${err instanceof Error ? err.message : String(err)}`, true);
 			});
-			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : (lane.stage as string) === 'deploy' ? LaneStage.ReleaseDev : lane.stage }));
+			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, dependencyWait: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : (lane.stage as string) === 'deploy' ? LaneStage.ReleaseDev : lane.stage }));
 
 			while (!token.isCancellationRequested) {
 				const lane = this.lane(taskId, appId);
@@ -337,6 +363,13 @@ export class TaskEngine {
 
 			return this.setLane(taskId, appId, current => ({ ...current, status: laneStatusFor(error.kind, error.blocked), blockedReason: error.message }));
 		}
+	}
+
+	private dependencyWait(taskId: string, appId: string): string | undefined {
+		const task = this.task(taskId);
+		const siblings = initiativeSiblingLanes(task, this.ports.initiative?.(task)?.tasks ?? []);
+
+		return laneDependencyState(task, this.lane(taskId, appId), siblings).waitingFor;
 	}
 
 	async approveGate(taskId: string, appId: string): Promise<void> {
@@ -682,7 +715,9 @@ export class TaskEngine {
 				{ memory }
 			);
 
-			const markdown = task.issue ? `${briefing.markdown}\n${preflightSection(task.issue.number)}\n` : briefing.markdown;
+			const initiative = this.ports.initiative?.(task);
+			const shared = initiative ? `${briefing.markdown}\n${initiativeBriefingSection(initiative.initiative, initiative.tasks, task.id)}` : briefing.markdown;
+			const markdown = task.issue ? `${shared}\n${preflightSection(task.issue.number)}\n` : shared;
 
 			prompt = feedback ? `${markdown}\n# Previous attempt\n\n${feedback}\n` : markdown;
 			lane = await this.setLane(taskId, appId, current => ({ ...current, briefing: markdown }));
@@ -948,7 +983,13 @@ export class TaskEngine {
 
 	private async cli(taskId: string, appId: string, stage: LaneStage, cwd: string, argv: readonly string[], token: CancellationToken, timeoutMs = 10 * 60_000): Promise<string> {
 		const task = this.task(taskId);
-		const app = ['--app', this.ports.cli.appRef(task, appId)];
+		const ref = this.ports.cli.appRef(task, appId);
+		const app = ref ? ['--app', ref] : [];
+
+		if (this.ports.cli.available && !await this.ports.cli.available(cwd)) {
+			throw new TaskEngineError('platform', `${stage} needs the action-platform CLI on this machine: install it, or turn off automatic delivery in local mode`, true);
+		}
+
 		const full = argv[0] === 'releases' ? ['action-platform', argv[0], ...app, ...argv.slice(1)] : ['action-platform', ...argv, ...app];
 
 		await this.record(taskId, appId, stage, { input: full.join(' ') });
@@ -1206,6 +1247,7 @@ export class TaskEngine {
 
 		const lane = this.lane(taskId, appId);
 		const head = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
+		const configured = await this.ports.platform.ciConfigured?.(this.task(taskId), appId).catch(() => undefined);
 
 		while (!token.isCancellationRequested) {
 			const task = this.task(taskId);
@@ -1213,6 +1255,13 @@ export class TaskEngine {
 			const candidates = head ? runs.filter(run => !run.sha || run.sha === head) : runs;
 			const run = latestRunFor(candidates, lane.branch);
 			const state = ciStateOf(run);
+			const skip = ciSkipReason(configured, !!run, Date.now() - started);
+
+			if (skip) {
+				await this.record(taskId, appId, LaneStage.Ci, { output: skip });
+
+				return this.ports.defaults().autoReview ? LaneStage.AutoReview : LaneStage.Review;
+			}
 
 			if (run) {
 				await this.setLane(taskId, appId, current => ({ ...current, ci: { runNumber: run.number, status: state } }));

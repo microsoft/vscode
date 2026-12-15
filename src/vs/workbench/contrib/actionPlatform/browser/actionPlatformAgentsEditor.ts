@@ -43,6 +43,7 @@ import { IActionPlatformEventBus } from './actionPlatformEventBus.js';
 import { ActionPlatformMissionControlCommands, ActionPlatformTaskInput } from './actionPlatformMissionControlEditor.js';
 import { button, formatElapsed, laneElapsed, laneStatusClass, laneStatusLabel, laneUsageLabel, renderCounters, stageLabel } from './actionPlatformMissionControlParts.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformTaskEngine } from './actionPlatformTaskEngineService.js';
 import { ActionPlatformTaskCommands } from './actionPlatformTasksEditor.js';
@@ -138,6 +139,7 @@ export class ActionPlatformAgentsEditor extends EditorPane {
 		@IActionPlatformEventBus private readonly bus: IActionPlatformEventBus,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IEditorService private readonly editorService: IEditorService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -154,6 +156,7 @@ export class ActionPlatformAgentsEditor extends EditorPane {
 		this._register(this.engine.onDidChangePause(() => this.renderScheduler.schedule()));
 		this._register(this.bus.onDidEmit(events => this.onEvents(events)));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.backend.onDidChange(() => this.loadSession()));
 		this.bus.ready.then(() => this.render());
 		this.loadSession();
 	}
@@ -181,10 +184,10 @@ export class ActionPlatformAgentsEditor extends EditorPane {
 	}
 
 	private async loadSession(): Promise<void> {
-		const session = await this.platform.session().catch(() => undefined);
+		const access = await this.backend.access();
 
-		this.signedIn = !!session;
-		this.canWrite = !!session?.scopes.includes('write');
+		this.signedIn = access.connected;
+		this.canWrite = access.canWrite;
 		this.render();
 	}
 

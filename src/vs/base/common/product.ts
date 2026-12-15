@@ -129,6 +129,8 @@ export interface IProductConfiguration {
 	readonly nameShort: string;
 	readonly nameLong: string;
 
+	readonly actionPlatformCli?: { readonly pinned: string; readonly range: string };
+
 	readonly win32AppUserModelId?: string;
 	readonly win32MutexName?: string;
 	readonly win32SetupMutexName?: string;

@@ -30,6 +30,9 @@ export const enum ActionPlatformCommands {
 	OpenSettings = 'actionPlatform.openSettings',
 	SignInWithToken = 'actionPlatform.signInWithToken',
 	ShowWelcome = 'actionPlatform.showWelcome',
+	UseLocally = 'actionPlatform.useLocally',
+	AddLocalFolder = 'actionPlatform.addLocalFolder',
+	RemoveLocalApp = 'actionPlatform.removeLocalApp',
 }
 
 export type ActionPlatformTokenScope = 'read' | 'write' | 'release' | 'admin';

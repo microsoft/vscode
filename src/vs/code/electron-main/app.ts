@@ -1430,7 +1430,7 @@ export class CodeApplication extends Disposable {
 		// User Data Profiles
 		const userDataProfilesService = ProxyChannel.fromService(accessor.get(IUserDataProfilesMainService), disposables);
 		mainProcessElectronServer.registerChannel('userDataProfiles', userDataProfilesService);
-		mainProcessElectronServer.registerChannel(ACTION_PLATFORM_REQUEST_CHANNEL, new ActionPlatformRequestChannel());
+		mainProcessElectronServer.registerChannel(ACTION_PLATFORM_REQUEST_CHANNEL, disposables.add(new ActionPlatformRequestChannel(this.environmentMainService.userDataPath, this.productService.actionPlatformCli, this.logService)));
 		sharedProcessClient.then(client => client.registerChannel('userDataProfiles', userDataProfilesService));
 
 		// Update

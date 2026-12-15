@@ -13,6 +13,8 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { localize } from '../../../../nls.js';
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { IScopeAccess, Tone } from '../common/actionPlatformApp.js';
+import { IPlatformBackend } from '../common/actionPlatformBackend.js';
+import { IAppIssuesResult } from './actionPlatformAppIssues.js';
 import { IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
 export interface IAppRequestOptions {
@@ -24,6 +26,9 @@ export interface IAppPageHost {
 	readonly app: IWorkspaceApp;
 	access(): IScopeAccess;
 	request<T>(path: string, options?: IAppRequestOptions): Promise<T>;
+	backend(): IPlatformBackend;
+	issues(): Promise<IAppIssuesResult>;
+	openUrl(url: string): Promise<void>;
 	render(): void;
 	focus(focusId: string): void;
 	toast(message: string): void;

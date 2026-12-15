@@ -19,6 +19,8 @@ import {
 	ITaskApp,
 	LaneStage,
 	LaneStatus,
+	laneDependencyState,
+	validateLaneOrder,
 	migrateTask,
 	nextTaskId,
 	pageOf,
@@ -150,5 +152,33 @@ suite('ActionPlatform tasks', () => {
 			[TaskState.ReadyForReview, TaskState.Done],
 			{ items: [5], page: 2, pages: 3 },
 		]);
+	});
+	test('an old task without initiative or lane order still loads and runs free', () => {
+		const { task } = migrateTask({ id: 'T-9', schemaVersion: 1, title: 'Old', description: 'Old task', apps: [{ appId: 'api', appName: 'api', provider: 'claude' }] });
+
+		assert.deepStrictEqual({ initiative: task?.initiativeId, state: task?.state, dependency: task && laneDependencyState(task, task.apps[0]).state }, { initiative: undefined, state: TaskState.Draft, dependency: 'free' });
+	});
+
+	test('lane dependencies resolve in the task or the initiative and reject cycles', () => {
+		const api = { ...draftLane({ appId: 'a', appName: 'stackin-api', appKey: 'api' }, 'claude'), stage: LaneStage.Ci };
+		const web = { ...draftLane({ appId: 'w', appName: 'web', appKey: 'web' }, 'claude'), after: { appKey: 'api' } };
+		const docs = { ...draftLane({ appId: 'd', appName: 'docs', appKey: 'docs' }, 'claude'), after: { appKey: 'sdk', stage: LaneStage.PullRequest as const } };
+		const sdk = { ...draftLane({ appId: 's', appName: 'sdk', appKey: 'sdk' }, 'claude'), stage: LaneStage.Ci };
+
+		assert.deepStrictEqual({
+			blocked: laneDependencyState({ apps: [api, web] }, web),
+			merged: laneDependencyState({ apps: [{ ...api, stage: LaneStage.Merged }, web] }, web).state,
+			external: laneDependencyState({ apps: [docs] }, docs, [sdk]).state,
+			ok: validateLaneOrder([api, web, docs], key => key === 'sdk'),
+			unknown: validateLaneOrder([web]),
+			cycle: validateLaneOrder([{ ...api, after: { appKey: 'web' } }, web]),
+		}, {
+			blocked: { state: 'blocked', reason: 'after stackin-api merged', waitingFor: 'Waiting for stackin-api merged' },
+			merged: 'satisfied',
+			external: 'satisfied',
+			ok: undefined,
+			unknown: 'web waits for api, which is not part of this task or its initiative.',
+			cycle: 'The order of stackin-api forms a cycle.',
+		});
 	});
 });

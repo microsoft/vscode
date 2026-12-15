@@ -15,6 +15,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -38,6 +39,9 @@ import {
 	nextPollDelay,
 	openPullRequestFor,
 } from '../common/actionPlatformPipelines.js';
+import { githubRepository } from '../common/actionPlatformAppIssues.js';
+import { ACTION_PLATFORM_LOCAL_MODE_CONTEXT, ghRunsArgv, parseGhRuns, remoteAppPath } from '../common/actionPlatformBackend.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { AppSyncStatus } from '../common/actionPlatformWorkspaces.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
 import { IActionPlatformService } from './actionPlatformService.js';
@@ -75,7 +79,7 @@ export interface IActionPlatformPipelinesService {
 }
 
 export function appPath(app: IWorkspaceApp): string {
-	return `/api/v1/projects/${encodeURIComponent(app.project.id)}/apps/${encodeURIComponent(app.app.id)}`;
+	return remoteAppPath(app);
 }
 
 export class ActionPlatformPipelinesService extends Disposable implements IActionPlatformPipelinesService {
@@ -95,6 +99,7 @@ export class ActionPlatformPipelinesService extends Disposable implements IActio
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IEditorService private readonly editorService: IEditorService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 		this.poller = this._register(new RunOnceScheduler(() => this.poll(), this.delay));
@@ -117,7 +122,8 @@ export class ActionPlatformPipelinesService extends Disposable implements IActio
 
 	currentApp(): IWorkspaceApp | undefined {
 		const active = this.editorService.activeEditor;
-		const shown = active && 'appKey' in active && typeof active.appKey === 'string' ? this.workspaces.apps().find(app => app.key === active.appKey) : undefined;
+		const appKey = (active as { readonly appKey?: unknown } | undefined)?.appKey;
+		const shown = typeof appKey === 'string' ? this.workspaces.apps().find(app => app.key === appKey) : undefined;
 
 		if (shown) {
 			return shown;
@@ -166,12 +172,26 @@ export class ActionPlatformPipelinesService extends Disposable implements IActio
 		this.polling = true;
 
 		try {
-			if (await this.platform.session()) {
+			if (await this.backend.isConnected()) {
 				await this.refresh();
 			}
 		} finally {
 			this.polling = false;
 			this.poller.schedule(this.delay);
+		}
+	}
+
+	private async fetchLocal(app: IWorkspaceApp, branch: string | undefined): Promise<IAppCi> {
+		if (!branch || !githubRepository(app.app.url)) {
+			return { branch };
+		}
+
+		try {
+			const result = await this.platform.runCommand({ cwd: app.folder.fsPath, argv: ghRunsArgv(branch), timeoutMs: 30_000 });
+
+			return result.code === 0 ? { branch, run: latestRunFor(parseGhRuns(result.output), branch) } : { branch, error: result.output.trim().split('\n')[0] };
+		} catch (err) {
+			return { branch, error: toErrorMessage(err) };
 		}
 	}
 
@@ -185,6 +205,10 @@ export class ActionPlatformPipelinesService extends Disposable implements IActio
 	private async fetch(app: IWorkspaceApp): Promise<IAppCi> {
 		const branch = this.workspaces.git(app.key)?.branch;
 		const organization = app.organization.id;
+
+		if (this.backend.mode === 'local') {
+			return this.fetchLocal(app, branch);
+		}
 
 		try {
 			const [pipelines, pulls] = await Promise.all([
@@ -374,6 +398,7 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, arg?: TreeViewItemHandleArg): Promise<void> {
 		const app = requireApp(accessor, arg);
 		const platform = accessor.get(IActionPlatformService);
+		const backend = accessor.get(IActionPlatformBackend);
 		const documents = accessor.get(IActionPlatformDocuments);
 		const notificationService = accessor.get(INotificationService);
 		const run = app && await latestRun(accessor, app);
@@ -383,6 +408,14 @@ registerAction2(class extends Action2 {
 		}
 
 		try {
+			if (backend.mode === 'local') {
+				const log = await platform.runCommand({ cwd: app.folder.fsPath, argv: ['gh', 'run', 'view', String(run.number), '--log'], timeoutMs: 60_000 });
+
+				await documents.open(`${app.app.name}/runs/${run.number}.log`, log.output, 'log');
+
+				return;
+			}
+
 			const chunk = await platform.request<IActionPlatformLogChunk>(
 				`${appPath(app)}/ci/runs/${run.number}/log?tail=true&job=${encodeURIComponent(run.job)}`,
 				{ organization: app.organization.id },
@@ -427,7 +460,8 @@ registerAction2(class extends Action2 {
 			title: localize2('actionPlatform.ci.rerunTitle', "Rerun Pipeline"),
 			category,
 			f1: true,
-			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '3_ci', order: 3 }
+			precondition: ContextKeyExpr.not(ACTION_PLATFORM_LOCAL_MODE_CONTEXT),
+			menu: { id: MenuId.ViewItemContext, when: ContextKeyExpr.and(ACTION_PLATFORM_CLONED_APP_ITEM, ContextKeyExpr.not(ACTION_PLATFORM_LOCAL_MODE_CONTEXT)), group: '3_ci', order: 3 }
 		});
 	}
 

@@ -5,16 +5,11 @@
 
 import { $, append } from '../../../../base/browser/dom.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { localize } from '../../../../nls.js';
 import { buildBriefing, estimateTokens, matchesNote, parseTags } from '../common/actionPlatformApp.js';
-import { IActionPlatformContextEntry } from '../common/actionPlatformContextEntries.js';
+import { IActionPlatformContextEntries, IActionPlatformContextEntry } from '../common/actionPlatformContextEntries.js';
 import { AppTab, AppUi, ILoadable, IPollResult, renderLoadState, when } from './actionPlatformAppParts.js';
-
-interface IContextList {
-	readonly items: readonly IActionPlatformContextEntry[];
-	readonly can_write?: boolean;
-	readonly can_delete?: boolean;
-}
 
 interface INoteForm {
 	readonly id: string | undefined;
@@ -27,7 +22,7 @@ export class AppContextTab extends AppTab {
 
 	readonly id = 'context';
 
-	private list: ILoadable<IContextList> = { loading: false };
+	private list: ILoadable<IActionPlatformContextEntries> = { loading: false };
 	private selected: string | undefined;
 	private query = '';
 	private form: INoteForm | undefined;
@@ -73,7 +68,7 @@ export class AppContextTab extends AppTab {
 	}
 
 	async refresh(): Promise<IPollResult> {
-		const result = await this.load(() => this.host.request<IContextList>('context'), this.list, next => this.list = next);
+		const result = await this.load(() => this.host.backend().contextNotes(this.host.app, CancellationToken.None), this.list, next => this.list = next);
 
 		if (!this.current && !this.form && this.entries.length) {
 			this.selected = this.entries[0].id;
@@ -292,9 +287,7 @@ export class AppContextTab extends AppTab {
 
 		await this.act(async () => {
 			const body = { title, body: form.body, tags: parseTags(form.tags) };
-			const saved = form.id
-				? await this.host.request<IActionPlatformContextEntry>(`context/${encodeURIComponent(form.id)}`, { method: 'PATCH', body })
-				: await this.host.request<IActionPlatformContextEntry>('context', { method: 'POST', body });
+			const saved = await this.host.backend().saveContextNote(this.host.app, form.id, body, CancellationToken.None);
 
 			this.selected = saved.id;
 			this.form = undefined;
@@ -317,7 +310,7 @@ export class AppContextTab extends AppTab {
 		this.host.render();
 
 		await this.act(async () => {
-			await this.host.request(`context/${encodeURIComponent(entry.id)}`, { method: 'DELETE' });
+			await this.host.backend().deleteContextNote(this.host.app, entry.id, CancellationToken.None);
 			this.selected = undefined;
 			this.deleting = false;
 			this.host.toast(localize('actionPlatform.app.noteDeleted', "Deleted note \"{0}\".", entry.title));

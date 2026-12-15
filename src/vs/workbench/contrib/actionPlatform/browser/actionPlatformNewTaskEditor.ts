@@ -5,6 +5,7 @@
 
 import './media/actionPlatformTasks.css';
 import './media/actionPlatformTaskList.css';
+import './media/actionPlatformInitiatives.css';
 import { $, addDisposableListener, append, clearNode, Dimension, EventType } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -36,8 +37,10 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import { buildPipeline, DEFAULT_PIPELINE_PRESET } from '../common/actionPlatformNewTaskPipeline.js';
 import { draftLane, findTaskForIssue, LaneStage, PipelinePreset } from '../common/actionPlatformTasks.js';
+import { applyLaneOrder, ILaneOrderChoice, laneOrderError } from '../common/actionPlatformNewTaskInitiative.js';
 import { IApplicationRow, initialExpansion, IFormOrigin, IIssueInput, IssueNotice, isFormEdited, issueSwitchAction, planIssueApplications, RequestTracker } from '../common/actionPlatformNewTaskForm.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { ActionPlatformTaskCommands, INewTaskOptions } from './actionPlatformTasksEditor.js';
 import { IActionPlatformAppIssues } from './actionPlatformAppIssues.js';
@@ -45,7 +48,9 @@ import { NewTaskActionBar } from './actionPlatformNewTaskActionBar.js';
 import { IApplicationSelection, NewTaskApplicationSelector } from './actionPlatformNewTaskApplications.js';
 import { IPipelineSelection, NewTaskPipelineSelector } from './actionPlatformNewTaskPipeline.js';
 import { NewTaskDescriptionEditor } from './actionPlatformNewTaskDescription.js';
+import { IInitiativeSelection, NewTaskInitiativeSelector, NewTaskOrderSelector } from './actionPlatformNewTaskInitiative.js';
 import { NewTaskSourceBadge } from './actionPlatformNewTaskSourceBadge.js';
+import { IActionPlatformInitiativesService } from './actionPlatformInitiativesService.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
@@ -64,6 +69,8 @@ interface INewTaskForm {
 	description: string;
 	selection: IApplicationSelection;
 	pipeline: IPipelineSelection;
+	initiative: IInitiativeSelection;
+	order: Map<string, ILaneOrderChoice>;
 	provider: AgentCliId;
 	model: string;
 	createIssue: boolean;
@@ -83,6 +90,10 @@ function newSelection(apps: readonly string[]): IApplicationSelection {
 
 function newPipeline(preset: PipelinePreset = DEFAULT_PIPELINE_PRESET, ask: readonly LaneStage[] = []): IPipelineSelection {
 	return { preset, ask: new Set(ask) };
+}
+
+function newInitiative(id?: string): IInitiativeSelection {
+	return { choice: id ? 'existing' : 'standalone', id: id ?? '', name: '' };
 }
 
 function noticeText(notice: IssueNotice | undefined): string | undefined {
@@ -147,6 +158,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	private description: NewTaskDescriptionEditor | undefined;
 	private descriptionError: HTMLElement | undefined;
 	private selector: NewTaskApplicationSelector | undefined;
+	private initiativeSelector: NewTaskInitiativeSelector | undefined;
+	private orderSelector: NewTaskOrderSelector | undefined;
 	private actionBar: NewTaskActionBar | undefined;
 	private rowsCache: IApplicationRow[] | undefined;
 	private readonly renderStore = this._register(new MutableDisposable<DisposableStore>());
@@ -159,9 +172,11 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		@IThemeService themeService: IThemeService,
 		@IStorageService private readonly storage: IStorageService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
+		@IActionPlatformInitiativesService private readonly initiatives: IActionPlatformInitiativesService,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
 		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -181,6 +196,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		this.root = append(parent, $('.action-platform-tasks.ap-nt'));
 		this._register(this.workspaces.onDidChange(() => this.onWorkspacesChanged()));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.backend.onDidChange(() => this.loadSession()));
 		this.detection.detect();
 		this.loadSession();
 	}
@@ -243,6 +259,13 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			}
 
 			input.form = this.freshForm(options);
+		} else if (options.initiativeId && this.initiatives.get(options.initiativeId) && !options.issue) {
+			form.initiative = newInitiative(options.initiativeId);
+
+			if (options.appKey && this.clonedApps().some(app => app.key === options.appKey)) {
+				form.selection.apps.add(options.appKey);
+				form.selection.touched = true;
+			}
 		} else if (options.appKey && !options.issue && this.clonedApps().some(app => app.key === options.appKey)) {
 			form.selection.apps.add(options.appKey);
 			form.selection.touched = true;
@@ -253,7 +276,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	}
 
 	private async loadSession(): Promise<void> {
-		this.signedIn = !!await this.platform.session();
+		this.signedIn = await this.backend.isConnected();
 		this.updateBar();
 	}
 
@@ -300,7 +323,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	private freshForm(options: INewTaskOptions): INewTaskForm {
 		const defaults = this.detection.defaults();
 		const task = options.editTaskId ? this.tasksService.get(options.editTaskId) : undefined;
-		const base = { ready: false, advanced: false, scrollTop: 0, candidates: [] };
+		const initiative = newInitiative(task?.initiativeId ?? (options.initiativeId && this.initiatives.get(options.initiativeId) ? options.initiativeId : undefined));
+		const base = { ready: false, advanced: false, scrollTop: 0, candidates: [], initiative, order: new Map<string, ILaneOrderChoice>() };
 		let form: INewTaskForm;
 
 		if (task) {
@@ -315,6 +339,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 				model: task.apps[0]?.model ?? '',
 				createIssue: task.createIssue !== false,
 				origin: { title: task.title, description: task.description },
+				order: new Map(task.apps.flatMap(app => app.after && app.appKey ? [[app.appKey, { afterKey: app.after.appKey, stage: app.after.stage ?? LaneStage.Merged }] as const] : [])),
 			};
 		} else if (options.issue) {
 			form = {
@@ -478,6 +503,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		title.value = form.title;
 		store.add(addDisposableListener(title, EventType.INPUT, () => form.title = title.value));
 
+		this.initiativeSelector = store.add(new NewTaskInitiativeSelector(content, form.initiative, this.initiatives, this.tasksService, () => this.updateBar()));
 		this.issueHost = append(content, $('.ap-nt-field'));
 		this.renderIssuePicker();
 
@@ -511,6 +537,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}));
 
 		this.renderApplications(content, form, store);
+		this.orderSelector = store.add(new NewTaskOrderSelector(content, form.order, () => this.updateBar()));
+		this.orderSelector.setLanes(this.selectedLanes(form));
 		store.add(new NewTaskPipelineSelector(content, form.pipeline));
 		append(content, $('.ap-nt-divider'));
 		this.renderAgentRow(content, form, store);
@@ -539,6 +567,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		const selector = this.selector = store.add(new NewTaskApplicationSelector(content, form.selection, {
 			didChangeSelection: () => {
 				this.selector?.setError(undefined);
+				this.orderSelector?.setLanes(this.selectedLanes(form));
+				this.updateBar();
 				this.renderIssuePicker();
 			},
 			didToggleGroup: () => this.persistExpansion(form),
@@ -571,6 +601,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		form.notice = undefined;
 		this.selector?.setRows(this.rows());
 		this.showIssueState(form);
+		this.orderSelector?.setLanes(this.selectedLanes(form));
+		this.updateBar();
 		this.renderIssuePicker();
 	}
 
@@ -697,12 +729,54 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}));
 	}
 
+	private selectedLanes(form: INewTaskForm): { key: string; name: string }[] {
+		return this.clonedApps().filter(app => form.selection.apps.has(app.key)).map(app => ({ key: app.key, name: app.app.name }));
+	}
+
+	private orderError(form: INewTaskForm): string | undefined {
+		const lanes = this.selectedLanes(form).map(lane => draftLane({ appId: lane.key, appName: lane.name, appKey: lane.key }, form.provider));
+
+		return laneOrderError(lanes, form.order);
+	}
+
 	private updateBar(): void {
+		const form = this.form;
+		const orderError = form ? this.orderError(form) : undefined;
+
+		this.orderSelector?.setError(orderError);
 		this.actionBar?.setState({
 			busy: this.busy,
-			canSend: this.signedIn,
-			sendBlockedReason: localize('actionPlatform.newTask.signInToSend', "Sign in to send tasks."),
+			canSend: this.signedIn && !orderError,
+			sendBlockedReason: orderError ?? localize('actionPlatform.newTask.signInToSend', "Sign in to send tasks."),
 		});
+	}
+
+	private initiativeError(form: INewTaskForm): string | undefined {
+		const selection = form.initiative;
+
+		if (selection.choice === 'existing' && (!selection.id || !this.initiatives.get(selection.id))) {
+			return localize('actionPlatform.newTask.initiativeRequired', "Choose an initiative.");
+		}
+
+		return selection.choice === 'new' && !selection.name.trim() ? localize('actionPlatform.newTask.initiativeNameRequired', "Name the new initiative.") : undefined;
+	}
+
+	private async resolveInitiative(form: INewTaskForm, apps: readonly IWorkspaceApp[]): Promise<string | undefined> {
+		const selection = form.initiative;
+
+		if (selection.choice === 'existing') {
+			return selection.id;
+		}
+
+		if (selection.choice === 'new') {
+			const created = await this.initiatives.create({ name: selection.name, description: '', organizationId: apps[0]?.organization.id ?? '', projectId: apps[0]?.project.id ?? '' });
+
+			form.initiative = newInitiative(created.id);
+
+			return created.id;
+		}
+
+		return undefined;
 	}
 
 	private showDescriptionError(message: string | undefined): void {
@@ -766,10 +840,19 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		const apps = issueKey ? selected.filter(app => app.key === issueKey) : selected;
 		const defaults = this.detection.defaults();
 		const model = form.model.trim() || defaults.models[form.provider];
-		const lanes = apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, form.provider, model));
+		const lanes = applyLaneOrder(apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, form.provider, model)), form.order);
+		const orderError = laneOrderError(lanes, form.order);
+		const initiativeError = this.initiativeError(form);
 
 		if (send && !lanes.length) {
 			this.selector?.setError(localize('actionPlatform.newTask.pickApp', "Select at least one application."));
+
+			return;
+		}
+
+		if (orderError || initiativeError) {
+			this.orderSelector?.setError(orderError);
+			this.initiativeSelector?.setError(initiativeError);
 
 			return;
 		}
@@ -783,9 +866,10 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 		try {
 			let id: string;
+			const initiativeId = await this.resolveInitiative(form, apps);
 
 			if (form.editing) {
-				const task = await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue, pipeline: task.pipeline ? pipeline : undefined }));
+				const task = await this.tasksService.update(form.editing, task => ({ ...task, initiativeId, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue, pipeline: task.pipeline ? pipeline : undefined }));
 
 				id = task.id;
 			} else {
@@ -796,6 +880,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 					organizationId: apps[0]?.organization.id ?? '',
 					projectId: apps[0]?.project.id ?? '',
 					apps: lanes,
+					initiativeId,
 					createdBy: session?.account.label ?? 'local',
 					defaults,
 					createIssue: form.issue ? false : form.createIssue,
@@ -875,6 +960,7 @@ registerAction2(class extends Action2 {
 			appKey: typeof value.appKey === 'string' ? value.appKey : undefined,
 			description: typeof value.description === 'string' ? value.description : undefined,
 			editTaskId: typeof value.editTaskId === 'string' ? value.editTaskId : undefined,
+			initiativeId: typeof value.initiativeId === 'string' ? value.initiativeId : undefined,
 			issue: value.issue && typeof value.issue.number === 'number' && typeof value.issue.url === 'string' ? { number: value.issue.number, url: value.issue.url, title: typeof value.issue.title === 'string' ? value.issue.title : '' } : undefined,
 		});
 	}

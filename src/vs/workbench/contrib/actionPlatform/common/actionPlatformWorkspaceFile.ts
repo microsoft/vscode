@@ -47,14 +47,14 @@ export function organizationWorkspaceSegments(organization: IActionPlatformOrgan
 }
 
 export function projectWorkspaceFolders(apps: readonly IWorkspaceAppRef[]): IWorkspaceFileFolder[] {
-	return apps.map(app => ({ path: appFolderSegments(app)[2], name: app.app.name }));
+	return apps.map(app => ({ path: app.app.path ?? appFolderSegments(app)[2], name: app.app.name }));
 }
 
 export function organizationWorkspaceFolders(apps: readonly IWorkspaceAppRef[]): IWorkspaceFileFolder[] {
 	return apps.map(app => {
 		const [, project, folder] = appFolderSegments(app);
 
-		return { path: `${project}/${folder}`, name: `${app.project.name} / ${app.app.name}` };
+		return { path: app.app.path ?? `${project}/${folder}`, name: `${app.project.name} / ${app.app.name}` };
 	});
 }
 

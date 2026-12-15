@@ -13,7 +13,7 @@ import { ICheckpoint, ICheckpointPort } from '../../common/contextEngine/checkpo
 import { guardEvent, IGuardStep } from '../../common/contextEngine/executionGuard.js';
 import { IMemoryPort, IMemoryState } from '../../common/contextEngine/memory.js';
 import { branchName, CHECKPOINT_SKIPPED, detectInstallCommand, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
-import { deriveTaskState, draftLane, ITask, LaneStage, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
+import { deriveTaskState, draftLane, ITask, LaneStage, lanesReadyToStart, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 interface IScenario {
 	readonly tests?: number[];
@@ -38,6 +38,7 @@ interface IScenario {
 	readonly head?: { sha: string };
 	readonly memory?: IMemoryPort;
 	readonly autoRoute?: boolean;
+	readonly initiative?: IEnginePorts['initiative'];
 }
 
 function makeTask(apps = ['api']): ITask {
@@ -69,7 +70,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 			isDirty: async () => false,
 			log: async () => (scenario.commits ?? ['feat: add health endpoint']).map((subject, index) => ({ sha: index === 0 && scenario.head ? scenario.head.sha : `sha${index}`, subject })),
-			currentBranch: async () => task.apps[0].branch ?? '',
+			currentBranch: async () => task.apps.find(app => app.branch)?.branch ?? '',
 			bundle: async () => ({ bundle: 'QUJD', size: 3 }),
 			addExclude: async (_repo, entry) => { calls.push(`exclude ${entry}`); },
 		},
@@ -180,6 +181,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		app: (_task, lane) => ({ repo: `/root/o/p/${lane.appName}`, defaultBranch: 'develop' }),
 		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoRoute ? scenario.autoRoute === true : key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
 		sleep: async () => undefined,
+		initiative: scenario.initiative,
 		warn: (_taskId, _appId, message) => { warnings.push(message); },
 	};
 
@@ -571,6 +573,38 @@ suite('ActionPlatform task engine', () => {
 		twoApps.engine.dispose();
 
 		assert.deepStrictEqual([h.calls, laneSummary(h.task)[0].pr, twoApps.calls.filter(call => call === 'createIssue').length, twoApps.task.state], [['fetch develop'], 7, 1, TaskState.ReadyForReview]);
+	});
+
+	test('a lane waits for its dependency, never heals, and starts once the dependency is merged', async () => {
+		const initial = makeTask(['api', 'web']);
+		const h = harness({ ...initial, apps: [initial.apps[0], { ...initial.apps[1], after: { appKey: 'api' } }] });
+
+		await h.engine.runLane('T-1', 'web', CancellationToken.None);
+
+		const waiting = { lane: laneSummary(h.task)[1], calls: [...h.calls], state: h.task.state, ready: lanesReadyToStart([h.task]) };
+
+		await h.engine.setLane('T-1', 'api', lane => ({ ...lane, stage: LaneStage.Merged, status: 'done' }));
+
+		const ready = lanesReadyToStart([h.task]);
+
+		await h.engine.runLane('T-1', 'web', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual({ waiting, ready, after: { stage: h.task.apps[1].stage, wait: h.task.apps[1].dependencyWait } }, {
+			waiting: { lane: { stage: LaneStage.Draft, status: 'blocked', attempt: 0, reason: 'Waiting for api merged', pr: undefined, stages: [] }, calls: [], state: TaskState.Running, ready: [] },
+			ready: [{ taskId: 'T-1', appId: 'web' }],
+			after: { stage: LaneStage.Review, wait: undefined },
+		});
+	});
+
+	test('the initiative briefing reaches the agent prompt', async () => {
+		const initiative = { id: 'I-1', name: 'Billing v2', description: 'Move billing.', organizationId: 'o', projectId: 'p', contextNotes: [{ id: 'n', title: 'Contract', body: 'Use cents.' }], contextFiles: [], createdAt: 1, updatedAt: 1, archived: false };
+		const h = harness({ ...makeTask(), initiativeId: 'I-1' }, { initiative: task => ({ initiative, tasks: [task] }) });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual([h.prompts[0].includes('# Initiative: Billing v2'), h.prompts[0].includes('Use cents.')], [true, true]);
 	});
 
 	test('branch names, slugs, commit messages and test commands', () => {

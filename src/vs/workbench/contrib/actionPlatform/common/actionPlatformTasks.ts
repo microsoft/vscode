@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '../../../../nls.js';
 import { AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import { ITaskDefaults } from './actionPlatformDefaults.js';
 
@@ -94,10 +95,21 @@ export function pipelineStopsBefore(preset: PipelinePreset): LaneStage | undefin
 	}
 }
 
+export type LaneDependencyStage = LaneStage.PullRequest | LaneStage.Merged | LaneStage.DeployDev;
+
+export const LANE_DEPENDENCY_STAGES: readonly LaneDependencyStage[] = [LaneStage.PullRequest, LaneStage.DeployDev, LaneStage.Merged];
+
+export interface ILaneDependency {
+	readonly appKey: string;
+	readonly stage?: LaneDependencyStage;
+}
+
 export interface ITaskApp {
 	readonly appId: string;
 	readonly appName: string;
 	readonly appKey?: string;
+	readonly after?: ILaneDependency;
+	readonly dependencyWait?: boolean;
 	readonly provider: AgentCliId;
 	readonly model?: string;
 	readonly extraInstruction?: string;
@@ -125,6 +137,7 @@ export interface ITask {
 	readonly description: string;
 	readonly organizationId: string;
 	readonly projectId: string;
+	readonly initiativeId?: string;
 	readonly apps: readonly ITaskApp[];
 	readonly state: TaskState;
 	readonly createdAt: number;
@@ -161,7 +174,7 @@ export function deriveTaskState(task: Pick<ITask, 'archived' | 'apps'>): TaskSta
 		return TaskState.Waiting;
 	}
 
-	if (lanes.some(lane => lane.status === 'running' || lane.status === 'queued')) {
+	if (lanes.some(lane => lane.status === 'running' || lane.status === 'queued' || (lane.status === 'blocked' && lane.dependencyWait))) {
 		return TaskState.Running;
 	}
 
@@ -182,6 +195,140 @@ export function deriveTaskState(task: Pick<ITask, 'archived' | 'apps'>): TaskSta
 	}
 
 	return TaskState.Running;
+}
+
+/**
+ * The key a lane is referenced by in a dependency.
+ */
+export function laneKeyOf(lane: Pick<ITaskApp, 'appId' | 'appKey'>): string {
+	return lane.appKey ?? lane.appId;
+}
+
+function stageRank(stage: LaneStage): number {
+	return stage === LaneStage.Merged ? LANE_STAGES.length : LANE_STAGES.indexOf(stage);
+}
+
+export function dependencyStageLabel(stage: LaneDependencyStage): string {
+	switch (stage) {
+		case LaneStage.PullRequest: return localize('actionPlatform.dependency.pullRequest', "pull request opened");
+		case LaneStage.DeployDev: return localize('actionPlatform.dependency.deployDev', "deployed to dev");
+		default: return localize('actionPlatform.dependency.merged', "merged");
+	}
+}
+
+/**
+ * Whether a lane reached the stage another lane waits for.
+ */
+export function laneReached(lane: ITaskApp, stage: LaneDependencyStage): boolean {
+	if (lane.stage === LaneStage.Merged) {
+		return true;
+	}
+
+	if (stage === LaneStage.Merged) {
+		return false;
+	}
+
+	const rank = stageRank(lane.stage);
+	const target = stageRank(stage);
+
+	return rank > target || (rank === target && lane.status === 'done');
+}
+
+export interface ILaneDependencyState {
+	readonly state: 'free' | 'satisfied' | 'blocked';
+	readonly reason?: string;
+	readonly waitingFor?: string;
+}
+
+/**
+ * Whether a lane may start: its `after` dependency is looked up in its own task first, then in the sibling lanes of the same initiative.
+ */
+export function laneDependencyState(task: Pick<ITask, 'apps'>, lane: ITaskApp, siblingLanes: readonly ITaskApp[] = []): ILaneDependencyState {
+	if (!lane.after) {
+		return { state: 'free' };
+	}
+
+	const stage = lane.after.stage ?? LaneStage.Merged;
+	const dependency = task.apps.find(candidate => candidate !== lane && laneKeyOf(candidate) === lane.after!.appKey) ?? siblingLanes.find(candidate => laneKeyOf(candidate) === lane.after!.appKey);
+	const name = dependency?.appName ?? lane.after.appKey;
+	const label = dependencyStageLabel(stage);
+
+	if (dependency && laneReached(dependency, stage)) {
+		return { state: 'satisfied', reason: localize('actionPlatform.dependency.after', "after {0} {1}", name, label) };
+	}
+
+	return {
+		state: 'blocked',
+		reason: localize('actionPlatform.dependency.after', "after {0} {1}", name, label),
+		waitingFor: localize('actionPlatform.dependency.waiting', "Waiting for {0} {1}", name, label),
+	};
+}
+
+/**
+ * Rejects lane dependencies on unknown apps, on stages that cannot be waited for, and cycles. `isExternal` tells whether an app key belongs to another task of the same initiative.
+ */
+export function validateLaneOrder(apps: readonly Pick<ITaskApp, 'appId' | 'appKey' | 'appName' | 'after'>[], isExternal: (appKey: string) => boolean = () => false): string | undefined {
+	const byKey = new Map(apps.map(app => [laneKeyOf(app), app]));
+
+	for (const app of apps) {
+		if (!app.after) {
+			continue;
+		}
+
+		if (app.after.stage && !LANE_DEPENDENCY_STAGES.includes(app.after.stage)) {
+			return localize('actionPlatform.dependency.badStage', "{0} cannot wait for the {1} stage.", app.appName, app.after.stage);
+		}
+
+		if (!byKey.has(app.after.appKey) && !isExternal(app.after.appKey)) {
+			return localize('actionPlatform.dependency.unknown', "{0} waits for {1}, which is not part of this task or its initiative.", app.appName, app.after.appKey);
+		}
+	}
+
+	for (const app of apps) {
+		const seen = new Set<string>([laneKeyOf(app)]);
+		let next = app.after ? byKey.get(app.after.appKey) : undefined;
+
+		while (next) {
+			if (seen.has(laneKeyOf(next))) {
+				return localize('actionPlatform.dependency.cycle', "The order of {0} forms a cycle.", app.appName);
+			}
+
+			seen.add(laneKeyOf(next));
+			next = next.after ? byKey.get(next.after.appKey) : undefined;
+		}
+	}
+
+	return undefined;
+}
+
+/**
+ * The lanes of other tasks of the same initiative.
+ */
+export function initiativeSiblingLanes(task: Pick<ITask, 'id' | 'initiativeId'>, tasks: readonly ITask[]): ITaskApp[] {
+	return task.initiativeId ? tasks.filter(other => other.id !== task.id && other.initiativeId === task.initiativeId && !other.archived).flatMap(other => other.apps) : [];
+}
+
+/**
+ * Lanes waiting on a dependency that is now satisfied.
+ */
+export function lanesReadyToStart(tasks: readonly ITask[]): { readonly taskId: string; readonly appId: string }[] {
+	const ready: { taskId: string; appId: string }[] = [];
+
+	for (const task of tasks) {
+		if (task.archived) {
+			continue;
+		}
+
+		const siblings = initiativeSiblingLanes(task, tasks);
+
+		for (const lane of task.apps) {
+			if (lane.status === 'blocked' && lane.dependencyWait && laneDependencyState(task, lane, siblings).state !== 'blocked') {
+				ready.push({ taskId: task.id, appId: lane.appId });
+			}
+		}
+	}
+
+	return ready;
 }
 
 export function generateTitle(description: string): string {

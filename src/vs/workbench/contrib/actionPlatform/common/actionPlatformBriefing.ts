@@ -236,11 +236,6 @@ export function parseContextUpdates(text: string): IProposedContextUpdate[] {
 	return updates;
 }
 
-export function contextUpdateRequest(update: IProposedContextUpdate, projectId: string, appId: string): { method: 'POST' | 'PATCH'; path: string; body: { title: string; body: string; tags: readonly string[] } } {
-	const base = `/api/v1/projects/${encodeURIComponent(projectId)}/apps/${encodeURIComponent(appId)}/context`;
-	const body = { title: update.title, body: update.body, tags: update.tags };
-
-	return update.kind === 'edit' && update.entryId
-		? { method: 'PATCH', path: `${base}/${encodeURIComponent(update.entryId)}`, body }
-		: { method: 'POST', path: base, body };
+export function contextUpdateNote(update: IProposedContextUpdate): { id: string | undefined; note: { title: string; body: string; tags: readonly string[] } } {
+	return { id: update.kind === 'edit' ? update.entryId : undefined, note: { title: update.title, body: update.body, tags: update.tags } };
 }

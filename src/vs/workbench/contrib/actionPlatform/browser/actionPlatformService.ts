@@ -24,7 +24,8 @@ import {
 	ITaskGitResult,
 	TaskGitRequest,
 } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
-import { ActionPlatformRequestCommand } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
+import { ICliResolution } from '../../../../platform/actionPlatformRequest/common/actionPlatformCliVersion.js';
+import { ActionPlatformRequestCommand, CLI_RESOLUTION_EVENT } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IActionPlatformChannel } from '../common/actionPlatformChannel.js';
@@ -57,6 +58,9 @@ export interface IActionPlatformService {
 	agentSpawn(request: IAgentSpawnRequest): Promise<number | undefined>;
 	agentWrite(request: IAgentWriteRequest): Promise<boolean>;
 	agentSignal(request: IAgentSignalRequest): Promise<boolean>;
+	readonly onDidChangeCliResolution: Event<ICliResolution>;
+	cliResolution(refresh?: boolean): Promise<ICliResolution>;
+	installCli(): Promise<ICliResolution>;
 }
 
 export class ActionPlatformService extends Disposable implements IActionPlatformService {
@@ -67,6 +71,7 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 	readonly onDidChangeSessions: Event<AuthenticationSessionsChangeEvent>;
 	readonly supportsGit: boolean;
 	readonly onAgentProcessEvent: Event<AgentProcessEvent>;
+	readonly onDidChangeCliResolution: Event<ICliResolution>;
 
 	private readonly channel: IChannel | undefined;
 
@@ -80,6 +85,7 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 		this.channel = channel.channel;
 		this.supportsGit = !!this.channel;
 		this.onAgentProcessEvent = this.channel ? this.channel.listen<AgentProcessEvent>(AGENT_PROCESS_EVENT) : Event.None;
+		this.onDidChangeCliResolution = this.channel ? this.channel.listen<ICliResolution>(CLI_RESOLUTION_EVENT) : Event.None;
 	}
 
 	async session(): Promise<IActionPlatformSession | undefined> {
@@ -138,6 +144,14 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 
 	agentSignal(request: IAgentSignalRequest): Promise<boolean> {
 		return this.git<boolean>(ActionPlatformRequestCommand.AgentSignal, request);
+	}
+
+	cliResolution(refresh = false): Promise<ICliResolution> {
+		return this.git<ICliResolution>(ActionPlatformRequestCommand.CliResolution, { refresh });
+	}
+
+	installCli(): Promise<ICliResolution> {
+		return this.git<ICliResolution>(ActionPlatformRequestCommand.CliInstall, {});
 	}
 
 	private git<T>(command: ActionPlatformRequestCommand, arg: object): Promise<T> {

@@ -1,0 +1,780 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.ap-tl,
+.action-platform-tasks {
+	--ap-ini-ok: var(--vscode-charts-green, var(--vscode-testing-iconPassed));
+	--ap-ini-warn: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground));
+	--ap-ini-info: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+	--ap-ini-error: var(--vscode-errorForeground);
+	--ap-ini-muted: var(--vscode-descriptionForeground);
+	--ap-ini-border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+	--ap-ini-track: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+	--ap-ini-card: var(--vscode-editorWidget-background, transparent);
+}
+
+.ap-ini-diamond {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	background: var(--ap-ini-info);
+	border-radius: 2px;
+	transform: rotate(45deg) scale(0.72);
+}
+
+.ap-ini-diamond.large {
+	width: 18px;
+	height: 18px;
+}
+
+.ap-ini-bar {
+	flex: none;
+	width: 96px;
+	height: 4px;
+	overflow: hidden;
+	background: var(--ap-ini-track);
+	border-radius: 2px;
+}
+
+.ap-ini-bar-fill {
+	height: 100%;
+	background: var(--ap-ini-ok);
+}
+
+.ap-ini-state {
+	flex: none;
+	width: 16px;
+	text-align: center;
+	color: var(--ap-ini-muted);
+}
+
+.ap-ini-state.merged {
+	color: var(--vscode-foreground);
+}
+
+.ap-ini-state.running,
+.ap-ini-state.waiting {
+	color: var(--ap-ini-warn);
+}
+
+.ap-ini-state.failed {
+	color: var(--ap-ini-error);
+}
+
+.ap-ini-segments {
+	display: flex;
+	gap: 2px;
+	align-items: center;
+}
+
+.ap-ini-segment {
+	width: 9px;
+	height: 5px;
+	border-radius: 1px;
+	background: var(--ap-ini-track);
+}
+
+.ap-ini-segment.done {
+	background: var(--ap-ini-ok);
+}
+
+.ap-ini-segment.active {
+	background: var(--ap-ini-warn);
+}
+
+.ap-tl-selects {
+	display: flex;
+	gap: 6px;
+}
+
+.ap-tl-selects .ap-tl-select {
+	flex: 1;
+	min-width: 0;
+}
+
+.ap-tl-init {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 8px 12px 6px 8px;
+	cursor: pointer;
+	border-left: 2px solid transparent;
+}
+
+.ap-tl-init:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.ap-tl-init.selected {
+	background: var(--vscode-list-inactiveSelectionBackground);
+	border-left-color: var(--vscode-focusBorder);
+}
+
+.ap-tl-init:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.ap-tl-init-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.ap-tl-init-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-tl-init-count,
+.ap-tl-init-percent {
+	flex: none;
+	color: var(--ap-ini-muted);
+	font-size: 11px;
+}
+
+.ap-tl-init-progress {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: 38px;
+}
+
+.ap-tl-row.ap-tl-nested {
+	padding-left: 32px;
+}
+
+.ap-tl-apps .ap-tl-chip {
+	display: inline-block;
+	margin-right: 4px;
+	padding: 0 5px;
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	border-radius: 3px;
+	font-size: 11px;
+}
+
+.ap-ini-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding: 0 8px;
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	border: 1px solid var(--ap-ini-border);
+	border-radius: 999px;
+	font: inherit;
+	font-size: 11px;
+	font-weight: 400;
+	cursor: pointer;
+}
+
+.ap-ini-chip:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.action-platform-tasks.ap-ini {
+	overflow: hidden;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size, 13px);
+}
+
+.ap-ini [hidden] {
+	display: none !important;
+}
+
+.ap-ini-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.ap-ini-content {
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+	padding: 24px 32px 32px;
+}
+
+.ap-ini-header {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+}
+
+.ap-ini-titles {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.ap-ini-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.action-platform-tasks.ap-ini h1 {
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 1.25;
+	margin: 0;
+}
+
+.action-platform-tasks .ap-ini-section-head h2,
+.action-platform-tasks .ap-ini-relation h2 {
+	margin: 0;
+}
+
+.ap-ini-description,
+.ap-ini-facts,
+.ap-ini-hint,
+.ap-ini-empty {
+	color: var(--ap-ini-muted);
+}
+
+.ap-ini-facts {
+	display: flex;
+	gap: 14px;
+	font-size: 12px;
+}
+
+.ap-ini-hint {
+	font-size: 12px;
+}
+
+.ap-ini-actions {
+	display: flex;
+	gap: 8px;
+}
+
+.ap-ini .ap-ini-btn {
+	padding: 6px 14px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	border: 1px solid var(--ap-ini-border);
+	border-radius: 4px;
+	font: inherit;
+	white-space: nowrap;
+}
+
+.ap-ini .ap-ini-btn.primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border-color: var(--vscode-button-border, transparent);
+}
+
+.ap-ini .ap-ini-btn:focus-visible,
+.ap-ini .ap-ini-input:focus,
+.action-platform-tasks .ap-ini-link:focus-visible,
+.ap-ini .ap-ini-lane-title:focus-visible,
+.ap-ini .ap-ini-icon-button:focus-visible,
+.ap-ini-node:focus-visible,
+.ap-ini-chip:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.action-platform-tasks .ap-ini-link {
+	padding: 2px 4px;
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	border: none;
+	font: inherit;
+}
+
+.action-platform-tasks .ap-ini-link:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.ap-ini-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.ap-ini-label {
+	font-weight: 600;
+}
+
+.ap-ini .ap-ini-input {
+	width: 100%;
+	padding: 6px 10px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border, var(--ap-ini-border));
+	border-radius: 6px;
+	font: inherit;
+}
+
+.ap-ini textarea.ap-ini-input {
+	min-height: 72px;
+	resize: vertical;
+}
+
+.ap-ini-error {
+	color: var(--ap-ini-error);
+	font-size: 12px;
+}
+
+.ap-ini-error:empty {
+	display: none;
+}
+
+.ap-ini-stats {
+	display: flex;
+	gap: 12px;
+}
+
+.ap-ini-stat {
+	flex: 1;
+	min-width: 0;
+	padding: 10px 14px;
+	border: 1px solid var(--ap-ini-border);
+	border-radius: 8px;
+}
+
+.ap-ini-stat-value {
+	font-size: 22px;
+	font-weight: 600;
+}
+
+.ap-ini-stat-value.ok {
+	color: var(--ap-ini-ok);
+}
+
+.ap-ini-stat-value.warn {
+	color: var(--ap-ini-warn);
+}
+
+.ap-ini-stat-label {
+	margin-top: 2px;
+	color: var(--ap-ini-muted);
+	font-size: 12px;
+}
+
+.ap-ini-overall .ap-ini-bar {
+	width: 100%;
+}
+
+.ap-ini-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ap-ini-section-head {
+	display: flex;
+	align-items: center;
+}
+
+.ap-ini-spacer {
+	flex: 1;
+}
+
+.ap-ini-box {
+	padding: 10px 14px;
+	border: 1px solid var(--ap-ini-border);
+	border-radius: 8px;
+}
+
+.ap-ini-box.ap-ini-lanes {
+	padding: 0 14px 4px;
+}
+
+.ap-ini-lane {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 10px 4px;
+	border-top: 1px solid var(--ap-ini-border);
+}
+
+.ap-ini-lane:first-child {
+	border-top: none;
+}
+
+.ap-ini-lane-repo {
+	flex: none;
+	width: 150px;
+	min-width: 0;
+}
+
+.ap-ini-lane-name {
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-ini-lane-after {
+	margin-top: 3px;
+	color: var(--ap-ini-muted);
+	font-size: 12px;
+}
+
+.ap-ini-link-text {
+	color: var(--vscode-textLink-foreground);
+}
+
+.ap-ini-lane-main {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.ap-ini .ap-ini-lane-title {
+	align-self: flex-start;
+	max-width: 100%;
+	padding: 0;
+	overflow: hidden;
+	background: none;
+	color: var(--vscode-foreground);
+	border: none;
+	font: inherit;
+	text-align: left;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-ini .ap-ini-lane-title:hover {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+}
+
+.ap-ini-lane-pr {
+	flex: none;
+	width: 70px;
+	font-size: 12px;
+}
+
+.ap-ini-lane-status {
+	flex: none;
+	width: 110px;
+	color: var(--ap-ini-muted);
+	font-size: 12px;
+	text-align: right;
+}
+
+.ap-ini-lane-status.merged {
+	color: var(--ap-ini-ok);
+}
+
+.ap-ini-lane-status.running,
+.ap-ini-lane-status.waiting {
+	color: var(--ap-ini-warn);
+}
+
+.ap-ini-lane-status.failed {
+	color: var(--ap-ini-error);
+}
+
+.ap-ini-context {
+	padding: 4px 14px;
+}
+
+.ap-ini-context-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 0;
+}
+
+.ap-ini-context-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-ini-context-kind {
+	flex: 1;
+	color: var(--ap-ini-muted);
+	font-size: 12px;
+	text-align: right;
+}
+
+.ap-ini .ap-ini-icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--ap-ini-muted));
+	border: none;
+	border-radius: 4px;
+}
+
+.ap-ini .ap-ini-icon-button:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.ap-ini-composer {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px 0 12px;
+	border-bottom: 1px solid var(--ap-ini-border);
+}
+
+.ap-ini-composer-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ap-ini-graph-box {
+	overflow-x: auto;
+	padding: 14px 18px;
+}
+
+.ap-ini-graph {
+	position: relative;
+}
+
+.ap-ini-edges {
+	position: absolute;
+	inset: 0;
+	overflow: visible;
+	pointer-events: none;
+}
+
+.ap-ini-edge {
+	fill: none;
+	stroke: var(--ap-ini-track);
+	stroke-width: 2;
+}
+
+.ap-ini-edge.satisfied {
+	stroke: var(--ap-ini-ok);
+}
+
+.action-platform-tasks .ap-ini-node {
+	position: absolute;
+	box-sizing: border-box;
+	width: 176px;
+	height: 52px;
+	padding: 8px 12px;
+	overflow: hidden;
+	background: var(--ap-ini-card);
+	color: var(--vscode-foreground);
+	border: 1px solid var(--ap-ini-border);
+	border-radius: 8px;
+	font: inherit;
+	text-align: left;
+}
+
+.action-platform-tasks .ap-ini-node.merged {
+	border-color: var(--ap-ini-ok);
+}
+
+.action-platform-tasks .ap-ini-node.running,
+.action-platform-tasks .ap-ini-node.waiting {
+	border-color: var(--ap-ini-warn);
+}
+
+.action-platform-tasks .ap-ini-node.failed {
+	border-color: var(--ap-ini-error);
+}
+
+.action-platform-tasks .ap-ini-node.current {
+	box-shadow: 0 0 0 1px var(--vscode-focusBorder);
+}
+
+.ap-ini-node-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.ap-ini-node-name {
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-ini-node-sub {
+	margin-top: 3px;
+	overflow: hidden;
+	color: var(--ap-ini-muted);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-ini-relations {
+	display: flex;
+	gap: 16px;
+}
+
+.ap-ini-relation {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.ap-ini-relation-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.ap-ini-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.ap-ini-dot.ok {
+	background: var(--ap-ini-ok);
+}
+
+.ap-ini-dot.warn {
+	background: var(--ap-ini-warn);
+}
+
+.ap-ini-relation-status {
+	margin-left: auto;
+	font-size: 12px;
+}
+
+.ap-ini-relation-status.ok {
+	color: var(--ap-ini-ok);
+}
+
+.ap-ini-relation-status.warn {
+	color: var(--ap-ini-warn);
+}
+
+.ap-nt-section-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.ap-nt-segmented {
+	display: flex;
+	padding: 3px;
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--ap-tl-border));
+	border-radius: var(--ap-tl-radius);
+}
+
+.ap-nt .ap-nt-segment {
+	flex: 1;
+	padding: 6px 0;
+	background: transparent;
+	color: var(--ap-tl-muted);
+	border: none;
+	border-radius: 4px;
+	font: inherit;
+}
+
+.ap-nt .ap-nt-segment.selected {
+	background: var(--vscode-list-inactiveSelectionBackground, var(--vscode-toolbar-hoverBackground));
+	color: var(--vscode-foreground);
+	font-weight: 600;
+}
+
+.ap-nt-initiative-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ap-nt-initiative-body:empty {
+	display: none;
+}
+
+.ap-nt-inherited {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 14px;
+	border: 1px solid var(--ap-tl-border);
+	border-radius: var(--ap-tl-radius);
+	background: var(--vscode-editorWidget-background, transparent);
+}
+
+.ap-nt-inherited-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.ap-nt-inherited-title {
+	flex: 1;
+	font-weight: 600;
+}
+
+.ap-nt-inherited-auto {
+	color: var(--vscode-charts-green, var(--vscode-testing-iconPassed));
+	font-size: 12px;
+}
+
+.ap-nt-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.ap-nt-chip {
+	padding: 0 7px;
+	border: 1px solid var(--ap-tl-border);
+	border-radius: 999px;
+	font-size: 11px;
+}
+
+.ap-nt-order-list {
+	padding: 2px 12px;
+	border: 1px solid var(--ap-tl-border);
+	border-radius: var(--ap-tl-radius);
+}
+
+.ap-nt-order-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 36px;
+	border-top: 1px solid var(--ap-tl-border);
+}
+
+.ap-nt-order-row:first-child {
+	border-top: none;
+}
+
+.ap-nt-order-lane {
+	flex: none;
+	width: 160px;
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ap-nt .ap-nt-order-row .ap-nt-select {
+	min-width: 0;
+	height: 28px;
+	max-width: 180px;
+}

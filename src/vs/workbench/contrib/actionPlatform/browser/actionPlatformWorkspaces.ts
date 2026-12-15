@@ -26,14 +26,12 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
-import { IActionPlatformMe } from '../common/actionPlatform.js';
 import {
 	ActionPlatformWorkspaceSettings,
 	appFolderSegments,
 	appKey,
 	AppSyncStatus,
 	expandRoot,
-	IActionPlatformAppView,
 	IActionPlatformOrganizationRow,
 	IActionPlatformProjectRow,
 	IWorkspaceAppRef,
@@ -48,6 +46,7 @@ import {
 	projectWorkspaceSegments,
 	workspaceFileContent,
 } from '../common/actionPlatformWorkspaceFile.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 
 const SELECTED_KEY = 'actionPlatform.workspaces.selected';
@@ -121,6 +120,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 	constructor(
 		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IPathService private readonly pathService: IPathService,
@@ -138,6 +138,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		this.known = new Set(this.readList(KNOWN_KEY));
 		this.synced = new Map(parseTimes(this.storageService.get(LAST_SYNC_KEY, StorageScope.PROFILE)));
 		this._register(this.platform.onDidChangeSessions(() => this.refresh(false)));
+		this._register(this.backend.onDidChange(() => this.refresh(false)));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(ActionPlatformWorkspaceSettings.Root) || e.affectsConfiguration(ActionPlatformWorkspaceSettings.IncludeArchived)) {
 				this.refresh(false);
@@ -275,11 +276,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		this.setBusy(app.key, true);
 
 		try {
-			const view = await this.platform.request<IActionPlatformAppView>(
-				`/api/v1/projects/${encodeURIComponent(app.project.id)}/apps/${encodeURIComponent(app.app.id)}/view?commits=1`,
-				{ organization: app.organization.id },
-				CancellationToken.None
-			);
+			const view = await this.backend.current.appView(app, CancellationToken.None);
 
 			this.gitStatus.set(app.key, await this.platform.gitClone(view.detail.url, app.folder.fsPath));
 			this.markSynced(app.key);
@@ -453,25 +450,23 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 	}
 
 	private async load(token: CancellationToken): Promise<void> {
-		const session = await this.platform.session();
+		const backend = this.backend.current;
+		const me = await backend.identity(token);
 
-		if (!session) {
+		if (!me) {
 			this._organizations = [];
 
 			return;
 		}
 
-		const [me, rows] = await Promise.all([
-			this.platform.request<IActionPlatformMe>('/api/v1/me', {}, token),
-			this.platform.request<IActionPlatformOrganizationRow[]>('/api/v1/organizations', {}, token)
-		]);
+		const rows = await backend.organizations(token);
 		const root = await this.rootFolder();
 		const organizations = visibleOrganizations(rows, me.organization);
 		const archived = !!this.configurationService.getValue<boolean>(ActionPlatformWorkspaceSettings.IncludeArchived);
 
 		this._organizations = await Promise.all(organizations.map(async organization => {
 			try {
-				const projects = await this.platform.request<IActionPlatformProjectRow[]>('/api/v1/projects', { organization: organization.id }, token);
+				const projects = await backend.projects(organization.id, token);
 
 				return {
 					organization,
@@ -481,7 +476,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 						apps: project.apps.filter(a => !a.tearing_down && (archived || !a.archived)).map(app => {
 							const ref = { organization, project, app };
 
-							return { ...ref, key: appKey(organization.id, project.id, app.id), folder: joinPath(root, ...appFolderSegments(ref)) };
+							return { ...ref, key: appKey(organization.id, project.id, app.id), folder: app.path ? URI.file(app.path) : joinPath(root, ...appFolderSegments(ref)) };
 						})
 					}))
 				};

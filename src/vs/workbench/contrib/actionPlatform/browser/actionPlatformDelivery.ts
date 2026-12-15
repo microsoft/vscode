@@ -28,6 +28,8 @@ import {
 } from '../common/actionPlatformDelivery.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
 import { appPath } from './actionPlatformPipelines.js';
+import { ACTION_PLATFORM_LOCAL_MODE_CONTEXT } from '../common/actionPlatformBackend.js';
+import { IActionPlatformBackend } from './actionPlatformBackendService.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 import { ACTION_PLATFORM_WORKSPACES_VIEW_ID, appFromHandle, appHandle, appTreeContributors } from './actionPlatformWorkspacesView.js';
@@ -55,6 +57,7 @@ class ActionPlatformDeliveryContribution extends Disposable implements IWorkbenc
 
 	constructor(
 		@IActionPlatformService private readonly platform: IActionPlatformService,
+		@IActionPlatformBackend private readonly backend: IActionPlatformBackend,
 	) {
 		super();
 		this._register(appTreeContributors.register({ children: (app, handle) => this.children(app, handle) }));
@@ -62,6 +65,10 @@ class ActionPlatformDeliveryContribution extends Disposable implements IWorkbenc
 
 	private async children(app: IWorkspaceApp, handle: string): Promise<ITreeItem[]> {
 		const root = appHandle(app);
+
+		if (this.backend.mode === 'local') {
+			return [];
+		}
 
 		if (handle === root) {
 			return [
@@ -132,7 +139,7 @@ class ActionPlatformDeliveryContribution extends Disposable implements IWorkbenc
 
 registerWorkbenchContribution2(ActionPlatformDeliveryContribution.ID, ActionPlatformDeliveryContribution, WorkbenchPhase.AfterRestored);
 
-const inView = ContextKeyExpr.equals('view', ACTION_PLATFORM_WORKSPACES_VIEW_ID);
+const inView = ContextKeyExpr.and(ContextKeyExpr.equals('view', ACTION_PLATFORM_WORKSPACES_VIEW_ID), ContextKeyExpr.not(ACTION_PLATFORM_LOCAL_MODE_CONTEXT));
 
 function pageForHandle(handle: string): string {
 	if (handle.includes(DEPLOYMENTS)) {
