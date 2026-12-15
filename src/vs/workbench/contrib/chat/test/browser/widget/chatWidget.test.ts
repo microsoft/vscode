@@ -32,6 +32,9 @@ import { IConfigurationChangeEvent } from '../../../../../../platform/configurat
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -291,6 +294,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
 			chatSessionsService: upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }),
@@ -326,6 +330,33 @@ suite('ChatWidget', () => {
 			widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
 		}
 		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (sandbox enabled)', 'Chat with Copilot', 'Chat with Copilot (sandbox enabled)']);
+	});
+
+	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		let key = 'Ctrl+\'';
+		let empty = true;
+		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
+		Object.assign(widget, {
+			_lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ', agentHostProviderId: 'copilotcli' },
+			configurationService,
+			keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => upcastPartial<ResolvedKeybinding>({ getLabel: () => key }) }),
+			_sessionIsEmptyContextKey: { get: () => empty },
+		});
+		// A new chat has no session to ask until its first send.
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		// What the first send, a rebinding or a settings change triggers.
+		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
+		empty = false;
+		reapply();
+		key = 'Ctrl+Alt+\'';
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, false);
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, true);
+		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
+		reapply();
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
@@ -1307,6 +1338,7 @@ suite('ChatWidget', () => {
 			selectedLanguageModel: observableValue(`${name}.model`, undefined),
 			height: observableValue(`${name}.height`, 0),
 			currentModeObs: observableValue(`${name}.mode`, upcastPartial<ReturnType<ChatInputPart['currentModeObs']['get']>>({ id: 'agent', name: constObservable('Agent'), isBuiltin: true })),
+			sandboxToggleChecked: observableValue(`${name}.sandbox`, false),
 			currentModeInfo: upcastPartial<ChatInputPart['currentModeInfo']>({}),
 			dnd: upcastPartial<ChatInputPart['dnd']>({ setDisabledOverlay: () => { } }),
 			onDidLoadInputState: Event.None,
@@ -1371,6 +1403,7 @@ suite('ChatWidget', () => {
 			location: { value: ChatAgentLocation.Chat },
 			viewContext: { value: {} },
 			viewOptions: { value: {} },
+			optimisticInputProgress: { value: constObservable(undefined) },
 			instantiationService: { value: instantiationService },
 			chatPasteTargetService: { value: { registerTarget: () => Disposable.None } },
 			chatAgentService: { value: { onDidChangeAgents: onDidChangeAgents.event } },
@@ -1845,11 +1878,14 @@ suite('ChatWidget', () => {
 		]);
 	});
 
-	test('host can lift the default chat width cap', () => {
+	test('chat width follows chat.maxContentWidth unless the host overrides it', () => {
 		const inputWidths: number[] = [];
 		const layoutWidths: number[] = [];
+		const maxContentWidth = observableValue('maxContentWidth', 950);
+		const container = mainWindow.document.createElement('div');
 		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
-			maximumWidth: 950,
+			chatLayoutService: { maxContentWidth },
+			container,
 			viewOptions: {},
 			_location: { location: ChatAgentLocation.Chat },
 			chatSuggestNextWidget: { height: 0 },
@@ -1862,14 +1898,58 @@ suite('ChatWidget', () => {
 			_layoutListForInputHeight: () => { },
 			_onDidLayout: { fire: ({ width }: { width: number }) => layoutWidths.push(width) },
 		});
+		const cssMaxWidths: string[] = [];
+		const layoutWithStyle = (width: number) => {
+			widget.layout(600, width);
+			cssMaxWidths.push(container.style.getPropertyValue('--chat-max-content-width'));
+		};
 
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		maxContentWidth.set(1200, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(Number.POSITIVE_INFINITY, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(950, undefined);
 		widget.setMaximumWidth(Number.POSITIVE_INFINITY);
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
 
-		assert.deepStrictEqual({ inputWidths, layoutWidths }, {
-			inputWidths: [950, 1400],
-			layoutWidths: [950, 1400],
+		assert.deepStrictEqual({ inputWidths, layoutWidths, cssMaxWidths }, {
+			inputWidths: [950, 1200, 1400, 1400, 950],
+			layoutWidths: [950, 1200, 1400, 1400, 950],
+			cssMaxWidths: ['', '1200px', 'none', 'none', '950px'],
+		});
+	});
+
+	test('a content-sized chat follows a chat.maxContentWidth change at the width it gets and fits its content', () => {
+		const layouts: Array<[number, number] | 'fitContent'> = [];
+		const container = mainWindow.document.createElement('div');
+		// The stylesheet now caps the container at the new width.
+		Object.defineProperty(container, 'offsetWidth', { value: 400 });
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			chatLayoutService: { maxContentWidth: observableValue('maxContentWidth', 400) },
+			container,
+			viewOptions: {},
+			_location: { location: ChatAgentLocation.Chat },
+			chatSuggestNextWidget: { height: 0 },
+			inputPartDisposable: { value: { setMaxHeight: () => { }, layout: () => { } } },
+			_layoutListForInputHeight: () => { },
+			_onDidLayout: { fire: ({ width, height }: { width: number; height: number }) => layouts.push([width, height]) },
+			// Like Quick Chat after its sash was dragged and reset.
+			_dynamicMessageLayoutData: { numOfMessages: 2, maxHeight: 800, enabled: true },
+			bodyDimension: new dom.Dimension(600, 300),
+			requestedLayoutDimension: new dom.Dimension(600, 700),
+			layoutDynamicChatTreeItemMode: () => layouts.push('fitContent'),
+		});
+
+		(Reflect.get(ChatWidget.prototype, 'relayoutForMaximumWidth') as (this: ChatWidget) => void).call(widget);
+
+		assert.deepStrictEqual({ layouts, cssMaxWidth: container.style.getPropertyValue('--chat-max-content-width') }, {
+			layouts: [[400, 300], 'fitContent'],
+			cssMaxWidth: '400px',
 		});
 	});
 
@@ -3076,6 +3156,38 @@ suite('ChatWidget - acceptInput submission', () => {
 		} finally {
 			await paste.complete(true);
 		}
+	});
+
+	test('an optimistic submission is acknowledged once sent, while a queued one keeps its draft until it settles', async () => {
+		// A queued submission may run where it reports no outcome, such as in an agent host.
+		const events: string[] = [];
+		const run = async (name: string, queuedOutcome?: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
+			const fixture = createSubmissionWidget(undefined, '/fork prompt');
+			const queued = new DeferredPromise<ChatSendResult>();
+			fixture.chatService.sendRequest.resolves(queuedOutcome ? { kind: 'queued', deferred: queued.p } : fixture.sent);
+			Object.defineProperties(fixture.widget, {
+				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
+				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
+			});
+			const sending = fixture.widget.acceptInput();
+			if (queuedOutcome) {
+				await timeout(0);
+				events.push(`${name}: dispatched`);
+				await queued.complete(queuedOutcome(fixture));
+			}
+			await sending;
+			await timeout(0);
+		};
+
+		await run('sent');
+		await run('queued, then dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
+		await run('queued, then sent', fixture => fixture.sent);
+
+		assert.deepStrictEqual(events, [
+			'sent: acknowledge', 'sent: release draft', 'sent: end progress',
+			'queued, then dropped: dispatched', 'queued, then dropped: release draft',
+			'queued, then sent: dispatched', 'queued, then sent: release draft',
+		]);
 	});
 
 	for (const phase of ['save', 'attachments'] as const) {

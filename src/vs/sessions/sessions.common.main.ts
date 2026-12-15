@@ -289,9 +289,6 @@ import './contrib/search/browser/search.contribution.js';
 // Sash
 import '../workbench/contrib/sash/browser/sash.contribution.js';
 
-// Git
-import '../workbench/contrib/git/browser/git.contributions.js';
-
 // SCM
 import '../workbench/contrib/scm/browser/quickDiff.contribution.js';
 import '../workbench/contrib/scm/browser/scm.service.contribution.js';
@@ -487,6 +484,7 @@ import './services/customView/browser/customViewService.registration.js';
 import './services/activity/common/sessionActivityBarActivityService.registration.js';
 import './browser/parts/menubar.contribution.js';
 import './browser/layoutActions.js';
+import './browser/sessionsListSidePaneLink.contribution.js';
 
 import './contrib/accountMenu/browser/account.contribution.js';
 import './contrib/aiCustomizationTreeView/browser/aiCustomizationTreeView.contribution.js';

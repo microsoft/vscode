@@ -65,8 +65,8 @@ export interface IWalkthrough {
 	/** Runs with the {@link commandArgs} instead of showing steps, for a walkthrough that is its own editor. It is new until it's first opened. */
 	command?: string;
 	commandArgs?: readonly unknown[];
-	/** Labels of the levels that a walkthrough with a {@link command} goes through, from first to last. */
-	levels?: readonly string[];
+	/** For a walkthrough with a {@link command}, returns the labels of the levels it goes through, from first to last, each time its card renders. */
+	levels?: (accessor: ServicesAccessor) => readonly string[];
 	icon:
 	| { type: 'icon'; icon: ThemeIcon }
 	| { type: 'image'; path: string };

@@ -32,7 +32,7 @@ import { IWorkbenchLayoutService, LayoutSettings, Parts } from '../../../workben
 import { DesktopWorkbench } from '../../browser/desktopWorkbench.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../browser/agentsWindowMenus.js';
-import { TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
+import { TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
 import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { upcastPartial } from '../../../base/test/common/mock.js';
@@ -138,6 +138,7 @@ suite('Sessions - Layout Actions', () => {
 			viewMenu: ['agentSessionsDesktopLayout'],
 			appearance: [
 				'1_toggle_view: workbench.action.toggleFullScreen',
+				`2_workbench_layout: ${TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID}`,
 				`2_workbench_layout: ${TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID}`,
 				'2_workbench_layout: workbench.action.agentToggleSidebarVisibility',
 				`2_workbench_layout: ${TOGGLE_PANEL_ACTION_ID}`,
@@ -358,6 +359,7 @@ suite('Sessions - Layout Actions', () => {
 		}, {
 			items: [
 				'1_layoutActions: Show Layout Actions',
+				'1_layoutActions: Hide Sessions List When Side Panel Opens',
 				'2_configure: Position >',
 				'2_configure: Size >',
 				'3_visibility: Hide',
