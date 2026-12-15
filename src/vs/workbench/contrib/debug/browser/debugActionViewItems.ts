@@ -113,7 +113,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			this.start.classList.add(...(action === this.action ? startIconClasses : continueIconClasses));
 			const title = this.keybindingService.appendKeybinding(action.label, action.id);
 			const alternateTitle = action === this.action && this.action.alt
-				? nls.localize('startDebugAltTooltip', "{0}\n[{1}] {2}", title, UILabelProvider.modifierLabels[OS].altKey, this.keybindingService.appendKeybinding(this.action.alt.label, this.action.alt.id))
+				? `${title}\n[${UILabelProvider.modifierLabels[OS].altKey}] ${this.keybindingService.appendKeybinding(this.action.alt.label, this.action.alt.id)}`
 				: title;
 			this.startHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.start, alternateTitle);
 			this._setAriaLabel(title);
