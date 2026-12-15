@@ -2,7 +2,7 @@
   "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
+  "distro": "ddc287f891ce0fe7807436b961bc077eb8c06468",
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",
@@ -117,7 +117,7 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.12-preview.2",
+    "@microsoft/copilot-sdk": "2.0.13-preview.4",
     "@microsoft/dev-tunnels-connections": "^1.3.61",
     "@microsoft/dev-tunnels-contracts": "^1.3.61",
     "@microsoft/dev-tunnels-management": "^1.3.61",
@@ -186,7 +186,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.304",
     "@anthropic-ai/sdk": "^0.82.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@openai/codex": "0.170.0",
+    "@openai/codex": "0.174.0",
     "@playwright/cli": "^0.1.22",
     "@playwright/test": "^1.61.1",
     "@types/chrome-remote-interface": "^0.33.0",
@@ -246,7 +246,6 @@
     "js-yaml": "^4.2.0",
     "json-schema-to-typescript": "16.0.0",
     "lazy.js": "^0.4.2",
-    "minimatch": "^3.1.5",
     "mocha": "^10.8.2",
     "mocha-junit-reporter": "^2.2.1",
     "mocha-multi-reporters": "^1.5.1",
@@ -279,5 +278,5 @@
   "optionalDependencies": {
     "windows-foreground-love": "0.6.1"
   },
-  "copilotRuntimeVersion": "1.0.125-2"
+  "copilotRuntimeVersion": "1.0.126-4"
 }

@@ -77,6 +77,7 @@ export enum ChatViewSessionsOpenChatIn {
 }
 
 export enum ChatConfiguration {
+	MaxContentWidth = 'chat.maxContentWidth',
 	PluginsEnabled = 'chat.plugins.enabled',
 	PluginLocations = 'chat.pluginLocations',
 	PluginMarketplaces = 'chat.plugins.marketplaces',
@@ -124,7 +125,6 @@ export enum ChatConfiguration {
 	HtmlPreviewEnabled = 'chat.htmlPreview.enabled',
 	NativeComponentsEnabled = 'chat.nativeComponents.enabled',
 	CheckpointsEnabled = 'chat.checkpoints.enabled',
-	ThinkingStyle = 'chat.agent.thinkingStyle',
 	ThinkingGenerateTitles = 'chat.agent.thinking.generateTitles',
 	TerminalToolsInThinking = 'chat.agent.thinking.terminalTools',
 	TerminalAgentHostEnabled = 'chat.terminal.agentHost.enabled',
@@ -477,12 +477,6 @@ export enum ChatResponseStatsTokens {
 	Speed = 'speed',
 	/** The output tokens of the response so far. */
 	Count = 'count',
-}
-
-export enum CollapsedToolsDisplayMode {
-	Off = 'off',
-	WithThinking = 'withThinking',
-	Always = 'always',
 }
 
 export enum ChatNotificationMode {

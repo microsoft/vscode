@@ -3,7 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, IDisposable, ReferenceCollection } from '../../../../../../base/common/lifecycle.js';
+import { addDisposableListener, EventHelper, EventType } from '../../../../../../base/browser/dom.js';
+import { hasModifierKeys, StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
+import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { KeyCode } from '../../../../../../base/common/keyCodes.js';
+import { combinedDisposable, Disposable, IDisposable, ReferenceCollection } from '../../../../../../base/common/lifecycle.js';
 import { ChatTreeItem, IChatCodeBlockInfo, IChatListItemRendererOptions, IChatWidgetService } from '../../chat.js';
 import { IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { DiffEditorPool, EditorPool } from './chatContentCodePools.js';
@@ -78,6 +82,35 @@ export function focusChatInput(context: IChatContentPartRenderContext, chatWidge
 	} else {
 		chatWidgetService.getWidgetBySessionResource(context.element.sessionResource)?.focusInput();
 	}
+}
+
+/** Scrolls the focused viewport without handling keystrokes from controls inside it. */
+export function registerChatContentKeyboardScrolling(scrollable: DomScrollableElement, content: HTMLElement): IDisposable {
+	const viewport = scrollable.getDomNode();
+	const lineHeight = 20;
+	return combinedDisposable(
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		addDisposableListener(content, EventType.SCROLL, () => scrollable.setScrollPosition({ scrollTop: content.scrollTop })),
+		addDisposableListener(viewport, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (event.target !== viewport || viewport.tabIndex !== 0 || hasModifierKeys(event)) {
+				return;
+			}
+			const { height, scrollHeight } = scrollable.getScrollDimensions();
+			const { scrollTop } = content;
+			let nextScrollTop: number;
+			switch (new StandardKeyboardEvent(event).keyCode) {
+				case KeyCode.UpArrow: nextScrollTop = scrollTop - lineHeight; break;
+				case KeyCode.DownArrow: nextScrollTop = scrollTop + lineHeight; break;
+				case KeyCode.PageUp: nextScrollTop = scrollTop - Math.max(height - lineHeight, lineHeight); break;
+				case KeyCode.PageDown: nextScrollTop = scrollTop + Math.max(height - lineHeight, lineHeight); break;
+				case KeyCode.Home: nextScrollTop = 0; break;
+				case KeyCode.End: nextScrollTop = scrollHeight; break;
+				default: return;
+			}
+			EventHelper.stop(event, true);
+			scrollable.setScrollPosition({ scrollTop: nextScrollTop });
+		})
+	);
 }
 
 export interface IChatContentPartRenderContext {

@@ -511,6 +511,10 @@
 	box-sizing: border-box;
 }
 
+.lines-content.cursor-rounded-style > .view-overlays .nb-multicursor-cursor:is(.nb-cursor-line-style, .nb-cursor-line-thin-style) {
+	border-radius: 9999px;
+}
+
 /* ======================================================================== */
 /* ======================================================================== */
 /* -- block-style -- */
