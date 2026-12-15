@@ -33,7 +33,7 @@ suite('ChatRichLink', () => {
 			sessionIcon: sessionAnchor.firstElementChild?.className,
 			chatIcon: chatAnchor.firstElementChild?.className,
 		}, {
-			sessionIcon: 'chat-rich-link-icon codicon codicon-agent',
+			sessionIcon: 'chat-rich-link-icon codicon codicon-agent-compact',
 			chatIcon: 'chat-rich-link-icon codicon codicon-comment-discussion',
 		});
 	});

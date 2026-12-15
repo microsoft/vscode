@@ -5,6 +5,8 @@
 
 .monaco-workbench {
 	--chat-input-control-height: 22px;
+	/* Content height of reference pills, such as attachments and rich links. */
+	--chat-pill-height: 18px;
 }
 
 .interactive-session {
@@ -804,7 +806,7 @@
 	border-bottom: none;
 }
 
-.interactive-item-container .value .rendered-markdown a,
+.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link),
 .interactive-item-container .value .interactive-session-followups {
 	color: var(--vscode-textLink-foreground);
 }
@@ -817,8 +819,8 @@
 	user-select: text;
 }
 
-.interactive-item-container .value .rendered-markdown a:hover,
-.interactive-item-container .value .rendered-markdown a:active {
+.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link):hover,
+.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link):active {
 	color: var(--vscode-textLink-activeForeground);
 }
 
@@ -891,8 +893,8 @@
 	margin: 1.5em 0 0.875em 0;
 }
 
-/* Inline text icons align to the baseline; activity-gutter icons own their positioning. */
-.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) .codicon:where(:not(.chat-tool-call-icon)) {
+/* Inline text icons align to the baseline; activity-gutter icons and rich-link pills own their positioning. */
+.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) .codicon:where(:not(.chat-tool-call-icon, .chat-rich-link *)) {
 	position: relative;
 	top: 2px;
 }
@@ -2701,9 +2703,9 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	padding: 0 4px 0 0;
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-input-background, transparent));
 	border-radius: var(--vscode-cornerRadius-small);
-	height: 18px;
+	height: var(--chat-pill-height);
 	/* Centers the label in the pill rather than in the line height of its surroundings, such as the text of a request. */
-	line-height: 18px;
+	line-height: var(--chat-pill-height);
 	max-width: 100%;
 	width: fit-content;
 }
@@ -4796,6 +4798,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 	.interactive-item-container.interactive-request .value > .rendered-markdown p {
 		width: fit-content;
+		max-width: 100%;
 	}
 
 	.interactive-item-container.interactive-request .chat-request-timestamp {

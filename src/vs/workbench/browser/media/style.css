@@ -140,7 +140,8 @@ body {
 }
 
 
-.monaco-workbench p > a {
+/* Rich links render as bordered pills, so they don't take the link underline. */
+.monaco-workbench p > a:not(.chat-rich-link) {
 	text-decoration: var(--text-link-decoration);
 }
 
@@ -148,8 +149,8 @@ body {
 	--text-link-decoration: underline;
 }
 
-/* Session and chat rich links render as bordered pills, so they don't need the underline. */
-.monaco-workbench:is(.hc-black, .hc-light) p > a:not(.chat-rich-link:is([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])) {
+.monaco-workbench.hc-black p > a:not(.chat-rich-link),
+.monaco-workbench.hc-light p > a:not(.chat-rich-link) {
 	text-decoration: underline !important;
 }
 
