@@ -275,6 +275,7 @@ export class CodeApplication extends Disposable {
 		const allowedPermissionsInCore = new Set([
 			...alwaysAllowedPermissions,
 			'media',
+			'display-capture',
 			'local-fonts',
 			// TODO(deepak1556): Should be removed once migration is complete
 			// https://github.com/microsoft/vscode/issues/239228
