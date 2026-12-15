@@ -188,8 +188,6 @@ class ServerReadyDetector extends vscode.Disposable {
 
 		const args: ServerReadyAction = session.configuration.serverReadyAction;
 		const action = args.action || 'openExternally';
-		// the extension API offers no way to target a specific session's console, so this goes to the focused session's console
-		vscode.debug.activeDebugConsole.appendLine(vscode.l10n.t("Server ready at {0}, running serverReadyAction '{1}'...", uri, action));
 		switch (action) {
 
 			case 'openExternally':
@@ -254,15 +252,24 @@ class ServerReadyDetector extends vscode.Disposable {
 		this.disposables.add(stopListener);
 	}
 
-	private startBrowserDebugSession(type: string, session: vscode.DebugSession, uri: string, trackerId?: string) {
-		return vscode.debug.startDebugging(session.workspaceFolder, {
-			type,
-			name: 'Browser Debug',
-			request: 'launch',
-			url: uri,
-			webRoot: session.configuration.serverReadyAction.webRoot || WEB_ROOT,
-			_debugServerReadySessionId: trackerId,
-		});
+	private async startBrowserDebugSession(type: string, session: vscode.DebugSession, uri: string, trackerId?: string) {
+		try {
+			const started = await vscode.debug.startDebugging(session.workspaceFolder, {
+				type,
+				name: 'Browser Debug',
+				request: 'launch',
+				url: uri,
+				webRoot: session.configuration.serverReadyAction.webRoot || WEB_ROOT,
+				_debugServerReadySessionId: trackerId,
+			});
+			if (!started) {
+				vscode.window.showErrorMessage(vscode.l10n.t("Failed to start browser debug session."));
+			}
+			return started;
+		} catch (error) {
+			vscode.window.showErrorMessage(vscode.l10n.t("Failed to start browser debug session: {0}", error instanceof Error ? error.message : String(error)));
+			return false;
+		}
 	}
 
 	/**
