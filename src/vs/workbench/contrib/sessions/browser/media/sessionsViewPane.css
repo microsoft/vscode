@@ -153,7 +153,12 @@
 	}
 
 	.agent-sessions-header-actions .actions-container {
-		gap: 4px;
+		gap: var(--vscode-spacing-size20);
+	}
+
+	/* The gap already leaves room for the focus outline, so the chevron needs no outline margin of its own. */
+	.agent-sessions-header-actions .actions-container .action-item.filled-split-button.new-split-button > .monaco-dropdown .action-label.filled-label {
+		margin-right: 0;
 	}
 
 	/* When the actions don't fit, only the primary part of the New split button gives way: it clips its own content, so every action stays visible and reachable. */

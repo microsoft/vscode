@@ -76,7 +76,7 @@ export class ThisComputerSection extends Disposable {
 	private readonly failureTitle: HTMLElement;
 	private readonly failureDetail: HTMLElement;
 	private readonly devTunnelAvailable: boolean;
-	private readonly shareLabel = localize('thisComputer.shareWithOtherDevices', "Share with other devices");
+	private readonly shareLabel = localize('thisComputer.accessFromOtherDevices', "Access from your other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private readonly requireSSOPolicyText = localize('thisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
@@ -328,7 +328,9 @@ export class ThisComputerSection extends Disposable {
 			}
 		} else if (!failure && (usesSwitch || methods.length > 1)) {
 			invitation = true;
-			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
+			text = usesSwitch
+				? localize('thisComputer.switchInvitation', "Turn on to use this computer's agents and folders from your other devices.")
+				: localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
 		}
 		dom.clearNode(this.statusIcon);
 		if (icon) {
