@@ -423,6 +423,40 @@ suite('AgentHostConfigurationSync', () => {
 		});
 	});
 
+	test('mirrors the local proxy settings to a remote extension host only when its remote uses the local proxy configuration', () => {
+		const localProxy = 'http://127.0.0.1:8888';
+		const remoteProxy = 'http://proxy.remote:3128';
+		const resolve = (settings: Record<string, IConfigurationValue<unknown>>, target: AgentHostConfigurationSyncTarget, useHostProxy: boolean) => {
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService(settings), target, useHostProxy);
+			return [patch['http.proxy'], patch['http.noProxy']];
+		};
+		// Before a remote window rescopes the proxy settings to the remote machine, the user value is this machine's.
+		const unscoped = { 'http.proxy': { userValue: localProxy, userLocalValue: localProxy }, 'http.noProxy': { userValue: ['local'], userLocalValue: ['local'] } };
+		const rescoped = { 'http.proxy': { userValue: remoteProxy, userRemoteValue: remoteProxy }, 'http.noProxy': { userValue: ['remote'], userRemoteValue: ['remote'] } };
+		const remoteUsesLocal = (useLocal: boolean) => ({ 'http.useLocalProxyConfiguration': { userValue: useLocal, userRemoteValue: useLocal } });
+		const change = (setting: string) => ({ affectsConfiguration: (key: string) => key === setting }) as IConfigurationChangeEvent;
+
+		assert.deepStrictEqual({
+			local: resolve(unscoped, AgentHostConfigurationSyncTarget.Local, false),
+			unscoped: resolve(unscoped, AgentHostConfigurationSyncTarget.RemoteExtensionHost, false),
+			rescoped: resolve(rescoped, AgentHostConfigurationSyncTarget.RemoteExtensionHost, false),
+			useHostProxy: resolve(unscoped, AgentHostConfigurationSyncTarget.RemoteExtensionHost, true),
+			remoteEnablesLocal: resolve({ ...unscoped, ...remoteUsesLocal(true) }, AgentHostConfigurationSyncTarget.RemoteExtensionHost, false),
+			remoteDisablesLocal: resolve({ ...rescoped, ...remoteUsesLocal(false) }, AgentHostConfigurationSyncTarget.RemoteExtensionHost, true),
+			resynced: getAgentHostConfigurationSyncEntries(AgentHostConfigurationSyncTarget.RemoteExtensionHost)
+				.filter(entry => affectsAgentHostConfigurationSyncValue(change('http.useLocalProxyConfiguration'), entry))
+				.map(entry => entry.settingId),
+		}, {
+			local: [localProxy, ['local']],
+			unscoped: ['', []],
+			rescoped: [remoteProxy, ['remote']],
+			useHostProxy: [localProxy, ['local']],
+			remoteEnablesLocal: [localProxy, ['local']],
+			remoteDisablesLocal: [remoteProxy, ['remote']],
+			resynced: ['http.proxy', 'http.proxyKerberosServicePrincipal', 'http.noProxy', 'http.proxySupport', 'http.systemCertificates', 'http.systemCertificatesNode'],
+		});
+	});
+
 	test('only settings declaring `agentHost` are mirrored', () => {
 		const settingIds = getAgentHostConfigurationSyncEntries(AgentHostConfigurationSyncTarget.Local).map(entry => entry.settingId);
 

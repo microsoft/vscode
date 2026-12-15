@@ -86,9 +86,11 @@ import { IChatTodoListService } from '../../common/tools/chatTodoListService.js'
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isSuggestedRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
@@ -297,20 +299,6 @@ type ChatPromptRunClassification = {
 	extensionId?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Identifier of the extension that contributed the prompt, when applicable.' };
 	promptName?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Name of the core or extension-contributed prompt.' };
 	promptNameHash?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Hashed name of local or user prompt for privacy.' };
-};
-
-type ChatThinkingStyleUsageEvent = {
-	thinkingStyle: ThinkingDisplayMode;
-	location: ChatAgentLocation;
-	requestKind: 'submit' | 'rerun';
-};
-
-type ChatThinkingStyleUsageClassification = {
-	owner: 'justschen';
-	comment: 'Event fired when a chat request uses the configured thinking style rendering mode.';
-	thinkingStyle: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configured rendering mode for thinking content.' };
-	location: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The location where the request was made.' };
-	requestKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the request was a new submit or a rerun.' };
 };
 
 const supportsAllAttachments: Required<Omit<IChatAgentAttachmentCapabilities, 'terminalCommandPrefix'>> = {
@@ -793,9 +781,16 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@IAgentHostPolicyContinuationService private readonly policyContinuationService: IAgentHostPolicyContinuationService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IChatSuggestedRequestService private readonly suggestedRequestService: IChatSuggestedRequestService,
+		@IKeybindingService private readonly keybindingService: IKeybindingService,
 	) {
 		super();
 		this.requestParser = instantiationService.createInstance(ChatRequestParser);
+		// The empty input names the key that asks Next Action Prediction for a suggestion, as it is bound now, once the chat has a session.
+		this._register(Event.any(
+			keybindingService.onDidUpdateKeybindings,
+			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NextActionPredictionEnabledSettingId) || event.affectsConfiguration(NextActionPredictionSuggestOnRequestSettingId)),
+			Event.filter(contextKeyService.onDidChangeContext, event => event.affectsSome(new Set([ChatContextKeys.chatSessionIsEmpty.key]))),
+		)(() => this._applyInputPlaceholder()));
 		this._persistentContentHeight = viewOptions.persistentContentHeight ?? 0;
 		this.policyRequiresAgentHost = observableFromEvent(this, Event.any(
 			managedSettingsService.onDidChangeManagedSettings,
@@ -3396,9 +3391,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.renderFollowups();
 			this.renderChatSuggestNextWidget();
 		}));
-		// Also when the selected agent's file changes its `argument-hint` in place.
+		// Also when the selected agent's file changes its `argument-hint` in place, or the sandbox toggles
+		// (`bindSandboxPlaceholder` leaves a placeholder that names the suggestion key alone).
 		store.add(autorun(reader => {
 			input.currentModeObs.read(reader).argumentHint?.read(reader);
+			input.sandboxToggleChecked.read(reader);
 			this._applyInputPlaceholder();
 		}));
 		if (!isInlineEdit) {
@@ -3950,7 +3947,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	/** Shows `placeholder` in the input, unless the host supplies its own. */
 	private _updateInputPlaceholder(placeholder: string | undefined): void {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
-		this.inputEditor?.updateOptions({ placeholder: base && getSandboxPlaceholder(base, this.input.sandboxToggleChecked.get()) });
+		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
+			&& this.configurationService.getValue<boolean>(NextActionPredictionSuggestOnRequestSettingId) !== false && this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
+		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} to suggest)", base, key) : base;
+		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}
 
 	private clearEditedSuggestedRequest(input: ChatInputPart): void {
@@ -4248,29 +4248,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			...this.getSelectedModelRequestOptions(),
 			modeInfo: this.input.currentModeInfo,
 		};
-		const result = await this.chatService.resendRequest(lastRequest, options);
-		this.logThinkingStyleUsage('rerun');
-		return result;
-	}
-
-	private getConfiguredThinkingStyle(): ThinkingDisplayMode {
-		const thinkingStyle = this.configurationService.getValue<ThinkingDisplayMode>(ChatConfiguration.ThinkingStyle);
-		switch (thinkingStyle) {
-			case ThinkingDisplayMode.Collapsed:
-			case ThinkingDisplayMode.CollapsedPreview:
-			case ThinkingDisplayMode.FixedScrolling:
-				return thinkingStyle;
-			default:
-				return ThinkingDisplayMode.FixedScrolling;
-		}
-	}
-
-	private logThinkingStyleUsage(requestKind: ChatThinkingStyleUsageEvent['requestKind']): void {
-		this.telemetryService.publicLog2<ChatThinkingStyleUsageEvent, ChatThinkingStyleUsageClassification>('chat.thinkingStyleUsage', {
-			thinkingStyle: this.getConfiguredThinkingStyle(),
-			location: this.location,
-			requestKind,
-		});
+		await this.chatService.resendRequest(lastRequest, options);
 	}
 
 	private _cancelGoalSummary(): void {
@@ -4767,8 +4745,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				this.logService.debug('[ChatWidget] The model chosen for the revised request is no longer selectable in the composer');
 			}
 		}
-
-		this.logThinkingStyleUsage('submit');
 
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
