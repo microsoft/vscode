@@ -696,6 +696,25 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(part.partOptions.allowDropIntoGroup, true);
 	});
 
+	for (const autoExpandMinimizedGroups of [true, false]) {
+		test(`activating a minimized group (autoExpandMinimizedGroups: ${autoExpandMinimizedGroups})`, async () => {
+			const configurationService = new TestConfigurationService({ workbench: { editor: { autoExpandMinimizedGroups } } });
+			const [part] = await createPart(workbenchInstantiationService({ configurationService: () => configurationService }, disposables));
+
+			const rootGroup = part.activeGroup;
+			const sideGroup = part.addGroup(rootGroup, GroupDirection.RIGHT);
+			part.activateGroup(sideGroup);
+			part.arrangeGroups(GroupsArrangement.EXPAND, sideGroup);
+
+			part.activateGroup(rootGroup);
+
+			assert.deepStrictEqual(
+				{ activeGroup: part.activeGroup, rootGroupExpanded: part.isGroupExpanded(rootGroup) },
+				{ activeGroup: rootGroup, rootGroupExpanded: autoExpandMinimizedGroups }
+			);
+		});
+	}
+
 	test('editor basics', async function () {
 		const [part] = await createPart();
 		const group = part.activeGroup;

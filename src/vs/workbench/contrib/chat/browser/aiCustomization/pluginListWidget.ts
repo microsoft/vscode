@@ -2312,12 +2312,11 @@ export class PluginListWidget extends Disposable {
 	}
 
 	/**
-	 * Checks a plugin of a marketplace whose updates the user applies manually. Plugins that an organization or team
-	 * controls, and marketplaces that update automatically or that the user can't manage, have no such action.
+	 * Checks a plugin of a manually updateable marketplace. Team marketplaces use the selected chat's account context.
 	 */
 	private getCheckAndApplyUpdatesAction(plugin: ICustomizationPlugin): Action | undefined {
 		const session = this.harnessService.activeSessionResource.get();
-		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || plugin.teamProvided || !this.hasPluginUpdateProvider()) {
+		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || !this.hasPluginUpdateProvider()) {
 			return undefined;
 		}
 		const marketplace = this.pluginUpdatesService.state.get().marketplaces?.find(candidate => candidate.name === plugin.marketplaceId);

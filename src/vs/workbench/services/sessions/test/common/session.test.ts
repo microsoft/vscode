@@ -125,7 +125,7 @@ suite('getSessionStatusMessage', () => {
 		}, {
 			activity,
 			working: 'Working...',
-			needsInput: 'Attention needed',
+			needsInput: 'Needs input',
 			failed: 'Failed',
 			completed: undefined,
 		});

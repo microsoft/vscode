@@ -12,8 +12,9 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
-import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, createPullRequestUrl, getExistingPullRequests, getPullRequestNumberFromCheckoutRef, IPullRequestQuickPickItem, isPullRequestAvailable, mergePullRequestSummaries, pullRequestMatchesQuery, resolvePullRequestSessionRepository } from '../../browser/pullRequestPicker.js';
+import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, getExistingPullRequests, getPullRequestNumberFromCheckoutRef, IPullRequestQuickPickItem, isPullRequestAvailable, resolvePullRequestSessionRepository } from '../../browser/pullRequestPicker.js';
 import { IGitHubPullRequestSummary } from '../../../../../workbench/contrib/sessions/common/github/types.js';
+import { createPullRequestUrl, mergePullRequestSummaries, pullRequestMatchesQuery } from '../../../../../workbench/contrib/sessions/common/github/utils.js';
 import { createAndOpenPullRequestSession } from '../../browser/pullRequestSessionCreation.js';
 
 suite('Create Session from Pull Request', () => {
@@ -320,6 +321,7 @@ function pullRequest(number: number, overrides: Partial<IGitHubPullRequestSummar
 		headRef: `feature-${number}`,
 		isCrossRepository: false,
 		isDraft: false,
+		createdAt: new Date().toISOString(),
 		updatedAt: new Date().toISOString(),
 		additions: 1,
 		deletions: 1,
