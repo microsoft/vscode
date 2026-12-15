@@ -300,7 +300,6 @@ export const defaultThinkingMessages = [
 	localize('chat.thinking.thinking.4', 'Analyzing'),
 	localize('chat.thinking.thinking.5', 'Evaluating'),
 	localize('chat.thinking.thinking.6', 'Working'),
-	localize('chat.thinking.thinking.7', "The process is processing..."),
 ];
 
 const terminalMessages = [
@@ -330,6 +329,7 @@ const funWorkingMessages = [
 	localize('chat.working.fun.8', "Baking the ideas"),
 	localize('chat.working.fun.9', "Consulting the oracle"),
 	localize('chat.working.fun.10', "Stirring the solution"),
+	localize('chat.working.fun.11', "The process is processing..."),
 
 	// Minecraft
 	localize('chat.working.fun.minecraft.1', "Mining diamonds"),
