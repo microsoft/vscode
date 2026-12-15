@@ -58,7 +58,7 @@ function needsStatus(state: ISessionLinkState): boolean {
 		case SessionStatus.Error:
 			return true;
 		case SessionStatus.Completed:
-			return !state.isRead || !!state.completedStateIcon;
+			return !state.isRead;
 		default:
 			return false;
 	}

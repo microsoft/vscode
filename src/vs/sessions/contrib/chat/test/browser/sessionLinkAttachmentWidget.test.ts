@@ -88,7 +88,7 @@ suite('SessionLinkAttachmentWidget', () => {
 		return { widget, render, opened, contextMenus, copied };
 	}
 
-	test('keeps session identity separate from status and omits the idle and archived adorners', () => {
+	test('keeps session identity separate from status and shows status only when a session needs attention', () => {
 		const status = observableValue('status', SessionStatus.InProgress);
 		const isRead = observableValue('isRead', true);
 		const completedStateIcon = observableValue<ThemeIcon | undefined>('completedStateIcon', undefined);
@@ -121,17 +121,13 @@ suite('SessionLinkAttachmentWidget', () => {
 		const completedRead = render();
 		isArchived.set(true, undefined);
 		const archived = render().trailingStatus;
-		isArchived.set(false, undefined);
-		completedStateIcon.set(undefined, undefined);
-		const idle = render().trailingStatus;
 
-		assert.deepStrictEqual({ inProgress, needsInput, completed, completedRead, archived, idle }, {
+		assert.deepStrictEqual({ inProgress, needsInput, completed, completedRead, archived }, {
 			inProgress: { leadingIcon: 'codicon-agent', label: 'Fix the login bug', trailingStatus: 'spinner', displayName: 'Fix the login bug', ariaLabel: 'Link to session Fix the login bug, In Progress' },
 			needsInput: { leadingIcon: 'codicon-agent', label: 'Fix the login bug', trailingStatus: 'codicon-report-question', displayName: 'Fix the login bug', ariaLabel: 'Link to session Fix the login bug, Needs input' },
 			completed: { leadingIcon: 'codicon-agent', label: 'Fixed the login bug', trailingStatus: 'codicon-circle-filled-compact', displayName: 'Fixed the login bug', ariaLabel: 'Link to session Fixed the login bug, Completed' },
-			completedRead: { leadingIcon: 'codicon-agent', label: 'Fixed the login bug', trailingStatus: 'codicon-git-pull-request', displayName: 'Fixed the login bug', ariaLabel: 'Link to session Fixed the login bug, Completed' },
+			completedRead: { leadingIcon: 'codicon-agent', label: 'Fixed the login bug', trailingStatus: undefined, displayName: 'Fixed the login bug', ariaLabel: 'Link to session Fixed the login bug, Completed' },
 			archived: undefined,
-			idle: undefined,
 		});
 	});
 

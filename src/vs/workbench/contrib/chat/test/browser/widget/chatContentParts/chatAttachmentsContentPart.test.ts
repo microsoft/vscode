@@ -28,6 +28,8 @@ import { IFileService } from '../../../../../../../platform/files/common/files.j
 import { IHoverService, WorkbenchHoverDelegate } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { ILabelService } from '../../../../../../../platform/label/common/label.js';
+import { asCssVariableName, getSizeRegistry, sizeValueToCss } from '../../../../../../../platform/theme/common/sizeRegistry.js';
+import { TestColorTheme } from '../../../../../../../platform/theme/test/common/testThemeService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../../../browser/labels.js';
 import { BrowserViewAttachmentWidget, DefaultChatAttachmentWidget, ImageAttachmentWidget, PasteAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
@@ -868,30 +870,45 @@ suite('ChatAttachmentsContentPart', () => {
 			});
 		});
 
-		test('should keep the width of a pill while it shows its actions', () => {
-			const container = mainWindow.document.createElement('div');
-			mainWindow.document.body.appendChild(container);
-			disposables.add(toDisposable(() => container.remove()));
+		test('should keep the width of a pill while it shows its actions, unless they would not fit', () => {
+			const workbench = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
+			disposables.add(toDisposable(() => workbench.remove()));
+			const theme = new TestColorTheme();
+			for (const contribution of getSizeRegistry().getSizes()) {
+				const value = getSizeRegistry().resolveDefaultSize(contribution.id, theme);
+				if (value) {
+					workbench.style.setProperty(asCssVariableName(contribution.id), sizeValueToCss(value));
+				}
+			}
+			const session = dom.append(workbench, dom.$('.interactive-session'));
+			const container = dom.append(session, dom.$('.chat-attached-context'));
 			const contextResourceLabels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
-			const widget = disposables.add(instantiationService.createInstance(
-				ImageAttachmentWidget,
-				undefined,
-				{ kind: 'image', id: 'screenshot', name: 'Screenshot', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png' },
-				undefined,
-				{ shouldFocusClearButton: false, supportsDeletion: true },
-				container,
-				contextResourceLabels
-			));
-			widget.element.style.width = '120px';
-			const state = () => ({ showsActions: widget.element.classList.contains('chat-attachment-show-actions'), width: widget.element.style.getPropertyValue('--chat-attachment-width') });
+			const hover = (name: string) => {
+				const widget = disposables.add(instantiationService.createInstance(
+					ImageAttachmentWidget,
+					undefined,
+					{ kind: 'image', id: name, name, value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png' },
+					undefined,
+					{ shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true, markUp: async () => { } },
+					container,
+					contextResourceLabels
+				));
+				const actions = widget.element.querySelector<HTMLElement>('.chat-attachment-actions')!;
+				const resting = widget.element.getBoundingClientRect().width;
+				widget.element.dispatchEvent(new MouseEvent('mouseenter'));
+				const pill = widget.element.getBoundingClientRect();
+				const shown = actions.getBoundingClientRect();
+				const result = {
+					keepsWidth: Math.round(pill.width) === Math.round(resting),
+					actionsFit: shown.width > 0 && shown.right <= pill.right,
+				};
+				widget.element.dispatchEvent(new MouseEvent('mouseleave'));
+				return { ...result, hidesActions: actions.getBoundingClientRect().width === 0 };
+			};
 
-			widget.element.dispatchEvent(new MouseEvent('mouseenter'));
-			const hovered = state();
-			widget.element.dispatchEvent(new MouseEvent('mouseleave'));
-
-			assert.deepStrictEqual({ hovered, left: state() }, {
-				hovered: { showsActions: true, width: '120px' },
-				left: { showsActions: false, width: '' },
+			assert.deepStrictEqual({ long: hover('A screenshot of the settings editor'), short: hover('a') }, {
+				long: { keepsWidth: true, actionsFit: true, hidesActions: true },
+				short: { keepsWidth: false, actionsFit: true, hidesActions: true },
 			});
 		});
 

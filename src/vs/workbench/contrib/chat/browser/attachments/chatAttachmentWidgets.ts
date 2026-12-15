@@ -129,10 +129,16 @@ export function appendChatAttachmentActions(element: HTMLElement, store: Disposa
 	element.classList.add('chat-attachment-has-actions');
 	const actions = dom.append(element, $('span.chat-attachment-actions'));
 	// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
+	// It only grows when its label is too short to make room for them.
 	const show = () => {
 		if (!element.classList.contains('chat-attachment-show-actions')) {
-			element.style.setProperty('--chat-attachment-width', dom.getWindow(element).getComputedStyle(element).width);
+			const width = dom.getWindow(element).getComputedStyle(element).width;
+			element.style.setProperty('--chat-attachment-width', width);
 			element.classList.add('chat-attachment-show-actions');
+			const overflow = element.scrollWidth - element.clientWidth;
+			if (overflow > 0) {
+				element.style.setProperty('--chat-attachment-width', `${parseFloat(width) + overflow}px`);
+			}
 		}
 	};
 	const hide = () => {
