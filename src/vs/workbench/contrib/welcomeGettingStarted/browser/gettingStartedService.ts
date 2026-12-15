@@ -125,6 +125,16 @@ export interface IWalkthroughsService {
 const DAYS = 24 * 60 * 60 * 1000;
 const NEW_WALKTHROUGH_TIME = 7 * DAYS;
 
+/**
+ * Whether a walkthrough's steps differ from the step IDs saved when it was first seen or last opened, so that it shows as "Updated".
+ * Extension walkthroughs used to save the IDs of their steps without the walkthrough's ID as prefix when first seen, so those still match.
+ */
+export function walkthroughStepsChanged(walkthroughId: string, savedStepIds: readonly string[], currentStepIds: readonly string[]): boolean {
+	const prefix = walkthroughId + '#';
+	const unqualified = (id: string) => id.startsWith(prefix) ? id.slice(prefix.length) : id;
+	return savedStepIds.length !== currentStepIds.length || savedStepIds.some((id, index) => unqualified(id) !== unqualified(currentStepIds[index]));
+}
+
 export class WalkthroughsService extends Disposable implements IWalkthroughsService {
 	declare readonly _serviceBrand: undefined;
 
@@ -340,7 +350,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 
 			const isNewlyInstalled = !this.metadata.get(categoryID);
 			if (isNewlyInstalled) {
-				this.metadata.set(categoryID, { firstSeen: +new Date(), stepIDs: walkthrough.steps?.map(s => s.id) ?? [], manaullyOpened: false });
+				this.metadata.set(categoryID, { firstSeen: +new Date(), stepIDs: walkthrough.steps?.map(s => categoryID + '#' + s.id) ?? [], manaullyOpened: false });
 			}
 
 			const override = await Promise.race([
@@ -535,7 +545,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 
 		const currentStepIds: string[] = rawCategory.steps.map(s => s.id);
 
-		const hasNewSteps = lastStepIDs && (currentStepIds.length !== lastStepIDs.length || currentStepIds.some((id, index) => id !== lastStepIDs[index]));
+		const hasNewSteps = lastStepIDs && walkthroughStepsChanged(category.id, lastStepIDs, currentStepIds);
 
 		let recencyBonus = 0;
 		if (firstSeenDate) {
