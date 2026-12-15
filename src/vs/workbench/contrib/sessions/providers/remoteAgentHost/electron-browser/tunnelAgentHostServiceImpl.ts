@@ -369,7 +369,7 @@ export class TunnelAgentHostService extends Disposable implements ITunnelAgentHo
 					LOG_PREFIX,
 					AgentHostClientConnectionKind.DevTunnel,
 				),
-				{ clientInfo: agentsWindowAgentHostClientInfo, acceptSecondaryAssignmentContext: true },
+				{ clientInfo: agentsWindowAgentHostClientInfo },
 			);
 			return {
 				connection,

@@ -33,9 +33,9 @@ export interface ISecondaryAssignmentContextChangedParams {
 
 const secondaryAssignmentContextChangedParamsValidator = vObj({ assignmentContext: vString() });
 
-/** Validates a non-empty secondary assignment context (`name:value` entries separated by `;`). */
+/** Validates a non-empty secondary assignment context (`name:value` entries separated by `;`), rejecting whitespace, paths, URLs, and emails. */
 export function readValidSecondaryAssignmentContext(value: unknown): string | undefined {
-	return typeof value === 'string' && isValidAssignmentContext(value) ? value : undefined;
+	return typeof value === 'string' && isValidAssignmentContext(value) && !/[\s@/\\]/.test(value) ? value : undefined;
 }
 
 export function getAgentHostSecondaryAssignmentContextMeta(assignmentContext: string | undefined): { readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string } {

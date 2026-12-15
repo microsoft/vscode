@@ -324,12 +324,6 @@ export interface IAgentHostProtocolClientOptions {
 	 * host folder). Evaluated via {@link IWorkspaceTrustManagementService.getUriTrustInfo}.
 	 */
 	readonly workspaceTrustCandidates?: IAgentHostWorkspaceTrustCandidates;
-	/**
-	 * Whether this connection may register the host's CAPI `secondary.assignmentcontext`
-	 * onto the workbench's telemetry service. Defaults to `false` (fail-closed) so
-	 * untrusted WebSocket/extension AHP hosts cannot inject a `TelemetryTrustedValue`.
-	 */
-	readonly acceptSecondaryAssignmentContext?: boolean;
 	/** Releases resources owned by the logical protocol client after its final disposal. */
 	readonly onDispose?: () => void;
 }
@@ -614,7 +608,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _clientProxy: IAgentHostProtocolClientOptions['clientProxy'];
 	private readonly _useHostProxy: IAgentHostProtocolClientOptions['useHostProxy'];
 	private readonly _clientForwarding: IAgentHostProtocolClientOptions['clientForwarding'];
-	private readonly _acceptSecondaryAssignmentContext: boolean;
 	private _lastSecondaryAssignmentContext: string | undefined;
 	/** Connections the host opened to the client's agents, which end with the transport they were opened on. */
 	private readonly _forwardedConnections = new Map<number, { readonly connection: IClientForwardingConnection; readonly store: DisposableStore }>();
@@ -732,7 +725,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._register(this._clientProxy.onDidChange(() => this._notifyClientProxyChanged()));
 		}
 		this._clientForwarding = options?.clientForwarding;
-		this._acceptSecondaryAssignmentContext = options?.acceptSecondaryAssignmentContext === true;
 		this._register(toDisposable(() => this._closeForwardedConnections()));
 		this._onDispose = options?.onDispose;
 
@@ -1878,7 +1870,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _applySecondaryAssignmentContext(assignmentContext: string | undefined): void {
-		if (!this._acceptSecondaryAssignmentContext || !assignmentContext || assignmentContext === this._lastSecondaryAssignmentContext) {
+		if (!assignmentContext || assignmentContext === this._lastSecondaryAssignmentContext) {
 			return;
 		}
 		this._lastSecondaryAssignmentContext = assignmentContext;
@@ -4011,9 +4003,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			return;
 		}
 		if (notification.method === SecondaryAssignmentContextChangedNotification) {
-			if (!this._acceptSecondaryAssignmentContext) {
-				return;
-			}
 			const assignmentContext = readSecondaryAssignmentContextChangedParams(notification.params);
 			if (assignmentContext) {
 				this._applySecondaryAssignmentContext(assignmentContext);

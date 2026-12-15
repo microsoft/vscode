@@ -261,7 +261,7 @@ suite('Agent host _meta readers', () => {
 			readNotificationInvalid: [undefined, null, 'str', 42, [], {}, { assignmentContext: '' }, { assignmentContext: 'not valid' }, { assignmentContext: 42 }, { assignmentContext: null }]
 				.map(value => readSecondaryAssignmentContextChangedParams(value)),
 			directValid: readValidSecondaryAssignmentContext(valid),
-			directInvalid: [undefined, null, 123, true, {}, '', 'bad value'].map(value => readValidSecondaryAssignmentContext(value)),
+			directInvalid: [undefined, null, 123, true, {}, '', 'bad value', 'k:has space', 'user:a@b.com', 'path:/tmp/a', 'win:C:\\foo'].map(value => readValidSecondaryAssignmentContext(value)),
 		}, {
 			meta: { 'vscode.secondaryAssignmentContext': valid },
 			invalidMeta: {},
@@ -271,7 +271,7 @@ suite('Agent host _meta readers', () => {
 			readNotificationValid: valid,
 			readNotificationInvalid: Array(10).fill(undefined),
 			directValid: valid,
-			directInvalid: Array(7).fill(undefined),
+			directInvalid: Array(11).fill(undefined),
 		});
 	});
 

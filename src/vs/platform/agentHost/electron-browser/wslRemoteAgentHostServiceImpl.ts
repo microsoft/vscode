@@ -139,7 +139,6 @@ export class WSLRelayClientFactory implements IWSLRelayClientFactory {
 			},
 			// WSL shares the Windows network, so its agent host may use this client's proxy configuration and tickets.
 			clientProxy: this._instantiationService.createInstance(AgentHostClientProxy, () => true, env),
-			acceptSecondaryAssignmentContext: true,
 			onDispose: () => {
 				disposed = true;
 				void releaseRelay(activeConnectionId);

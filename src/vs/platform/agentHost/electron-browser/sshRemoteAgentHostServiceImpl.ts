@@ -164,7 +164,6 @@ export class SSHRelayClientFactory implements ISSHRelayClientFactory {
 			);
 		}, {
 			clientInfo: agentsWindowAgentHostClientInfo,
-			acceptSecondaryAssignmentContext: true,
 			onDispose: () => {
 				disposed = true;
 				void releaseRelay(activeConnectionId);

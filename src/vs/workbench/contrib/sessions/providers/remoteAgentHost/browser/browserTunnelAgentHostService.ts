@@ -442,7 +442,7 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 		);
 		return {
 			connection: this._instantiationService.createInstance(
-				AgentHostProtocolClient, result.address, transportFactory, { clientInfo: agentsWindowAgentHostClientInfo, acceptSecondaryAssignmentContext: true },
+				AgentHostProtocolClient, result.address, transportFactory, { clientInfo: agentsWindowAgentHostClientInfo },
 			),
 		};
 	}
