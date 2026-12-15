@@ -41,7 +41,7 @@ suite('CompositeBarActionViewItem', () => {
 		const item = append(actionBar, $('.action-item', { tabindex: '0' }));
 		const badge = append(append(item, $('.profile-badge')), $('.profile-text-overlay'));
 		badge.textContent = 'EM';
-		item.focus();
+		item.classList.add('focused');
 
 		const styles = () => {
 			const { color, outlineStyle, outlineWidth, outlineColor } = mainWindow.getComputedStyle(badge);
