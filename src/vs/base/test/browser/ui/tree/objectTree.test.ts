@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { addDisposableListener } from '../../../../browser/dom.js';
+import { IContextViewProvider } from '../../../../browser/ui/contextview/contextview.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { RenderIndentGuides, TreeRenderer } from '../../../../browser/ui/tree/abstractTree.js';
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
@@ -271,6 +272,44 @@ suite('ObjectTree', function () {
 
 			assert.deepStrictEqual(unhandledRejections, []);
 		});
+	});
+
+	suite('Find widget', () => {
+		ensureNoDisposablesAreLeakedInTestSuite();
+
+		test('relayouts the not found message when the tree lays out (#275261)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			let messageLayouts = 0;
+			const contextViewProvider: IContextViewProvider = {
+				showContextView: delegate => delegate.render(document.createElement('div')),
+				hideContextView: () => { },
+				layout: () => messageLayouts++,
+			};
+			// The message only shows while the input has focus, which requires the tree to be in the document.
+			const container = mainWindow.document.body.appendChild(document.createElement('div'));
+			const tree = new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], {
+				contextViewProvider,
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: element => `${element}` },
+			});
+
+			try {
+				tree.layout(200, 200);
+				tree.setChildren(null, [{ element: 1 }, { element: 2 }]);
+				tree.openFind();
+
+				const input = tree.getHTMLElement().querySelector<HTMLInputElement>('.monaco-tree-type-filter-input input')!;
+				input.value = 'zzz';
+				input.dispatchEvent(new InputEvent('input'));
+
+				messageLayouts = 0;
+				tree.layout(200, 400);
+
+				assert.strictEqual(messageLayouts, 1);
+			} finally {
+				tree.dispose();
+				container.remove();
+				await timeout(300);
+			}
+		}));
 	});
 
 	test('applies renderer row class names', function () {
