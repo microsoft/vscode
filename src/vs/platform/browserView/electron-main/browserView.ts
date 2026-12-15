@@ -18,7 +18,6 @@ import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { ICodeWindow, LoadReason } from '../../window/electron-main/window.js';
 import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { BrowserViewDebugger } from './browserViewDebugger.js';
-import { BrowserViewFrameCapture } from './browserViewFrameCapture.js';
 import { ILogService } from '../../log/common/log.js';
 import { BrowserSession } from './browserSession.js';
 import { IBrowserHistoryItemHandle } from '../common/browserHistory.js';
@@ -31,7 +30,7 @@ import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
 import { URI } from '../../../base/common/uri.js';
 import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler, Sequencer } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
 
 enum NewPageLocation {
@@ -65,7 +64,6 @@ export class BrowserView extends Disposable {
 	private _lastCommittedEntryIndex = -1;
 
 	readonly debugger: BrowserViewDebugger;
-	private readonly _frameCapture: BrowserViewFrameCapture;
 	readonly emulator: BrowserViewEmulator;
 	readonly inspector: BrowserViewInspector;
 	readonly dialogs = this._register(new BrowserViewDialogs());
@@ -77,6 +75,8 @@ export class BrowserView extends Disposable {
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _isDisposed = false;
+	private readonly _frameCaptureCommands = new Sequencer();
+	private _capturingFrames = false;
 	private _audiences: readonly IBrowserViewAudience[] = [];
 
 	private _wantsVisibility = false;
@@ -277,7 +277,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
-		this._frameCapture = this._register(new BrowserViewFrameCapture(this.debugger, () => this._view.getVisible(), this.logService));
+		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -816,6 +816,36 @@ export class BrowserView extends Disposable {
 		this._view.webContents.setBackgroundThrottling(!sharedWithAgent);
 	}
 
+	/**
+	 * Viz throttles a hidden view's frames because they are never drawn, even with background throttling
+	 * disabled. While automation acts on a hidden view, a tiny screencast on the private debugger session
+	 * keeps its frames drawn. Frames are never acknowledged, which bounds JPEG delivery to a few frames.
+	 * Disposing the debugger destroys that session, which also stops the screencast.
+	 */
+	private _updateFrameCapture(): Promise<void> {
+		return this._frameCaptureCommands.queue(async () => {
+			if (this._isDisposed) {
+				return;
+			}
+			const capture = this.debugger.isAutomationActive && !this._view.getVisible();
+			if (capture === this._capturingFrames) {
+				return;
+			}
+			try {
+				if (capture) {
+					await this.debugger.sendCommand('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32 });
+				} else {
+					await this.debugger.sendCommand('Page.stopScreencast');
+				}
+				this._capturingFrames = capture;
+			} catch (error) {
+				if (!this._isDisposed) {
+					this.logService.warn(`Browser view failed to ${capture ? 'start' : 'stop'} frame capture`, error);
+				}
+			}
+		});
+	}
+
 	setAudiences(audiences: readonly IBrowserViewAudience[]): void {
 		if (audiences.length === this._audiences.length && audiences.every(audience => this._audiences.some(candidate => equalsBrowserViewAudience(candidate, audience)))) {
 			return;
@@ -866,7 +896,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
-			void this._frameCapture.update();
+			void this._updateFrameCapture();
 		}
 	}
 
@@ -904,7 +934,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
-		void this._frameCapture.update();
+		void this._updateFrameCapture();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 
@@ -1295,7 +1325,6 @@ export class BrowserView extends Disposable {
 		this.dialogs.settleAll();
 
 		// Dispose debugger. This detaches debug sessions first.
-		this._frameCapture.dispose();
 		this.debugger.dispose();
 
 		// Remove from parent window (guard against already-destroyed window)
