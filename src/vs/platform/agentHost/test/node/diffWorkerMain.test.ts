@@ -6,9 +6,10 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IArcTextReplacement } from '../../../../base/common/editArcTracker.js';
-import { computeDetailedDiff, computeDiffCounts, computeDiffHunks } from '../../node/diffWorkerMain.js';
+import { computeDetailedDiff, computeDiffCounts, computeDiffHunks, loadDiffPackage } from '../../node/diffWorkerMain.js';
 
 suite('Agent Host Diff Worker', () => {
+	suiteSetup(() => loadDiffPackage());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('returns line counts and character edits', () => {
@@ -96,6 +97,13 @@ suite('Agent Host Diff Worker', () => {
 				return [original, modified, modifiedLines.length - common, originalLines.length - common];
 			}),
 		);
+	});
+
+	test('preserves line-ending edits even when git line counts ignore them', () => {
+		assert.deepStrictEqual(computeDiffCounts('one\r\ntwo', 'one\ntwo', 5000), {
+			added: 0, removed: 0, hitTimeout: false,
+			changes: [{ startOffset: 3, endOffsetExclusive: 5, newText: '\n' }],
+		});
 	});
 
 	test('preserves short character matches without changing line counts', () => {

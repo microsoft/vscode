@@ -25,10 +25,11 @@ import { createFileEditContentDigest, IAgentEditAttribution } from '../../common
 import { buildChatUri, buildDefaultChatUri } from '../../common/state/sessionState.js';
 import { AgentEditAttributionService } from '../../node/shared/agentEditAttributionService.js';
 import { IAgentHostTelemetryService } from '../../node/agentHostTelemetryService.js';
-import { computeDiffCounts } from '../../node/diffWorkerMain.js';
+import { computeDiffCounts, loadDiffPackage } from '../../node/diffWorkerMain.js';
 import { TestDiffComputeService } from '../common/sessionTestHelpers.js';
 
 suite('Agent Edit Attribution Service', () => {
+	suiteSetup(() => loadDiffPackage());
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const flush of ['git', 'client'] as const) {
