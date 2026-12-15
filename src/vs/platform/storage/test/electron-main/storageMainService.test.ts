@@ -773,6 +773,33 @@ suite('StorageMainService', function () {
 			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, undefined], window: ['new', 'new', undefined, 'new'], error: 'failed' });
 		}));
 
+		test('a value that storeImmediately could not write is not written later, so it cannot overwrite a newer value of another window', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const first = (await application.openWindow(0)).storageService;
+			const second = (await application.openWindow(0)).storageService;
+			const scope = StorageScope.APPLICATION;
+
+			// The request of the first window fails. It also has a pending change of `store`.
+			// Then the second window stores a value for the same key.
+			first.store('pending', 'value', scope, StorageTarget.MACHINE);
+			application.failCalls = true;
+			const result = await first.storeImmediately('key', 'first', scope, StorageTarget.MACHINE).then(() => 'resolved', () => 'rejected');
+			application.failCalls = false;
+			await second.storeImmediately('key', 'second', scope, StorageTarget.MACHINE);
+
+			await timeout(1000); // a normal flush of the first window would have happened by now
+			const keys = ['key', 'pending'];
+			const values = {
+				result,
+				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
+				first: keys.map(key => first.get(key, scope)),
+				second: keys.map(key => second.get(key, scope)),
+			};
+			await application.close();
+
+			deepStrictEqual(values, { result: 'rejected', mainProcess: ['second', undefined], first: ['second', 'value'], second: ['second', undefined] });
+		}));
+
 		test('storeImmediately rejects after the window closed its storage', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const closingWindow = (await application.openWindow(0)).storageService;

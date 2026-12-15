@@ -116,8 +116,9 @@ export interface IStorage extends IDisposable {
 	 *
 	 * @returns a `Promise` that resolves when the database has written
 	 * the changes. It rejects if the database could not write them. In
-	 * that case, they are not written later. It also rejects if this
-	 * storage is closed, because a closed storage ignores `set`.
+	 * that case, this storage keeps the values, but they are not written
+	 * later. It also rejects if this storage is closed, because a closed
+	 * storage ignores `set`.
 	 */
 	flushImmediately(): Promise<void>;
 

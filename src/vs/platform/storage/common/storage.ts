@@ -244,9 +244,12 @@ export interface IStorageService {
 	 *
 	 * @returns a `Promise` that resolves when the value is written. The
 	 * other windows receive the change event shortly after. The promise
-	 * rejects if the value could not be written, for example because the
-	 * window is shutting down. In that case, the value is not written
-	 * later.
+	 * rejects in these cases:
+	 * - The underlying storage could not write the value. This window
+	 *   then keeps the value, but the value is not written later. The
+	 *   same applies to the other values that were written with it.
+	 * - The window is shutting down, or it has no storage for the scope.
+	 *   The value is then not stored.
 	 */
 	storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
