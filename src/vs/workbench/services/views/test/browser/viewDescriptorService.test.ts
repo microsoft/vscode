@@ -187,6 +187,33 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
+	test('reset stores that a view the user hid in another view container stays hidden', async function () {
+		const testObject = aViewDescriptorService();
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({
+			id,
+			ctorDescriptor: null!,
+			name: { value: id, original: id },
+			canMoveView: true,
+			canToggleVisibility: true
+		}));
+
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		testObject.moveViewsToContainer([viewDescriptors[0]], panelContainer);
+		testObject.getViewContainerModel(panelContainer).setVisible('view1', false);
+		testObject.reset();
+		const visibleAfterReset = testObject.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(v => v.id);
+		testObject.dispose();
+
+		const reloaded = aViewDescriptorService();
+		assert.deepStrictEqual({
+			visibleAfterReset,
+			visibleAfterReload: reloaded.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(v => v.id)
+		}, {
+			visibleAfterReset: ['view2'],
+			visibleAfterReload: ['view2']
+		});
+	});
+
 	test('move views to generated containers', async function () {
 		const testObject = aViewDescriptorService();
 		const viewDescriptors: IViewDescriptor[] = [
