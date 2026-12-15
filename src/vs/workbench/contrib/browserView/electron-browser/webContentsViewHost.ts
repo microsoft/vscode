@@ -23,10 +23,10 @@ import { BrowserOverlayManager, BrowserOverlayType } from './overlayManager.js';
 import { BrowserDialogs } from './browserDialogs.js';
 import { isPassThroughDrag } from '../../../browser/dnd.js';
 
-/** How long after the last drag event over the window a drag counts as over: none fire while it is outside the window. */
+/** How long after the last drag event in the window to treat the drag as ended: none fire while it is outside the window. */
 const DRAG_END_DELAY = 1000;
 
-/** How long after a drag leaves the window's DOM, such as for another window, the drag counts as over there. */
+/** How long after a drag leaves the window's DOM, such as for another window, to treat the drag as ended. */
 const DRAG_LEAVE_DELAY = 100;
 
 const originalHtmlElementFocus = HTMLElement.prototype.focus;
@@ -63,14 +63,22 @@ export class WebContentsViewHost extends Disposable {
 	get screenshotElement(): HTMLElement { return this._placeholderScreenshot; }
 	get pauseElement(): HTMLElement { return this._overlayPauseElement; }
 
-	/** Whether overlays overlap the page, which hides it behind its placeholder. */
+	/** Whether overlays or a drag cover the page, which hides it behind its placeholder. */
 	private get _obscured(): boolean {
 		return this._overlayTypes.size > 0 || this._dragPaused;
 	}
 
-	/** Whether only the screenshot tool's overlay overlaps the page, which hides it without pausing it. */
-	private get _screenshotToolOnly(): boolean {
-		return !this._dragPaused && this._overlayTypes.size === 1 && this._overlayTypes.has(BrowserOverlayType.ScreenshotTool);
+	/**
+	 * Whether the page shows that it is paused: an overlay other than the screenshot tool's covers it. A drag or the
+	 * screenshot tool hides the page behind its placeholder without showing that.
+	 */
+	private get _showsPaused(): boolean {
+		for (const type of this._overlayTypes) {
+			if (type !== BrowserOverlayType.ScreenshotTool) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	constructor(
@@ -224,8 +232,8 @@ export class WebContentsViewHost extends Disposable {
 		}
 		const placeholderActive = !!this._model?.url && !this._model.error;
 		this._placeholderScreenshot.style.display = placeholderActive ? '' : 'none';
-		const pauseActive = !!this._model?.url && this._editorVisible && this._obscured && !this._screenshotToolOnly;
-		// Notifications always dim the page and show the banner; the setting covers other overlays and drags.
+		const pauseActive = !!this._model?.url && this._editorVisible && this._showsPaused;
+		// Notifications always dim the page and show the banner; the setting covers other overlays.
 		const dim = pauseActive && (this._overlayTypes.has(BrowserOverlayType.Notification) || this.configurationService.getValue<boolean>(BrowserDimOverlaySettingId) !== false);
 		this._overlayPauseElement.classList.toggle('visible', dim);
 		if (!this._model) {

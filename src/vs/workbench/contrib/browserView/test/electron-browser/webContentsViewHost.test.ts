@@ -269,21 +269,22 @@ suite('WebContentsViewHost', () => {
 		});
 	}
 
-	test('pauses the page while a drag is over the window and resumes it for a drag let through to it', () => {
+	test('hides the page without dimming it while a drag is over the window, and shows it for a drag let through to it', async () => {
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		let visible = false;
 		const model = upcastPartial<IBrowserViewModel>({
 			url: 'https://example.test',
 			error: undefined,
 			screenshot: undefined,
 			focused: false,
-			visible: true,
+			get visible() { return visible; },
 			onDidChangeVisibility: Event.None,
 			onDidKeyCommand: Event.None,
 			onDidChangeDialog: Event.None,
 			onDidNavigate: Event.None,
 			onDidChangeLoadingState: Event.None,
 			onWillDispose: Event.None,
-			setVisible: async () => { },
+			setVisible: async (value: boolean) => { visible = value; },
 			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
 		});
 		const host = createHost();
@@ -298,31 +299,37 @@ suite('WebContentsViewHost', () => {
 			host.onContainerCreated(container);
 			host.setModel(model);
 			host.setVisible(true);
-			const state = () => host.pauseElement.classList.contains('visible') ? 'paused' : 'shown';
+			let dimmed = false;
+			// The page hides a frame after it is covered.
+			const state = async () => {
+				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+				dimmed ||= host.pauseElement.classList.contains('visible');
+				return visible ? 'shown' : 'hidden';
+			};
 			const drag = (type: string, clientX: number, clientY: number, shiftKey = false) => mainWindow.document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY, shiftKey }));
 
-			const initial = state();
+			const initial = await state();
 			drag('dragover', 200, 200);
-			const dragging = state();
+			const dragging = await state();
 			drag('dragover', 50, 50);
-			const overPage = state();
+			const overPage = await state();
 			drag('dragover', 200, 200, true);
-			const shiftOverWorkbench = state();
+			const shiftOverWorkbench = await state();
 			drag('dragover', 50, 50, true);
-			const shiftOverPage = state();
+			const shiftOverPage = await state();
 			drag('dragover', 60, 60);
-			const releasedOverPage = state();
+			const releasedOverPage = await state();
 			drag('dragover', 200, 200);
-			const backOverWorkbench = state();
+			const backOverWorkbench = await state();
 			drag('drop', 200, 200);
-			const dropped = state();
+			const dropped = await state();
 			drag('dragover', 200, 200);
 			clock.tick(1000);
-			const leftWindow = state();
+			const leftWindow = await state();
 
 			assert.deepStrictEqual(
-				{ initial, dragging, overPage, shiftOverWorkbench, shiftOverPage, releasedOverPage, backOverWorkbench, dropped, leftWindow },
-				{ initial: 'shown', dragging: 'paused', overPage: 'paused', shiftOverWorkbench: 'paused', shiftOverPage: 'shown', releasedOverPage: 'shown', backOverWorkbench: 'paused', dropped: 'shown', leftWindow: 'shown' },
+				{ initial, dragging, overPage, shiftOverWorkbench, shiftOverPage, releasedOverPage, backOverWorkbench, dropped, leftWindow, dimmed },
+				{ initial: 'shown', dragging: 'hidden', overPage: 'hidden', shiftOverWorkbench: 'hidden', shiftOverPage: 'shown', releasedOverPage: 'shown', backOverWorkbench: 'hidden', dropped: 'shown', leftWindow: 'shown', dimmed: false },
 			);
 		} finally {
 			passThrough.dispose();
