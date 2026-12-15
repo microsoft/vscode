@@ -7,7 +7,7 @@ import * as nls from '../../../../../nls.js';
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, IViewContainerModel, IViewDescriptorService, ViewContainer } from '../../../../common/views.js';
-import { IDisposable, dispose } from '../../../../../base/common/lifecycle.js';
+import { IDisposable, dispose, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { move } from '../../../../../base/common/arrays.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -956,6 +956,79 @@ suite('ViewContainerModel', () => {
 			hidden: { shown: ['view2'], global: [{ id: 'view1', isHidden: true, order: 1 }, { id: 'view2', isHidden: false, order: 0 }] },
 			profileUnchanged: true,
 		});
+	});
+
+	test('views that show as the window\'s own state of the views applies show at their index in the new order, so that a view pane container that adds their panes shows them in it', () => {
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		// The panes as a view pane container adds and removes them, without sorting them
+		const panes: string[] = [];
+		disposableStore.add(testObject.onDidAddVisibleViewDescriptors(added => added.forEach(({ viewDescriptor, index }) => panes.splice(index, 0, viewDescriptor.id))));
+		disposableStore.add(testObject.onDidRemoveVisibleViewDescriptors(removed => removed.sort((a, b) => b.index - a.index).forEach(({ index }) => panes.splice(index, 1))));
+		registerViews('a', 'b', 'c', 'd', 'e');
+
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: ['a', 'b', 'c', 'd'].map(id => ({ id, isHidden: true })), workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const hidden = [...panes];
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: ['c', 'd', 'a', 'b', 'e'].map((id, order) => ({ id, isHidden: false, order })), workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+
+		assert.deepStrictEqual({ hidden, shown: panes }, { hidden: ['e'], shown: ['c', 'd', 'a', 'b', 'e'] });
+	});
+
+	test('a view that the state of the views does not have, as it was registered after the state was stored, gets the state that the window shares as the window\'s own state applies, and else its defaults', () => {
+		// The profile has a view hidden, and the window has its own state of the views as they are registered, which the profile and the workspace then do not have
+		storageService.store(getViewsStateStorageId('test.state'), JSON.stringify([{ id: 'shared', isHidden: true }]), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		ViewsRegistry.registerViews(['shown', 'shared', 'hiddenByDefault'].map((id, order) => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), order, canToggleVisibility: true, hideByDefault: id === 'hiddenByDefault' })), container);
+		const shown = () => testObject.visibleViewDescriptors.map(({ id }) => id);
+		testObject.setVisible('hiddenByDefault', true);
+		const changed = shown();
+
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'shown', isHidden: false }], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const switched = shown();
+		storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+
+		assert.deepStrictEqual({ changed, switched, shared: shown() }, {
+			changed: ['shown', 'shared', 'hiddenByDefault'],
+			switched: ['shown'],
+			shared: ['shown'],
+		});
+	});
+
+	test('the collapsed state that a view gets as the window\'s own state of the views applies stays, also when a view pane container restores another one for it as other views show, as for a view that it merged', () => {
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		registerViews('view1', 'view2', 'view3');
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'view3', isHidden: true }], workspace: { view1: { collapsed: true, isHidden: false } } } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		disposableStore.add(testObject.onDidAddVisibleViewDescriptors(() => testObject.setCollapsed('view1', true)));
+
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'view3', isHidden: false }], workspace: { view1: { collapsed: false, isHidden: false } } } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+
+		assert.deepStrictEqual({ shown: testObject.visibleViewDescriptors.map(({ id }) => id), collapsed: testObject.isCollapsed('view1') }, { shown: ['view1', 'view2', 'view3'], collapsed: false });
+	});
+
+	test('a view container that shows views of other view containers takes its title from the first of them, also as their order applies', () => {
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		// eslint-disable-next-line local/code-no-any-casts
+		const source = ViewContainerRegistry.registerViewContainer({ id: 'source', title: nls.localize2('source', 'source'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		disposableStore.add(toDisposable(() => {
+			ViewsRegistry.deregisterViews(ViewsRegistry.getViews(source), source);
+			ViewContainerRegistry.deregisterViewContainer(source);
+		}));
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map((id, order) => ({ id, ctorDescriptor: null!, name: { value: id, original: id }, order, canMoveView: true }));
+		ViewsRegistry.registerViews(viewDescriptors, source);
+		viewDescriptorService.moveViewsToContainer(viewDescriptors, container);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		const before = testObject.title;
+
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'view1', isHidden: false, order: 1 }, { id: 'view2', isHidden: false, order: 0 }], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+
+		assert.deepStrictEqual({ before, after: testObject.title }, { before: 'view1', after: 'view2' });
 	});
 
 });

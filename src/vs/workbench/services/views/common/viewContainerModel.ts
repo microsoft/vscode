@@ -229,14 +229,26 @@ class ViewDescriptorsState extends Disposable {
 		this.windowViewStatesValue = windowViewStatesValue;
 		this._globalViewsStatesValue = undefined;
 		const viewStates = new Map<string, IViewDescriptorState>();
-		this.addStoredWorkspaceStates(viewStates);
+		this.addStoredWorkspaceStates(viewStates, this.getStoredWorkspaceState());
 		this.addStoredGlobalStates(viewStates, this.getStoredGlobalState());
+
+		// A view that the window's own state does not have, as it was registered after the state was stored, gets the state that the window shares
+		if (getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId)) {
+			const sharedViewStates = new Map<string, IViewDescriptorState>();
+			this.addStoredWorkspaceStates(sharedViewStates, JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}')));
+			this.addStoredGlobalStates(sharedViewStates, this.parseStoredGlobalState(this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]')).state);
+			for (const [id, state] of sharedViewStates) {
+				if (!viewStates.has(id)) {
+					viewStates.set(id, state);
+				}
+			}
+		}
 		this._onDidChangeWindowStoredState.fire(viewStates);
 	}
 
 	private initialize(): Map<string, IViewDescriptorState> {
 		const viewStates = new Map<string, IViewDescriptorState>();
-		this.addStoredWorkspaceStates(viewStates);
+		this.addStoredWorkspaceStates(viewStates, this.getStoredWorkspaceState());
 
 		// Migrate to `viewletStateStorageId`
 		const value = this.storageService.get(this.globalViewsStateStorageId, StorageScope.WORKSPACE, '[]');
@@ -269,8 +281,7 @@ class ViewDescriptorsState extends Disposable {
 		return viewStates;
 	}
 
-	private addStoredWorkspaceStates(viewStates: Map<string, IViewDescriptorState>): void {
-		const workspaceViewsStates = this.getStoredWorkspaceState();
+	private addStoredWorkspaceStates(viewStates: Map<string, IViewDescriptorState>, workspaceViewsStates: IStringDictionary<IStoredWorkspaceViewState>): void {
 		for (const id of Object.keys(workspaceViewsStates)) {
 			const workspaceViewState = workspaceViewsStates[id];
 			viewStates.set(id, {
@@ -832,43 +843,50 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 	/**
 	 * Applies the state of the views as the window's own state changes, such as when it switches named layouts: whether each view is
 	 * visible, also the order of the views, unlike as another window changes the state that the window shares, and whether each view is
-	 * collapsed and its size. A view that the state does not have keeps its state. The state is not stored again, as it is what is stored.
+	 * collapsed and its size. A view that the state does not have gets its defaults. The state is not stored again, as it is what is stored.
 	 */
 	private applyStoredStates(states: ReadonlyMap<string, IViewDescriptorState>): void {
 		this.applyingStoredStates = true;
 		try {
-			const visibility: { id: string; visible: boolean }[] = [];
 			for (const [id, state] of states) {
-				const viewDescriptorItem = this.viewDescriptorItems.find(({ viewDescriptor }) => viewDescriptor.id === id);
-				if (!viewDescriptorItem) {
+				if (!this.viewDescriptorItems.some(({ viewDescriptor }) => viewDescriptor.id === id)) {
 					this.viewDescriptorsState.set(id, state);
-					continue;
-				}
-				const visible = viewDescriptorItem.viewDescriptor.workspace ? state.visibleWorkspace : state.visibleGlobal;
-				if (!isUndefinedOrNull(visible)) {
-					visibility.push({ id, visible });
 				}
 			}
-
-			// Views hide at their index in the order that the view container shows, and show at their index in the new order
-			this.updateVisibility(visibility.filter(({ visible }) => !visible));
-
-			const getVisibleStates = () => this.viewDescriptorItems.filter(item => this.isViewDescriptorVisible(item)).map(({ viewDescriptor, state }) => ({ id: viewDescriptor.id, collapsed: !!state.collapsed, size: state.size }));
-			const visibleStates = getVisibleStates();
-			for (const { viewDescriptor, state } of this.viewDescriptorItems) {
-				const storedState = states.get(viewDescriptor.id);
-				if (storedState) {
-					state.order = storedState.order;
+			const getStoredState = (viewDescriptor: IViewDescriptor): IViewDescriptorState => states.get(viewDescriptor.id)
+				?? { active: false, visibleGlobal: !viewDescriptor.hideByDefault, visibleWorkspace: !viewDescriptor.hideByDefault, collapsed: !!viewDescriptor.collapsed };
+			const isStoredVisible = (viewDescriptor: IViewDescriptor) => {
+				const storedState = getStoredState(viewDescriptor);
+				return viewDescriptor.workspace ? storedState.visibleWorkspace : storedState.visibleGlobal;
+			};
+			const applyCollapsedAndSize = () => {
+				for (const { viewDescriptor, state } of this.viewDescriptorItems) {
+					const storedState = getStoredState(viewDescriptor);
 					state.size = storedState.size;
 					state.collapsed = isUndefinedOrNull(storedState.collapsed) ? !!viewDescriptor.collapsed : storedState.collapsed;
 				}
+			};
+			const getVisibleStates = () => this.viewDescriptorItems.filter(item => this.isViewDescriptorVisible(item)).map(({ viewDescriptor, state }) => ({ id: viewDescriptor.id, collapsed: !!state.collapsed, size: state.size }));
+			const visibleStates = getVisibleStates();
+
+			// Views hide at their index in the order that the view container shows
+			this.updateVisibility(this.viewDescriptorItems.filter(({ viewDescriptor }) => isStoredVisible(viewDescriptor) === false).map(({ viewDescriptor }) => ({ id: viewDescriptor.id, visible: false })));
+
+			for (const { viewDescriptor, state } of this.viewDescriptorItems) {
+				state.order = getStoredState(viewDescriptor).order;
 			}
+			applyCollapsedAndSize();
 			this.viewDescriptorItems.sort(this.compareViewDescriptors.bind(this));
+
+			// Views show in the new order, at their index in it
+			this.updateVisibility(this.viewDescriptorItems.filter(({ viewDescriptor }) => isStoredVisible(viewDescriptor) === true).map(({ viewDescriptor }) => ({ id: viewDescriptor.id, visible: true })));
+
+			// What a view pane container restores of views as others hide and show, such as the collapsed state of a view that it merged, yields to the stored state
+			applyCollapsedAndSize();
+			this.updateContainerInfo();
 			if (!equals(visibleStates, getVisibleStates())) {
 				this._onDidChangeVisibleViewDescriptorStates.fire();
 			}
-
-			this.updateVisibility(visibility.filter(({ visible }) => visible));
 		} finally {
 			this.applyingStoredStates = false;
 		}

@@ -849,6 +849,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private async applyLayoutState(layoutId: string, state: INamedLayoutState): Promise<boolean> {
 		this.baseline = undefined;
+		if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
+			// What changes of the state of the views as the layout applies, such as the sizes of the views as the parts resize, changes the
+			// window's own state rather than the state of the profile and of the workspace that the default layout shares
+			this.setWindowViewStates(this.viewDescriptorService.getViewStates());
+		}
 		const editorGroupsApplied = this.applyEditorGroups(state);
 		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
 		if (placement) {

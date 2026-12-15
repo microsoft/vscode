@@ -1145,6 +1145,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		for (const { pane } of this.paneItems) {
 			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
 		}
+		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
+		this.updateViewHeaders();
 		this.restoreViewSizes();
 		this.updateTitleArea();
 	}

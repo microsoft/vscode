@@ -1220,6 +1220,8 @@ suite('NamedLayoutsService', () => {
 				{ viewStates: { explorer: explorerViews() }, partsApplied: 0 },
 				{ viewStates: undefined, partsApplied: 1 },
 				{ viewStates: undefined, partsApplied: 1 },
+				// Leaving the default layout, the window takes the state that it shares before the parts apply and resize the views
+				{ viewStates: { explorer: explorerViews() }, partsApplied: 1 },
 				{ viewStates: { explorer: explorerViews('outline') }, partsApplied: 2 },
 				{ viewStates: { explorer: explorerViews('outline') }, partsApplied: 2 },
 			],
