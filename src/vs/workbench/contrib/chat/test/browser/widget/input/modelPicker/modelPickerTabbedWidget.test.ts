@@ -3209,7 +3209,16 @@ suite('TabbedModelPicker', () => {
 		}
 		const beforeRefresh = focused();
 		result.picker.refresh([fusion, ...models, ...routers]);
-		assert.deepStrictEqual({ beforeRefresh, afterRefresh: focused(), folded: listRows(result.popup).includes('More Routers') }, { beforeRefresh: 'Bravo', afterRefresh: 'Bravo', folded: true });
+		const afterRefresh = focused();
+		// A router that sorts first pushes the focused one past the first two, so its section stays open for it.
+		result.picker.refresh([fusion, ...models, ...routers, routerModel('Aardvark', 'Aardvark routes.')]);
+		const rows = listRows(result.popup);
+		assert.deepStrictEqual({ beforeRefresh, afterRefresh, afterAardvark: focused(), unfolded: rows.slice(rows.indexOf('More Routers'), rows.indexOf('Bravo') + 1) }, {
+			beforeRefresh: 'Bravo',
+			afterRefresh: 'Bravo',
+			afterAardvark: 'Bravo',
+			unfolded: ['More Routers', 'Bravo'],
+		});
 	});
 
 	test('a router\'s details left open while Copilot Fusion goes away return to a list with a Routers tab', () => {

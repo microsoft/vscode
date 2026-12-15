@@ -591,7 +591,7 @@ export class TabbedModelPicker extends Disposable {
 					headerIcon: hint ? Codicon.info : undefined,
 					headerLink: hint?.link,
 					headerDismiss: hint?.dismiss,
-					collapsedByDefault: this._collapsedSections(sections, current, !!forSizing),
+					collapsedByDefault: this._collapsedSections(sections, current, !!forSizing, forSizing ? undefined : initialFocusItemId),
 					onDidToggleSection: (section, collapsed) => {
 						if (section === OTHER_MODELS_SECTION) {
 							this._storageService.store(OTHER_MODELS_EXPANDED_STORAGE_KEY, !collapsed, StorageScope.APPLICATION, StorageTarget.USER);
@@ -673,14 +673,15 @@ export class TabbedModelPicker extends Disposable {
 		}
 	}
 
-	/** The sections a list opens with folded away, or undefined when none are. */
-	private _collapsedSections(sections: IModelPickerSections, context: ITabbedModelPickerContext, forSizing: boolean): ReadonlySet<string> | undefined {
+	/** The sections a list opens with folded away, or undefined when none are. The row it opens focused on is never folded away. */
+	private _collapsedSections(sections: IModelPickerSections, context: ITabbedModelPickerContext, forSizing: boolean, focusItemId?: string): ReadonlySet<string> | undefined {
 		const collapsed = new Set<string>();
 		// A tab with nothing promoted would open on an empty list, so leave it expanded.
 		if (hasPromotedModels(sections) && !(forSizing ? this._otherModelsExpandedOnOpen : this._isOtherModelsExpanded())) {
 			collapsed.add(OTHER_MODELS_SECTION);
 		}
-		if (this._fusionRouterLayout(context)?.folded) {
+		const routers = this._fusionRouterLayout(context);
+		if (routers?.folded && !routers.more.some(router => router.identifier === focusItemId)) {
 			collapsed.add(FUSION_ROUTERS_SECTION);
 		}
 		return collapsed.size ? collapsed : undefined;
