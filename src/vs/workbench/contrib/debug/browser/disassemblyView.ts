@@ -261,6 +261,7 @@ export class DisassemblyView extends EditorPane {
 				setRowLineHeight: false,
 				openOnSingleClick: false,
 				accessibilityProvider: new AccessibilityProvider(),
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: (e: IDisassembledInstructionEntry) => e.instruction.address },
 				mouseSupport: false
 			}
 		)) as WorkbenchTable<IDisassembledInstructionEntry>;
