@@ -549,12 +549,48 @@
 		display: block;
 	}
 
+	.browser-overlay-paused.show-drop-target {
+		background-color: color-mix(in srgb, var(--vscode-editor-background) 60%, transparent);
+
+		.browser-overlay-paused-message {
+			display: none;
+		}
+	}
+
+	.browser-overlay-drop-target {
+		display: none;
+		padding: 20px 40px;
+		border-radius: 4px;
+		border: 2px dashed var(--vscode-editorWidget-border);
+		background-color: var(--vscode-editor-background);
+		box-shadow: var(--vscode-shadow-lg);
+		max-width: 80%;
+		text-align: center;
+		pointer-events: auto;
+		transition: border-color 200ms ease-in;
+
+		&.drag-over {
+			border-color: var(--vscode-focusBorder);
+		}
+	}
+
+	.browser-overlay-paused.show-drop-target .browser-overlay-drop-target {
+		display: block;
+	}
+
+	/* An editor drop overlay over the group labels the drop target itself (see `registerInputDropTarget`). */
+	.editor-group-container.dragged-over & .browser-overlay-drop-target > * {
+		visibility: hidden;
+	}
+
+	.browser-overlay-drop-target-heading,
 	.browser-overlay-paused-heading {
 		font-size: 18px;
 		font-weight: 600;
 		margin-bottom: 8px;
 	}
 
+	.browser-overlay-drop-target-detail,
 	.browser-overlay-paused-detail {
 		font-size: 14px;
 		color: var(--vscode-descriptionForeground);

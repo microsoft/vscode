@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $ } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
@@ -266,6 +267,66 @@ suite('WebContentsViewHost', () => {
 			assert.deepStrictEqual({ calls, paused: host.pauseElement.classList.contains('visible') }, { calls: [true, false], paused });
 		});
 	}
+
+	test('pauses the page while a drag is over the window and resumes it for a drag held over its drop target', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const model = upcastPartial<IBrowserViewModel>({
+			url: 'https://example.test',
+			error: undefined,
+			screenshot: undefined,
+			focused: false,
+			visible: true,
+			onDidChangeVisibility: Event.None,
+			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
+			onDidNavigate: Event.None,
+			onDidChangeLoadingState: Event.None,
+			onWillDispose: Event.None,
+			setVisible: async () => { },
+			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
+		});
+		const host = createHost();
+		const container = $('div');
+		container.style.cssText = 'position: fixed; left: 0; top: 0; width: 100px; height: 100px;';
+		mainWindow.document.body.appendChild(container);
+		container.appendChild(host.pauseElement);
+		try {
+			host.onContainerCreated(container);
+			host.setModel(model);
+			host.setVisible(true);
+			const dropTarget = host.pauseElement.lastElementChild!;
+			const state = () => host.pauseElement.classList.contains('visible') && host.pauseElement.classList.contains('show-drop-target') ? 'paused' : 'shown';
+			const drag = (type: string, target: EventTarget, clientX = 200, clientY = 200) => target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
+
+			const initial = state();
+			drag('dragover', mainWindow.document.body);
+			const dragging = state();
+			drag('dragenter', dropTarget);
+			clock.tick(500);
+			drag('dragover', dropTarget);
+			const holdingOverDropTarget = state();
+			clock.tick(500);
+			const heldOverDropTarget = state();
+			drag('dragover', mainWindow.document.body, 50, 50);
+			const overResumedPage = state();
+			drag('dragover', mainWindow.document.body);
+			const backOverWorkbench = state();
+			drag('drop', mainWindow.document.body);
+			const dropped = state();
+			drag('dragover', mainWindow.document.body);
+			clock.tick(1000);
+			const leftWindow = state();
+
+			assert.deepStrictEqual(
+				{ initial, dragging, holdingOverDropTarget, heldOverDropTarget, overResumedPage, backOverWorkbench, dropped, leftWindow },
+				{ initial: 'shown', dragging: 'paused', holdingOverDropTarget: 'paused', heldOverDropTarget: 'shown', overResumedPage: 'shown', backOverWorkbench: 'paused', dropped: 'shown', leftWindow: 'shown' },
+			);
+		} finally {
+			host.dispose();
+			container.remove();
+			clock.restore();
+		}
+	});
 
 	test('requests DevTools in the placeholder screenshot', () => {
 		const requests: (IBrowserViewCaptureScreenshotOptions | undefined)[] = [];
