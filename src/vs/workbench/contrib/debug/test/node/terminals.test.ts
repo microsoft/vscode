@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as platform from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { prepareCommand } from '../../node/terminals.js';
 
@@ -80,12 +81,13 @@ suite('Debug - prepareCommand', () => {
 	});
 
 	test('cmd - do not ^-escape inside quotes outside of the cmd /C wrapper', () => {
+		const drivePrefix = platform.isWindows ? 'D: && ' : '';
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['a!', 'b! c'], false, 'D:\\!\\a b').trim(),
-			'D: && cd "D:\\!\\a b" && a^! "b! c"');
+			`${drivePrefix}cd "D:\\!\\a b" && a^! "b! c"`);
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['a!', 'b! c', '"A>0"'], false, 'D:\\!\\a b', { X: 'y' }).trim(),
-			'D: && cd "D:\\!\\a b" && cmd /C "set "X=y" && a^! "b^! c" """A^>0""" "');
+			`${drivePrefix}cd "D:\\!\\a b" && cmd /C "set "X=y" && a^! "b^! c" """A^>0""" "`);
 	});
 
 	test('powershell', () => {
