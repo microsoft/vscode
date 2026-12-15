@@ -18,8 +18,9 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { extUri, extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../../services/workingCopy/common/workingCopyFileService.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { getSubagentEditorResource } from '../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -3586,7 +3587,8 @@ suite('AgentHostChatContribution', () => {
 					serviceCollection: new ServiceCollection([ICodeEditorService, codeEditorService]),
 				}));
 				const attachmentModel = disposables.add(new ChatAttachmentModel(
-					upcastPartial<IFileService>({}), upcastPartial<ISharedWebContentExtractorService>({}), upcastPartial<IChatAttachmentResolveService>({}),
+					upcastPartial<IFileService>({ onDidRunOperation: Event.None }), upcastPartial<ISharedWebContentExtractorService>({}), upcastPartial<IChatAttachmentResolveService>({}),
+					upcastPartial<IWorkingCopyFileService>({ onWillRunWorkingCopyFileOperation: Event.None, onDidRunWorkingCopyFileOperation: Event.None, onDidFailWorkingCopyFileOperation: Event.None }), upcastPartial<IUriIdentityService>({ extUri }),
 				));
 				const widget = upcastPartial<IChatWidget>({
 					inputEditor: editor, input: upcastPartial<IChatWidget['input']>({ attachmentModel }),
@@ -5629,9 +5631,11 @@ suite('AgentHostChatContribution', () => {
 					serviceCollection: new ServiceCollection([ICodeEditorService, codeEditorService]),
 				}));
 				const attachments = disposables.add(new ChatAttachmentModel(
-					upcastPartial<IFileService>({}),
+					upcastPartial<IFileService>({ onDidRunOperation: Event.None }),
 					upcastPartial<ISharedWebContentExtractorService>({}),
 					upcastPartial<IChatAttachmentResolveService>({}),
+					upcastPartial<IWorkingCopyFileService>({ onWillRunWorkingCopyFileOperation: Event.None, onDidRunWorkingCopyFileOperation: Event.None, onDidFailWorkingCopyFileOperation: Event.None }),
+					upcastPartial<IUriIdentityService>({ extUri }),
 				));
 				const loaded = disposables.add(new Emitter<void>());
 				const parsed = disposables.add(new Emitter<void>());

@@ -12,6 +12,9 @@ import { DisposableStore, IDisposable } from '../../../../../../../../base/commo
 import { URI } from '../../../../../../../../base/common/uri.js';
 import { Schemas } from '../../../../../../../../base/common/network.js';
 import { upcastDeepPartial, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
+import { extUri } from '../../../../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../../../../services/workingCopy/common/workingCopyFileService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { ICodeEditorService } from '../../../../../../../../editor/browser/services/codeEditorService.js';
 import { EditorOptions } from '../../../../../../../../editor/common/config/editorOptions.js';
@@ -1013,9 +1016,11 @@ suite('AgentHostInputCompletions reference replacement', () => {
 				const editorStore = new DisposableStore();
 				editor.registerDisposable(editorStore);
 				const attachments = editorStore.add(new ChatAttachmentModel(
-					upcastPartial<IFileService>({}),
+					upcastPartial<IFileService>({ onDidRunOperation: Event.None }),
 					upcastPartial<ISharedWebContentExtractorService>({}),
 					upcastPartial<IChatAttachmentResolveService>({}),
+					upcastPartial<IWorkingCopyFileService>({ onWillRunWorkingCopyFileOperation: Event.None, onDidRunWorkingCopyFileOperation: Event.None, onDidFailWorkingCopyFileOperation: Event.None }),
+					upcastPartial<IUriIdentityService>({ extUri }),
 				));
 				const context = { kind: 'generic' as const, id: 'context', name: 'Attached Context', value: 'keep this context' };
 				attachments.addContext(context);

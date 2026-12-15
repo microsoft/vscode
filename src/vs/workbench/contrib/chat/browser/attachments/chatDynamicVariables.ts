@@ -17,6 +17,7 @@ import { Action2, registerAction2 } from '../../../../../platform/actions/common
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { moveFileDynamicVariable } from '../../common/attachments/chatAttachmentMove.js';
 import { IChatRequestVariableEntry, isImageVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatRequestVariableValue, IDynamicVariable, toAttachedContextDynamicVariable } from '../../common/attachments/chatVariables.js';
 import { IChatWidget } from '../chat.js';
@@ -72,6 +73,33 @@ export class ChatDynamicVariableModel extends Disposable implements IChatWidgetC
 				this.updateDecorations();
 			}
 		}));
+		// Each input of the widget has attachments of its own.
+		const moveListener = this._register(new MutableDisposable());
+		const subscribeToMoves = () => moveListener.value = widget.input.attachmentModel.onDidMoveResource(e => {
+			let didChange = false;
+			// Don't mutate entries in _variables, since they will be returned from the getter
+			this._variables = this._variables.map(ref => {
+				let moved: IDynamicVariable | undefined;
+				if (ref.isAttachmentReference) {
+					const id = e.renamed.get(ref.id);
+					const attachment = id === undefined ? undefined : widget.input.attachmentModel.attachments.find(attachment => attachment.id === id && !attachment.range);
+					moved = attachment && toAttachedContextDynamicVariable(attachment, ref.range);
+				} else {
+					moved = moveFileDynamicVariable(ref, e.getMovedResource);
+				}
+				didChange ||= !!moved;
+				return moved ?? ref;
+			});
+			if (didChange) {
+				if (this.widget.inputEditor.getModel()?.getVersionId() === this.decorationModelVersionId) {
+					this.updateDecorations();
+				}
+				this.widget.refreshParsedInput();
+				this._onDidChangeReferences.fire();
+			}
+		});
+		subscribeToMoves();
+		this._register(widget.onDidChangeActiveInputEditor(subscribeToMoves));
 	}
 
 	private _subscribeToEditor(): void {

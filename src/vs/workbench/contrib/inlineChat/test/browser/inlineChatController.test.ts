@@ -5,6 +5,10 @@
 
 import assert from 'assert';
 import { Schemas } from '../../../../../base/common/network.js';
+import { Event } from '../../../../../base/common/event.js';
+import { extUri } from '../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { Range } from '../../../../../editor/common/core/range.js';
@@ -31,9 +35,15 @@ suite('InlineChatController', () => {
 	setup(() => {
 		model = store.add(createTextModel('first line\nsecond line\nthird line'));
 		attachmentModel = store.add(new ChatAttachmentModel(
-			new class extends mock<IFileService>() { },
+			new class extends mock<IFileService>() { override readonly onDidRunOperation = Event.None; },
 			new class extends mock<ISharedWebContentExtractorService>() { },
 			new class extends mock<IChatAttachmentResolveService>() { },
+			new class extends mock<IWorkingCopyFileService>() {
+				override readonly onWillRunWorkingCopyFileOperation = Event.None;
+				override readonly onDidRunWorkingCopyFileOperation = Event.None;
+				override readonly onDidFailWorkingCopyFileOperation = Event.None;
+			},
+			new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; },
 		));
 	});
 
