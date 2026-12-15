@@ -24,6 +24,7 @@ export class ReplOutputElement implements INestingReplElement {
 	private _count = 1;
 	private _onDidChangeCount = new Emitter<void>();
 	private _endsWithNewline: boolean | undefined;
+	private _containsNewline: boolean | undefined;
 
 	constructor(
 		public session: IDebugSession,
@@ -52,6 +53,10 @@ export class ReplOutputElement implements INestingReplElement {
 		return this._endsWithNewline ??= this.value.endsWith('\n');
 	}
 
+	get containsNewline(): boolean {
+		return this._containsNewline ??= this.value.includes('\n');
+	}
+
 	/**
 	 * Returns a new element that continues this line with `output`. Only `output` is
 	 * inspected, since reading an ever-growing concatenated value makes each append slower.
@@ -59,6 +64,7 @@ export class ReplOutputElement implements INestingReplElement {
 	continueWith(session: IDebugSession, output: string): ReplOutputElement {
 		const element = new ReplOutputElement(session, getUniqueId(), this.value + output, this.severity, this.sourceData);
 		element._endsWithNewline = output ? output.endsWith('\n') : this.endsWithNewline;
+		element._containsNewline = this.containsNewline || output.includes('\n');
 		return element;
 	}
 
@@ -340,8 +346,7 @@ export class ReplModel {
 					this.tryCollapseCompleteLine(sev, source);
 				}
 
-				// If the new output contains line breaks, apply line-level collapsing
-				if (config.console.collapseIdenticalLines && output.includes('\n')) {
+				if (config.console.collapseIdenticalLines && element.containsNewline) {
 					this.applyLineLevelCollapsing(session, sev, source);
 				}
 				return;

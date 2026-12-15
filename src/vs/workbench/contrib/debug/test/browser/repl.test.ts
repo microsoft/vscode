@@ -289,6 +289,22 @@ suite('Debug - REPL', () => {
 		assert.strictEqual(elements[0].count, 3);
 	});
 
+	test('repl identical line collapsing - enabled after multiline output', async () => {
+		const session = disposables.add(createTestSession(model));
+		const configurationService = new TestConfigurationService({ debug: { console: { collapseIdenticalLines: false } } });
+		const repl = new ReplModel(configurationService);
+
+		repl.appendToRepl(session, { output: 'repeat\nrepeat\ntail', sev: severity.Info });
+		await configurationService.setUserConfiguration('debug', { console: { collapseIdenticalLines: true } });
+		repl.appendToRepl(session, { output: '!', sev: severity.Info });
+
+		const elements = <ReplOutputElement[]>repl.getReplElements();
+		assert.deepStrictEqual(elements.map(element => ({ value: element.value, count: element.count })), [
+			{ value: 'repeat\n', count: 2 },
+			{ value: 'tail!', count: 1 }
+		]);
+	});
+
 	test('repl filter', async () => {
 		const session = disposables.add(createTestSession(model));
 		const repl = new ReplModel(configurationService);
