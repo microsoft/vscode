@@ -128,7 +128,9 @@ suite('ActionPlatform mission control', () => {
 			matchesLiveFilter('tools', 'fileEdit', 'a.ts'),
 			matchesLiveFilter('tests', 'command', 'npm test'),
 			matchesLiveFilter('commands', 'message', 'x'),
-		], [true, true, true, false]);
+			matchesLiveFilter('errors', 'command', 'npm ERR! failed'),
+			matchesLiveFilter('errors', 'message', 'all good'),
+		], [true, true, true, false, true, false]);
 		assert.deepStrictEqual(parseDiffStat(' src/a.ts | 4 +++-\n src/{old => new}/b.ts | 2 --\n img.png | Bin 0 -> 10 bytes\n 3 files changed'), [
 			{ path: 'src/a.ts', added: 3, removed: 1 },
 			{ path: 'src/new/b.ts', added: 0, removed: 2 },

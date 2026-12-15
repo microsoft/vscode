@@ -245,9 +245,11 @@ export function canRunLaneAction(action: LaneAction, lane: Pick<ITaskApp, 'stage
 	}
 }
 
-export type LiveFilter = 'all' | 'messages' | 'tools' | 'commands' | 'tests';
+export type LiveFilter = 'all' | 'messages' | 'tools' | 'commands' | 'tests' | 'errors';
 
-export const LIVE_FILTERS: readonly LiveFilter[] = ['all', 'messages', 'tools', 'commands', 'tests'];
+export const LIVE_FILTERS: readonly LiveFilter[] = ['all', 'messages', 'tools', 'commands', 'tests', 'errors'];
+
+const ERROR_TEXT = /\b(error|errors|failed|failure|exception|fatal|denied|refused)\b/i;
 
 const TEST_COMMAND = /\b(test|tests|jest|vitest|mocha|pytest|go test|cargo test)\b/;
 
@@ -266,6 +268,8 @@ export function matchesLiveFilter(filter: LiveFilter, kind: string, text: string
 			return kind === 'command';
 		case 'tests':
 			return (kind === 'command' && TEST_COMMAND.test(text)) || kind === 'tests';
+		case 'errors':
+			return kind === 'error' || kind === 'warning' || ((kind === 'command' || kind === 'toolResult') && ERROR_TEXT.test(text));
 	}
 }
 

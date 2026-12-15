@@ -153,6 +153,7 @@ function liveFilterLabel(filter: LiveFilter): string {
 		case 'tools': return localize('actionPlatform.mc.filter.tools', "Tools");
 		case 'commands': return localize('actionPlatform.mc.filter.commands', "Commands");
 		case 'tests': return localize('actionPlatform.mc.filter.tests', "Tests");
+		case 'errors': return localize('actionPlatform.mc.filter.errors', "Errors");
 	}
 }
 
@@ -365,6 +366,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	private readonly logMarkdown = new Map<Element, IDisposable>();
 	private liveScrollTop: number | undefined;
 	private livePaused = false;
+	private liveRaw = false;
 	private live: ITaskEventRecord[] = [];
 	private pendingLive: ITaskEventRecord[] = [];
 	private readonly drafts = new Map<string, string>();
@@ -647,7 +649,12 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		if (task.state === TaskState.Draft) {
 			this.renderDraft(this.main, task, store);
 		} else {
-			this.renderReviewQueue(this.main, task, store);
+			if (task.apps.some(lane => lane.stage === LaneStage.Review || lane.stage === LaneStage.Merged)) {
+				this.renderReviewQueue(this.main, task, store);
+			} else {
+				this.renderStatePanel(this.main, task, store);
+			}
+
 			this.renderMetrics(this.main, task, store);
 			this.renderPipeline(this.main, task, store);
 			this.renderLanes(this.main, task, store);
@@ -692,14 +699,19 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		append(sub, $('span.ap-t-mono')).textContent = task.id;
 		iconButton(sub, '.ap-td-btn.icon.compact', Codicon.copy, localize('actionPlatform.mc.copyTaskId', "Copy Task ID"), store, () => this.clipboardService.writeText(task.id), false);
 
+		if (task.apps.length) {
+			append(sub, $('span.ap-td-sep')).textContent = '/';
+			append(sub, $('span.ap-td-crumb')).textContent = task.apps.length > 2 ? localize('actionPlatform.mc.crumbApps', "{0} apps", task.apps.length) : task.apps.map(lane => lane.appName).join(', ');
+		}
+
 		if (task.issue) {
 			const issue = task.issue;
 
-			append(sub, $('span.ap-td-sep')).textContent = '\u00b7';
+			append(sub, $('span.ap-td-sep')).textContent = '/';
 
 			const link = append(sub, $('a.ap-td-link'));
 
-			link.textContent = `#${issue.number}`;
+			link.textContent = localize('actionPlatform.mc.issueCrumb', "Issue #{0}", issue.number);
 			link.setAttribute('href', issue.url);
 			link.title = localize('actionPlatform.mc.openIssue', "Open Issue");
 			store.add(addDisposableListener(link, EventType.CLICK, e => {
@@ -707,7 +719,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 				this.openerService.open(URI.parse(issue.url));
 			}));
 		} else if (task.createIssue === false) {
-			append(sub, $('span.ap-td-sep')).textContent = '\u00b7';
+			append(sub, $('span.ap-td-sep')).textContent = '/';
 			append(sub, $('span')).textContent = localize('actionPlatform.mc.noIssue', "No issue");
 		}
 
@@ -735,19 +747,28 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const anyPaused = task.apps.some(lane => this.engine.isPaused(task.id, lane.appId));
 		const anyActive = task.apps.some(lane => lane.status === 'running' || lane.status === 'queued' || lane.status === 'waiting');
 
-		if (anyPaused) {
-			iconButton(actions, '.ap-td-btn', Codicon.debugContinue, localize('actionPlatform.mc.resumeAll', "Resume All"), store, () => this.engine.resume([task.id])).dataset.focusKey = 'pause';
-		} else {
-			const pause = iconButton(actions, '.ap-td-btn', Codicon.debugPause, localize('actionPlatform.mc.pauseAll', "Pause All"), store, () => this.engine.pause([task.id]));
+		const needsRetry = task.apps.some(lane => lane.status === 'blocked' || lane.status === 'failed' || lane.status === 'stopped');
 
-			pause.disabled = !anyAgent;
-			pause.dataset.focusKey = 'pause';
+		if (needsRetry && !anyActive) {
+			iconButton(actions, '.ap-td-btn.primary', Codicon.debugRerun, localize('actionPlatform.mc.retryAll', "Retry"), store, () => this.engine.retry([task.id])).dataset.focusKey = 'retry';
 		}
 
-		const stop = iconButton(actions, '.ap-td-btn', Codicon.debugStop, localize('actionPlatform.mc.stopAll', "Stop All"), store, () => this.stopTask(task));
+		if (anyActive || anyPaused) {
+			if (anyPaused) {
+				iconButton(actions, '.ap-td-btn', Codicon.debugContinue, localize('actionPlatform.mc.resumeAll', "Resume All"), store, () => this.engine.resume([task.id])).dataset.focusKey = 'pause';
+			} else {
+				const pause = iconButton(actions, '.ap-td-btn', Codicon.debugPause, localize('actionPlatform.mc.pauseAll', "Pause All"), store, () => this.engine.pause([task.id]));
 
-		stop.disabled = !anyActive;
-		stop.dataset.focusKey = 'stop';
+				pause.disabled = !anyAgent;
+				pause.dataset.focusKey = 'pause';
+			}
+
+			const stop = iconButton(actions, '.ap-td-btn', Codicon.debugStop, localize('actionPlatform.mc.stopAll', "Stop All"), store, () => this.stopTask(task));
+
+			stop.disabled = !anyActive;
+			stop.dataset.focusKey = 'stop';
+		}
+
 		iconButton(actions, '.ap-td-btn', Codicon.hubot, localize('actionPlatform.mc.openAgents', "All Agents"), store, () => this.commandService.executeCommand(ActionPlatformMissionControlCommands.OpenMissionControl)).dataset.focusKey = 'agents';
 
 		const more = iconButton(actions, '.ap-td-btn.icon', Codicon.ellipsis, localize('actionPlatform.mc.moreActions', "More Actions"), store, () => this.showMenu(more, [
@@ -1145,6 +1166,9 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	private renderLaneBody(card: HTMLElement, task: ITask, lane: ITaskApp, store: DisposableStore): void {
 		const body = append(card, $('.ap-td-lane-body'));
 		const git = this.git.get(lane.appId);
+
+		append(body, $('h3.ap-td-section-title')).textContent = localize('actionPlatform.mc.agentDetails', "Agent details");
+
 		const facts = append(body, $('.ap-td-facts'));
 		const fact = (icon: ThemeIcon, label: string, value: string | undefined, options: { href?: string; copy?: boolean; path?: boolean } = {}) => {
 			if (!value) {
@@ -1200,6 +1224,18 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		fact(Codicon.beaker, localize('actionPlatform.mc.tab.tests', "Tests"), this.testsSummary(lane));
 		fact(Codicon.play, localize('actionPlatform.mc.ci', "CI"), lane.ci ? `#${lane.ci.runNumber} ${lane.ci.status}` : undefined);
 		fact(Codicon.dashboard, localize('actionPlatform.mc.usageLabel', "Usage"), laneUsageLabel(lane) || undefined);
+
+		const detailActions = append(body, $('.ap-t-actions.ap-mc-gap'));
+
+		if (lane.worktreePath) {
+			button(detailActions, '.ap-td-btn.compact', localize('actionPlatform.mc.openWorktree', "Open Worktree"), store, () => this.openWorktree(lane, true));
+		}
+
+		if (lane.pullRequest) {
+			button(detailActions, '.ap-td-btn.compact', localize('actionPlatform.mc.openPr', "Open Pull Request"), store, () => this.openerService.open(URI.parse(lane.pullRequest!.url)));
+		}
+
+		button(detailActions, '.ap-td-btn.compact', localize('actionPlatform.mc.showLive', "Show Live Output"), store, () => this.showTab(lane.appId, 'live'));
 
 		if (task.apps.length > 1) {
 			this.renderStageChips(body, lane, store);
@@ -1302,6 +1338,50 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		append(input, $('pre.ap-mc-pre')).textContent = inspection.input ? redactSecrets(inspection.input) : localize('actionPlatform.mc.noInput', "Nothing was sent for this stage.");
 		append(output, $('.ap-mc-label')).textContent = localize('actionPlatform.mc.outputLabel', "Output");
 		append(output, $('pre.ap-mc-pre')).textContent = redactSecrets([inspection.output, inspection.error].filter(Boolean).join('\n\n')) || localize('actionPlatform.mc.noOutput', "No output yet.");
+	}
+
+	private renderStatePanel(container: HTMLElement, task: ITask, store: DisposableStore): void {
+		const failed = task.apps.filter(lane => lane.status === 'blocked' || lane.status === 'failed' || lane.status === 'stopped');
+		const waiting = task.apps.filter(lane => lane.status === 'waiting');
+		const active = task.apps.filter(lane => lane.status === 'running' || lane.status === 'queued');
+		const done = task.apps.length > 0 && task.apps.every(lane => lane.status === 'done');
+		let icon = Codicon.sync;
+		let tone = 'running';
+		let title = localize('actionPlatform.mc.panelRunning', "Running");
+		let lines: string[] = active.map(lane => `${lane.appName}: ${stageLabel(lane.stage)}`);
+
+		if (failed.length && !active.length) {
+			icon = Codicon.error;
+			tone = 'failed';
+			title = localize('actionPlatform.mc.panelFailed', "Needs attention");
+			lines = failed.map(lane => `${lane.appName}: ${laneError(lane)?.message ?? lane.blockedReason ?? stageLabel(lane.stage)}`);
+		} else if (waiting.length) {
+			icon = Codicon.bell;
+			tone = 'waiting';
+			title = localize('actionPlatform.mc.panelWaiting', "Waiting for you");
+			lines = waiting.map(lane => `${lane.appName}: ${stageLabel(lane.stage)}`);
+		} else if (done) {
+			icon = Codicon.passFilled;
+			tone = 'done';
+			title = localize('actionPlatform.mc.panelDone', "Completed");
+			lines = [];
+		} else if (!active.length) {
+			return;
+		}
+
+		const card = append(container, $(`.ap-td-card.ap-td-action-panel.${tone}`));
+		const head = append(card, $('.ap-td-action-title'));
+
+		head.appendChild(renderIcon(icon));
+		append(head, $('h2')).textContent = title;
+
+		for (const line of lines.slice(0, 3)) {
+			append(card, $('.ap-t-muted.ap-td-panel-line')).textContent = line;
+		}
+
+		if (tone === 'failed') {
+			button(append(card, $('.ap-t-actions.ap-mc-gap')), '.ap-td-btn.primary', localize('actionPlatform.mc.retry', "Retry"), store, () => this.engine.retry([task.id]));
+		}
 	}
 
 	private renderReviewQueue(container: HTMLElement, task: ITask, store: DisposableStore): void {
@@ -1745,6 +1825,15 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		pause.setAttribute('aria-pressed', String(this.livePaused));
 		pause.dataset.focusKey = 'pauseOutput';
+		const raw = iconButton(actions, `.ap-td-toggle${this.liveRaw ? '.active' : ''}`, Codicon.code, localize('actionPlatform.mc.rawOutput', "Raw Output"), store, () => {
+			this.liveRaw = !this.liveRaw;
+			this.renderLiveToolbar(task, lane);
+			this.renderLogLines();
+		}, false);
+
+		raw.setAttribute('aria-pressed', String(this.liveRaw));
+		raw.dataset.focusKey = 'rawOutput';
+
 		const maximize = iconButton(actions, `.ap-td-toggle${this.logsMaximized ? '.active' : ''}`, this.logsMaximized ? Codicon.screenNormal : Codicon.screenFull, this.logsMaximized ? localize('actionPlatform.mc.restoreLogs', "Restore Layout") : localize('actionPlatform.mc.maximizeLogs', "Maximize Logs"), store, () => {
 			this.logsMaximized = !this.logsMaximized;
 			this.root?.classList.toggle('ap-td-logs-max', this.logsMaximized);
@@ -1819,6 +1908,13 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		icon.appendChild(renderIcon(logIcon(event.kind)));
 		icon.title = event.kind;
+
+		if (this.liveRaw) {
+			body.textContent = text;
+			body.classList.add('ap-td-log-raw');
+
+			return;
+		}
 
 		if (event.kind === 'message' || event.kind === 'result') {
 			const split = splitContextUpdates(text);

@@ -1538,3 +1538,47 @@
 .action-platform-tasks.ap-td .ap-td-docked-empty.hidden {
 	display: none;
 }
+
+.action-platform-tasks.ap-td .ap-td-crumb {
+	color: var(--vscode-descriptionForeground);
+}
+
+.action-platform-tasks.ap-td .ap-td-section-title {
+	margin: 0 0 6px;
+	font-size: 12px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--vscode-descriptionForeground);
+}
+
+.action-platform-tasks.ap-td .ap-td-action-panel.running .ap-td-action-title {
+	color: var(--vscode-progressBar-background);
+}
+
+.action-platform-tasks.ap-td .ap-td-action-panel.waiting {
+	border-color: var(--vscode-editorWarning-foreground);
+}
+
+.action-platform-tasks.ap-td .ap-td-action-panel.waiting .ap-td-action-title {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.action-platform-tasks.ap-td .ap-td-action-panel.failed {
+	border-color: var(--vscode-editorError-foreground);
+}
+
+.action-platform-tasks.ap-td .ap-td-action-panel.failed .ap-td-action-title {
+	color: var(--vscode-editorError-foreground);
+}
+
+.action-platform-tasks.ap-td .ap-td-panel-line {
+	margin-top: 4px;
+	overflow-wrap: anywhere;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-text.ap-td-log-raw {
+	font-family: var(--monaco-monospace-font);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
