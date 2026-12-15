@@ -461,7 +461,8 @@ export class TabbedModelPicker extends Disposable {
 		if (this._searchVisible || this._widget.isShowingDetails || this._getListLayout(destinations, context) === this._listLayout) {
 			return false;
 		}
-		this._showCurrent();
+		// The row the user moved to stays focused, so Enter still picks it; the list falls back to the checked row if it is gone.
+		this._showCurrent(undefined, this._widget.focusedItemId);
 		return true;
 	}
 

@@ -3198,6 +3198,20 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('the row the user moved to keeps focus when the open picker rebuilds for a router that arrives', () => {
+		const routers = ['Alpha', 'Bravo', 'Charlie'].map(name => routerModel(name, `${name} routes.`));
+		const fusion = createFusionModel();
+		const result = createPicker({ models: [fusion, ...models, ...routers.slice(0, 2)], selectedModelId: fusion.identifier, onCreateModelRouter: () => { } });
+		const focused = () => result.popup.querySelector('.monaco-list-row.focused .title')?.textContent;
+		const list = element(result.popup, '.monaco-list');
+		for (let i = 0; i < 2; i++) {
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }));
+		}
+		const beforeRefresh = focused();
+		result.picker.refresh([fusion, ...models, ...routers]);
+		assert.deepStrictEqual({ beforeRefresh, afterRefresh: focused(), folded: listRows(result.popup).includes('More Routers') }, { beforeRefresh: 'Bravo', afterRefresh: 'Bravo', folded: true });
+	});
+
 	test('a router\'s details left open while Copilot Fusion goes away return to a list with a Routers tab', () => {
 		const daily = routerModel('Daily', 'First to build.');
 		const result = createPicker({ models: [createFusionModel(), ...models, daily], onCreateModelRouter: () => { } });
