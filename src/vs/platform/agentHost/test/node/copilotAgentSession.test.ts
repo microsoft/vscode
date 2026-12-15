@@ -12796,6 +12796,59 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(confirmation.kind === 'pending_confirmation' && confirmation.parentToolCallId, 'tc-subagent');
 	});
 
+	for (const approved of [true, false]) {
+		test(`keeps a streamed subagent shell call pending when its permission precedes its tool start, then ${approved ? 'approves' : 'rejects'} it (#350268)`, async () => {
+			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+
+			session.resetTurnState('turn-1');
+			mockSession.fire('subagent.started', {
+				toolCallId: 'tc-subagent',
+				agentName: 'leaf',
+				agentDisplayName: 'Leaf',
+				agentDescription: 'Runs commands',
+			} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-1' });
+			mockSession.fire('assistant.tool_call_delta', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				inputDelta: '{"command":"node tools/hello.mjs leaf"}',
+			}, { agentId: 'agent-1' });
+
+			const request = { kind: 'shell', toolCallId: 'tc-inner', fullCommandText: 'node tools/hello.mjs leaf', intention: 'Run hello' } as const;
+			const result = runtime.handlePermissionRequest(request);
+			mockSession.fire('permission.requested', {
+				requestId: 'req-1',
+				permissionRequest: request,
+			} as SessionEventPayload<'permission.requested'>['data'], { agentId: 'agent-1' });
+			const confirmation = await waitForSignal(signal => signal.kind === 'pending_confirmation');
+
+			// The tool start arrives while the confirmation is still awaiting an answer.
+			mockSession.fire('tool.execution_start', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				arguments: { command: 'node tools/hello.mjs leaf' },
+			} as SessionEventPayload<'tool.execution_start'>['data'], { agentId: 'agent-1' });
+			const readies = () => signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'tc-inner'
+				? [{ parentToolCallId: signal.parentToolCallId, confirmed: signal.action.confirmed }] : []);
+			await timeout(0);
+			const readiesWhilePending = readies();
+
+			session.respondToPermissionRequest('tc-inner', approved);
+			await result;
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				shellLanguage: confirmation.kind === 'pending_confirmation' ? confirmation.shellLanguage : undefined,
+				readiesWhilePending,
+				readiesAfterAnswer: readies(),
+			}, {
+				shellLanguage: 'bash',
+				readiesWhilePending: [],
+				// Only a rejection needs the start's ready, so the call's failed completion can settle it.
+				readiesAfterAnswer: approved ? [] : [{ parentToolCallId: 'tc-subagent', confirmed: ToolCallConfirmationReason.NotNeeded }],
+			});
+		});
+	}
+
 	for (const executionMode of ['sync', 'background']) {
 		test(`reports a ${executionMode} subagent model before its first usage event`, async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);

@@ -370,6 +370,25 @@ type PendingPermissionResponse =
 	| { readonly kind: 'decision'; readonly result: PermissionRequestResult; readonly source?: PermissionDecisionSource; readonly userFeedback?: string; readonly selectedOptionId?: string }
 	| { readonly kind: 'grant-sandbox-path'; readonly context: IAgentPermissionResponseContext };
 
+/** What a pending permission request records about itself until it is answered. */
+interface IPendingPermissionMetadata {
+	readonly managedApprovalRequired: boolean;
+	readonly sandboxPathGrant?: ISandboxPathGrant;
+	readonly samplingServerIdentity?: string;
+	/** The prompt offered optional feedback about the Assisted permissions review. */
+	readonly acceptsFeedback?: true;
+	readonly isPlaywrightClientTool?: true;
+	/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
+	readonly skippedResult?: string;
+	/**
+	 * Set once the confirmation is published. A tool start arriving afterwards must not mark the call
+	 * ready, as that would replace the confirmation with a running row the user can no longer approve.
+	 */
+	confirmationPublished?: true;
+	/** The ready of a tool that started while its confirmation was published, for when the request ends without approval. */
+	heldToolReady?: () => void;
+}
+
 function isCopilotSdkAuthRejection(error: { readonly errorType: string; readonly statusCode?: number }): boolean {
 	return (error.errorType === 'authentication' || error.errorType === 'authorization') && error.statusCode === 401;
 }
@@ -1683,16 +1702,7 @@ export class CopilotAgentSession extends Disposable {
 	/** Subagent permissions can arrive before their bridged tool start, so retain their agent IDs for routing. */
 	private readonly _permissionRequestAgentIds = new Map<string, string>();
 	/** Pending permission requests awaiting a renderer-side decision. */
-	private readonly _pendingPermissions = new PendingRequestRegistry<PendingPermissionResponse, {
-		readonly managedApprovalRequired: boolean;
-		readonly sandboxPathGrant?: ISandboxPathGrant;
-		readonly samplingServerIdentity?: string;
-		/** The prompt offered optional feedback about the Assisted permissions review. */
-		readonly acceptsFeedback?: true;
-		readonly isPlaywrightClientTool?: true;
-		/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
-		readonly skippedResult?: string;
-	}>();
+	private readonly _pendingPermissions = new PendingRequestRegistry<PendingPermissionResponse, IPendingPermissionMetadata>();
 	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
 	private readonly _skippedServerToolResults = new Map<string, string>();
 	private readonly _extensionSessionApprovals: Set<string>;
@@ -10454,7 +10464,10 @@ export class CopilotAgentSession extends Disposable {
 				? request.toolName
 				: undefined;
 			const isShellRequest = request.kind === 'shell' || customShellToolName !== undefined;
-			const trackedToolName = this._activeToolCalls.get(toolCallId)?.toolName ?? this._provisionalFusionToolStarts.get(toolCallId)?.data.toolName;
+			// The permission request can precede the tool start, so fall back to the name its streamed input carried.
+			const trackedToolName = this._activeToolCalls.get(toolCallId)?.toolName
+				?? this._provisionalFusionToolStarts.get(toolCallId)?.data.toolName
+				?? this._streamingToolCalls.get(toolCallId)?.toolName;
 			const shellToolName = request.kind === 'shell'
 				? trackedToolName
 				: customShellToolName;
@@ -10484,7 +10497,7 @@ export class CopilotAgentSession extends Disposable {
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
 			const isPlaywrightClientTool = request.kind === 'custom-tool' && this._sandbox.playwright.tracksPermission(request.toolName);
 			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
-			const permissionMetadata = {
+			const permissionMetadata: IPendingPermissionMetadata = {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
@@ -10597,6 +10610,7 @@ export class CopilotAgentSession extends Disposable {
 				...(assistedApprovalNotice ? { 'vscode.assistedApprovalNotice': assistedApprovalNotice } : {}),
 				...(acceptsFeedback ? { 'vscode.assistedApprovalFeedbackAccepted': true } : {}),
 			});
+			permissionMetadata.confirmationPublished = true;
 			this._emitProgress({
 				kind: 'pending_confirmation',
 				chat: this._chatChannelUri,
@@ -10645,6 +10659,11 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingPermission;
+			const heldReady = permissionMetadata.heldToolReady;
+			// An approval makes the call ready; otherwise a call that started meanwhile needs its ready so its completion can settle it.
+			if (heldReady && !this._store.isDisposed && !abortToken.isCancellationRequested && result.kind === 'decision' && result.result.kind !== 'approve-once') {
+				heldReady();
+			}
 			if (result.kind === 'grant-sandbox-path') {
 				return await this._sandbox.grantPathForPendingRequest(toolCallId, sandboxRequestId, sandboxPathGrant, result.context, abortToken);
 			}
@@ -13132,9 +13151,13 @@ export class CopilotAgentSession extends Disposable {
 				}
 				return;
 			}
+			const pendingPermission = this._pendingPermissions.getMetadata(e.data.toolCallId);
 			// Native image tool start precedes its permission request, not image generation.
 			if (tracked && e.data.toolName === CopilotToolName.ImageGeneration && !isClientTool && !mcpServerName) {
 				tracked.pendingImageReady = ready;
+			} else if (pendingPermission?.confirmationPublished) {
+				this._logService.trace(`[Copilot:${sessionId}] Holding the ready of a tool that started while its permission confirmation is pending: ${e.data.toolCallId}`);
+				pendingPermission.heldToolReady = () => this._emitAction(ready, parentToolCallId);
 			} else {
 				this._emitAction(ready, parentToolCallId);
 			}
