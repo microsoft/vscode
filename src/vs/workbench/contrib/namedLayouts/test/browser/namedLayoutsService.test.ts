@@ -187,6 +187,8 @@ suite('NamedLayoutsService', () => {
 			windowViewStates: restore?.windowViewStates,
 			/** The state of the views as the window had it each time it applied, with how often the parts had applied then. */
 			viewStatesApplied: [] as { viewStates: IViewStates | undefined; partsApplied: number }[],
+			/** Whether the window got its own or shared view locations and state of the views, in order. */
+			viewsGiven: [] as string[],
 			/** Registered view containers that the pinned view containers of the bars do not have. */
 			otherViewContainers: new Set(restore?.otherViewContainers),
 			profilePinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>([
@@ -283,11 +285,15 @@ suite('NamedLayoutsService', () => {
 			onDidChangeViewContainers: onDidChangeViewContainers.event,
 			onDidChangeViewLocationCustomizations: onDidChangeViewLocationCustomizations.event,
 			getViewLocationCustomizations: () => structuredClone(getViewLocations()),
-			setWindowViewLocationCustomizations: (customizations: IViewLocationCustomizations | undefined) => changeViewLocations(() => window.windowViewLocations = customizations && structuredClone(customizations)),
+			setWindowViewLocationCustomizations: (customizations: IViewLocationCustomizations | undefined) => {
+				window.viewsGiven.push(customizations ? 'own view locations' : 'shared view locations');
+				changeViewLocations(() => window.windowViewLocations = customizations && structuredClone(customizations));
+			},
 			isGeneratedViewContainer,
 			// A view container that the window's own state does not have has the state that the window shared
 			getViewStates: () => structuredClone({ ...window.profileViewStates, ...window.windowViewStates }),
 			setWindowViewStates: (viewStates: IViewStates | undefined) => {
+				window.viewsGiven.push(viewStates ? 'own view states' : 'shared view states');
 				window.windowViewStates = viewStates && structuredClone(viewStates);
 				window.viewStatesApplied.push({ viewStates: window.windowViewStates, partsApplied: window.partsApplied });
 			},
@@ -1252,12 +1258,15 @@ suite('NamedLayoutsService', () => {
 		await setEnabled(false);
 		const disabled = { own: window.windowViewStates, stored: storedLayouts()[0].viewStates };
 		storeFromOtherWindow('restored', 'viewStates', { explorer: explorerViews('outline', 'timeline') });
+		window.viewsGiven.length = 0;
 		await setEnabled(true);
 
-		assert.deepStrictEqual({ started, disabled, enabled: window.windowViewStates }, {
+		assert.deepStrictEqual({ started, disabled, enabled: window.windowViewStates, given: window.viewsGiven }, {
 			started: { explorer: explorerViews('timeline') },
 			disabled: { own: undefined, stored: { explorer: explorerViews('outline') } },
 			enabled: { explorer: explorerViews('outline', 'timeline') },
+			// View containers that move as the window gets its own view locations change the window's own state of the views
+			given: ['own view states', 'own view locations', 'own view states'],
 		});
 	});
 

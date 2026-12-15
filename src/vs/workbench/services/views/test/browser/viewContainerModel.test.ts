@@ -1031,4 +1031,40 @@ suite('ViewContainerModel', () => {
 		assert.deepStrictEqual({ before, after: testObject.title }, { before: 'view1', after: 'view2' });
 	});
 
+	test('views that have no order get the order in which they were registered again as a state of the views applies that does not order them', () => {
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		ViewsRegistry.registerViews(['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View') })), container);
+		const shown = () => testObject.visibleViewDescriptors.map(({ id }) => id);
+
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'view1', isHidden: false, order: 1 }, { id: 'view2', isHidden: false, order: 0 }], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const reversed = shown();
+		storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+
+		assert.deepStrictEqual({ reversed, shared: shown() }, { reversed: ['view2', 'view1'], shared: ['view1', 'view2'] });
+	});
+
+	test('a view that is not registered as a state of the views applies gets the state that it has there once it is registered again, and its defaults when it does not have it, not the state of the layout that was active', () => {
+		// The window has its own state of the views as the view is registered and hidden, which the profile and the workspace then do not have
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		const viewDescriptor: IViewDescriptor = { id: 'extension', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true };
+		const shown = () => testObject.visibleViewDescriptors.map(({ id }) => id);
+		ViewsRegistry.registerViews([viewDescriptor], container);
+		testObject.setVisible('extension', false);
+		ViewsRegistry.deregisterViews([viewDescriptor], container);
+
+		storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+		ViewsRegistry.registerViews([viewDescriptor], container);
+		const defaults = shown();
+		ViewsRegistry.deregisterViews([viewDescriptor], container);
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [{ id: 'extension', isHidden: true }], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		ViewsRegistry.registerViews([viewDescriptor], container);
+
+		assert.deepStrictEqual({ defaults, stored: shown() }, { defaults: ['extension'], stored: [] });
+	});
+
 });

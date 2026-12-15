@@ -467,6 +467,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		}
 
 		const state = this.readLayoutState(this.activeLayoutId);
+		// View containers that move change the state of their views, such as the sizes of the views, which changes the window's own state
+		// rather than the state of the profile and of the workspace that the window shared, as when it switches layouts
+		this.setWindowViewStates(this.viewDescriptorService.getViewStates());
 		this.setWindowViewLocations(state.viewLocations ?? this.viewDescriptorService.getViewLocationCustomizations());
 		this.setWindowViewStates(state.viewStates ?? this.viewDescriptorService.getViewStates());
 		for (const [key, location] of PINNED_VIEW_CONTAINERS) {

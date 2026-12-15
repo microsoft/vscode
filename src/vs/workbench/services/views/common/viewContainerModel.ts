@@ -130,6 +130,24 @@ class ViewDescriptorsState extends Disposable {
 		this.state.set(id, state);
 	}
 
+	/**
+	 * Sets the states of views that the view container does not have, such as views that are not registered, to those of a stored state,
+	 * and forgets those that it does not have, so that such a view gets the stored state, or else its defaults, once the view container
+	 * has it.
+	 */
+	setOtherStates(states: ReadonlyMap<string, IViewDescriptorState>, has: (id: string) => boolean): void {
+		for (const id of [...this.state.keys()]) {
+			if (!has(id) && !states.has(id)) {
+				this.state.delete(id);
+			}
+		}
+		for (const [id, state] of states) {
+			if (!has(id)) {
+				this.state.set(id, state);
+			}
+		}
+	}
+
 	get(id: string): IViewDescriptorState | undefined {
 		return this.state.get(id);
 	}
@@ -423,6 +441,8 @@ class ViewDescriptorsState extends Disposable {
 interface IViewDescriptorItem {
 	viewDescriptor: IViewDescriptor;
 	state: IViewDescriptorState;
+	/** When the model added the view, which orders views that have no order otherwise, as they are registered. */
+	added: number;
 }
 
 export class ViewContainerModel extends Disposable implements IViewContainerModel {
@@ -471,6 +491,9 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 
 	/** Whether the model applies the stored state of the views, which it does not store again (see {@link applyStoredStates}). */
 	private applyingStoredStates = false;
+
+	/** How many views the model added, which orders views that have no order otherwise. */
+	private addedViewDescriptors = 0;
 
 	private readonly logger: Lazy<ILogger>;
 
@@ -699,7 +722,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			}
 			this.viewDescriptorsState.set(viewDescriptor.id, state);
 			state.active = this.contextKeyService.contextMatchesRules(viewDescriptor.when);
-			addedItems.push({ viewDescriptor, state });
+			addedItems.push({ viewDescriptor, state, added: this.addedViewDescriptors++ });
 		}
 		this.viewDescriptorItems.push(...addedItems);
 		this.viewDescriptorItems.sort(this.compareViewDescriptors.bind(this));
@@ -848,11 +871,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 	private applyStoredStates(states: ReadonlyMap<string, IViewDescriptorState>): void {
 		this.applyingStoredStates = true;
 		try {
-			for (const [id, state] of states) {
-				if (!this.viewDescriptorItems.some(({ viewDescriptor }) => viewDescriptor.id === id)) {
-					this.viewDescriptorsState.set(id, state);
-				}
-			}
+			this.viewDescriptorsState.setOtherStates(states, id => this.viewDescriptorItems.some(({ viewDescriptor }) => viewDescriptor.id === id));
 			const getStoredState = (viewDescriptor: IViewDescriptor): IViewDescriptorState => states.get(viewDescriptor.id)
 				?? { active: false, visibleGlobal: !viewDescriptor.hideByDefault, visibleWorkspace: !viewDescriptor.hideByDefault, collapsed: !!viewDescriptor.collapsed };
 			const isStoredVisible = (viewDescriptor: IViewDescriptor) => {
@@ -932,7 +951,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			return 0;
 		}
 
-		return (this.getViewOrder(a) - this.getViewOrder(b)) || this.getGroupOrderResult(a.viewDescriptor, b.viewDescriptor);
+		return (this.getViewOrder(a) - this.getViewOrder(b)) || this.getGroupOrderResult(a.viewDescriptor, b.viewDescriptor) || (a.added - b.added);
 	}
 
 	private getViewOrder(viewDescriptorItem: IViewDescriptorItem): number {
