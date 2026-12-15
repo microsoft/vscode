@@ -224,6 +224,14 @@ export interface ILaneChange {
 	readonly lane: ITaskApp;
 }
 
+const DELIVERY_NEXT = new Map<LaneStage, LaneStage>([
+	[LaneStage.ReleaseDev, LaneStage.DeployDev],
+	[LaneStage.DeployDev, LaneStage.Merge],
+	[LaneStage.Merge, LaneStage.ReleaseProd],
+	[LaneStage.ReleaseProd, LaneStage.DeployProd],
+	[LaneStage.DeployProd, LaneStage.Merged],
+]);
+
 const MAX_AGENT_LAUNCHES = 6;
 const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
@@ -316,9 +324,25 @@ export class TaskEngine {
 
 		await this.record(taskId, appId, failedStage, { status: 'failed', error: { kind: err.kind, message: err.message } });
 		await this.setLane(taskId, appId, current => ({ ...current, attempt: current.attempt + 1 }));
+		const delivery = DELIVERY_NEXT.get(failedStage);
+
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
-		await this.agentStage(taskId, appId, `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed.`, token);
+		await this.agentStage(taskId, appId, delivery
+			? `The ${failedStage} stage of the delivery failed with this error:\n\n${err.message}\n\nComplete this step yourself now. This delivery lifts the rule against pushing, releasing, deploying and merging: you are authorized to run the action-platform CLI or the platform MCP tools with dry_run=false. Read \`action-platform <command> --help\` when an option is rejected (for releases the option --app goes right after the word releases). Do not ask for confirmation and do not stop at the first error: fix the cause, run the step, and verify it worked. Finish with exactly one line: \`STAGE_DONE <the release version such as v1.2.3-rc.1, or a short result>\` when the step is complete, or \`STAGE_FAILED <reason>\`.`
+			: `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed.`, token);
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+
+		if (delivery) {
+			const matches = [...this.lastAgentOutput(taskId, appId).matchAll(/^\s*`?STAGE_DONE\b[ \t]*(?<detail>[^`\n]*)/gm)];
+			const detail = matches[matches.length - 1]?.groups?.detail.trim() ?? '';
+			const isRelease = failedStage === LaneStage.ReleaseDev || failedStage === LaneStage.ReleaseProd;
+			const value = isRelease ? parseReleaseVersion(detail) : matches.length ? detail || 'done by the agent' : undefined;
+
+			if (value) {
+				await this.record(taskId, appId, failedStage, { status: 'done', output: value });
+				await this.setLane(taskId, appId, current => ({ ...current, stage: delivery }));
+			}
+		}
 
 		return true;
 	}
@@ -884,7 +908,8 @@ export class TaskEngine {
 
 	private async cli(taskId: string, appId: string, stage: LaneStage, cwd: string, argv: readonly string[], token: CancellationToken, timeoutMs = 10 * 60_000): Promise<string> {
 		const task = this.task(taskId);
-		const full = ['action-platform', ...argv, '--app', this.ports.cli.appRef(task, appId)];
+		const app = ['--app', this.ports.cli.appRef(task, appId)];
+		const full = argv[0] === 'releases' ? ['action-platform', argv[0], ...app, ...argv.slice(1)] : ['action-platform', ...argv, ...app];
 
 		await this.record(taskId, appId, stage, { input: full.join(' ') });
 

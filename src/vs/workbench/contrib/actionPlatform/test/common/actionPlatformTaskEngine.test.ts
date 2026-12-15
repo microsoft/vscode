@@ -93,7 +93,8 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		cli: {
 			appRef: (_task, appId) => appId,
 			run: async (_cwd, argv) => {
-				const key = argv[1] === 'releases' || argv[1] === 'deployments' ? `${argv[1]} ${argv[2]}` : argv[1];
+				const words = argv.slice(1).filter((word, index, all) => word !== '--app' && all[index - 1] !== '--app');
+				const key = words[0] === 'releases' || words[0] === 'deployments' ? `${words[0]} ${words[1]}` : words[0];
 
 				calls.push(`cli ${key}`);
 
