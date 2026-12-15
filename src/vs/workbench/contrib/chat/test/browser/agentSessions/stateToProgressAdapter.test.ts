@@ -3771,6 +3771,7 @@ suite('stateToProgressAdapter', () => {
 			const invocation = rawToolCallStateToInvocation({
 				...createToolCallState(),
 				status: ToolCallStatus.AuthRequired,
+				_meta: { 'vscode.confirmationGeneration': 17 },
 				contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'opaque/server-id:with/slashes' },
 				auth: {
 					reason: McpAuthRequiredReason.InsufficientScope,
@@ -3797,6 +3798,7 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(typeof cancel, 'function');
 			assert.deepStrictEqual(stateWithoutCancel, {
 				type: IChatToolInvocation.StateKind.WaitingForAuthentication,
+				confirmationGeneration: 17,
 				confirmed: { type: ToolConfirmKind.ConfirmationNotNeeded, reason: undefined },
 				parameters: undefined,
 				confirmationMessages: undefined,

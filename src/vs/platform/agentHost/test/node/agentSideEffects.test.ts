@@ -6900,11 +6900,16 @@ suite('AgentSideEffects', () => {
 				return parts?.length === cases.length && parts.every(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.status === ToolCallStatus.PendingConfirmation) ? s : undefined;
 			});
 			assert.deepStrictEqual(
-				state.activeTurn?.responseParts.map(p => p.kind === ResponsePartKind.ToolCall ? { meta: p.toolCall._meta, options: p.toolCall.status === ToolCallStatus.PendingConfirmation ? p.toolCall.options?.map(option => option.id) : undefined } : undefined),
+				state.activeTurn?.responseParts.map(p => {
+					assert.ok(p.kind === ResponsePartKind.ToolCall && p.toolCall.status === ToolCallStatus.PendingConfirmation);
+					const { 'vscode.confirmationGeneration': generation, ...meta } = readToolCallMeta(p.toolCall);
+					assert.ok(generation);
+					return { meta, options: p.toolCall.options?.map(option => option.id) };
+				}),
 				[
-					{ meta: undefined, options: ['allow-once', 'allow-session-rules:["Shell(foo *)"]', 'allow-session-rules:["Shell(foo --bar)"]', 'allow-always-rules:["Shell(foo *)"]', 'allow-always-rules:["Shell(foo --bar)"]', 'allow-session-rules:["Shell"]', 'skip'] },
+					{ meta: {}, options: ['allow-once', 'allow-session-rules:["Shell(foo *)"]', 'allow-session-rules:["Shell(foo --bar)"]', 'allow-always-rules:["Shell(foo *)"]', 'allow-always-rules:["Shell(foo --bar)"]', 'allow-session-rules:["Shell"]', 'skip'] },
 					{ meta: { 'agentHost.sandboxBypass': true }, options: ['allow-once', 'skip'] },
-					{ meta: undefined, options: ['allow-once', 'skip'] },
+					{ meta: {}, options: ['allow-once', 'skip'] },
 				]);
 		});
 
@@ -7587,7 +7592,7 @@ suite('AgentSideEffects', () => {
 				permissionCalls: agent.respondToPermissionCalls,
 			}, {
 				status: ToolCallStatus.PendingConfirmation,
-				meta: { toolKind: 'terminal', autoApproveBySetting: true },
+				meta: { toolKind: 'terminal', autoApproveBySetting: true, 'vscode.confirmationGeneration': 1 },
 				permissionCalls: [],
 			});
 
