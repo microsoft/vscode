@@ -169,6 +169,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 				loadCertificates: () => requestService.loadCertificates(),
 			},
 			clientProxy: instantiationService.createInstance(AgentHostClientProxy, sharesClientNetwork, env),
+			useHostProxy: () => this._useHostProxy,
 			workspaceTrustCandidates: {
 				getUris: () => workspaceContextService.getWorkspace().folders.map(folder => folder.uri),
 				onDidChange: workspaceContextService.onDidChangeWorkspaceFolders,

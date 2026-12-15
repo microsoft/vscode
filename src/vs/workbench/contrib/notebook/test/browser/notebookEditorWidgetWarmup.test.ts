@@ -201,7 +201,14 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	});
 
 	teardown(() => {
-		clock.restore();
+		// The shared animation frame runner of `mainWindow` (see `DOM.scheduleAtNextAnimationFrame`) requests
+		// one native frame at a time. Run a frame requested through the fake clock before restoring it,
+		// otherwise the runner keeps waiting for that frame and later tests never get an animation frame.
+		try {
+			clock.runToFrame();
+		} finally {
+			clock.restore();
+		}
 	});
 
 	function createServices(): TestInstantiationService {

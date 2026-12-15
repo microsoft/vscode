@@ -941,7 +941,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (!isCurrentEntry()) {
 				return;
 			}
-			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address}`);
+			// Only the protocol client reports `reconnecting`, so this close ends its own recovery.
+			const clientRecoveryEnded = RemoteAgentHostConnectionStatus.isReconnecting(entry.status);
+			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address} (reason: ${reason ?? AgentHostTransportFailureReason.Unknown})`);
 			observer?.('reconnecting');
 			entry.connected = false;
 			entry.status = RemoteAgentHostConnectionStatus.disconnectedBecause(reason ?? AgentHostTransportFailureReason.Unknown);
@@ -953,11 +955,15 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			entry.client = undefined;
 			disposeEntry(entry);
 			this._onDidChangeConnections.fire();
-			// Schedule reconnect if the address is still configured. This is
-			// the "fatal" path — the protocol client already gave up its own
-			// soft-reconnect attempts (or it was never enabled), so we rebuild
-			// from scratch.
-			if (createdConnection.reconnectManagedByClient || isAuthenticationFailureReason(reason)) {
+			// A client that was reconnecting owned this outage's retry budget and
+			// re-establishes the transport as a rebuild would, so its close is
+			// final: a rebuild would grant a new client a fresh budget, and the
+			// host would never settle as disconnected. Only a close without
+			// client recovery is rebuilt from scratch.
+			if (createdConnection.reconnectManagedByClient || clientRecoveryEnded || isAuthenticationFailureReason(reason)) {
+				if (clientRecoveryEnded) {
+					this._logService.info(`[RemoteAgentHost] Not reconnecting to ${address}: the protocol client's reconnect attempts ended`);
+				}
 				this._rejectPendingConnectionWait(address, new Error(entry.lastConnectionError ?? localize('remoteAgentHost.recoveryClosed', "Connection to {0} closed before recovery completed.", address)));
 				observer?.('failed');
 			} else if (!this._scheduleReconnect(address, entryToCreate.connectionToken)) {

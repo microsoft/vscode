@@ -9,6 +9,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
 import { eventToPromise } from '../util';
@@ -324,6 +325,44 @@ suite('git smoke test', function () {
 			await commands.executeCommand('workbench.action.closeAllEditors');
 			cp.execSync(`git checkout HEAD -- ${typeChangeFileName}`, { cwd });
 			await repository.status();
+		}
+	});
+
+	test('checkout with an explicit ref offers to stash, migrate or discard local changes', async function () {
+		const ref = { id: 'refs/heads/feature', name: 'feature' };
+		const target = file('index.pug');
+		await repository.createBranch(ref.name, true);
+		fs.writeFileSync(target, 'feature');
+		await repository.commit('change on feature', { all: true });
+		await repository.checkout('main');
+		fs.writeFileSync(target, 'local edit');
+		await repository.status();
+
+		const sandbox = sinon.createSandbox();
+		try {
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+
+			await commands.executeCommand('git.checkout', repository, ref.name);
+			await commands.executeCommand('git.repositories.checkout', repository.rootUri, ref);
+			await commands.executeCommand('git.graph.checkout', repository.rootUri, { references: [ref] }, ref.id);
+
+			const prompt = ['Your local changes would be overwritten by checkout.', { modal: true }, 'Stash & Checkout', 'Migrate Changes', 'Force Checkout'];
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				branch: repository.state.HEAD?.name,
+				content: fs.readFileSync(target, 'utf8')
+			}, {
+				errors: [],
+				warnings: [prompt, prompt, prompt],
+				branch: 'main',
+				content: 'local edit'
+			});
+		} finally {
+			sandbox.restore();
+			cp.execSync('git checkout -- index.pug', { cwd });
+			await repository.deleteBranch(ref.name, true);
 		}
 	});
 
