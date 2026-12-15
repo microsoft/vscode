@@ -253,11 +253,6 @@ class ServerReadyDetector extends vscode.Disposable {
 	}
 
 	private async startBrowserDebugSession(type: string, session: vscode.DebugSession, uri: string, trackerId?: string) {
-		if (!this.hasDebugger(type)) {
-			vscode.window.showErrorMessage(vscode.l10n.t("Failed to start browser debug session: the '{0}' debugger is unavailable.", type));
-			return false;
-		}
-
 		try {
 			const started = await vscode.debug.startDebugging(session.workspaceFolder, {
 				type,
@@ -275,16 +270,6 @@ class ServerReadyDetector extends vscode.Disposable {
 			vscode.window.showErrorMessage(vscode.l10n.t("Failed to start browser debug session: {0}", error instanceof Error ? error.message : String(error)));
 			return false;
 		}
-	}
-
-	private hasDebugger(type: string): boolean {
-		return vscode.extensions.all.some(extension => {
-			const packageJSON = extension.packageJSON as { contributes?: { debuggers?: unknown } };
-			const debuggers = packageJSON.contributes?.debuggers;
-			return Array.isArray(debuggers) && debuggers.some((debuggerContribution: unknown) =>
-				typeof debuggerContribution === 'object' && debuggerContribution !== null && (debuggerContribution as { type?: unknown }).type === type
-			);
-		});
 	}
 
 	/**
