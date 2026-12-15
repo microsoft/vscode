@@ -12,6 +12,7 @@
 	white-space: pre-wrap;
 	user-select: text;
 	-webkit-user-select: text;
+	background-color: var(--vscode-editor-background);
 }
 
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .title {
