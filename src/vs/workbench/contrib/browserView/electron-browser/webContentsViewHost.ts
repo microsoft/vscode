@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/browser.css';
-import { $, addDisposableListener, DragAndDropObserver, EventType, registerExternalFocusChecker } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, registerExternalFocusChecker } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { registerOverlayAnchor } from '../../../../base/browser/overlayLayoutElement.js';
 import type { CodeWindow } from '../../../../base/browser/window.js';
@@ -21,10 +21,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { BrowserDimOverlaySettingId, IBrowserViewModel } from '../common/browserView.js';
 import { BrowserOverlayManager, BrowserOverlayType } from './overlayManager.js';
 import { BrowserDialogs } from './browserDialogs.js';
-import { registerInputDropTarget } from '../../../browser/dnd.js';
-
-/** How long a drag holds over the drop target of a paused page before the page resumes to take the drop. */
-const DRAG_RESUME_DELAY = 1000;
+import { isPassThroughDrag } from '../../../browser/dnd.js';
 
 /** How long after the last drag event over the window a drag counts as over: none fire while it is outside the window. */
 const DRAG_END_DELAY = 1000;
@@ -50,14 +47,12 @@ export class WebContentsViewHost extends Disposable {
 	private _hiddenAsAnchor = false;
 	/** Whether a drag over the window pauses the page, which covers the workbench's drop targets otherwise. */
 	private _dragPaused = false;
-	/** Whether the page resumed for the drag to drop into it: drags over the page's container do not pause it again. */
+	/** Whether the page resumed for a drag let through to it (see {@link isPassThroughDrag}): drags over its container do not pause it again. */
 	private _dragResumed = false;
 
 	private readonly _placeholderScreenshot = $('.browser-placeholder-screenshot');
 	private readonly _overlayPauseElement = $('.browser-overlay-paused');
-	private readonly _dropTargetElement = $('.browser-overlay-drop-target');
 	private readonly _dragEndScheduler = this._register(new RunOnceScheduler(() => this._endDrag(), DRAG_END_DELAY));
-	private readonly _dragResumeScheduler = this._register(new RunOnceScheduler(() => this._resumeForDrop(), DRAG_RESUME_DELAY));
 	private readonly _overlayManager: BrowserOverlayManager;
 	private readonly _dialogs: BrowserDialogs;
 	private readonly _modelStore = this._register(new DisposableStore());
@@ -104,7 +99,6 @@ export class WebContentsViewHost extends Disposable {
 		message.appendChild(heading);
 		message.appendChild(detail);
 		this._overlayPauseElement.appendChild(message);
-		this._createDropTarget();
 		this._registerDragListeners();
 
 		this._register(this._overlayManager.onDidChangeOverlayState(() => this._refreshOverlayObscured()));
@@ -231,10 +225,9 @@ export class WebContentsViewHost extends Disposable {
 		const placeholderActive = !!this._model?.url && !this._model.error;
 		this._placeholderScreenshot.style.display = placeholderActive ? '' : 'none';
 		const pauseActive = !!this._model?.url && this._editorVisible && this._obscured && !this._screenshotToolOnly;
-		// Notifications and drags always dim the page and show the banner; the setting covers other overlays.
-		const dim = pauseActive && (this._dragPaused || this._overlayTypes.has(BrowserOverlayType.Notification) || this.configurationService.getValue<boolean>(BrowserDimOverlaySettingId) !== false);
+		// Notifications always dim the page and show the banner; the setting covers other overlays and drags.
+		const dim = pauseActive && (this._overlayTypes.has(BrowserOverlayType.Notification) || this.configurationService.getValue<boolean>(BrowserDimOverlaySettingId) !== false);
 		this._overlayPauseElement.classList.toggle('visible', dim);
-		this._overlayPauseElement.classList.toggle('show-drop-target', pauseActive && this._dragPaused);
 		if (!this._model) {
 			return;
 		}
@@ -265,37 +258,6 @@ export class WebContentsViewHost extends Disposable {
 		}
 	}
 
-	private _createDropTarget(): void {
-		const heading = $('.browser-overlay-drop-target-heading');
-		const detail = $('.browser-overlay-drop-target-detail');
-		const headingText = localize('browser.dropTargetHeading', "Drag here to drop into the page");
-		heading.textContent = headingText;
-		detail.textContent = localize('browser.dropTargetDetail', "The page is paused while you drag. Hold here for a moment to resume it.");
-		this._dropTargetElement.append(heading, detail);
-		this._overlayPauseElement.appendChild(this._dropTargetElement);
-
-		// Editor drop overlays over the page's group give the drag to the drop target where it shows, labelled as the target is.
-		this._register(registerInputDropTarget(this._dropTargetElement, {
-			accepts: () => this._dragPaused,
-			getHint: () => headingText,
-		}));
-		this._register(new DragAndDropObserver(this._dropTargetElement, {
-			onDragEnter: () => {
-				this._dropTargetElement.classList.add('drag-over');
-				this._dragResumeScheduler.schedule();
-			},
-			onDragOver: e => {
-				// Nothing drops here: the page takes the drop once it resumes.
-				if (e.dataTransfer) {
-					e.dataTransfer.dropEffect = 'none';
-				}
-			},
-			onDragLeave: () => this._resetDropTarget(),
-			onDrop: () => this._resetDropTarget(),
-			onDragEnd: () => this._resetDropTarget(),
-		}));
-	}
-
 	private _registerDragListeners(): void {
 		const onDrag = (e: DragEvent) => this._onWindowDrag(e);
 		this._register(addDisposableListener(this.targetWindow, EventType.DRAG_ENTER, onDrag, true));
@@ -311,7 +273,14 @@ export class WebContentsViewHost extends Disposable {
 
 	private _onWindowDrag(e: DragEvent): void {
 		this._dragEndScheduler.schedule(DRAG_END_DELAY);
-		if (this._dragResumed && this._isOverContainer(e)) {
+		const overContainer = this._isOverContainer(e);
+		// A drag let through the editor drop overlay, such as while Shift is held, drops into the page: it resumes under the drag.
+		if (overContainer && this._container && isPassThroughDrag(this._container, e)) {
+			this._dragResumed = true;
+			this._setDragPaused(false);
+			return;
+		}
+		if (this._dragResumed && overContainer) {
 			// The page resumed under the drag; the window sees the drag until the page shows.
 			return;
 		}
@@ -322,11 +291,6 @@ export class WebContentsViewHost extends Disposable {
 	private _isOverContainer(e: DragEvent): boolean {
 		const bounds = this._container?.getBoundingClientRect();
 		return !!bounds && e.clientX >= bounds.left && e.clientX <= bounds.right && e.clientY >= bounds.top && e.clientY <= bounds.bottom;
-	}
-
-	private _resumeForDrop(): void {
-		this._dragResumed = true;
-		this._setDragPaused(false);
 	}
 
 	private _endDrag(): void {
@@ -340,15 +304,7 @@ export class WebContentsViewHost extends Disposable {
 			return;
 		}
 		this._dragPaused = paused;
-		if (!paused) {
-			this._resetDropTarget();
-		}
 		this._refresh();
-	}
-
-	private _resetDropTarget(): void {
-		this._dragResumeScheduler.cancel();
-		this._dropTargetElement.classList.remove('drag-over');
 	}
 
 	private _refreshOverlayObscured(): void {

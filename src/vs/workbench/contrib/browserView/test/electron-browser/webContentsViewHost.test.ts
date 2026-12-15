@@ -24,6 +24,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { IBrowserViewCaptureScreenshotOptions, IBrowserViewDialog, IBrowserViewDialogResponse } from '../../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewModel } from '../../common/browserView.js';
 import { WebContentsViewHost } from '../../electron-browser/webContentsViewHost.js';
+import { registerPassThroughDropTarget } from '../../../../browser/dnd.js';
 
 suite('WebContentsViewHost', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -268,7 +269,7 @@ suite('WebContentsViewHost', () => {
 		});
 	}
 
-	test('pauses the page while a drag is over the window and resumes it for a drag held over its drop target', () => {
+	test('pauses the page while a drag is over the window and resumes it for a drag let through to it', () => {
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const model = upcastPartial<IBrowserViewModel>({
 			url: 'https://example.test',
@@ -286,44 +287,47 @@ suite('WebContentsViewHost', () => {
 			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
 		});
 		const host = createHost();
+		const pane = $('div');
 		const container = $('div');
 		container.style.cssText = 'position: fixed; left: 0; top: 0; width: 100px; height: 100px;';
-		mainWindow.document.body.appendChild(container);
-		container.appendChild(host.pauseElement);
+		pane.appendChild(container);
+		mainWindow.document.body.appendChild(pane);
+		// The pane around the page, such as the editor area, lets drags through while Shift is held.
+		const passThrough = registerPassThroughDropTarget(pane, e => e.shiftKey);
 		try {
 			host.onContainerCreated(container);
 			host.setModel(model);
 			host.setVisible(true);
-			const dropTarget = host.pauseElement.lastElementChild!;
-			const state = () => host.pauseElement.classList.contains('visible') && host.pauseElement.classList.contains('show-drop-target') ? 'paused' : 'shown';
-			const drag = (type: string, target: EventTarget, clientX = 200, clientY = 200) => target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
+			const state = () => host.pauseElement.classList.contains('visible') ? 'paused' : 'shown';
+			const drag = (type: string, clientX: number, clientY: number, shiftKey = false) => mainWindow.document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY, shiftKey }));
 
 			const initial = state();
-			drag('dragover', mainWindow.document.body);
+			drag('dragover', 200, 200);
 			const dragging = state();
-			drag('dragenter', dropTarget);
-			clock.tick(500);
-			drag('dragover', dropTarget);
-			const holdingOverDropTarget = state();
-			clock.tick(500);
-			const heldOverDropTarget = state();
-			drag('dragover', mainWindow.document.body, 50, 50);
-			const overResumedPage = state();
-			drag('dragover', mainWindow.document.body);
+			drag('dragover', 50, 50);
+			const overPage = state();
+			drag('dragover', 200, 200, true);
+			const shiftOverWorkbench = state();
+			drag('dragover', 50, 50, true);
+			const shiftOverPage = state();
+			drag('dragover', 60, 60);
+			const releasedOverPage = state();
+			drag('dragover', 200, 200);
 			const backOverWorkbench = state();
-			drag('drop', mainWindow.document.body);
+			drag('drop', 200, 200);
 			const dropped = state();
-			drag('dragover', mainWindow.document.body);
+			drag('dragover', 200, 200);
 			clock.tick(1000);
 			const leftWindow = state();
 
 			assert.deepStrictEqual(
-				{ initial, dragging, holdingOverDropTarget, heldOverDropTarget, overResumedPage, backOverWorkbench, dropped, leftWindow },
-				{ initial: 'shown', dragging: 'paused', holdingOverDropTarget: 'paused', heldOverDropTarget: 'shown', overResumedPage: 'shown', backOverWorkbench: 'paused', dropped: 'shown', leftWindow: 'shown' },
+				{ initial, dragging, overPage, shiftOverWorkbench, shiftOverPage, releasedOverPage, backOverWorkbench, dropped, leftWindow },
+				{ initial: 'shown', dragging: 'paused', overPage: 'paused', shiftOverWorkbench: 'paused', shiftOverPage: 'shown', releasedOverPage: 'shown', backOverWorkbench: 'paused', dropped: 'shown', leftWindow: 'shown' },
 			);
 		} finally {
+			passThrough.dispose();
 			host.dispose();
-			container.remove();
+			pane.remove();
 			clock.restore();
 		}
 	});
