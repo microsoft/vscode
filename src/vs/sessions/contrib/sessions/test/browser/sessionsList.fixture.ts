@@ -389,6 +389,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
+		interaction: { contextMenu: { group: 'release' } },
+	}),
+	// With Appearance enabled, the same group offers Appearance and inline Rename instead of Edit Group.
+	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
 	// The pointer over the Workspaces header: its twistie after the label and its actions on the right
@@ -423,9 +431,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_FocusedWorkspace: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },
+		settings: {
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
 		// The fixtures compare paths without case, as the row ids do
 		interaction: { focused: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
-	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	}, {
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['The focused, expanded Agents workspace has a green guide beside its sessions. Other workspace and group guides remain neutral, and the workspace retains its keyboard focus outline.'],
+	}),
 
 	SessionsList_Inbox: defineSessionsListFixture({
 		header: { navigationShortcuts: true },
@@ -841,6 +856,10 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the Release work group header. It shows its hover background, a chevron in place of the group icon, and New Session and Archive All actions on the right.'],
 	}),
+	SessionsList_WorkspaceGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Workspace, false),
+	SessionsList_WorkspaceGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Workspace, true),
+	SessionsList_EnvironmentGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Environment, false),
+	SessionsList_EnvironmentGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Environment, true),
 	SessionsList_HeaderAppearance: defineSessionsListFixture({
 		sessions: [
 			{ id: 'build', title: 'Prepare release', workspace: 'engine' },
@@ -1566,3 +1585,39 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 
 	//#endregion
 });
+
+function coloredSectionGuides(grouping: SessionsGrouping, appearanceEnabled: boolean): ReturnType<typeof defineSessionsListFixture> {
+	return defineSessionsListFixture({
+		sessions: [
+			{ id: 'grouped', title: 'Review release notes', workspace: 'engine', minutesAgo: 1 },
+			{ id: 'workspace', title: 'Verify workspace changes', workspace: 'Engine', workspaceFile: 'Engine', minutesAgo: 2, chats: [{ id: 'review', title: 'Review nested chat' }] },
+			{ id: 'environment', title: 'Verify remote changes', workspace: 'docs-site', environment: 'devbox', providerId: 'devbox', minutesAgo: 3 },
+			{ id: 'default', title: 'Keep default guide colors', workspace: 'samples', environment: 'cloud', providerId: 'cloud', minutesAgo: 4 },
+		],
+		environments: REPOSITORY_ENVIRONMENTS,
+		groups: [{ id: 'release', name: 'Release work', sessions: ['grouped'], color: 'terminal.ansiMagenta' }],
+		workspaces: [{
+			uri: getTestWorkspaceFile('Engine'), name: 'Engine',
+			folders: [URI.file('/home/user/projects/engine')], owned: true, color: 'terminal.ansiBlue',
+		}],
+		settings: {
+			[AppearanceCustomizationSettings.ENABLED]: appearanceEnabled,
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			[SESSIONS_WORKSPACES_ENABLED_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
+		view: { grouping, width: 320, height: 380 },
+		interaction: { focused: { section: grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site' }, listFocused: false },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Only the focused, expanded docs-site or devbox section draws a green child guide. The surrounding group and workspace guides and the nested chat guide remain neutral. Stored colors render identically with appearance editing enabled or disabled.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { color: 'terminal.ansiGreen' });
+			groups.setSectionAppearance('environment:devbox', { color: 'terminal.ansiGreen' });
+			const release = groups.getGroups().find(group => group.name === 'Release work')!;
+			groups.moveSection(grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site', release.id);
+		},
+	});
+}

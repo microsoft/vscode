@@ -52,6 +52,8 @@ export interface StartOptions {
 	port: number;
 	tries?: number;
 	retryWait?: number;
+	/** CPU sampling interval in microseconds. */
+	samplingInterval?: number;
 	checkForPaused?: boolean;
 	target?: (targets: Target[]) => Target;
 }
@@ -138,7 +140,7 @@ export async function startProfiling(options: StartOptions): Promise<ProfilingSe
 
 	// now start profiling
 	await Profiler.enable();
-	await Profiler.setSamplingInterval({ interval: 100 });
+	await Profiler.setSamplingInterval({ interval: options.samplingInterval ?? 100 });
 	await Profiler.start();
 
 	return {

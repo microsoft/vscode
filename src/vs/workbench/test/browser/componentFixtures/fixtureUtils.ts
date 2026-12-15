@@ -5,7 +5,11 @@
 
 // This should be the only place that is allowed to import from @vscode/component-explorer
 // eslint-disable-next-line local/code-import-patterns
-import { defineFixture, defineFixtureGroup, defineFixtureVariants, FixtureInputControlOptions } from '@vscode/component-explorer';
+import { defineFixture, defineFixtureGroup, defineFixtureVariants, defineFlow, FixtureInputControlOptions, FlowExport } from '@vscode/component-explorer';
+
+export { defineFlow };
+// eslint-disable-next-line local/code-import-patterns
+export type { DefineFlowOptions, FlowEdge, FlowExport, FlowNode, FlowNodeInfo, FlowNodeRender } from '@vscode/component-explorer';
 // eslint-disable-next-line local/code-import-patterns, local/code-amd-node-module
 import { z } from 'zod';
 import { DisposableStore, DisposableTracker, IDisposable, IReference, MutableDisposable, setDisposableTracker, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -1246,12 +1250,13 @@ export function defineComponentFixture(options: ComponentFixtureOptions): Themed
 				context.addDisposable(disableScrollbarRevealOnScroll());
 			}
 
-			// Do not enable virtual time in explorer ui, as multiple fixtures are rendered in parallel.
-			const virtualTimeEnabled = (options.virtualTime?.enabled ?? true) && context.host.kind !== 'explorer-ui';
+			// Do not enable virtual time in explorer ui or flow boards, as multiple fixtures are rendered in parallel.
+			const inParallelHost = context.host.kind === 'explorer-ui' || Boolean(container.closest('.ce-flow'));
+			const virtualTimeEnabled = (options.virtualTime?.enabled ?? true) && !inParallelHost;
 			// Detect disposable leaks the same way unit tests do (`ensureNoDisposablesAreLeakedInTestSuite`).
 			// The tracker is global and therefore unsafe when fixtures render in parallel,
-			// so it is only enabled outside the explorer UI (e.g. in screenshot/CI mode).
-			const leakDetectionEnabled = true && context.host.kind !== 'explorer-ui';
+			// so it is only enabled when rendering a single fixture outside the explorer UI.
+			const leakDetectionEnabled = true && !inParallelHost;
 			if (leakDetectionEnabled && !sourceMapsInitialized) {
 				// Initialize source maps before async render timeouts start, not on the first fixture error.
 				void new Error().stack;
@@ -1497,7 +1502,7 @@ interface ThemedFixtureGroupOptions {
 	readonly labels?: ThemedFixtureGroupLabels;
 }
 
-type ThemedFixtureGroupFixtures = Record<string, ThemedFixtures | ReturnType<typeof defineFixtureGroup>>;
+type ThemedFixtureGroupFixtures = Record<string, ThemedFixtures | ReturnType<typeof defineFixtureGroup> | FlowExport>;
 
 /**
  * Creates a nested fixture group from themed fixtures.

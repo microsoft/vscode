@@ -16,6 +16,7 @@ import { NullLogService } from '../../../../log/common/log.js';
 import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
 import { getAncillaryStub } from '../e2e/harness/capiStubs.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
+import { addRecordingCustomizations } from './copilotHomeCustomizationsTestUtils.js';
 
 /** What the loopback Copilot API saw of a model request. */
 interface IModelRequest {
@@ -32,7 +33,8 @@ const GITHUB_TOKEN = 'test-only-no-real-credential';
  * Checks that the bundled runtime runs the host's Copilot utility requests: in a
  * short-lived session on the account's first utility model, which the Copilot
  * API hides from the model picker, as background work with the replaced system
- * prompt, and deletes the session afterwards.
+ * prompt, without the MCP servers and hooks the Copilot home configures, and
+ * deletes the session afterwards.
  */
 suite('Agent Host Provider Integration - Copilot utility model completions', function () {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -136,7 +138,8 @@ suite('Agent Host Provider Integration - Copilot utility model completions', fun
 		}
 	});
 
-	test('a utility completion runs on the hidden utility model as background work, in a session that is deleted afterwards', async () => {
+	test('a utility completion runs on the hidden utility model as background work, without the home\'s MCP servers and hooks, in a session that is deleted afterwards', async () => {
+		const ran = await addRecordingCustomizations(client, join(home, 'customizations'), join(home, 'copilot'), home);
 		const completions = disposables.add(new CopilotCompletionSessions(async () => client, () => undefined, join(home, 'copilot'), new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
 		const result = await completions.completeWithUtilityModel(GITHUB_TOKEN, { system: 'You write short chat titles.', prompt: 'Name this chat: the test fails on Windows' }, CancellationToken.None);
@@ -146,11 +149,13 @@ suite('Agent Host Provider Integration - Copilot utility model completions', fun
 			result: { text: result.text, model: result.model },
 			modelRequests: modelRequests.map(request => ({ ...request, prompt: typeof request.prompt === 'string' && request.prompt.includes('Name this chat: the test fails on Windows') })),
 			sessions: sessions.length,
+			ran: await ran(),
 			unexpectedRequests,
 		}, {
 			result: { text: 'Fix the flaky test', model: 'gpt-4o-mini' },
 			modelRequests: [{ model: 'gpt-4o-mini', initiator: 'agent', interactionType: 'conversation-background', system: 'You write short chat titles.', prompt: true }],
 			sessions: 0,
+			ran: [],
 			unexpectedRequests: [],
 		});
 	});

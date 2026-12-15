@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveElement, hasExternalFocus, isAncestorUsingFlowTo } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -10,17 +12,25 @@ import { equals } from '../../../../base/common/objects.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
+import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
+import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
+import { parseLayoutSettings } from '../../../services/configuration/common/configurationModels.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../services/layout/browser/layoutService.js';
+import { IHostService } from '../../../services/host/browser/host.js';
+import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../services/panecomposite/browser/panecomposite.js';
+import { captureEditorPlacement, IEditorPlacement, isEditorPlacement, restoreEditorPlacement } from './editorPlacement.js';
+import { getLayoutSettingsResource, ILayoutSettingsStore } from './layoutSettingsFileSystemProvider.js';
 import { DEFAULT_NAMED_LAYOUT_ID, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING } from './namedLayouts.js';
 
 /**
  * The prefix of the keys that store the named layouts in the application storage, so that all profiles have the same layouts, which are
- * not synced. A layout stores its name and each part of its state under its own key, `<prefix><id>.name` and for example `<prefix><id>.sideBar`.
+ * not synced. A layout stores its name, its settings and each part of its state under its own key, `<prefix><id>.name`, `<prefix><id>.settings`
+ * and for example `<prefix><id>.sideBar`.
  */
 const LAYOUT_STORAGE_KEY_PREFIX = 'workbench.namedLayouts.layout.';
 const LAYOUT_NAME_STORAGE_KEY_SUFFIX = '.name';
@@ -33,6 +43,12 @@ const ACTIVE_LAYOUT_STORAGE_KEY = 'workbench.namedLayouts.activeLayout';
  * the editor grid that it could not apply, until its editor groups change.
  */
 const DEFAULT_LAYOUT_STORAGE_KEY = 'workbench.namedLayouts.defaultLayout';
+
+/**
+ * Where the editors of the main window of a workspace were when the window left each layout, by the identifier of the layout, so that
+ * they move back when the layout applies again. They are stored for the workspace, as other workspaces have other editors.
+ */
+const EDITOR_PLACEMENTS_STORAGE_KEY = 'workbench.namedLayouts.editorPlacements';
 
 /**
  * What a layout arranges. Each part is stored under its own key, and saving writes only the values that the window changed, so that
@@ -126,6 +142,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	/** Switches and other changes of the layouts run one after another. */
 	private readonly sequencer = new Sequencer();
 
+	/** Whether a layout is applied to become the active layout, which waits for its editors to move back (see {@link activateLayout}). */
+	private activatingLayout = false;
+
 	/** Resolves once the parts restored their view containers and the editor groups their editors, as the window starts, and the window applied its active layout. */
 	private readonly whenRestored: Promise<void>;
 
@@ -133,10 +152,12 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
 		@IStorageService private readonly storageService: IStorageService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchConfigurationService private readonly configurationService: IWorkbenchConfigurationService,
 		@IViewDescriptorService private readonly viewDescriptorService: IViewDescriptorService,
 		@IPaneCompositePartService private readonly paneCompositePartService: IPaneCompositePartService,
 		@IExtensionService extensionService: IExtensionService,
+		@ILogService private readonly logService: ILogService,
+		@IHostService private readonly hostService: IHostService,
 	) {
 		super();
 
@@ -147,6 +168,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			// The active layout was deleted in another window: the window keeps its arrangement as its default layout
 			this.storeActiveLayoutId();
 		}
+		this.applyLayoutSettings();
 
 		// The `Restored` phase can start before slow editors restored, while editors still open into groups that applying a layout could merge
 		this.whenRestored = Promise.all([this.layoutService.whenRestored, extensionService.whenInstalledExtensionsRegistered()]).then(() => {
@@ -185,13 +207,19 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this._register(this.paneCompositePartService.onDidChangePinnedViewContainers(location => this.onDidChangePinnedViewContainers(location)));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING) && this.baseline) {
-				this.onDidChangeEnablement();
+			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING)) {
+				if (this.baseline) {
+					this.onDidChangeEnablement();
+				} else {
+					// The window still restores: it has the settings of the active layout already, and gets its pinned view containers once restored
+					this.applyLayoutSettings();
+				}
 			}
 		}));
 
-		this._register(this.storageService.onWillSaveState(e => {
-			if (e.reason === WillSaveStateReason.SHUTDOWN && this.isEnabled()) {
+		// Storage also asks to save state periodically while the window is idle, so that changes are kept when the window does not close normally
+		this._register(this.storageService.onWillSaveState(() => {
+			if (this.isEnabled()) {
 				this.saveActiveLayout();
 			}
 		}));
@@ -218,9 +246,15 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 				this.storeDefaultLayoutState(this.captureDefaultLayoutState());
 			}
+			this.storeEditorPlacement();
 
 			const layout: INamedLayout = { id: generateUuid(), name: toLayoutName(name) };
 			this.storeLayoutState(layout.id, state);
+			// A layout created from a named layout looks the same, also in the settings that the named layout defines
+			const settings = this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID ? this.storageService.get(layoutStorageKey(this.activeLayoutId, 'settings'), StorageScope.APPLICATION) : undefined;
+			if (settings !== undefined) {
+				this.storageService.store(layoutStorageKey(layout.id, 'settings'), settings, StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
 			// Other windows list a layout once it has a name, so the name is stored last
 			this.storageService.store(layoutStorageKey(layout.id, 'name'), layout.name, StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this.storedLayouts = this.readStoredLayouts();
@@ -250,15 +284,13 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			} else {
 				this.saveActiveLayout();
 			}
+			this.storeEditorPlacement();
 
-			if (layout.id === DEFAULT_NAMED_LAYOUT_ID) {
-				this.applyDefaultLayout();
-			} else {
-				this.applyState(this.readLayoutState(layout.id));
-				this.setActiveLayout(layout.id);
-			}
+			const editorHadFocus = this.hasMainEditorFocus();
+			const switched = await this.activateLayout(layout.id);
+			this.restoreEditorFocus(editorHadFocus);
 
-			return true;
+			return switched;
 		});
 	}
 
@@ -281,6 +313,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			this.storageService.store(layoutStorageKey(layout.id, 'name'), toLayoutName(name), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this.storedLayouts = this.readStoredLayouts();
+			this.applyLayoutSettings();
 			this._onDidChangeLayouts.fire();
 
 			return true;
@@ -299,14 +332,18 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			if (layout.id === this.activeLayoutId) {
 				this.showFullArrangement();
-				this.applyDefaultLayout();
+				const editorHadFocus = this.hasMainEditorFocus();
+				await this.activateLayout(DEFAULT_NAMED_LAYOUT_ID);
+				this.restoreEditorFocus(editorHadFocus);
 			}
 
 			// Other windows stop listing a layout once it has no name, so the name is removed first
-			for (const key of ['name', ...NAMED_LAYOUT_STATE_KEYS] as const) {
+			for (const key of ['name', ...NAMED_LAYOUT_STATE_KEYS, 'settings'] as const) {
 				this.storageService.remove(layoutStorageKey(layout.id, key), StorageScope.APPLICATION);
 			}
 			this.storedLayouts = this.readStoredLayouts();
+			// Where the editors were for the layout is dropped as the layout no longer exists
+			this.storeEditorPlacements(this.readEditorPlacements());
 			this._onDidChangeLayouts.fire();
 
 			return true;
@@ -316,9 +353,15 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private onDidChangeStoredLayouts(): void {
 		const layouts = this.layouts;
 		this.storedLayouts = this.readStoredLayouts();
-		if (!this.storedLayouts.some(layout => layout.id === this.activeLayoutId) && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
-			// The active layout was deleted in another window: the window keeps its arrangement as its default layout
-			this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
+		// A layout that becomes active gets its settings as it does, also when the layout that was active was deleted meanwhile
+		if (!this.activatingLayout) {
+			if (!this.storedLayouts.some(layout => layout.id === this.activeLayoutId) && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
+				// The active layout was deleted in another window: the window keeps its arrangement as its default layout
+				this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
+			} else {
+				// Another window can have renamed the active layout or changed its settings
+				this.applyLayoutSettings();
+			}
 		}
 		if (!equals(layouts, this.layouts)) {
 			this._onDidChangeLayouts.fire();
@@ -380,10 +423,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * While named layouts are disabled, the window shares the pinned view containers of the profile. Once they are enabled again, it has
-	 * those of the active named layout again, as they are stored.
+	 * While named layouts are disabled, the window shares the pinned view containers of the profile and has no layout settings. Once they
+	 * are enabled again, it has those of the active named layout again, as they are stored.
 	 */
 	private onDidChangeEnablement(): void {
+		this.applyLayoutSettings();
 		if (!this.baseline || !this.isEnabled() || this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 			this.updateWindowPinnedViewContainers();
 			return;
@@ -476,13 +520,36 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * Applies the stored state of the default layout and makes it the active layout. While it is active, its state is what the
-	 * window shows, except for an editor grid that does not apply, as an editor cannot move into fewer editor groups: the
-	 * default layout keeps that grid until its editor groups change.
+	 * Applies a layout and makes it the active layout once its editors moved back (see {@link applyLayoutState}). Until then, the layout
+	 * that was active, which is saved, stays the active layout, also when another window deletes it: making the default layout active
+	 * meanwhile would drop the stored state of the default layout, and take what the window shows midway as its baseline.
+	 * @returns whether the layout is active, which it is not when another window deleted it meanwhile: the window then keeps its
+	 * arrangement as its default layout.
 	 */
-	private applyDefaultLayout(): void {
+	private async activateLayout(layoutId: string): Promise<boolean> {
+		this.activatingLayout = true;
+		try {
+			if (layoutId === DEFAULT_NAMED_LAYOUT_ID) {
+				await this.applyDefaultLayout();
+				return true;
+			}
+			await this.applyLayoutState(layoutId, this.readLayoutState(layoutId));
+			const exists = this.hasStoredLayout(layoutId);
+			this.setActiveLayout(exists ? layoutId : DEFAULT_NAMED_LAYOUT_ID);
+			return exists;
+		} finally {
+			this.activatingLayout = false;
+		}
+	}
+
+	/**
+	 * Applies the stored state of the default layout, with where the editors were when the window left it, and makes it the active
+	 * layout. While it is active, its state is what the window shows, except for an editor grid that does not apply, as an editor
+	 * cannot move into fewer editor groups: the default layout keeps that grid until its editor groups change.
+	 */
+	private async applyDefaultLayout(): Promise<void> {
 		const state = this.readDefaultLayoutState();
-		const applied = state ? this.applyState(state) : true;
+		const applied = await this.applyLayoutState(DEFAULT_NAMED_LAYOUT_ID, state ?? {});
 		this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
 		if (!applied && state?.editorGroups) {
 			this.storeDefaultLayoutState({ editorGroups: state.editorGroups });
@@ -505,9 +572,17 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private setActiveLayout(id: string): void {
 		this.activeLayoutId = id;
 		this.storeActiveLayoutId();
+		this.applyLayoutSettings();
 		this.updateWindowPinnedViewContainers();
 		this.baseline = this.captureBaseline();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
+	}
+
+	/**
+	 * Gives the window the settings of the active named layout, or none while the default layout is active or named layouts are disabled.
+	 */
+	private applyLayoutSettings(): void {
+		applyNamedLayoutSettings(this.configurationService, this.storageService, this.logService, this.isEnabled() ? this.activeLayoutId : undefined);
 	}
 
 	/**
@@ -640,8 +715,34 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private applyState(state: INamedLayoutState): boolean {
 		// Changing the editor groups can restore a maximized part, so the parts apply last
-		const editorGroupsApplied = state.editorGroups ? this.editorGroupService.mainPart.applyLayout(state.editorGroups) : true;
+		const editorGroupsApplied = this.applyEditorGroups(state);
+		this.applyParts(state);
+		return editorGroupsApplied;
+	}
 
+	/**
+	 * Applies the state of a layout that becomes active: its editor grid, then where the editors of the main window were when the
+	 * window left the layout last, if the grid applied, and then its parts, as showing an editor shows the editor area again, such
+	 * as over a maximized panel. The editors show before the parts apply, so until the layout is active, the window has no baseline:
+	 * what changes meanwhile is a change of neither the layout that was active, which is saved, nor of this one.
+	 * @returns whether the editor groups of the state applied, which they do not when an editor cannot move into fewer groups.
+	 */
+	private async applyLayoutState(layoutId: string, state: INamedLayoutState): Promise<boolean> {
+		this.baseline = undefined;
+		const editorGroupsApplied = this.applyEditorGroups(state);
+		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
+		if (placement) {
+			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, () => this.isMainWindowFocused());
+		}
+		this.applyParts(state);
+		return editorGroupsApplied;
+	}
+
+	private applyEditorGroups(state: INamedLayoutState): boolean {
+		return state.editorGroups ? this.editorGroupService.mainPart.applyLayout(state.editorGroups) : true;
+	}
+
+	private applyParts(state: INamedLayoutState): void {
 		// Zen mode hides the parts: a window that starts in Zen mode applies them when it ends
 		const parts = this.layoutService.isZenModeActive() ? undefined : this.layoutService.getPartsLayoutState();
 		if (parts && (state.sideBar || state.panel || state.auxiliaryBar)) {
@@ -658,8 +759,6 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.setWindowPinnedViewContainers(location, pinnedViewContainers);
 			}
 		}
-
-		return editorGroupsApplied;
 	}
 
 	/**
@@ -759,14 +858,132 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		// The default layout shares the pinned view containers of the profile
 		this.storageService.store(DEFAULT_LAYOUT_STORAGE_KEY, JSON.stringify({ sideBar, panel, auxiliaryBar, editorGroups }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 	}
+
+	/** Stores where the editors of the main window are for the active layout, as the window leaves it. */
+	private storeEditorPlacement(): void {
+		const placements = this.readEditorPlacements();
+		placements.set(this.activeLayoutId, captureEditorPlacement(this.editorGroupService.mainPart));
+		this.storeEditorPlacements(placements);
+	}
+
+	/**
+	 * Whether the main window is the window that has the focus, also when an embedded component of it has the focus, such as the
+	 * integrated browser. Activating an editor group of the main window brings the main window to the front, which it should not
+	 * over another window, also not over another application.
+	 */
+	private isMainWindowFocused(): boolean {
+		return (this.hostService.hasFocus || hasExternalFocus()) && this.layoutService.activeContainer === this.layoutService.mainContainer;
+	}
+
+	/**
+	 * Whether the focus is in the editors of the main window, also in what an editor shows outside of them, such as a webview. Layouts
+	 * arrange the main window, so the editors of a detached editor window do not count.
+	 */
+	private hasMainEditorFocus(): boolean {
+		const container = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART);
+		const activeElement = getActiveElement();
+		return !!container && !!activeElement && isAncestorUsingFlowTo(activeElement, container);
+	}
+
+	/**
+	 * Focuses the active editor group of the main window when its editors had the focus before the window switched layouts, unless
+	 * the focus moved elsewhere meanwhile: applying an editor grid that merges the group that has the focus leaves it on the window.
+	 * Not while the layout hides the editor area, such as with a maximized panel, as focusing a group would show it again.
+	 */
+	private restoreEditorFocus(editorHadFocus: boolean): void {
+		if (editorHadFocus && this.layoutService.isVisible(Parts.EDITOR_PART, mainWindow) && (this.hasMainEditorFocus() || getActiveElement() === mainWindow.document.body)) {
+			this.editorGroupService.mainPart.activeGroup.focus();
+		}
+	}
+
+	/** Returns the stored editor placements of the default layout and of the named layouts that exist, as windows of other workspaces can have deleted others. */
+	private readEditorPlacements(): Map<string, IEditorPlacement> {
+		const placements = new Map<string, IEditorPlacement>();
+		const value = parse(this.storageService.get(EDITOR_PLACEMENTS_STORAGE_KEY, StorageScope.WORKSPACE));
+		if (isRecord(value)) {
+			for (const [id, placement] of Object.entries(value)) {
+				if ((id === DEFAULT_NAMED_LAYOUT_ID || this.hasStoredLayout(id)) && isEditorPlacement(placement)) {
+					placements.set(id, placement);
+				}
+			}
+		}
+		return placements;
+	}
+
+	private storeEditorPlacements(placements: ReadonlyMap<string, IEditorPlacement>): void {
+		if (placements.size) {
+			this.storageService.store(EDITOR_PLACEMENTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(placements)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(EDITOR_PLACEMENTS_STORAGE_KEY, StorageScope.WORKSPACE);
+		}
+	}
 }
 
-function layoutStorageKey(id: string, key: NamedLayoutStateKey | 'name'): string {
+function layoutStorageKey(id: string, key: NamedLayoutStateKey | 'name' | 'settings'): string {
 	return `${LAYOUT_STORAGE_KEY_PREFIX}${id}.${key}`;
 }
 
 function hasStoredLayout(storageService: IStorageService, id: string): boolean {
 	return id !== DEFAULT_NAMED_LAYOUT_ID && !!storageService.get(layoutStorageKey(id, 'name'), StorageScope.APPLICATION)?.trim();
+}
+
+/**
+ * Returns the named layout that is active in the window, `undefined` while the default layout is active or named layouts are disabled.
+ */
+function getActiveNamedLayoutId(storageService: IStorageService, configurationService: IConfigurationService): string | undefined {
+	const activeLayoutId = storageService.get(ACTIVE_LAYOUT_STORAGE_KEY, StorageScope.WORKSPACE);
+	return configurationService.getValue(NAMED_LAYOUTS_ENABLED_SETTING) === true && activeLayoutId && hasStoredLayout(storageService, activeLayoutId) ? activeLayoutId : undefined;
+}
+
+/**
+ * Stores the settings of each named layout with the layout, under its own key, as the content of its settings file.
+ * A layout that has no settings stored has none.
+ */
+export class NamedLayoutSettingsStore implements ILayoutSettingsStore {
+
+	constructor(private readonly storageService: IStorageService) { }
+
+	getSettings(layoutId: string): string | undefined {
+		return hasStoredLayout(this.storageService, layoutId) ? this.storageService.get(layoutStorageKey(layoutId, 'settings'), StorageScope.APPLICATION, '{}') : undefined;
+	}
+
+	setSettings(layoutId: string, content: string): void {
+		if (!hasStoredLayout(this.storageService, layoutId)) {
+			throw createFileSystemProviderError(localize('unknownLayoutSettings', "The layout does not exist."), FileSystemProviderErrorCode.FileNotFound);
+		}
+		this.storageService.store(layoutStorageKey(layoutId, 'settings'), content, StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	/**
+	 * Whether the given key of the application storage stores the name or the settings of a named layout.
+	 */
+	static isSettingsStorageKey(key: string): boolean {
+		return key.startsWith(LAYOUT_STORAGE_KEY_PREFIX) && (key.endsWith(LAYOUT_NAME_STORAGE_KEY_SUFFIX) || key.endsWith('.settings'));
+	}
+}
+
+/**
+ * Gives the window the settings of the given named layout, which take precedence over user and workspace settings in this window,
+ * or none without a named layout.
+ */
+function applyNamedLayoutSettings(configurationService: IWorkbenchConfigurationService, storageService: IStorageService, logService: ILogService, layoutId: string | undefined): void {
+	const name = layoutId && hasStoredLayout(storageService, layoutId) ? storageService.get(layoutStorageKey(layoutId, 'name'), StorageScope.APPLICATION)!.trim() : undefined;
+	if (!layoutId || !name) {
+		configurationService.setLayoutSettings(undefined);
+		return;
+	}
+
+	const resource = getLayoutSettingsResource(layoutId);
+	const content = storageService.get(layoutStorageKey(layoutId, 'settings'), StorageScope.APPLICATION, '{}');
+	configurationService.setLayoutSettings({ name, resource }, parseLayoutSettings(content, resource.toString(), logService));
+}
+
+/**
+ * Gives a window that starts with a named layout active the settings of the layout, before the workbench renders, so that it does not
+ * show the settings without the layout first. The named layouts service is created only after the window restored.
+ */
+export function applyNamedLayoutSettingsAtStartup(configurationService: IWorkbenchConfigurationService, storageService: IStorageService, logService: ILogService): void {
+	applyNamedLayoutSettings(configurationService, storageService, logService, getActiveNamedLayoutId(storageService, configurationService));
 }
 
 /**
@@ -776,8 +993,7 @@ function hasStoredLayout(storageService: IStorageService, id: string): boolean {
  * layouts service is created.
  */
 export function shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService: IStorageService, configurationService: IConfigurationService, paneCompositePartService: IPaneCompositePartService): void {
-	const activeLayoutId = storageService.get(ACTIVE_LAYOUT_STORAGE_KEY, StorageScope.WORKSPACE);
-	if (configurationService.getValue(NAMED_LAYOUTS_ENABLED_SETTING) === true && activeLayoutId && hasStoredLayout(storageService, activeLayoutId)) {
+	if (getActiveNamedLayoutId(storageService, configurationService)) {
 		return;
 	}
 

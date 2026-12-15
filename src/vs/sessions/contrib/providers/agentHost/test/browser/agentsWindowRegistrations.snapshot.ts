@@ -237,6 +237,7 @@ export const AGENTS_WINDOW_REGISTRATIONS: readonly string[] = [
 	'configuration sessions.list.groupExternalSessions',
 	'configuration sessions.list.inboxEnabled',
 	'configuration sessions.list.agentTools.enabled',
+	'configuration sessions.list.nestedStatus.enabled',
 	'configuration sessions.list.externalApplicationBadge',
 	'configuration sessions.list.externalApplicationBadgeShowFrom',
 	'configuration sessions.list.showEmptyDefaultGroups',

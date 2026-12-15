@@ -17,7 +17,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { findDevContainerEnvironment } from '../../../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
-import { IDevContainerAgentHostMainService, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DevContainerFolderContainersError, IDevContainerAgentHostMainService, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { resolveDevContainerSourceWorkspace } from '../../../../browser/openInVSCodeUtils.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
@@ -30,7 +30,7 @@ import { TestInstantiationService } from '../../../../../../../platform/instanti
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -295,8 +295,8 @@ class TestDevContainerAgentHostService extends DevContainerAgentHostService {
 	provider: TestProvider | undefined;
 	publishSessionOnCreate = false;
 
-	constructor(...args: [IInstantiationService, IRemoteAgentHostService, ISessionsProvidersService, IStorageService, IConfigurationService?, { readonly trusted?: (uri: URI) => boolean; readonly requestTrust?: (uri: URI) => Promise<boolean> }?, ITelemetryService?]) {
-		const [instantiationService, remoteService, providersService, storageService, configurationService, trust, telemetryService] = args;
+	constructor(...args: [IInstantiationService, IRemoteAgentHostService, ISessionsProvidersService, IStorageService, IConfigurationService?, { readonly trusted?: (uri: URI) => boolean; readonly requestTrust?: (uri: URI) => Promise<boolean> }?, ITelemetryService?, ILogService?]) {
+		const [instantiationService, remoteService, providersService, storageService, configurationService, trust, telemetryService, logService] = args;
 		super(
 			instantiationService, remoteService, providersService, storageService,
 			new class extends mock<IWorkspaceTrustRequestService>() {
@@ -305,7 +305,7 @@ class TestDevContainerAgentHostService extends DevContainerAgentHostService {
 			new class extends mock<IWorkspaceTrustManagementService>() {
 				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trust?.trusted?.(uri) ?? true }; }
 			}(),
-			configurationService ?? new TestConfigurationService(), new NullLogService(),
+			configurationService ?? new TestConfigurationService(), logService ?? new NullLogService(),
 			telemetryService ?? NullTelemetryService,
 			new class extends mock<IWorkbenchEnvironmentService>() { override readonly isSessionsWindow = true; }(),
 		);
@@ -785,7 +785,7 @@ suite('Dev Container Agent Host Service', () => {
 			const target = await firstService.connect(source, CancellationToken.None, { sandboxEnabled });
 			firstService.provider!.publishSession();
 			await target.release();
-			assert.strictEqual(await firstService.provider!.config.devContainerLifecycle!.remove(), true);
+			assert.strictEqual(await firstService.provider!.config.devContainerLifecycle!.remove('delete'), true);
 			firstService.dispose();
 
 			const restoredInstantiation = store.add(new TestInstantiationService());
@@ -829,7 +829,7 @@ suite('Dev Container Agent Host Service', () => {
 			const target = await service.connect(source, CancellationToken.None, { sandboxEnabled });
 			const lifecycle = service.provider!.config.devContainerLifecycle!;
 			await target.release();
-			assert.strictEqual(await lifecycle.remove(), true);
+			assert.strictEqual(await lifecycle.remove('delete'), true);
 			assert.strictEqual(service.getSandboxSupported(source), undefined);
 			await lifecycle.connect();
 			assert.deepStrictEqual(options, [{ resume: true, sandboxEnabled }, { resume: true, sandboxEnabled }]);
@@ -959,8 +959,8 @@ suite('Dev Container Agent Host Service', () => {
 		const first = await service.connect(sourceWorkspace, CancellationToken.None);
 		const second = await service.connect(sourceWorkspace, CancellationToken.None);
 		const lifecycle = service.provider!.config.devContainerLifecycle!;
-		const stopped = await lifecycle.stop();
-		const removed = await lifecycle.remove();
+		const stopped = await lifecycle.stop('idle');
+		const removed = await lifecycle.remove('delete');
 		await first.release();
 		await first.release();
 		const afterFirstRelease = {
@@ -1193,10 +1193,10 @@ suite('Dev Container Agent Host Service', () => {
 		}));
 		await connect;
 		provider.publishSession();
-		await lifecycle.stop();
+		await lifecycle.stop('idle');
 		const stoppedStatus = provider.status;
 		await lifecycle.connect();
-		await lifecycle.remove();
+		await lifecycle.remove('delete');
 
 		assert.deepStrictEqual({
 			operations,
@@ -1241,7 +1241,7 @@ suite('Dev Container Agent Host Service', () => {
 		// The connection factory rebuilds the connection without user action, e.g., after the source host restarted.
 		remoteService.reconnect(address, false);
 		await remoteService.waitForConnection(address);
-		await lifecycle.remove();
+		await lifecycle.remove('delete');
 		const storedAfterRemoval = JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!);
 		await lifecycle.connect();
 		assert.deepStrictEqual({ requestedEngines, storedAfterRemoval }, {
@@ -1463,11 +1463,19 @@ suite('Dev Container Agent Host Service', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const remoteAgentHostService = store.add(new TestRemoteAgentHostService());
 		const sessionsProvidersService = store.add(new TestSessionsProvidersService());
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override info(message: string): void { logs.push(message); }
+		}();
 		const service = store.add(new TestDevContainerAgentHostService(
 			instantiationService,
 			remoteAgentHostService,
 			sessionsProvidersService,
 			store.add(new InMemoryStorageService()),
+			undefined,
+			undefined,
+			undefined,
+			logService,
 		));
 
 		const sourceWorkspace = URI.file('/source');
@@ -1502,12 +1510,14 @@ suite('Dev Container Agent Host Service', () => {
 			registeredProviders: sessionsProvidersService.getProviders(),
 			connectionDisposed: connection.disposed,
 			transportDisposed,
+			disconnectLogs: logs.filter(line => line.includes('Disconnecting')),
 		}, {
 			removedAddress: address,
 			providerDisposed: true,
 			registeredProviders: [],
 			connectionDisposed: true,
 			transportDisposed: true,
+			disconnectLogs: [`[DevContainerAgentHost] Disconnecting from the Dev Container of source (${address}, docker) at the user's request.`],
 		});
 	});
 
@@ -1515,11 +1525,19 @@ suite('Dev Container Agent Host Service', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const remoteAgentHostService = store.add(new TestRemoteAgentHostService());
 		const sessionsProvidersService = store.add(new TestSessionsProvidersService());
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override info(message: string): void { logs.push(message); }
+		}();
 		const service = store.add(new TestDevContainerAgentHostService(
 			instantiationService,
 			remoteAgentHostService,
 			sessionsProvidersService,
 			store.add(new InMemoryStorageService()),
+			undefined,
+			undefined,
+			undefined,
+			logService,
 		));
 
 		const sourceWorkspace = URI.file('/source');
@@ -1555,7 +1573,7 @@ suite('Dev Container Agent Host Service', () => {
 
 		await service.connect(sourceWorkspace, CancellationToken.None);
 		const provider = service.provider!;
-		await provider.config.devContainerLifecycle!.stop();
+		await provider.config.devContainerLifecycle!.stop('idle');
 		const afterStop = {
 			providerDisposed: provider.disposed,
 			registeredProviders: sessionsProvidersService.getProviders().length,
@@ -1566,7 +1584,7 @@ suite('Dev Container Agent Host Service', () => {
 		await assert.rejects(provider.config.devContainerLifecycle!.connect(), CancellationError);
 		failReconnect = false;
 		await provider.config.devContainerLifecycle!.connect();
-		await provider.config.devContainerLifecycle!.remove();
+		await provider.config.devContainerLifecycle!.remove('delete');
 
 		assert.deepStrictEqual({
 			afterStop,
@@ -1575,6 +1593,7 @@ suite('Dev Container Agent Host Service', () => {
 			providerDisposed: provider.disposed,
 			registeredProviders: sessionsProvidersService.getProviders().length,
 			status: provider.status,
+			reasonLogs: logs.filter(line => line.includes('(reason: ')),
 		}, {
 			afterStop: {
 				providerDisposed: false,
@@ -1590,6 +1609,12 @@ suite('Dev Container Agent Host Service', () => {
 			providerDisposed: false,
 			registeredProviders: 1,
 			status: RemoteAgentHostConnectionStatus.disconnected,
+			reasonLogs: [
+				`[DevContainerAgentHost] Stopping the Dev Container of source (${address}, docker) (reason: idle).`,
+				`[DevContainerAgentHost] Stopped the Dev Container of source (${address}, docker) (reason: idle).`,
+				`[DevContainerAgentHost] Removing the Dev Container of source (${address}, docker) (reason: delete).`,
+				`[DevContainerAgentHost] Removed the Dev Container of source (${address}, docker) (reason: delete).`,
+			],
 		});
 	});
 
@@ -1675,11 +1700,11 @@ suite('Dev Container Agent Host Service', () => {
 		const provider = service.provider!;
 		await target.release();
 		const lifecycle = provider.config.devContainerLifecycle!;
-		const stopped = await lifecycle.stop();
-		const removed = await lifecycle.remove();
+		const stopped = await lifecycle.stop('idle');
+		const removed = await lifecycle.remove('delete');
 		const afterRefusal = { disposed: provider.disposed, connected: !!provider.wiredConnection, removedAddress: remoteService.removedAddress };
 		canStop = true;
-		await lifecycle.stop();
+		await lifecycle.stop('idle');
 		assert.deepStrictEqual({ stopped, removed, afterRefusal, disposed: provider.disposed }, {
 			stopped: false, removed: false,
 			afterRefusal: { disposed: false, connected: true, removedAddress: undefined },
@@ -2003,7 +2028,7 @@ suite('Dev Container Agent Host Service', () => {
 			await refresh();
 			await (await service.connect(project, CancellationToken.None)).release();
 			provider(project)!.publishSession();
-			await provider(project)!.config.devContainerLifecycle!.stop();
+			await provider(project)!.config.devContainerLifecycle!.stop('idle');
 			const attempt = new DeferredPromise<void>();
 			local.beforeConnect = () => attempt.p;
 			await refresh();
@@ -2019,7 +2044,7 @@ suite('Dev Container Agent Host Service', () => {
 			await refresh();
 			await (await service.connect(project, CancellationToken.None)).release();
 			provider(project)!.publishSession();
-			await provider(project)!.config.devContainerLifecycle!.stop();
+			await provider(project)!.config.devContainerLifecycle!.stop('idle');
 			const attempt = new DeferredPromise<void>();
 			local.beforeConnect = () => attempt.p;
 			await refresh();
@@ -2035,7 +2060,7 @@ suite('Dev Container Agent Host Service', () => {
 			await refresh();
 			await (await service.connect(project, CancellationToken.None)).release();
 			provider(project)!.publishSession();
-			await provider(project)!.config.devContainerLifecycle!.stop();
+			await provider(project)!.config.devContainerLifecycle!.stop('idle');
 			const attempt = new DeferredPromise<void>();
 			local.beforeConnect = () => attempt.p;
 			await refresh();
@@ -2055,7 +2080,7 @@ suite('Dev Container Agent Host Service', () => {
 			await (await service.connect(project, CancellationToken.None)).release();
 			provider(project)!.publishSession();
 			local.containers = [{ folder: project, running: false }];
-			await provider(project)!.config.devContainerLifecycle!.stop();
+			await provider(project)!.config.devContainerLifecycle!.stop('idle');
 			await timeout(0);
 			await timeout(0);
 			assert.deepStrictEqual(rows().map(row => row.running), [false]);
@@ -2067,7 +2092,7 @@ suite('Dev Container Agent Host Service', () => {
 			await (await service.connect(project, CancellationToken.None)).release();
 			const listedProvider = provider(project)!;
 			local.containers = [{ folder: project, running: false }];
-			await listedProvider.config.devContainerLifecycle!.stop();
+			await listedProvider.config.devContainerLifecycle!.stop('idle');
 			const afterStop = { disposed: listedProvider.disposed, rows: rows().length };
 			await refresh();
 			assert.deepStrictEqual({ afterStop, afterRefresh: { provider: !!provider(project), rows: rows().length } }, {
@@ -2137,7 +2162,7 @@ suite('Dev Container Agent Host Service', () => {
 			await remoteService.waitForConnection(devContainerAddress(project));
 			// Stopping the container, e.g., after the idle timeout, fails and restores the connection.
 			local.failStop = true;
-			await assert.rejects(provider(project)!.config.devContainerLifecycle!.stop(), /Docker did not answer/);
+			await assert.rejects(provider(project)!.config.devContainerLifecycle!.stop('idle'), /Docker did not answer/);
 			assert.deepStrictEqual(automatic, [true, false, true, true]);
 		});
 
@@ -2178,9 +2203,41 @@ suite('Dev Container Agent Host Service', () => {
 			await timeout(0);
 			const failed = { runningCount: undefined, stoppedCount: undefined, dockerCount: undefined, wslcCount: undefined };
 			assert.deepStrictEqual(telemetry.events, [
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'timedOut', ...failed } },
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'listed', runningCount: 2, stoppedCount: 1, dockerCount: 2, wslcCount: 1 } },
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'timedOut', failureCause: 'timeout', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'listed', failureCause: undefined, runningCount: 2, stoppedCount: 1, dockerCount: 2, wslcCount: 1 } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'hostConnection', ...failed } },
+			]);
+		});
+
+		test('reports why a listing failed, as classified where it failed', async () => {
+			const remoteService = store.add(new TestRemoteAgentHostService());
+			remoteService.configuredEntries = [{ name: 'Build', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build', hostName: 'build' } }];
+			const telemetry = new TestTelemetryService();
+			// Shared-process IPC delivers this computer's error with its name and message only.
+			const localError = Object.assign(new Error('Cannot list Docker containers (exit 1)'), { name: new DevContainerFolderContainersError('daemon', '').name });
+			const discovery = store.add(new DevContainerFolderDiscovery(
+				() => upcastPartial<IDevContainerAgentHostConnector>({ listLocalFolderContainers: () => Promise.reject(localError) }),
+				remoteService,
+				new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true, [DevContainerDiscoveryEnabledSettingId]: true }),
+				new NullLogService(),
+				telemetry,
+			));
+			await discovery.refresh();
+			// The protocol client rejects with the cause its host sent, `timeout` when every engine stalled, or `hostOutdated` when the host sent none.
+			for (const error of [new DevContainerFolderContainersError('daemon', 'Failed'), new DevContainerFolderContainersError('timeout', 'Failed'), new DevContainerFolderContainersError('hostOutdated', 'Failed'), new Error('Unexpected')]) {
+				remoteService.setHostConnection('ssh:build', new class extends mock<IAgentConnection>() {
+					override readonly initializeResult = constObservable({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: getAgentHostExtensionInitializeResultMeta(true, true) });
+					override readonly devContainerService = upcastPartial<IDevContainerAgentHostMainService>({ listFolderContainers: () => Promise.reject(error) });
+				}());
+				await timeout(0);
+			}
+			const failed = { runningCount: undefined, stoppedCount: undefined, dockerCount: undefined, wslcCount: undefined };
+			assert.deepStrictEqual(telemetry.events, [
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'failed', failureCause: 'daemon', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'daemon', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'timedOut', failureCause: 'timeout', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'hostOutdated', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'other', ...failed } },
 			]);
 		});
 	});

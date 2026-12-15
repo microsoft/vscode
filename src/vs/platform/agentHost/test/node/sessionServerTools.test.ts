@@ -110,7 +110,7 @@ suite('SessionServerTools', () => {
 			getModelsForCredentials: overrides?.getModelsForCredentials ?? (async () => []),
 			getCreationDefaults: overrides?.getCreationDefaults ?? (() => undefined),
 			restoreChat: overrides?.restoreChat ?? (async () => { }),
-			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials); }),
+			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials, model) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials, model); }),
 			createChat: overrides?.createChat ?? (async (session, chat, options, credentials) => { overrides?.onCreateChat?.(session, chat, options, credentials); }),
 			prepareChatWorkingDirectory: overrides?.prepareChatWorkingDirectory ?? (async (_session, directory) => prepared(directory)),
 			renameChat: overrides?.renameChat ?? (async (session, chat, title) => { overrides?.onRenameChat?.(session, chat, title); return { title }; }),
@@ -2699,6 +2699,19 @@ suite('SessionServerTools', () => {
 				offIndependent: await createdModels('independent', requests, 'off'),
 				offCurrentSession: await createdModels('currentSession', requests, 'off'),
 			}, { independent: expected, currentSession: expected, offIndependent: expectedOff, offCurrentSession: expectedOff });
+		});
+
+		test('starts a chat requested with a model router on that router, so its first turn is routed', async () => {
+			const prompted = async (relationship: 'currentSession' | 'independent') => {
+				const models: (ModelSelection | undefined)[] = [];
+				const { accessor } = recordingAccessor({ startPrompt: async (_session, _chat, _prompt, _delegation, _credentials, model) => { models.push(model); } });
+				for (const model of [modelRouterModelId('daily'), 'gpt-other', undefined]) {
+					await applyCreateSessionTool(accessor, { relationship, prompt: 'p', title: 'T', ...(model !== undefined ? { model } : {}) }, source);
+				}
+				return models;
+			};
+			const expected = [{ id: modelRouterModelId('daily') }, undefined, undefined];
+			assert.deepStrictEqual({ independent: await prompted('independent'), currentSession: await prompted('currentSession') }, { independent: expected, currentSession: expected });
 		});
 
 		const explicit = (key: string) => ({ [modelConfigurationSourceKey(key)]: 'explicit' });

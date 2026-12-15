@@ -29,7 +29,7 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerStopReason, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
 import { devContainerSourcePath, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
@@ -92,6 +92,13 @@ function devContainerAddress(workspaceUri: URI): string {
 	const sha = new StringSHA1();
 	sha.update(getComparisonKey(workspaceUri));
 	return `devcontainer:${sha.digest()}`;
+}
+
+const LOG_PREFIX = '[DevContainerAgentHost]';
+
+/** Names a connection's container in log messages. */
+function describeActive(active: IActiveDevContainerAgentHost): string {
+	return `the Dev Container of ${basename(active.workspaceUri)} (${active.address}${active.engine ? `, ${active.engine}` : ''})`;
 }
 
 async function createDevContainerConnection(connector: IDevContainerAgentHostConnector, workspaceUri: URI, address: string, token: CancellationToken, options: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection> {
@@ -729,8 +736,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			workspaceHostLabel,
 			devContainerLifecycle: {
 				connect: connectOnDemand,
-				stop: () => this._stopContainer(key),
-				remove: () => this._removeContainer(key),
+				stop: reason => this._stopContainer(key, reason),
+				remove: reason => this._removeContainer(key, reason),
 			},
 			connectOnDemand,
 			disconnectOnDemand: () => this.disconnect(workspaceUri),
@@ -798,6 +805,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		if (!active) {
 			return;
 		}
+		this._logService.info(`${LOG_PREFIX} Disconnecting from ${describeActive(active)} at the user's request.`);
 		await this._disconnectActiveConnection(key, active);
 		if (active.provider.getSessions().length === 0) {
 			this._removeStoredConnection(key);
@@ -813,7 +821,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		active.provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
 	}
 
-	private _stopContainer(key: string): Promise<boolean> {
+	private _stopContainer(key: string, reason: DevContainerStopReason): Promise<boolean> {
 		return this._lifecycleOperations.queue(key, async () => {
 			const active = this._activeConnections.get(key);
 			if (!active || active.state === 'stopped' || active.state === 'removed') {
@@ -822,15 +830,18 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!active.connector.stopContainer) {
 				return false;
 			}
+			this._logService.info(`${LOG_PREFIX} Stopping ${describeActive(active)} (reason: ${reason}).`);
 			active.state = 'stopping';
 			try {
 				const stopped = await active.connector.stopContainer(active.workspaceUri);
 				if (!stopped) {
+					this._logService.info(`${LOG_PREFIX} Did not stop ${describeActive(active)} (reason: ${reason}): other VS Code windows use it.`);
 					active.state = 'running';
 					return false;
 				}
 				await this._disconnectActiveTransport(active);
 				active.state = 'stopped';
+				this._logService.info(`${LOG_PREFIX} Stopped ${describeActive(active)} (reason: ${reason}).`);
 				this._didStopFolderContainer(key);
 				if (active.references === 0 && active.provider.getSessions().length === 0) {
 					this._removeStoredConnection(key);
@@ -838,6 +849,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				}
 				return stopped;
 			} catch (error) {
+				this._logService.warn(`${LOG_PREFIX} Failed to stop ${describeActive(active)} (reason: ${reason}); reconnecting.`, error);
 				// Restores the connection without the user asking for it, also after the idle timeout stopped the container.
 				await this._connectActive(active, undefined, false, true);
 				throw error;
@@ -856,7 +868,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}
 	}
 
-	private _removeContainer(key: string): Promise<boolean> {
+	private _removeContainer(key: string, reason: DevContainerStopReason): Promise<boolean> {
 		return this._lifecycleOperations.queue(key, async () => {
 			const active = this._activeConnections.get(key);
 			if (!active || active.state === 'removed') {
@@ -865,15 +877,18 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!active.connector.removeContainer) {
 				return false;
 			}
+			this._logService.info(`${LOG_PREFIX} Removing ${describeActive(active)} (reason: ${reason}).`);
 			active.state = 'removing';
 			try {
 				const removed = await active.connector.removeContainer(active.workspaceUri);
 				if (!removed) {
+					this._logService.info(`${LOG_PREFIX} Did not remove ${describeActive(active)} (reason: ${reason}): other VS Code windows use it.`);
 					active.state = 'running';
 					return false;
 				}
 				await this._disconnectActiveTransport(active);
 				active.state = 'removed';
+				this._logService.info(`${LOG_PREFIX} Removed ${describeActive(active)} (reason: ${reason}).`);
 				this._didStopFolderContainer(key);
 				active.sandboxSupported = undefined;
 				// A new container gets the engine of the setting.
@@ -884,6 +899,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				this._onDidChangeAvailability.fire();
 				return removed;
 			} catch (error) {
+				this._logService.warn(`${LOG_PREFIX} Failed to remove ${describeActive(active)} (reason: ${reason}); reconnecting.`, error);
 				// Restores the connection without the user asking for it.
 				await this._connectActive(active, undefined, false, true);
 				throw error;
@@ -967,6 +983,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 					active.provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
 					continue;
 				}
+				this._logService.warn(`${LOG_PREFIX} Lost the connection to ${describeActive(active)}: its Agent Host connection was removed while the container was running.`);
 				this._activeConnections.delete(key);
 				this._connectionFactory.unstageConnection(active.address);
 				active.provider.clearConnection();

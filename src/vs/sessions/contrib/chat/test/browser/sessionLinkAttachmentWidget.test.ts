@@ -112,7 +112,7 @@ suite('SessionLinkAttachmentWidget', () => {
 
 		assert.deepStrictEqual({ inProgress, needsInput, completed }, {
 			inProgress: { label: 'Fix the login bug', displayName: 'Fix the login bug', icon: 'spinner', ariaLabel: 'Link to session Fix the login bug, In Progress' },
-			needsInput: { label: 'Fix the login bug', displayName: 'Fix the login bug', icon: 'codicon-status-2', ariaLabel: 'Link to session Fix the login bug, Attention Needed' },
+			needsInput: { label: 'Fix the login bug', displayName: 'Fix the login bug', icon: 'codicon-status-2', ariaLabel: 'Link to session Fix the login bug, Needs input' },
 			completed: { label: 'Fixed the login bug', displayName: 'Fixed the login bug', icon: 'codicon-status-3-unread-git-pull-request', ariaLabel: 'Link to session Fixed the login bug, Completed' },
 		});
 	});

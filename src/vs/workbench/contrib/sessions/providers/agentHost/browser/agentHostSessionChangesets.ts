@@ -13,6 +13,7 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
+import { identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { isMultiRootSession } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
@@ -387,7 +388,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			if (!sessionState || sessionState instanceof Error || !channel) {
 				return [];
 			}
-			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), uri => _options.mapWorkingDirectoryUri?.(uri) ?? uri);
+			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), _options.workingDirectoryUris ?? identityAgentHostResourceUriMapper);
 		});
 
 		const retainUntilChangesetFilesPublished = <T extends readonly ISessionFileChange[]>(source: IObservable<T | undefined> | undefined) => {

@@ -253,7 +253,7 @@ suite('Agent Host Session Workspace', () => {
 	});
 	test('a session whose project is the repository of its primary worktree folder presents as a worktree session, with the branch and base branch of its git state (a promoted worktree chat, Block 5)', () => {
 		const worktree = URI.file('/repo.worktrees/promoted');
-		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, branchProtectionPatterns: [], group: undefined };
+		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, group: undefined };
 		const gitState: ISessionGitState = { branchName: 'agents/promoted', baseBranchName: 'main', baseBranchRef: 'origin/main' };
 		const asWorktree = buildAgentHostSessionWorkspace({ uri: primary, displayName: 'repo' }, [worktree], options, constObservable(undefined), gitState);
 		const asFolder = buildAgentHostSessionWorkspace(undefined, [worktree], options, constObservable(undefined), gitState);

@@ -181,19 +181,19 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c4a54558bb4665a897ae01131b5922d0cd60163cdd23675741d2a8553245715b)
 
 #### sessions/sessionsList/SessionsList_CompactArchivedNestedChat/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/607c14df8d24777c7153f984ff501f692223305cadd380e9cec2d5f3ba0b639f)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/e04fd900f22dd0cd661f1526e07246b422bdb42bd55f2f62cf28c1d5365fb4d1)
 
 #### sessions/sessionsList/SessionsList_CompactChatRename/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/9f959d27ea5c7bc23cee8633e85f9a7a10cd0d04b1f985697fb0c6dde86f89e5)
 
 #### sessions/sessionsList/SessionsList_CompactNeedsInput/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/67dc84ec86d4350892307f8e8708fbeb21285f9da18bb15fcfa8d86c11210b75)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/b8ec8acc871cf759bfd1cbdacf212a0bb9995ca85fc34be3d39a35c3562cb028)
 
 #### sessions/sessionsList/SessionsList_CompactNestedChatActions/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/71b81acd975c0f4434f24a85298b521603f66e0d20eb240af20f5c9a7c847334)
 
 #### sessions/sessionsList/SessionsList_CompactNestedChatApprovals/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/54c962dc134010facbe2a592e86d4ca43248bf22767d435967e767e9a5725747)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/07960b40aac34575c460466295b897df114435fe6c99c3c0822e8c2346e62289)
 
 #### sessions/sessionsList/SessionsList_CompactNestedChatPrimaryAction/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/3c37ef73548191ebaf27f8addf0d98ac7e3c37fda28d935a6538ac26507f05de)
