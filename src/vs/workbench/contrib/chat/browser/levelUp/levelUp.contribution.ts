@@ -22,7 +22,8 @@ import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { LEVEL_UP_ENABLED_SETTING_ID, OPEN_LEVEL_UP_COMMAND_ID } from '../../common/levelUp/levelUpEntryPoints.js';
+import { LEVEL_UP_ENABLED_SETTING_ID, LEVEL_UP_GROUPING_SETTING_ID, OPEN_LEVEL_UP_COMMAND_ID } from '../../common/levelUp/levelUpEntryPoints.js';
+import { LevelUpGrouping } from '../../common/levelUp/levelUpGroupings.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { LevelUpEditor } from './levelUpEditor.js';
 import { LevelUpEditorInput } from './levelUpEditorInput.js';
@@ -36,6 +37,20 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: product.quality !== 'stable',
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('chat.levelUp.enabled', "Controls whether Level Up with Copilot, a guide to techniques for working with agents, replaces the Copilot walkthrough on the Welcome page and shows in the Copilot status dashboard."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+		},
+		[LEVEL_UP_GROUPING_SETTING_ID]: {
+			type: 'string',
+			enum: [LevelUpGrouping.Level, LevelUpGrouping.Goal, LevelUpGrouping.Stage],
+			enumDescriptions: [
+				localize('chat.levelUp.grouping.level', "Groups the topics by level: Beginner, Intermediate, and Advanced."),
+				localize('chat.levelUp.grouping.goal', "Groups the topics by what they help you do: Stay in Control, Customize Your Agent, Work in Parallel, and Automate Your Work."),
+				localize('chat.levelUp.grouping.stage', "Groups the topics into stages: Quick Wins, Make It Yours, and Scale Up."),
+			],
+			default: LevelUpGrouping.Level,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('chat.levelUp.grouping', "Controls how Level Up with Copilot groups its topics, in its editor and on its card on the Welcome page."),
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 		},
@@ -77,7 +92,7 @@ registerAction2(class OpenLevelUpAction extends Action2 {
 			f1: false,
 			precondition: levelUpEnabled,
 			metadata: {
-				description: localize2('levelUp.open.description', "Opens a guide to techniques for working with agents, from beginner to advanced."),
+				description: localize2('levelUp.open.description', "Opens a guide to techniques for working with agents."),
 			},
 		});
 	}
@@ -101,8 +116,8 @@ AccessibleViewRegistry.register({
 			AccessibleViewProviderId.ChatLevelUp,
 			{ type: AccessibleViewType.Help },
 			() => [
-				localize('levelUp.help.overview', "You are in Level Up with Copilot, which teaches techniques for working with agents, from beginner to advanced."),
-				localize('levelUp.help.topics', "The topics are listed by level. Use Tab to reach them, the Arrow keys to move between them, and Enter or Space to open one. When the editor is narrow, only one level shows its topics: select a level to show its topics instead."),
+				localize('levelUp.help.overview', "You are in Level Up with Copilot, which teaches techniques for working with agents."),
+				localize('levelUp.help.topics', "The topics are listed in groups, such as by level. Use Tab to reach them, the Arrow keys to move between them, and Enter or Space to open one. When the editor is narrow, only one group shows its topics: select a group to show its topics instead."),
 				localize('levelUp.help.topic', "A topic explains a technique, and some offer buttons to try it. Its animation is described for screen readers. Use the Previous and Next buttons at the end of a topic to go through the topics in order."),
 			].join('\n'),
 			() => {

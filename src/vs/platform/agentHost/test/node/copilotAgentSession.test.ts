@@ -12796,6 +12796,60 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(confirmation.kind === 'pending_confirmation' && confirmation.parentToolCallId, 'tc-subagent');
 	});
 
+	for (const { label, approved, context, expectedConfirmed } of [
+		{ label: 'a person approves it', approved: true, context: undefined, expectedConfirmed: ToolCallConfirmationReason.UserAction },
+		{ label: 'the host auto-approves it', approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting }, expectedConfirmed: ToolCallConfirmationReason.Setting },
+		{ label: 'it is rejected', approved: false, context: undefined, expectedConfirmed: ToolCallConfirmationReason.NotNeeded },
+	] satisfies { label: string; approved: boolean; context: IAgentPermissionResponseContext | undefined; expectedConfirmed: ToolCallConfirmationReason }[]) {
+		test(`holds a late subagent tool start's ready while its confirmation is pending, then publishes it when ${label} (#350268)`, async () => {
+			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+
+			session.resetTurnState('turn-1');
+			mockSession.fire('subagent.started', {
+				toolCallId: 'tc-subagent',
+				agentName: 'leaf',
+				agentDisplayName: 'Leaf',
+				agentDescription: 'Runs commands',
+			} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-1' });
+			mockSession.fire('assistant.tool_call_delta', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				inputDelta: '{"command":"node tools/hello.mjs leaf"}',
+			}, { agentId: 'agent-1' });
+
+			const request = { kind: 'shell', toolCallId: 'tc-inner', fullCommandText: 'node tools/hello.mjs leaf', intention: 'Run hello' } as const;
+			const result = runtime.handlePermissionRequest(request);
+			mockSession.fire('permission.requested', {
+				requestId: 'req-1',
+				permissionRequest: request,
+			} as SessionEventPayload<'permission.requested'>['data'], { agentId: 'agent-1' });
+			await waitForSignal(signal => signal.kind === 'pending_confirmation');
+
+			// The tool start arrives while the confirmation is still awaiting an answer.
+			mockSession.fire('tool.execution_start', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				arguments: { command: 'node tools/hello.mjs leaf' },
+			} as SessionEventPayload<'tool.execution_start'>['data'], { agentId: 'agent-1' });
+			const readies = () => signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'tc-inner'
+				? [{ parentToolCallId: signal.parentToolCallId, confirmed: signal.action.confirmed }] : []);
+			await timeout(0);
+			const readiesWhilePending = readies();
+
+			session.respondToPermissionRequest('tc-inner', approved, context);
+			await result;
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				readiesWhilePending,
+				readiesAfterAnswer: readies(),
+			}, {
+				readiesWhilePending: [],
+				readiesAfterAnswer: [{ parentToolCallId: 'tc-subagent', confirmed: expectedConfirmed }],
+			});
+		});
+	}
+
 	for (const executionMode of ['sync', 'background']) {
 		test(`reports a ${executionMode} subagent model before its first usage event`, async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
@@ -19259,7 +19313,7 @@ suite('CopilotAgentSession', () => {
 					namesBlockedPath: additionalContext.includes(`- ${nativePath}`),
 					discouragesPolicyChange: additionalContext.includes('Do not ask the user to change the sandbox policy'),
 				}, {
-					readonlyPaths: [platform === 'win32' ? '\\managed' : '/managed'],
+					readonlyPaths: ['/managed'],
 					namesBlockedPath: true,
 					discouragesPolicyChange: true,
 				});
@@ -42399,6 +42453,43 @@ Use the attached image as context.
 
 			assert.strictEqual(await session.resolveMcpAuthentication({ resource: 'https://api.githubcopilot.com/mcp', scopes: ['repo', 'notifications'], token: 'token-1' }), true);
 			assert.deepStrictEqual(await authPromise, { kind: 'token', accessToken: 'token-1' });
+		});
+
+		test('MCP auth request requires the configured scopes when the challenge names none', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+
+			const authPromise = runtime.handleMcpAuthRequest({
+				requestId: 'auth-configured-scopes',
+				serverName: 'slack',
+				serverUrl: 'https://mcp.slack.com/mcp',
+				reason: 'initial',
+				staticClientConfig: { clientId: 'configured-client-id', publicClient: true, scope: 'search:read.public users:read' },
+				configuredScope: 'search:read.public users:read',
+				resourceMetadata: JSON.stringify({
+					resource: 'https://mcp.slack.com',
+					authorization_servers: ['https://mcp.slack.com'],
+					scopes_supported: ['chat:write', 'search:read.public', 'users:read'],
+				}),
+				wwwAuthenticateParams: { resourceMetadataUrl: 'https://mcp.slack.com/.well-known/oauth-protected-resource' },
+			}, { sessionId: 'test-session-1' });
+
+			const signal = await waitForSignal(s => isAction(s, ActionType.SessionCustomizationUpdated)) as IAgentActionSignal;
+			const customization = (signal.action as Extract<SessionAction, { type: ActionType.SessionCustomizationUpdated }>).customization;
+			if (customization.type !== CustomizationType.McpServer || customization.state.kind !== McpServerStatus.AuthRequired) {
+				assert.fail('Expected an MCP server that requires authentication');
+			}
+
+			assert.deepStrictEqual({
+				requiredScopes: customization.state.requiredScopes,
+				resolvedWithFewerScopes: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['users:read'], token: 'partial-token' }),
+				resolved: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['search:read.public', 'users:read'], token: 'token-1' }),
+				result: await authPromise,
+			}, {
+				requiredScopes: ['search:read.public', 'users:read'],
+				resolvedWithFewerScopes: false,
+				resolved: true,
+				result: { kind: 'token', accessToken: 'token-1' },
+			});
 		});
 
 		test('initial auth for a server impersonating the GitHub MCP name uses the normal auth flow', async () => {

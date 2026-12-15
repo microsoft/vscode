@@ -112,7 +112,7 @@ import { LanguageModelToolsExtensionPointHandler } from '../common/tools/languag
 import { ILanguageModelToolsService } from '../common/tools/languageModelToolsService.js';
 import { IVoiceChatService, VoiceChatService } from '../common/voiceChatService.js';
 import '../common/widget/chatColors.js';
-import { IChatLayoutService } from '../common/widget/chatLayoutService.js';
+import { CHAT_DEFAULT_MAX_CONTENT_WIDTH, IChatLayoutService } from '../common/widget/chatLayoutService.js';
 import { ChatResponseResourceFileSystemProvider, ChatResponseResourceWorkbenchContribution, IChatResponseResourceFileSystemProvider } from '../common/widget/chatResponseResourceFileSystemProvider.js';
 import { ChatTerminalOutputTextModelService, ChatTerminalOutputTextModelWorkbenchContribution, IChatTerminalOutputTextModelService } from './agentSessions/agentHost/chatTerminalOutputTextModelContentProvider.js';
 import { ChatWidgetHistoryService, IChatWidgetHistoryService } from '../common/widget/chatWidgetHistoryService.js';
@@ -374,6 +374,12 @@ configurationRegistry.registerConfiguration({
 			type: 'string',
 			description: nls.localize('chat.fontFamily', "Controls the font family in chat messages."),
 			default: 'default'
+		},
+		[ChatConfiguration.MaxContentWidth]: {
+			type: 'number',
+			markdownDescription: nls.localize('chat.maxContentWidth', "Controls the maximum width in pixels of chat messages and the chat input. Set to `0` to use the full available width."),
+			default: CHAT_DEFAULT_MAX_CONTENT_WIDTH,
+			minimum: 0
 		},
 		'dictation.enabled': {
 			type: 'boolean',
@@ -1127,8 +1133,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ComputerUseTipEnabled]: {
 			type: 'boolean',
-			default: false,
-			tags: ['experimental'],
+			default: true,
 			experiment: { mode: 'startup' },
 			description: nls.localize('chat.computerUseTip.enabled', "Controls whether chat tips can suggest turning on Computer Use in Copilot agent host chats where it is off."),
 		},

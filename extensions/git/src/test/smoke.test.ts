@@ -156,6 +156,26 @@ suite('git smoke test', function () {
 		assert.strictEqual(repository.state.indexChanges.length, 0);
 	});
 
+	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
+		const staged = file('local.txt');
+		fs.writeFileSync(staged, 'local change');
+		await repository.add([staged]);
+		repository.inputBox.value = 'local commit';
+
+		try {
+			await commands.executeCommand('git.commit', repository.rootUri, 'git.push');
+
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				message: (await repository.getCommit('HEAD')).message,
+				command: button?.command.command,
+				enabled: button?.enabled
+			}, { message: 'local commit', command: 'git.publish', enabled: true });
+		} finally {
+			await commands.executeCommand('notifications.clearAll');
+		}
+	});
+
 	test('reads non-UTF-8 encoded commit messages as UTF-8', async function () {
 		const expectCommitMessage = 'テスト';
 		const commitMessage = Buffer.from('a5c6a5b9a5c8', 'hex'); // Encoded in EUC-JP
@@ -416,6 +436,50 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repository's watchers can hold the folder for a moment
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('reports branch and detached worktree refs in a reftable repository', async function () {
+		const model = getModel();
+		if (model.git.compareGitVersionTo('2.45.0') < 0) {
+			this.skip();
+		}
+
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, '.git-worktrees', 'linked checkout');
+		const worktrees = async (repository: Repository) => {
+			await repository.status();
+			return repository.state.worktrees.map(({ ref, detached, main }) => ({ ref, detached, main }));
+		};
+
+		try {
+			await model.git.exec(base, ['init', '--ref-format=reftable', '-b', 'main', parentPath]);
+			const parent = await git.openRepository(Uri.file(parentPath));
+			assert.ok(parent);
+			const unborn = await worktrees(parent);
+
+			await model.git.exec(parentPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			await model.git.exec(parentPath, ['worktree', 'add', '-b', 'feature', worktreePath]);
+			const attached = await worktrees(parent);
+
+			await model.git.exec(worktreePath, ['checkout', '--detach']);
+			const linked = await git.openRepository(Uri.file(worktreePath));
+			assert.ok(linked);
+			const main = { ref: 'refs/heads/main', detached: false, main: true };
+			assert.deepStrictEqual({ unborn, attached, detached: await worktrees(linked) }, {
+				unborn: [main],
+				attached: [main, { ref: 'refs/heads/feature', detached: false, main: false }],
+				detached: [main, { ref: (await linked.getCommit('HEAD')).hash, detached: true, main: false }]
+			});
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	});
 

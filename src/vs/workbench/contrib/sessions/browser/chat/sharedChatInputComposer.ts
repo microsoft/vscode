@@ -86,6 +86,9 @@ import { installMobileChipLaneScroll } from '../mobile/mobileChipLaneScroll.js';
 import { shownChatOf } from '../../../../services/sessions/common/sessionPane.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING } from './sessionsChatHistory.js';
 
 /** Body height the composer lays its chat widget out with; the transcript is hidden, so it only bounds the input. */
 const COMPOSER_LAYOUT_HEIGHT = 200;
@@ -256,6 +259,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this.host = parentHost;
@@ -403,6 +407,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			widget.setVisible(true);
 		}
 		widget.setInputPartMaxHeightOverride(COMPOSER_INPUT_MAX_HEIGHT);
+		// Scope the input history to the session like the session's chat view does, so a sent prompt is recalled there.
+		const scopedHistory = observableConfigValue(AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING, true, this.configurationService);
+		this._register(autorun(reader => widget.inputPart.setHistoryKey(scopedHistory.read(reader) !== false ? this.options.session.read(reader)?.sessionId : undefined)));
 
 		this._register(widget.onDidFocus(() => this._onDidFocus.fire()));
 		this._register(widget.inputEditor.onDidChangeModelContent(() => {

@@ -145,7 +145,9 @@ suite('CodeEditorWidget', () => {
 	});
 
 	test('cursorShape rounds only line cursors without restarting their blink', () => {
-		const clock = sinon.useFakeTimers();
+		// Keep animation frames real: a frame queued on a fake clock never runs after restore(),
+		// which leaves dom.ts's animation frame scheduler stuck for every later test.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		const store = disposables.add(new DisposableStore());
 		const container = document.createElement('div');
 		document.body.appendChild(container);

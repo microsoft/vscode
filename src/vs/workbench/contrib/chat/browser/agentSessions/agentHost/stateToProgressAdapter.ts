@@ -299,6 +299,7 @@ function rewriteQuestionMarkdownLinks(markdown: string, connectionAuthority: str
 }
 
 export function createInputRequestCarousel(inputReq: ChatInputRequest, connectionAuthority: string): ChatQuestionCarouselData {
+	const isHandoff = readChatInputRequestPurpose(inputReq) === ChatInputRequestPurpose.Handoff;
 	const questions: IChatQuestion[] = (inputReq.questions ?? []).map((question): IChatQuestion => {
 		const questionText = getInputQuestionText(question);
 		const title = rewriteQuestionMarkdownLinks(questionText.title, connectionAuthority);
@@ -313,7 +314,13 @@ export function createInputRequestCarousel(inputReq: ChatInputRequest, connectio
 					detailedMessage,
 					required: question.required,
 					allowFreeformInput: question.allowFreeformInput ?? true,
-					options: question.options.map(option => ({ id: option.id, label: option.label, value: option.id })),
+					...(isHandoff ? { submitOnOptionSelection: false, showDetailedMessageInSummary: true } : {}),
+					options: question.options.map(option => ({
+						id: option.id,
+						label: option.label,
+						value: option.id,
+						...(option.description ? { description: option.description } : {}),
+					})),
 				};
 			case ChatInputQuestionKind.MultiSelect:
 				return {

@@ -865,6 +865,51 @@ suite('ChatQuestionCarouselPart', () => {
 			}, { shouldAutoFocus });
 		}
 
+		test('reveals offscreen handoff options selected with arrows and digits', async () => {
+			createLayoutWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				allowFreeformInput: false,
+				submitOnOptionSelection: false,
+				options: Array.from({ length: 5 }, (_, index) => ({
+					id: String(index),
+					label: `Option ${index + 1}`,
+					value: String(index),
+					description: 'Review the plan before continuing with the next step. '.repeat(12),
+				})),
+			}]), true, false);
+			await settleLayout();
+
+			const body = widget.domNode.querySelector('.chat-question-body-scrollable')!;
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const options = list.querySelectorAll('.chat-question-list-item');
+			const visible = (option: Element) => {
+				const viewport = body.getBoundingClientRect();
+				const row = option.getBoundingClientRect();
+				return row.top >= viewport.top - 1 && row.top < viewport.bottom;
+			};
+			const press = (key: string, keyCode: number) => list.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+
+			const initiallyVisible = visible(options[4]);
+			press('5', 53);
+			const digitRevealed = visible(options[4]);
+			press('ArrowUp', 38);
+			assert.deepStrictEqual({
+				initiallyVisible,
+				digitRevealed,
+				arrowRevealed: visible(options[3]),
+				activeOption: list.getAttribute('aria-activedescendant'),
+				submittedAnswers,
+			}, {
+				initiallyVisible: false,
+				digitRevealed: true,
+				arrowRevealed: true,
+				activeOption: options[3].id,
+				submittedAnswers: null,
+			});
+		});
+
 		test('aligns the title with header actions across resizing and acknowledgement', () => {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
@@ -1340,6 +1385,43 @@ suite('ChatQuestionCarouselPart', () => {
 				freeformBelow: true,
 				footer: ['Submit'],
 				submitted: { selectedValue: 'false', freeformValue: undefined },
+			});
+		});
+
+		test('keeps handoff option selection separate from explicit submission', () => {
+			createWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				submitOnOptionSelection: false,
+				allowFreeformInput: false,
+				options: [{
+					id: 'writer',
+					label: 'Write the Message',
+					value: 'writer',
+					description: 'Agent: Writer\nPrompt: Write the message.',
+				}],
+			}]));
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const option = list.querySelector<HTMLElement>('.chat-question-list-item')!;
+			option.click();
+			const afterClick = submittedAnswers?.get('handoff');
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			const afterKeyboardActivation = submittedAnswers?.get('handoff');
+			getFooterButtons()[0].click();
+
+			assert.deepStrictEqual({
+				afterClick,
+				afterKeyboardActivation,
+				submitted: submittedAnswers?.get('handoff'),
+				description: option.querySelector('.chat-question-list-label-desc')?.textContent,
+				ariaLabel: option.getAttribute('aria-label'),
+			}, {
+				afterClick: undefined,
+				afterKeyboardActivation: undefined,
+				submitted: { selectedValue: 'writer', freeformValue: undefined },
+				description: 'Agent: Writer\nPrompt: Write the message.',
+				ariaLabel: 'Option 1: Write the Message. Agent: Writer\nPrompt: Write the message.',
 			});
 		});
 
@@ -2451,8 +2533,10 @@ suite('ChatQuestionCarouselPart', () => {
 				id: 'q1',
 				type: 'singleSelect',
 				title: 'What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				detailedMessage: 'The plan is ready.',
+				showDetailedMessageInSummary: true,
 				options: [
-					{ id: 'fix', label: 'Fix a bug', value: 'fix' },
+					{ id: 'fix', label: 'Fix a bug', value: 'fix', description: 'Agent: Writer\nPrompt: Implement the plan.' },
 					{ id: 'feature', label: 'Implement a feature', value: 'feature' },
 				],
 			}], true, undefined, { q1: { selectedValue: 'fix' } }, true);
@@ -2467,6 +2551,7 @@ suite('ChatQuestionCarouselPart', () => {
 
 			assert.deepStrictEqual({
 				question: question.textContent,
+				questionDetail: widget.domNode.querySelector('.chat-question-summary-question-detail')?.textContent,
 				questionExpandable: question.hasAttribute('aria-expanded'),
 				answer: answerButton.textContent,
 				answerExpanded: answerButton.getAttribute('aria-expanded'),
@@ -2475,11 +2560,13 @@ suite('ChatQuestionCarouselPart', () => {
 				optionsTitle: widget.domNode.querySelector('.chat-question-summary-options-title')?.textContent,
 				options: Array.from(widget.domNode.querySelectorAll('.chat-question-summary-option')).map(option => ({
 					label: option.querySelector('.chat-question-summary-option-label')?.textContent,
+					description: option.querySelector('.chat-question-summary-option-description')?.textContent,
 					selected: option.classList.contains('selected'),
 					hasCompactCheck: !!option.querySelector('.chat-question-summary-option-selected .codicon-check-compact'),
 				})),
 			}, {
 				question: 'Question: What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				questionDetail: 'The plan is ready.',
 				answer: 'Answered: Fix a bug',
 				questionExpandable: false,
 				answerExpanded: 'true',
@@ -2487,8 +2574,8 @@ suite('ChatQuestionCarouselPart', () => {
 				hasChevron: true,
 				optionsTitle: 'Options',
 				options: [
-					{ label: 'Fix a bug', selected: true, hasCompactCheck: true },
-					{ label: 'Implement a feature', selected: false, hasCompactCheck: false },
+					{ label: 'Fix a bug', description: 'Agent: Writer\nPrompt: Implement the plan.', selected: true, hasCompactCheck: true },
+					{ label: 'Implement a feature', description: undefined, selected: false, hasCompactCheck: false },
 				],
 			});
 		});
