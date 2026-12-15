@@ -984,6 +984,8 @@ export class GettingStartedPage extends EditorPane {
 					isExposed: this.categoriesSlideShown,
 					bannerCopyResolved: agentsWindowGraphic.bannerCopyResolved,
 					hide: () => agentsWindowGraphic.hide(),
+					markBannerSeen: () => agentsWindowGraphic.markBannerSeen(),
+					markAgentsWindowOpened: () => agentsWindowGraphic.markAgentsWindowOpened(),
 				},
 				signInCard: {
 					element: signInCard.element,

@@ -91,6 +91,10 @@ export interface IAgentsBannerOptions {
 	 *
 	 * While `shownDesign` is {@link AgentsWindowGraphicVariant.Banner}, the button is the banner's primary action, and a close action
 	 * in the banner's corner hides it with `hide`. While a graphic is shown, the banner's context menu also offers to hide it.
+	 *
+	 * The banner shows its "New" badge until a week after the user first saw it or until they open the Agents window with the button:
+	 * `markBannerSeen` is called whenever the banner is shown while `isExposed` is true, and `markAgentsWindowOpened` when the button
+	 * opens the Agents window.
 	 */
 	readonly graphic?: {
 		readonly element: HTMLElement;
@@ -100,6 +104,8 @@ export interface IAgentsBannerOptions {
 		readonly isExposed: IObservable<boolean>;
 		readonly bannerCopyResolved: IObservable<boolean>;
 		hide(): void;
+		markBannerSeen(): void;
+		markAgentsWindowOpened(): void;
 	};
 	/**
 	 * Shows the card selected by {@link ChatConfiguration.WelcomePageSignInStyle} before the button while the button offers sign-in,
@@ -199,7 +205,13 @@ export function createAgentsBanner(
 	});
 
 	if (options.graphic) {
-		const { design, signedIn, isExposed, bannerCopyResolved } = options.graphic;
+		const graphic = options.graphic;
+		const { design, signedIn, isExposed, bannerCopyResolved } = graphic;
+		disposables.add(autorun(reader => {
+			if (visible.read(reader) && isExposed.read(reader) && graphic.shownDesign.read(reader) === AgentsWindowGraphicVariant.Banner) {
+				graphic.markBannerSeen();
+			}
+		}));
 		disposables.add(autorun(reader => {
 			if (!visible.read(reader) || !signedIn.read(reader) || !isExposed.read(reader)) {
 				return;
@@ -271,6 +283,7 @@ export function createAgentsBanner(
 		}
 
 		telemetryService.publicLog2<AgentsBannerClickedEvent, AgentsBannerClickedClassification>('agentsBanner.clicked', { source: 'welcomePage', action: 'openAgentsWindow' });
+		options.graphic?.markAgentsWindowOpened();
 		commandService.executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.WelcomeTryOut }).catch(onUnexpectedError);
 	}));
 

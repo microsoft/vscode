@@ -440,9 +440,22 @@ suite('AgentsBanner graphic', () => {
 				menus.push(delegate);
 			}
 		}();
+		/** The calls that record that the user saw the banner and opened the Agents window, in order. */
+		const marks: string[] = [];
 		const banner = createAgentsBanner(
-			{ cssClass: 'agents-banner', graphic: { element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide() } },
-			new class extends mock<ICommandService>() { }(),
+			{
+				cssClass: 'agents-banner',
+				graphic: {
+					element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: exposed, bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide(),
+					markBannerSeen: () => { marks.push('seen'); graphic.markBannerSeen(); },
+					markAgentsWindowOpened: () => { marks.push('opened'); graphic.markAgentsWindowOpened(); },
+				},
+			},
+			new class extends mock<ICommandService>() {
+				override async executeCommand<R>(): Promise<R | undefined> {
+					return undefined;
+				}
+			}(),
 			telemetryService,
 			configurationService,
 			chatEntitlementService,
@@ -470,6 +483,8 @@ suite('AgentsBanner graphic', () => {
 			graphicElement: graphic.element,
 			shownDesign: () => graphic.shownDesign.get(),
 			title: () => banner.element.querySelector('.agents-window-banner-title')?.textContent,
+			newBadge: () => banner.element.querySelector('.agents-window-graphic-badge')?.textContent,
+			marks,
 			hide: () => graphic.hide(),
 			rightClick: () => openMenu(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
 			pressShiftF10: () => openMenu(new KeyboardEvent('keydown', { key: 'F10', code: 'F10', keyCode: 121, shiftKey: true, bubbles: true, cancelable: true })),
@@ -705,6 +720,29 @@ suite('AgentsBanner graphic', () => {
 				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
 			},
 		});
+	});
+
+	test('records that the banner was seen while the page is shown, and removes its New badge once the button opens the Agents window', async () => {
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, new TestExperimentTriggerTelemetryService(), { exposed: false });
+		const steps = [{ marks: [...banner.marks], badge: banner.newBadge() }];
+		// The window comparison isn't the banner.
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(false);
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.setExposed(true);
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+		banner.element.querySelector<HTMLButtonElement>('.agents-banner-button')!.click();
+		steps.push({ marks: [...banner.marks], badge: banner.newBadge() });
+
+		assert.deepStrictEqual(steps, [
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: [], badge: 'New' },
+			{ marks: ['seen'], badge: 'New' },
+			{ marks: ['seen', 'opened'], badge: undefined },
+		]);
 	});
 
 	test('offers no context menu while the page drops the graphic or no graphic is selected', async () => {
