@@ -234,7 +234,7 @@ suite('TitlebarPart colors', () => {
 		store.add(toDisposable(() => workbench.remove()));
 
 		const titlebar = append(workbench, $('.part.titlebar.inactive'));
-		const container = append(titlebar, $('.titlebar-container'));
+		const container = append(titlebar, $('.titlebar-container.has-center'));
 		const titlebarCenter = append(container, $('.titlebar-center'));
 		const windowTitle = append(titlebarCenter, $('.window-title'));
 		const commandCenter = append(windowTitle, $('.command-center'));
