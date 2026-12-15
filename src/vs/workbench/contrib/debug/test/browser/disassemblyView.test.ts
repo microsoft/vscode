@@ -31,10 +31,17 @@ suite('Debug - Disassembly View', () => {
 		const store = disposables.add(new DisposableStore());
 		const configurationService = new TestConfigurationService({ debug: { disassemblyView: { closeOnEnd } } });
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
-		const focusedSession = upcastPartial<IDebugSession>({ getId: () => 'focused' });
-		const otherSession = upcastPartial<IDebugSession>({ getId: () => 'other' });
+		const sessionA = upcastPartial<IDebugSession>({ getId: () => 'a' });
+		const sessionB = upcastPartial<IDebugSession>({ getId: () => 'b' });
 		const onDidEndSession = store.add(new Emitter<{ session: IDebugSession; restart: boolean }>());
-		const editors: IEditorIdentifier[] = [{ groupId: 1, editor: DisassemblyViewInput.instance }];
+		const inputA = store.add(new DisassemblyViewInput());
+		inputA.session = sessionA;
+		const inputB = store.add(new DisassemblyViewInput());
+		inputB.session = sessionB;
+		const editors: IEditorIdentifier[] = [
+			{ groupId: 1, editor: inputA },
+			{ groupId: 2, editor: inputB }
+		];
 		let closeCalls = 0;
 		let closedEditors: readonly IEditorIdentifier[] = [];
 		const editorService = upcastPartial<IEditorService>({
@@ -48,29 +55,31 @@ suite('Debug - Disassembly View', () => {
 		});
 		const debugService = upcastPartial<IDebugService>({
 			onDidEndSession: onDidEndSession.event,
-			getViewModel: () => upcastPartial<IViewModel>({ focusedSession })
+			getViewModel: () => upcastPartial<IViewModel>({ focusedSession: sessionB })
 		});
 		const contribution = new DisassemblyViewContribution(editorService, debugService, contextKeyService, configurationService);
 		store.add(toDisposable(() => contribution.dispose()));
 
-		return { closeCalls: () => closeCalls, closedEditors: () => closedEditors, editors, focusedSession, otherSession, onDidEndSession };
+		return { closeCalls: () => closeCalls, closedEditors: () => closedEditors, inputA, inputB, sessionA, sessionB, onDidEndSession };
 	}
 
-	test('closes the focused session disassembly when its session ends', () => {
-		const { closeCalls, closedEditors, editors, focusedSession, otherSession, onDidEndSession } = createContribution(true);
+	test('closes only the disassembly input belonging to the ended session', () => {
+		const { closeCalls, closedEditors, inputA, inputB, sessionA, sessionB, onDidEndSession } = createContribution(true);
 
-		onDidEndSession.fire({ session: otherSession, restart: false });
-		onDidEndSession.fire({ session: focusedSession, restart: true });
+		onDidEndSession.fire({ session: sessionA, restart: true });
 		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
 
-		onDidEndSession.fire({ session: focusedSession, restart: false });
-		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, editors]);
+		onDidEndSession.fire({ session: sessionA, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: inputA }]]);
+
+		onDidEndSession.fire({ session: sessionB, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [2, [{ groupId: 2, editor: inputB }]]);
 	});
 
 	test('keeps the Disassembly View open when closing on session end is disabled', () => {
-		const { closeCalls, closedEditors, focusedSession, onDidEndSession } = createContribution(false);
+		const { closeCalls, closedEditors, sessionA, onDidEndSession } = createContribution(false);
 
-		onDidEndSession.fire({ session: focusedSession, restart: false });
+		onDidEndSession.fire({ session: sessionA, restart: false });
 		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
 	});
 
@@ -99,6 +108,7 @@ suite('Debug - Disassembly View', () => {
 		const viewModel = upcastPartial<IViewModel>({
 			focusedSession: session,
 			focusedStackFrame: stackFrame,
+			onDidFocusSession: Event.None,
 			onDidFocusStackFrame: Event.None,
 		});
 		const instantiationService = workbenchInstantiationService({
@@ -115,6 +125,7 @@ suite('Debug - Disassembly View', () => {
 		const container = mainWindow.document.body.appendChild($('div'));
 		container.style.width = '500px';
 		store.add(toDisposable(() => container.remove()));
+		store.add(DisassemblyViewInput.instance);
 		const view = store.add(instantiationService.createInstance(DisassemblyView, new TestEditorGroupView(0)));
 		const focused = new DeferredPromise<void>();
 		const observer = new mainWindow.MutationObserver(() => {

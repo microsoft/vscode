@@ -10,7 +10,7 @@ import { ITableContextMenuEvent, ITableRenderer, ITableVirtualDelegate } from '.
 import { binarySearch2 } from '../../../../base/common/arrays.js';
 import { Color } from '../../../../base/common/color.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { Constants } from '../../../../base/common/uint.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -205,6 +205,9 @@ export class DisassemblyView extends EditorPane {
 
 	protected createEditor(parent: HTMLElement): void {
 		this._enableSourceCodeRender = this._configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.showSourceCode;
+		const input = DisassemblyViewInput.instance;
+		input.session = this._debugService.getViewModel().focusedSession;
+		this._register(this._debugService.getViewModel().onDidFocusSession(session => input.session = session));
 		const lineHeight = this.fontInfo.lineHeight;
 		const thisOM = this;
 		const delegate = new class implements ITableVirtualDelegate<IDisassembledInstructionEntry> {
@@ -964,13 +967,11 @@ class AccessibilityProvider implements IListAccessibilityProvider<IDisassembledI
 	}
 }
 
-export class DisassemblyViewContribution implements IWorkbenchContribution {
+export class DisassemblyViewContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.disassemblyView';
 
-	private readonly _onDidActiveEditorChangeListener: IDisposable;
-	private readonly _onDidEndSessionListener: IDisposable;
-	private _onDidChangeModelLanguage: IDisposable | undefined;
+	private readonly _onDidChangeModelLanguage = this._register(new MutableDisposable<IDisposable>());
 	private _languageSupportsDisassembleRequest: IContextKey<boolean> | undefined;
 
 	constructor(
@@ -979,15 +980,13 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IConfigurationService configurationService: IConfigurationService
 	) {
+		super();
 		contextKeyService.bufferChangeEvents(() => {
 			this._languageSupportsDisassembleRequest = CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST.bindTo(contextKeyService);
 		});
 
 		const onDidActiveEditorChangeListener = () => {
-			if (this._onDidChangeModelLanguage) {
-				this._onDidChangeModelLanguage.dispose();
-				this._onDidChangeModelLanguage = undefined;
-			}
+			this._onDidChangeModelLanguage.clear();
 
 			const activeTextEditorControl = editorService.activeTextEditorControl;
 			if (isCodeEditor(activeTextEditorControl)) {
@@ -996,7 +995,7 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 				// support disassembly
 				this._languageSupportsDisassembleRequest?.set(!!language && debugService.getAdapterManager().someDebuggerInterestedInLanguage(language));
 
-				this._onDidChangeModelLanguage = activeTextEditorControl.onDidChangeModelLanguage(e => {
+				this._onDidChangeModelLanguage.value = activeTextEditorControl.onDidChangeModelLanguage(e => {
 					this._languageSupportsDisassembleRequest?.set(debugService.getAdapterManager().someDebuggerInterestedInLanguage(e.newLanguage));
 				});
 			} else {
@@ -1005,22 +1004,14 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 		};
 
 		onDidActiveEditorChangeListener();
-		this._onDidActiveEditorChangeListener = editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener);
+		this._register(editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener));
 
-		// The Disassembly View follows the focused session.
-		this._onDidEndSessionListener = debugService.onDidEndSession(({ session, restart }) => {
+		this._register(debugService.onDidEndSession(({ session, restart }) => {
 			if (!restart &&
-				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&
-				debugService.getViewModel().focusedSession === session) {
-				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
+				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd) {
+				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput && editor.session === session));
 			}
-		});
-	}
-
-	dispose(): void {
-		this._onDidActiveEditorChangeListener.dispose();
-		this._onDidEndSessionListener.dispose();
-		this._onDidChangeModelLanguage?.dispose();
+		}));
 	}
 }
 
