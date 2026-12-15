@@ -18,6 +18,12 @@ const animationFrame = [{ messageId: 'animationFrame' }];
 
 const cases = {
 	valid: [
+		`sinon.createSandbox();`,
+		`sinon.createSandbox({});`,
+		`sinon.createSandbox({ useFakeTimers: false });`,
+		`const disabled = false; sinon.createSandbox({ useFakeTimers: disabled });`,
+		`sinon.createSandbox({ useFakeTimers: { toFake: ['Date'] } });`,
+		`const timers = { toFake: ['setTimeout', 'clearTimeout'] }; const options = { useFakeTimers: timers }; sinon.createSandbox(options);`,
 		`sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });`,
 		`sinon.useFakeTimers({ now: 1000, 'toFake': ['Date'] });`,
 		`const sandbox = sinon.createSandbox(); sandbox.useFakeTimers({ ['toFake']: ['setInterval', 'clearInterval'] });`,
@@ -40,6 +46,13 @@ const cases = {
 		`const { timers: toFake } = { timers: ['Date'] }; sinon.useFakeTimers({ toFake });`,
 	],
 	invalid: [
+		{ code: `sinon.createSandbox({ useFakeTimers: true });`, errors: explicit },
+		{ code: `sinon.createSandbox({ useFakeTimers: {} });`, errors: explicit },
+		{ code: `sinon.createSandbox({ useFakeTimers: { toFake: [] } });`, errors: explicit },
+		{ code: `sinon.createSandbox({ useFakeTimers: { toFake: ['requestAnimationFrame'] } });`, errors: animationFrame },
+		{ code: `import { createSandbox as create } from 'sinon'; create({ useFakeTimers: true });`, errors: explicit },
+		{ code: `const timers = { toFake: ['cancelAnimationFrame'] }; sinon.createSandbox({ useFakeTimers: timers });`, errors: animationFrame },
+		{ code: `sinon.createSandbox({ ...options });`, errors: explicit },
 		{ code: `sinon.useFakeTimers();`, errors: explicit },
 		{ code: `sinon.useFakeTimers(1000);`, errors: explicit },
 		{ code: `sinon.useFakeTimers(undefined);`, errors: explicit },

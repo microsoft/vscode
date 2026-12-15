@@ -190,10 +190,21 @@ export default new class NoUnrestrictedFakeTimers implements CreateRule {
 
 		let hasSinon = false;
 		const calls: ESTree.CallExpression[] = [];
+
+		function validateTimers(call: ESTree.CallExpression, options: ESTree.Node | undefined): void {
+			const toFake = options && property(options, 'toFake');
+			const names = toFake && timerNames(toFake);
+			if (!names?.length) {
+				context.report({ node: call, messageId: 'explicit' });
+			} else if (names.includes('requestAnimationFrame') || names.includes('cancelAnimationFrame')) {
+				context.report({ node: call, messageId: 'animationFrame' });
+			}
+		}
+
 		return {
 			ImportDeclaration: node => { hasSinon ||= node.source.value === 'sinon'; },
 			CallExpression: node => {
-				if (node.callee.type === 'Identifier' || node.callee.type === 'MemberExpression' && (node.callee.computed || propertyName(node.callee.property) === 'useFakeTimers')) {
+				if (node.callee.type === 'Identifier' || node.callee.type === 'MemberExpression' && (node.callee.computed || ['useFakeTimers', 'createSandbox'].includes(propertyName(node.callee.property) ?? ''))) {
 					calls.push(node);
 				}
 			},
@@ -202,16 +213,19 @@ export default new class NoUnrestrictedFakeTimers implements CreateRule {
 					return;
 				}
 				for (const call of calls) {
-					if (binding(call.callee) !== 'useFakeTimers') {
-						continue;
-					}
-					const options = call.arguments[0];
-					const toFake = options && property(options, 'toFake');
-					const names = toFake && timerNames(toFake);
-					if (!names?.length) {
-						context.report({ node: call, messageId: 'explicit' });
-					} else if (names.includes('requestAnimationFrame') || names.includes('cancelAnimationFrame')) {
-						context.report({ node: call, messageId: 'animationFrame' });
+					const method = binding(call.callee);
+					if (method === 'useFakeTimers') {
+						validateTimers(call, call.arguments[0]);
+					} else if (method === 'createSandbox' && call.arguments[0]) {
+						const timerOptions = property(call.arguments[0], 'useFakeTimers');
+						if (timerOptions === null) {
+							continue;
+						}
+						const value = timerOptions && constant(timerOptions);
+						if (value?.type === 'Literal' && !value.value) {
+							continue;
+						}
+						validateTimers(call, timerOptions ?? undefined);
 					}
 				}
 			},
