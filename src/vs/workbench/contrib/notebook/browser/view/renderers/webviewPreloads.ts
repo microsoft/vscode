@@ -2469,6 +2469,7 @@ async function webviewPreloads(ctx: PreloadContext) {
 
 	class MarkdownCodeBlock {
 		private static pendingCodeBlocksToHighlight = new Map<string, HTMLElement>();
+		private static nextCodeBlockId = 0;
 
 		public static highlightCodeBlock(id: string, html: string) {
 			const el = MarkdownCodeBlock.pendingCodeBlocksToHighlight.get(id);
@@ -2487,11 +2488,11 @@ async function webviewPreloads(ctx: PreloadContext) {
 
 		public static requestHighlightCodeBlock(root: HTMLElement | ShadowRoot) {
 			const codeBlocks: Array<{ value: string; lang: string; id: string }> = [];
-			let i = 0;
 			for (const el of root.querySelectorAll('.vscode-code-block')) {
 				const lang = el.getAttribute('data-vscode-code-block-lang');
 				if (el.textContent && lang) {
-					const id = `${Date.now()}-${i++}`;
+					// Unique across calls: cells rendered in the same millisecond must not share ids
+					const id = `${MarkdownCodeBlock.nextCodeBlockId++}`;
 					codeBlocks.push({ value: el.textContent, lang: lang, id });
 					MarkdownCodeBlock.pendingCodeBlocksToHighlight.set(id, el as HTMLElement);
 				}
