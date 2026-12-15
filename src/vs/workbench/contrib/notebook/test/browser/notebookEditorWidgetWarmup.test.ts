@@ -184,7 +184,7 @@ class TestNotebookEditorWidget extends NotebookEditorWidget {
 	}
 }
 
-suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-enable after fixing fake rAF teardown (#353530)
+suite('NotebookEditorWidget markdown renderer warmup', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
 	let services: TestInstantiationService;
@@ -201,7 +201,14 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 	});
 
 	teardown(() => {
-		clock.restore();
+		// The shared animation frame runner of `mainWindow` (see `DOM.scheduleAtNextAnimationFrame`) requests
+		// one native frame at a time. Run a frame requested through the fake clock before restoring it,
+		// otherwise the runner keeps waiting for that frame and later tests never get an animation frame.
+		try {
+			clock.runToFrame();
+		} finally {
+			clock.restore();
+		}
 	});
 
 	function createServices(): TestInstantiationService {
