@@ -703,7 +703,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			if (method === 'githubEnvironment') {
 				const name = await this._quickInputService.input({
 					title: localize('remoteConnections.rename', "Change Sharing Name"),
-					prompt: localize('remoteConnections.renamePrompt', "Enter the sharing name other devices will see."),
+					prompt: localize('remoteConnections.renamePrompt', "Enter the name your other devices will see."),
 					value: currentName,
 					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});

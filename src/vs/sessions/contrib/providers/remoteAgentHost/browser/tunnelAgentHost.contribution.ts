@@ -306,6 +306,8 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 			// This computer's own tunnel runs sessions directly as This Computer, and a tunnel shared next to a GitHub environment is listed by the environment.
 			isVisibleInEnvironmentPicker: derived(this, reader => !isLocal.read(reader) && !this._devTunnelSharing.tunnelIds.read(reader).has(tunnelId)),
 			connectOnDemand: () => this._connectTunnel(address, { userInitiated: true }),
+			// Disconnecting on web suppresses auto-connect; on desktop it removes the tunnel.
+			isUserDisconnected: () => this._tunnelService.isAutoConnectSuppressed(tunnelId),
 			disconnectOnDemand: () => this._disconnectTunnel(address),
 			removeOnDemand: () => this._removeTunnel(address),
 		});

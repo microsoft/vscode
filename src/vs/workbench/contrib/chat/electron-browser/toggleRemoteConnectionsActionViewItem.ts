@@ -372,7 +372,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	private _getSharingSwitch(): IActionWidgetDropdownAction {
 		// Shows the state the last choice leads to, also from another surface, while it is being applied.
 		const shown = this._sharing.pendingMethod ?? this._sharing.activeMethod;
-		const label = localize('remoteConnections.shareThisComputer', "Share This Computer");
+		const label = localize('remoteConnections.accessFromYourDevices', "Access from Your Devices");
 		const detail = getSharingSwitchDetail(shown);
 		return {
 			// Not checkable, so the row reads as a menu item holding a switch rather than as a checkbox.
@@ -536,8 +536,8 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 		} else {
 			const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 			lines.push(agentsUrl
-				? localize('tunnelHost.hover.idle', "Allow connections from other machines and {0}", `[${agentsUrl.replace(/https?:\/\//, '')}](${agentsUrl})`)
-				: localize('tunnelHost.hover.idle.noWebUrl', "Allow connections from other machines"));
+				? localize('tunnelHost.hover.idle', "Allow connections from your other machines and {0}", `[${agentsUrl.replace(/https?:\/\//, '')}](${agentsUrl})`)
+				: localize('tunnelHost.hover.idle.noWebUrl', "Allow connections from your other machines"));
 		}
 
 		lines.push(localize('tunnelHost.hover.method', "Connection method: Dev Tunnels"));
@@ -566,7 +566,7 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 		}
 		const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 		return agentsUrl
-			? localize('tunnelHost.hover.idle.ariaLabel', "Allow connections from other machines and {0}", agentsUrl.replace(/https?:\/\//, ''))
-			: localize('tunnelHost.hover.idle.ariaLabel.noWebUrl', "Allow connections from other machines");
+			? localize('tunnelHost.hover.idle.ariaLabel', "Allow connections from your other machines and {0}", agentsUrl.replace(/https?:\/\//, ''))
+			: localize('tunnelHost.hover.idle.ariaLabel.noWebUrl', "Allow connections from your other machines");
 	}
 }

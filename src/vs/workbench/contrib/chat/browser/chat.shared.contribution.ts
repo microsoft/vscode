@@ -1127,8 +1127,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ComputerUseTipEnabled]: {
 			type: 'boolean',
-			default: false,
-			tags: ['experimental'],
+			default: true,
 			experiment: { mode: 'startup' },
 			description: nls.localize('chat.computerUseTip.enabled', "Controls whether chat tips can suggest turning on Computer Use in Copilot agent host chats where it is off."),
 		},

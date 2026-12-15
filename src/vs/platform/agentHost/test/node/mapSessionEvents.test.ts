@@ -2904,16 +2904,16 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	});
 
-	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its predicted marker, and its note never shows in history; other host automation is not, and keeps all its text', async () => {
 		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
-		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+		const ask = (toolCallId: string, answer: string, content: string, predicted?: string): ISessionEvent[] => [
 			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
 			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
-			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content }, ...(predicted ? { toolTelemetry: { properties: { predicted } } } : {}) } },
 		];
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
-			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`, 'true'),
 			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];

@@ -1640,6 +1640,34 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		assert.ok(existsSync(join(wtPath, 'keep.txt')));
 	});
 
+	(hasGit ? test : test.skip)('fastForwardBranch moves a branch up to a descendant, but not one with commits of its own or that a worktree has checked out', async () => {
+		const dir = initRepo();
+		const run = (...args: string[]) => cp.execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' }).trim();
+		run('branch', 'behind');
+		run('branch', 'diverged');
+		run('branch', 'checkedOut');
+		run('commit', '-q', '--allow-empty', '-m', 'newer');
+		const newer = run('rev-parse', 'main');
+		run('update-ref', 'refs/heads/diverged', run('commit-tree', '-p', 'diverged', '-m', 'mine', run('rev-parse', 'diverged^{tree}')));
+		const diverged = run('rev-parse', 'diverged');
+		run('checkout', '-q', 'checkedOut');
+		const checkedOut = run('rev-parse', 'checkedOut');
+
+		const moved = {
+			behind: await svc!.fastForwardBranch(URI.file(dir), 'behind', 'main'),
+			diverged: await svc!.fastForwardBranch(URI.file(dir), 'diverged', 'main'),
+			checkedOut: await svc!.fastForwardBranch(URI.file(dir), 'checkedOut', 'main'),
+		};
+
+		assert.deepStrictEqual({ moved, behind: run('rev-parse', 'behind'), diverged: run('rev-parse', 'diverged'), checkedOut: run('rev-parse', 'HEAD'), status: run('status', '--porcelain') }, {
+			moved: { behind: true, diverged: false, checkedOut: false },
+			behind: newer,
+			diverged,
+			checkedOut,
+			status: '',
+		});
+	});
+
 	(hasGit ? test : test.skip)('createBranch preserves dirty changes and leaves the base branch unchanged', async () => {
 		const dir = initRepo();
 		const fs = await import('fs/promises');

@@ -40,7 +40,7 @@ suite('codex protocol freshness check helpers', () => {
 
 	test('filterCodexInputs keeps only codex generation inputs', () => {
 		const changed = [
-			`${GENERATED_DIR}/index.ts`,
+			`${GENERATED_DIR}/codexProtocol.ts`,
 			`${GENERATED_DIR}/nested/Thing.ts`,
 			`${GENERATED_DIR}/README.md`,
 			'build/codex/codex-version.txt',
@@ -51,7 +51,7 @@ suite('codex protocol freshness check helpers', () => {
 			'README.md',
 		];
 		assert.deepStrictEqual(filterCodexInputs(changed), [
-			`${GENERATED_DIR}/index.ts`,
+			`${GENERATED_DIR}/codexProtocol.ts`,
 			`${GENERATED_DIR}/nested/Thing.ts`,
 			'build/codex/codex-version.txt',
 		]);
