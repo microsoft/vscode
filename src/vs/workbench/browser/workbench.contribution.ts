@@ -345,6 +345,17 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': true,
 				'markdownDescription': localize('dragToOpenWindowModifier', "Controls if editors can be dragged out of the window to open them in a new window. Press and hold the `{0}` key while dragging to toggle this dynamically.", isMacintosh ? 'Option' : 'Alt')
 			},
+			'workbench.editor.newWindowDimensions': {
+				'type': 'string',
+				'enum': ['default', 'maximized'],
+				'enumDescriptions': [
+					localize('workbench.editor.newWindowDimensions.default', "Open new editor windows at a default size in the center of the active window."),
+					localize('workbench.editor.newWindowDimensions.maximized', "Open new editor windows maximized.")
+				],
+				'default': 'default',
+				'included': isNative,
+				'markdownDescription': localize({ key: 'editorNewWindowDimensions', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the dimensions of editor windows opened with commands such as **Move Editor into New Window**. Editors dragged out of the window open where they are dropped. Use {0} to control the dimensions of new VS Code windows.", '`#window.newWindowDimensions#`')
+			},
 			'workbench.editor.focusRecentEditorAfterClose': {
 				'type': 'boolean',
 				'description': localize('focusRecentEditorAfterClose', "Controls whether editors are closed in most recently used order or from left to right."),
