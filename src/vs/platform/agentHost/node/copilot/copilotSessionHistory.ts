@@ -21,7 +21,7 @@ import { isShellTool } from './copilotToolDisplay.js';
  */
 const unusedHistoryEventTypes: ReadonlySet<string> = new Set(['system.message', 'hook.start', 'hook.end', 'permission.requested', 'permission.completed']);
 
-/** Reads a complete backward-paged snapshot from either the live or persisted SDK event log. */
+/** Reads a complete backward-paged snapshot, observing cancellation at page boundaries without aborting an in-flight read. */
 export async function readCopilotSessionEvents(readPage: (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>, token: CancellationToken): Promise<SessionEvent[]> {
 	const pages: SessionEvent[][] = [];
 	const seenCursors = new Set<string>();

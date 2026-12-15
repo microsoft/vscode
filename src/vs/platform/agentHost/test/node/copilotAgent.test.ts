@@ -12387,6 +12387,51 @@ suite('CopilotAgent', () => {
 			}
 		});
 
+		for (const close of ['session finalization', 'agent shutdown'] as const) {
+			test(`stops an isolated history read between pages on ${close}`, async () => {
+				const pageStarted = new DeferredPromise<void>();
+				const finishPage = new DeferredPromise<void>();
+				const cursors: (string | undefined)[] = [];
+				const { agent, clients, options, launches } = setup(undefined, [], [], undefined, {
+					onClientCreated: client => {
+						client.rpc.sessions.readPersistedEvents = async ({ cursor }) => {
+							cursors.push(cursor);
+							pageStarted.complete();
+							await finishPage.p;
+							return { events: [], cursor: 'next', hasMore: cursor === undefined, cursorStatus: 'ok' };
+						};
+					},
+				});
+				const session = AgentSession.uri('copilotcli', 'closing-isolated-history');
+				const chat = defaultChatUri(session);
+				const credentials = { getCredential: () => { assert.fail('History must not request a credential'); } };
+				const context = { ...exactChatContext(session, chat, session), credentials };
+				afterTest(() => disposeAgent(agent));
+
+				await agent.materializeChat(chat, context, undefined);
+				const read = assert.rejects(agent.chats.getMessages(chat, context), isCancellationError);
+				try {
+					await pageStarted.p;
+					let closed = false;
+					const closing = (close === 'agent shutdown' ? agent.shutdown() : agent['_finalizeConfigurationScope'](session, AgentSession.id(session), false)).then(() => { closed = true; });
+					await timeout(0);
+					const whilePageInFlight = { closed, stops: clients.map(client => client.stopCallCount) };
+					finishPage.complete();
+					await Promise.all([read, closing]);
+
+					assert.deepStrictEqual({
+						whilePageInFlight,
+						cursors,
+						stops: clients.map(client => client.stopCallCount),
+						modes: options.map(option => option.mode),
+						launches: launches.length,
+					}, { whilePageInFlight: { closed: false, stops: [0] }, cursors: [undefined], stops: [1], modes: ['empty'], launches: 0 });
+				} finally {
+					finishPage.complete();
+				}
+			});
+		}
+
 		for (const failure of ['expired', 'repeated', 'rpc'] as const) {
 			test(`fails an isolated ${failure} history read explicitly and stops its storage client`, async () => {
 				let failed = false;

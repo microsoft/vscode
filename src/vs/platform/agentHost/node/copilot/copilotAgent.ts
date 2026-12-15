@@ -889,9 +889,15 @@ class CopilotSessionLifetime {
 	private readonly _sessionSequencer = new Sequencer();
 	private readonly _chatSequencer = new SequencerByKey<string>();
 	private readonly _queuedWork = new Set<Promise<void>>();
+	private _closing = new CancellationTokenSource();
 
 	get isPermanentlyClosed(): boolean {
 		return this._isPermanentlyClosed;
+	}
+
+	/** Signals teardown before it waits for leases to drain. */
+	get closingToken(): CancellationToken {
+		return this._closing.token;
 	}
 
 	queueSession<T>(task: () => Promise<T>): Promise<T> {
@@ -991,6 +997,7 @@ class CopilotSessionLifetime {
 		}
 
 		this._isDisposing = true;
+		this._closing.dispose(true);
 		this._reopened?.complete();
 		this._reopened = undefined;
 		const previous = this._exclusiveTail;
@@ -1002,6 +1009,7 @@ class CopilotSessionLifetime {
 				this._isPermanentlyClosed = true;
 			} catch (error) {
 				if (!this._isPermanentlyClosed) {
+					this._closing = new CancellationTokenSource();
 					this._isDisposing = false;
 					this._reopened?.complete();
 					this._reopened = undefined;
@@ -1022,6 +1030,7 @@ class CopilotSessionLifetime {
 
 	async close(): Promise<void> {
 		this._isPermanentlyClosed = true;
+		this._closing.dispose(true);
 		this._reopened?.complete();
 		this._reopened = undefined;
 		await this._waitForQueuedWork();
@@ -10764,15 +10773,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private async _doReadPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
 		const lifetime = this._getOrCreateSessionLifetime(context.lifetimeId);
 		const lease = await lifetime?.acquire();
-		if (!lease) {
+		if (!lifetime || !lease) {
 			throw new CancellationError();
 		}
 		try {
+			const token = lifetime.closingToken;
 			const [events, metadata] = await Promise.all([
 				this._withChatStorageClient(context.chatKey, client => readCopilotSessionEvents(cursor =>
-					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), CancellationToken.None), true).catch(async error => {
+					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), token), true).catch(async error => {
 						if (!isCopilotJournalCorruptionError(error)) {
 							throw error;
+						}
+						if (token.isCancellationRequested) {
+							throw new CancellationError();
 						}
 						if (this._readOnlyChatInputErrors.get(context.chatKey)?.errorType !== 'sessionAdoptionPending') {
 							this._readOnlyChatInputErrors.set(context.chatKey, getReadOnlyHistoryError(error)!);
@@ -10785,7 +10798,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					}),
 				this._readSessionMetadata({ storage: context.resource, owner: context.ownerSession }, context.workspaceless),
 			]);
-			if (this._isShuttingDown) {
+			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
 			const reference = this._sessionDataService.openDatabase(context.resource);
