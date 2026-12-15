@@ -20,7 +20,7 @@ import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { createMatches, FuzzyScore, IMatch } from '../../../../base/common/filters.js';
-import { DisposableStore, dispose, IDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { posix } from '../../../../base/common/path.js';
 import { commonSuffixLength } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -157,6 +157,7 @@ export class CallStackView extends ViewPane {
 	private tree!: WorkbenchCompressibleAsyncDataTree<IDebugModel, CallStackItem, FuzzyScore>;
 	private autoExpandedSessions = new Set<IDebugSession>();
 	private selectionNeedsUpdate = false;
+	private readonly sessionNameListeners = this._register(new DisposableMap<IDebugSession, DisposableStore>());
 
 	constructor(
 		private options: IViewletViewOptions,
@@ -173,6 +174,34 @@ export class CallStackView extends ViewPane {
 		@IMenuService private readonly menuService: IMenuService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+
+		const registerSessionListeners = (session: IDebugSession) => {
+			if (this.sessionNameListeners.get(session)) {
+				return;
+			}
+
+			this.updateSessionDescription();
+
+			const sessionListeners = new DisposableStore();
+			this.sessionNameListeners.set(session, sessionListeners);
+			sessionListeners.add(session.onDidChangeName(() => {
+				this.updateSessionDescription();
+				// The tree node can be added asynchronously after the session starts.
+				if (this.tree?.hasNode(session)) {
+					this.tree.rerender(session);
+				}
+			}));
+			if (session.parentSession) {
+				this.autoExpandedSessions.delete(session.parentSession);
+			}
+		};
+		this._register(this.debugService.onDidNewSession(registerSessionListeners));
+		this._register(this.debugService.onDidEndSession(({ session, restart }) => {
+			if (!restart) {
+				this.sessionNameListeners.deleteAndDispose(session);
+			}
+		}));
+		this.debugService.getModel().getSessions().forEach(registerSessionListeners);
 
 		// Create scheduler to prevent unnecessary flashing of tree when reacting to changes
 		this.onCallStackChangeScheduler = this._register(new RunOnceScheduler(async () => {
@@ -343,6 +372,7 @@ export class CallStackView extends ViewPane {
 		}));
 
 		this._register(this.debugService.getModel().onDidChangeCallStack(() => {
+			this.updateSessionDescription();
 			if (!this.isBodyVisible()) {
 				this.needsRefresh = true;
 				return;
@@ -382,26 +412,24 @@ export class CallStackView extends ViewPane {
 			}
 		}));
 
-		this._register(this.debugService.onDidNewSession(s => {
-			const sessionListeners: IDisposable[] = [];
-			sessionListeners.push(s.onDidChangeName(() => {
-				// this.tree.updateChildren is called on a delay after a session is added,
-				// so don't rerender if the tree doesn't have the node yet
-				if (this.tree.hasNode(s)) {
-					this.tree.rerender(s);
-				}
-			}));
-			sessionListeners.push(s.onDidEndAdapter(() => dispose(sessionListeners)));
-			if (s.parentSession) {
-				// A session we already expanded has a new child session, allow to expand it again.
-				this.autoExpandedSessions.delete(s.parentSession);
-			}
-		}));
 	}
 
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
 		this.tree.layout(height, width);
+	}
+
+	/**
+	 * When a single session is shown, its threads are rendered flat without the
+	 * session node, so surface the session name in the view title instead.
+	 */
+	private updateSessionDescription(): void {
+		const sessions = this.debugService.getModel().getSessions();
+		const flat = sessions.length === 1 && !this.debugService.getViewModel().isMultiSessionView();
+		const description = flat ? sessions[0].getLabel() : undefined;
+		if (description !== this.titleDescription) {
+			this.updateTitleDescription(description);
+		}
 	}
 
 	override focus(): void {

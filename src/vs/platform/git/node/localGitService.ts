@@ -10,7 +10,7 @@ import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { isEqualOrParent } from '../../../base/common/extpath.js';
 import { Disposable, DisposableMap, IDisposable } from '../../../base/common/lifecycle.js';
-import { basename, dirname, join, normalize, resolve, win32 } from '../../../base/common/path.js';
+import { basename, dirname, join, normalize, posix, resolve, win32 } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
@@ -114,12 +114,31 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		return undefined;
 	}
 
+	private _getPathEntries(): readonly string[] {
+		const pathValue = this._getEnvValue('PATH');
+		if (!pathValue) {
+			return [];
+		}
+		const delimiter = this._platform === 'win32' ? ';' : ':';
+		return pathValue
+			.split(delimiter)
+			.map(entry => {
+				const trimmed = entry.trim();
+				return this._platform === 'win32' ? trimmed.replace(/^"(.*)"$/, '$1').trim() : trimmed;
+			})
+			.filter(Boolean);
+	}
+
 	private _getGitExecutableCandidates(hints: readonly string[]): readonly string[] {
 		const candidates: string[] = [];
 		const seen = new Set<string>();
 		const add = (candidate: string | undefined) => {
-			if (candidate && !seen.has(candidate)) {
-				seen.add(candidate);
+			if (!candidate) {
+				return;
+			}
+			const key = this._platform === 'win32' ? win32.normalize(candidate).toLowerCase() : candidate;
+			if (!seen.has(key)) {
+				seen.add(key);
 				candidates.push(candidate);
 			}
 		};
@@ -138,6 +157,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 			if (localAppData) {
 				add(win32.join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'));
 			}
+			for (const entry of this._getPathEntries()) {
+				if (win32.isAbsolute(entry)) {
+					add(win32.join(entry, 'git.exe'));
+				}
+			}
+			return candidates;
 		}
 
 		add('git');
@@ -590,21 +615,62 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	}
 
 	async getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined> {
-		try {
-			const root = (await this._exec(operationId, ['rev-parse', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
-			return root ? normalize(root) : undefined;
-		} catch (error) {
-			if (isCancellationError(error)) {
+		return this._runOperation(operationId, async () => {
+			try {
+				const rawRoot = (await this._exec(operationId, ['rev-parse', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+				if (!rawRoot) {
+					return undefined;
+				}
+				const repositoryRootPath = normalize(rawRoot);
+				const pathModule = this._platform === 'win32' ? win32 : posix;
+				const ignoreCase = this._platform !== 'linux';
+				const toComparisonPath = (value: string) => this._platform === 'win32' ? value.replace(/\\/g, '/') : value;
+				const normalizedDirPath = pathModule.normalize(dirPath);
+				const normalizedRepoRoot = pathModule.normalize(rawRoot);
+
+				// Preserve the logical root when `dirPath` traverses a symlink (e.g. `/link/repo` -> `/real/repo`),
+				// matching `extensions/git/src/git.ts`.
+				if (
+					!isEqualOrParent(toComparisonPath(normalizedDirPath), toComparisonPath(normalizedRepoRoot), ignoreCase, true)
+					&& !isEqualOrParent(toComparisonPath(normalizedRepoRoot), toComparisonPath(normalizedDirPath), ignoreCase, true)
+				) {
+					try {
+						const relativeRoot = (await this._exec(operationId, ['rev-parse', '--path-format=relative', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+						if (relativeRoot) {
+							const logicalRoot = pathModule.resolve(normalizedDirPath, relativeRoot);
+							const [canonicalLogical, canonicalPhysical] = await Promise.all([
+								realpath(logicalRoot).catch(() => undefined),
+								realpath(repositoryRootPath).catch(() => undefined),
+							]);
+							const sameCanonicalRoot = !!canonicalLogical && !!canonicalPhysical
+								&& isEqualOrParent(toComparisonPath(canonicalLogical), toComparisonPath(canonicalPhysical), ignoreCase, true)
+								&& isEqualOrParent(toComparisonPath(canonicalPhysical), toComparisonPath(canonicalLogical), ignoreCase, true);
+							if (sameCanonicalRoot || (!canonicalLogical && !canonicalPhysical)) {
+								return normalize(logicalRoot);
+							}
+						}
+					} catch (relativeError) {
+						if (isCancellationError(relativeError)) {
+							throw relativeError;
+						}
+						// Git < 2.31 does not support --path-format=relative; fall back to physical path.
+					}
+				}
+
+				return repositoryRootPath;
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				if (this._isNotAGitRepositoryError(error)) {
+					return undefined;
+				}
+				if (this._isMissingDirectoryError(error) && !(await this._isExistingDirectory(dirPath))) {
+					return undefined;
+				}
 				throw error;
 			}
-			if (this._isNotAGitRepositoryError(error)) {
-				return undefined;
-			}
-			if (this._isMissingDirectoryError(error) && !(await this._isExistingDirectory(dirPath))) {
-				return undefined;
-			}
-			throw error;
-		}
+		});
 	}
 
 	async getFetchRemotes(operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]> {
@@ -621,6 +687,32 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				}
 			}
 			return remotes;
+		});
+	}
+
+	async getUpstreamRemote(operationId: string, repoPath: string): Promise<string | undefined> {
+		return this._runSerialized(repoPath, operationId, async () => {
+			let headRef: string;
+			try {
+				headRef = (await this._exec(operationId, ['symbolic-ref', '--quiet', 'HEAD'], repoPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				return undefined;
+			}
+			if (!headRef.startsWith('refs/heads/')) {
+				return undefined;
+			}
+			try {
+				const remote = (await this._exec(operationId, ['for-each-ref', '--format=%(upstream:remotename)', headRef], repoPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+				return remote && remote !== '.' ? remote : undefined;
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				return undefined;
+			}
 		});
 	}
 
