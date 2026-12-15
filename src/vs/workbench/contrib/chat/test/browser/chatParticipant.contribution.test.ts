@@ -12,7 +12,7 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { EnablementState } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { IExtension, IExtensionsNotification, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
-import { ChatCompatibilityNotifier } from '../../browser/chatParticipant.contribution.js';
+import { ChatCompatibilityNotifier } from '../../browser/chatCompatibilityNotifier.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
 suite('ChatCompatibilityNotifier', () => {
