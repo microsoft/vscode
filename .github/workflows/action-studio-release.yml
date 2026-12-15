@@ -31,7 +31,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-14
+            runner: macos-latest
             archive: tar.gz
           - target: darwin-x64
             runner: macos-15-intel
