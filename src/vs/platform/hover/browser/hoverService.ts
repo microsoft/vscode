@@ -691,11 +691,17 @@ export class HoverService extends Disposable implements IHoverService {
 			if (hoverWidget?.isDisposed) {
 				hoverWidget = undefined;
 			}
-			// If focus is returning from a dismissed hover (e.g. Esc), from a
-			// closed quick input that restores focus to where it was opened, or
+			// If focus is returning from a dismissed hover (e.g. Esc) or
 			// from window reactivation (e.g. Alt-tab), don't re-show.
-			const fromHoverOrQuickInput = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.monaco-hover, .quick-input-widget');
-			if (fromHoverOrQuickInput || !e.relatedTarget) {
+			const fromHover = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.monaco-hover');
+			if (fromHover || !e.relatedTarget) {
+				return;
+			}
+			// If focus leaves a quick input, e.g. a closing quick pick restoring
+			// focus to where it was opened, don't show. Focus moving within the
+			// quick input still shows hovers on its buttons.
+			const fromQuickInput = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.quick-input-widget');
+			if (fromQuickInput && !fromQuickInput.contains(targetElement)) {
 				return;
 			}
 			if (!eventIsRelatedToTarget(e, targetElement)) {

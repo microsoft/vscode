@@ -1393,18 +1393,30 @@ suite('HoverService', () => {
 			assert.strictEqual(hovers.length, 0, 'Hover should not re-show on window reactivation');
 		}));
 
-		test('should not show hover on focus restored by a closing quick input', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const target = createTarget();
+		test('should not show hover on focus restored by a closing quick input, but still on focus moves within it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
-			store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
-
-			const quickInput = document.createElement('div');
+			const quickInput = fixture.appendChild(document.createElement('div'));
 			quickInput.classList.add('quick-input-widget');
 			const quickInputBox = quickInput.appendChild(document.createElement('input'));
-			target.dispatchEvent(new FocusEvent('focus', { bubbles: true, relatedTarget: quickInputBox }));
-			await timeout(500);
+			const hoverCountAfterFocus = async (target: HTMLElement) => {
+				store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+				target.dispatchEvent(new FocusEvent('focus', { bubbles: true, relatedTarget: quickInputBox }));
+				await timeout(500);
+				const count = fixture.querySelectorAll('.monaco-hover').length;
+				hoverService.hideHover(true);
+				await timeout(0);
+				return count;
+			};
 
-			assert.strictEqual(fixture.querySelectorAll('.monaco-hover').length, 0);
+			const outside = createTarget();
+			const quickInputButton = quickInput.appendChild(document.createElement('div'));
+			assert.deepStrictEqual({
+				focusLeavingQuickInput: await hoverCountAfterFocus(outside),
+				focusWithinQuickInput: await hoverCountAfterFocus(quickInputButton),
+			}, {
+				focusLeavingQuickInput: 0,
+				focusWithinQuickInput: 1,
+			});
 		}));
 	});
 
