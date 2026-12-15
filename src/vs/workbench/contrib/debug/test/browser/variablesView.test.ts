@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
@@ -75,7 +75,8 @@ function assertVariable(disposables: Pick<DisposableStore, 'add'>, variablesRend
 		inputBoxContainer,
 		elementDisposable,
 		templateDisposable,
-		currentElement
+		currentElement,
+		typeHover: templateDisposable.add(new MutableDisposable())
 	};
 	variablesRenderer.renderElement(node, 0, data);
 	assert.strictEqual(value.textContent, '');
