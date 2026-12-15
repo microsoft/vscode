@@ -3062,13 +3062,25 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	/**
+	 * Finishes an input whose content was submitted and that is disposed instead of being reset, such as
+	 * the input a request is edited in.
+	 * @returns What was submitted, for the input that outlives this one to add to the history through {@link acceptInput}.
+	 */
+	finishSubmittedInput(): IChatModelInputState {
+		// Measure any pending dictation accuracy against the text being sent, while the editor still has it.
+		notifyDictationSubmitted(this._inputEditor);
+		return this._getFilteredEntry(this.getCurrentInputState());
+	}
+
+	/**
 	 * Reset the input and update history.
 	 * @param userQuery If provided, this will be added to the history. Followups and programmatic queries should not be passed.
+	 * @param submittedEntry What another input submitted, see {@link finishSubmittedInput}. It is added to the history
+	 * in place of what this input holds.
 	 */
-	async acceptInput(isUserQuery?: boolean, preserveFocus?: boolean, preserveInput?: boolean): Promise<void> {
+	async acceptInput(isUserQuery?: boolean, preserveFocus?: boolean, preserveInput?: boolean, submittedEntry?: IChatModelInputState): Promise<void> {
 		if (isUserQuery) {
-			const userQuery = this.getCurrentInputState();
-			this.history.append(this._getFilteredEntry(userQuery));
+			this.history.append(submittedEntry ?? this._getFilteredEntry(this.getCurrentInputState()));
 		}
 
 		this.resetScrollbarVisibilityAfterAccept();
