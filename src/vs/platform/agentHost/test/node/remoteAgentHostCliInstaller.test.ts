@@ -144,7 +144,7 @@ suite('Remote Agent Host CLI installer private copy', () => {
 			result: { cliBin: `${root}/code-insiders-${commit}`, installed: true },
 			commands: [
 				`test -x ${root}/code-insiders-${commit}`,
-				`mkdir -p ${root} && mkdir ${tmpdir}`,
+				`mkdir -p ${root} && mkdir -m 700 ${tmpdir}`,
 				'<download>',
 				`mkdir ${tmpdir}/content && tar xzf ${tmpdir}/archive.tar.gz -C ${tmpdir}/content && mv ${tmpdir}/content/* ${root}/code-insiders-${commit} && chmod +x ${root}/code-insiders-${commit}`,
 				`rm -rf ${tmpdir}`,

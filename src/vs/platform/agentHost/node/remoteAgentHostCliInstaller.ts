@@ -171,7 +171,8 @@ async function installPrivateCli(exec: ISshExec, options: IRemoteAgentHostCliIns
 	// The install root stays unquoted, since it starts with `~`.
 	const tmpdir = `${installRoot}/.cli-install-${generateUuid()}`;
 	const archive = `${tmpdir}/archive.tar.gz`;
-	await runInstallStep('prepare', () => exec(`mkdir -p ${installRoot} && mkdir ${tmpdir}`));
+	// Owner-only, like `mktemp -d`, so others cannot replace the archive or executable before it runs.
+	await runInstallStep('prepare', () => exec(`mkdir -p ${installRoot} && mkdir -m 700 ${tmpdir}`));
 	try {
 		try {
 			await runInstallStep('download', () => exec(buildDownloadCommand(url, archive)));
