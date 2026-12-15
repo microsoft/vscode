@@ -2952,8 +2952,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	/**
 	 * Makes room for a side pane the user opened: hides the Sessions list and lets the layout
-	 * size the side pane. Session-switch restores, which suppress editor auto-visibility, keep
-	 * the Sessions list as it is.
+	 * size the side pane. Session-switch restores, which suppress editor auto-visibility, do not
+	 * hide the Sessions list.
 	 */
 	private _hideSidebarForRevealedSidePane(): void {
 		if (!this._isSessionsListLinkedToSidePane() || this._isEditorPartAutoVisibilitySuppressed) {
@@ -2975,7 +2975,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		this._sizeRevealedSidePane();
 	}
 
-	/** Shows the Sessions list again once the side pane that hid it is fully closed. */
+	/**
+	 * Shows the Sessions list again once the side pane that hid it is fully closed, also by a
+	 * session switch: switching never reopens a closed side pane, so the list would stay hidden.
+	 */
 	private _showSidebarIfSidePaneClosed(): void {
 		if (!this._sidebarHiddenForSidePane
 			|| this._isEditorPartAutoVisibilitySuppressed

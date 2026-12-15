@@ -1502,6 +1502,22 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
+	test('shows the Sessions list again when a session switch closes the side pane that hid it', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+		toggleSidePane.call(host);
+		toggleSidePane.call(host);
+		const sessionsListVisibleWhileOpen = host.partVisibility.sidebar;
+
+		const sessionSwitch = suppressEditorPartAutoVisibility.call(host);
+		setEditorHidden.call(host, true);
+		sessionSwitch.dispose();
+
+		assert.deepStrictEqual({ sessionsListVisibleWhileOpen, sessionsListVisibleAfterSwitch: host.partVisibility.sidebar }, {
+			sessionsListVisibleWhileOpen: false,
+			sessionsListVisibleAfterSwitch: true,
+		});
+	});
+
 	test('reuses the chat share that the user sets while the Sessions list is auto-hidden', () => {
 		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
 		toggleSidePane.call(host);
