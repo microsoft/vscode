@@ -10,9 +10,11 @@ import { autorun, constObservable, IReader, observableValue, waitForState } from
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { assertType } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { ResourceSet } from '../../../../../../base/common/map.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { assertThrowsAsync, ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IBulkEditResult, IBulkEditService, ResourceEdit, ResourceFileEdit } from '../../../../../../editor/browser/services/bulkEditService.js';
 import { EditOperation } from '../../../../../../editor/common/core/editOperation.js';
 import { Position } from '../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
@@ -30,15 +32,18 @@ import { NullWorkbenchAssignmentService } from '../../../../../services/assignme
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceEditingService } from '../../../../../services/workspaces/common/workspaceEditing.js';
+import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
 import { TestMcpService } from '../../../../mcp/test/common/testMcpService.js';
 import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService } from '../../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { NotebookTextModel } from '../../../../notebook/common/model/notebookTextModel.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
+import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
 import { ChatEditingMultiDiffSourceResolver, ChatEditingService } from '../../../browser/chatEditing/chatEditingServiceImpl.js';
 import { ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
 import { ChatAgentService, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
+import { getStatsForSession } from '../../../common/chat.js';
 import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -83,9 +88,25 @@ suite('ChatEditingService', function () {
 	let editingService: ChatEditingService;
 	let chatService: IChatService;
 	let textModelService: ITextModelService;
+	/** The files of the `test-file` scheme that exist. They are empty until edited. */
+	const existingFiles = new ResourceSet();
 
 	setup(function () {
 		const collection = new ServiceCollection();
+		collection.set(IAiEditTelemetryService, new class extends mock<IAiEditTelemetryService>() {
+			override handleCodeAccepted(): void { }
+			override handleCodeRejected(): void { }
+		});
+		collection.set(IBulkEditService, new class extends mock<IBulkEditService>() {
+			override async apply(edit: Parameters<IBulkEditService['apply']>[0]): Promise<IBulkEditResult> {
+				for (const resourceEdit of Array.isArray(edit) ? edit : ResourceEdit.convert(edit)) {
+					if (resourceEdit instanceof ResourceFileEdit && resourceEdit.newResource) {
+						existingFiles.add(resourceEdit.newResource);
+					}
+				}
+				return { ariaSummary: '', isApplied: true };
+			}
+		});
 		collection.set(ICommandService, NullCommandService);
 		collection.set(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 		collection.set(IChatAgentService, new SyncDescriptor(ChatAgentService));
@@ -152,9 +173,15 @@ suite('ChatEditingService', function () {
 				return store.add(modelService.createModel(resource.path.repeat(10), null, resource, false));
 			},
 		}));
+		store.add(textModelService.registerTextModelContentProvider('test-file', {
+			async provideTextContent(resource) {
+				return existingFiles.has(resource) ? store.add(modelService.createModel('', null, resource, false)) : null;
+			},
+		}));
 	});
 
 	teardown(async () => {
+		existingFiles.clear();
 		store.clear();
 	});
 
@@ -303,6 +330,68 @@ suite('ChatEditingService', function () {
 
 		return entry;
 	}
+
+	test('line counts of a created file, an empty file and a file with lines', async () => {
+		await runWithFakedTimers({}, async () => {
+			const modelRef = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat));
+			const model = modelRef.object as ChatModel;
+			const session = model.editingSession;
+			assertType(session, 'session not created');
+
+			const lineCounts = async (entry: IModifiedFileEntry) => {
+				await entry.getDiffInfo?.();
+				return { added: entry.linesAdded?.get(), removed: entry.linesRemoved?.get() };
+			};
+			const twoLines: TextEdit[] = [{ range: new Range(1, 1, 1, 1), text: 'one\ntwo\n' }];
+
+			const createdUri = URI.from({ scheme: 'test-file', path: '/created.ts' });
+			const created = await idleAfterEdit(session, model, createdUri, twoLines);
+			const createdCounts = await lineCounts(created);
+			const createdStats = getStatsForSession(model);
+			await created.accept();
+			const keptCounts = await lineCounts(created);
+			await idleAfterEdit(session, model, createdUri, [{ range: new Range(1, 1, 3, 1), text: 'uno\n' }]);
+			const editedLaterCounts = await lineCounts(created);
+
+			const emptyUri = URI.from({ scheme: 'test-file', path: '/empty.ts' });
+			existingFiles.add(emptyUri);
+			const empty = await idleAfterEdit(session, model, emptyUri, twoLines);
+			const emptyCounts = await lineCounts(empty);
+			assertType(empty instanceof ChatEditingModifiedDocumentEntry);
+			// Keeping a change writes it to the original document before its diff is computed again.
+			const emptyDiff = empty.diffInfo.get();
+			const keepingChange = emptyDiff.keep(emptyDiff.changes[0]);
+			const keepingChangeCounts = { added: empty.linesAdded.get(), removed: empty.linesRemoved.get() };
+			await keepingChange;
+
+			const removedLineCounts = await lineCounts(await idleAfterEdit(session, model, URI.from({ scheme: 'test', path: 'abc\n' }), [{ range: new Range(1, 1, 2, 1), text: '' }]));
+			const removedFinalLineBreakCounts = await lineCounts(await idleAfterEdit(session, model, URI.from({ scheme: 'test', path: 'def\n' }), [{ range: new Range(10, 4, 11, 1), text: '' }]));
+
+			assert.deepStrictEqual({
+				created: createdCounts,
+				createdStats,
+				createdByFileCreation: existingFiles.has(createdUri),
+				kept: keptCounts,
+				editedLater: editedLaterCounts,
+				empty: emptyCounts,
+				keepingChange: keepingChangeCounts,
+				keptChange: await lineCounts(empty),
+				removedLine: removedLineCounts,
+				removedFinalLineBreak: removedFinalLineBreakCounts,
+			}, {
+				created: { added: 3, removed: 0 },
+				createdStats: { fileCount: 1, added: 3, removed: 0 },
+				createdByFileCreation: true,
+				kept: { added: 0, removed: 0 },
+				editedLater: { added: 1, removed: 2 },
+				empty: { added: 3, removed: 0 },
+				keepingChange: { added: 3, removed: 0 },
+				keptChange: { added: 0, removed: 0 },
+				removedLine: { added: 0, removed: 1 },
+				removedFinalLineBreak: { added: 0, removed: 1 },
+			});
+		});
+	});
 
 	test('queued edits retain their originating request and tier snapshots', async () => {
 		await runWithFakedTimers({}, async () => {
