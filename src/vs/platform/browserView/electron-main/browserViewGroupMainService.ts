@@ -69,6 +69,14 @@ export class BrowserViewGroupMainService extends Disposable implements IBrowserV
 		return this._getGroup(groupId).debugger.sendMessage(message);
 	}
 
+	async acquireFrameCapture(groupId: string, viewId: string): Promise<string | undefined> {
+		return this.groups.get(groupId)?.acquireFrameCapture(viewId);
+	}
+
+	async releaseFrameCapture(groupId: string, leaseId: string): Promise<void> {
+		await this.groups.get(groupId)?.releaseFrameCapture(leaseId);
+	}
+
 	onDynamicDidDestroy(groupId: string): Event<void> {
 		return this._getGroup(groupId).onDidDestroy;
 	}

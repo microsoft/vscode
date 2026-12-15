@@ -18,6 +18,7 @@ import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { ICodeWindow, LoadReason } from '../../window/electron-main/window.js';
 import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { BrowserViewDebugger } from './browserViewDebugger.js';
+import { BrowserViewFrameCapture } from './browserViewFrameCapture.js';
 import { ILogService } from '../../log/common/log.js';
 import { BrowserSession } from './browserSession.js';
 import { IBrowserHistoryItemHandle } from '../common/browserHistory.js';
@@ -64,6 +65,7 @@ export class BrowserView extends Disposable {
 	private _lastCommittedEntryIndex = -1;
 
 	readonly debugger: BrowserViewDebugger;
+	readonly frameCapture: BrowserViewFrameCapture;
 	readonly emulator: BrowserViewEmulator;
 	readonly inspector: BrowserViewInspector;
 	readonly dialogs = this._register(new BrowserViewDialogs());
@@ -275,6 +277,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
+		this.frameCapture = this._register(new BrowserViewFrameCapture(this.debugger, () => this._view.getVisible(), this.logService));
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -863,6 +866,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
+			void this.frameCapture.update();
 		}
 	}
 
@@ -900,6 +904,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
+		void this.frameCapture.update();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 
@@ -1290,6 +1295,7 @@ export class BrowserView extends Disposable {
 		this.dialogs.settleAll();
 
 		// Dispose debugger. This detaches debug sessions first.
+		this.frameCapture.dispose();
 		this.debugger.dispose();
 
 		// Remove from parent window (guard against already-destroyed window)

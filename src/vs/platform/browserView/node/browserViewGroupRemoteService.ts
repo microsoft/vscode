@@ -53,6 +53,14 @@ class RemoteBrowserViewGroup extends Disposable implements IBrowserViewGroup {
 		return this.groupService.sendCDPMessage(this.id, msg);
 	}
 
+	acquireFrameCapture(viewId: string): Promise<string | undefined> {
+		return this.groupService.acquireFrameCapture(this.id, viewId);
+	}
+
+	releaseFrameCapture(leaseId: string): Promise<void> {
+		return this.groupService.releaseFrameCapture(this.id, leaseId);
+	}
+
 	get onCDPMessage(): Event<CDPResponse | CDPEvent> {
 		return this.groupService.onDynamicCDPMessage(this.id);
 	}

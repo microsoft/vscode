@@ -15,6 +15,7 @@ import { IProductService } from '../../product/common/productService.js';
 import { BrowserSession } from './browserSession.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { BrowserViewCDPTarget } from './browserViewCDPTarget.js';
+import { BrowserViewGroupFrameCapture } from './browserViewFrameCapture.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 
@@ -31,6 +32,7 @@ import { ILogService } from '../../log/common/log.js';
 export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, IBrowserViewGroup {
 
 	private readonly views = new Map<string, BrowserView>();
+	private readonly frameCaptureLeases = this._register(new BrowserViewGroupFrameCapture());
 	private readonly viewTargets = this._register(new DisposableMap<string, BrowserViewCDPTarget>());
 	private readonly viewAudienceListeners = this._register(new DisposableMap<string, DisposableStore>());
 	private readonly pendingViewAdditions = new Map<string, Promise<void>>();
@@ -81,6 +83,15 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 
 	sendCDPMessage(msg: CDPRequest): Promise<void> {
 		return this.debugger.sendMessage(msg);
+	}
+
+	async acquireFrameCapture(viewId: string): Promise<string | undefined> {
+		const capture = this.views.get(viewId)?.frameCapture;
+		return capture && this.frameCaptureLeases.acquire(capture);
+	}
+
+	releaseFrameCapture(leaseId: string): Promise<void> {
+		return this.frameCaptureLeases.release(leaseId);
 	}
 
 	// #region View management
@@ -220,6 +231,7 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 	async removeView(viewId: string): Promise<void> {
 		const view = this.views.get(viewId);
 		if (view && this.views.delete(viewId)) {
+			this.frameCaptureLeases.removeView(view.frameCapture);
 			// If no remaining views belong to the view's context, and we don't own the context, remove it from known contexts
 			if (!this.ownedContextIds.has(view.session.id) && ![...this.views.values()].some(v => v.session.id === view.session.id)) {
 				this.knownContextIds.delete(view.session.id);
