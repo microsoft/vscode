@@ -1135,8 +1135,14 @@
 }
 
 /* Keep the slot so titles stay aligned, but show no indicator for a row that needs no attention. */
-.sessions-list-control .session-item.nested-status-quiet > .session-icon {
+.sessions-list-control .session-item.nested-status-quiet > .session-icon,
+.sessions-list-control .session-chat-item.nested-status-quiet .session-chat-icon {
 	visibility: hidden;
+}
+
+/* With nested status, every session reserves the disclosure gutter so same-level rows align whether or not they have nested sessions. */
+.sessions-list-control.nested-status-enabled:not(.compact) .session-item:not(.nested-status-inline):not([data-session-group-connector]) > .session-icon {
+	margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
 }
 
 .session-item.nested-status-inline .session-main {
@@ -1169,7 +1175,7 @@
 	}
 
 	/* Title-only rows still have a leading status icon beside the disclosure. */
-	.session-item:not(.nested-status-inline) > .session-icon {
+	.session-item:not(.nested-status-inline):not([data-session-group-connector]) > .session-icon {
 		margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
 	}
 
