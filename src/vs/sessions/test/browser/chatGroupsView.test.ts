@@ -1556,6 +1556,59 @@ suite('Sessions - ChatGroupsView', () => {
 		});
 	}
 
+	test('dragging the only chat of a group over that group offers no drop, unlike over another group', async () => {
+		const { configurationService, instantiationService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const peer = createChat('peer');
+		const session = new TestActiveSession([main, peer], [main]);
+		view.setSession(paneContent(view, session), options);
+		await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode.Multiple);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([SESSIONS_CHAT_TABS_SETTING]),
+			change: { keys: [SESSIONS_CHAT_TABS_SETTING], overrides: [] },
+			affectsConfiguration: key => key === SESSIONS_CHAT_TABS_SETTING,
+		});
+		await view.openChatInNewGroup(peer.resource, main.resource);
+
+		const container = mainWindow.document.createElement('div');
+		disposables.add(toDisposable(() => container.remove()));
+		mainWindow.document.body.appendChild(container);
+		container.appendChild(view.element);
+		view.layout(1200, 600, 0, 0);
+		disposables.add(instantiationService.createInstance(SessionDropTarget, container, {
+			findTargetView: child => container.contains(child) ? { sessionId: session.sessionId, element: container } : undefined,
+		}));
+
+		const dragOverBottomEdge = (resource: string, dataTransfer: DataTransfer) => {
+			const group = view['_groups'].find(group => group.activeResourceId.get() === resource)!.view.element;
+			const bounds = group.getBoundingClientRect();
+			const clientX = bounds.left + bounds.width / 2;
+			const clientY = bounds.bottom - 1;
+			group.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer, clientX, clientY }));
+			const overlay = view.element.querySelector<HTMLElement>('#monaco-workbench-chat-group-drop-overlay');
+			overlay?.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer, clientX, clientY }));
+			const indicator = overlay?.querySelector<HTMLElement>('.chat-group-drop-overlay-indicator');
+			const shown = indicator ? { opacity: indicator.style.opacity, top: indicator.style.top } : undefined;
+			view.element.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+			return shown;
+		};
+		const peerDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: peerDrag }), session.sessionId, peer.resource);
+		const mainDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: mainDrag }), session.sessionId, main.resource);
+
+		assert.deepStrictEqual({
+			peerOverOwnGroup: dragOverBottomEdge(peer.resource.toString(), peerDrag),
+			peerOverMainGroup: dragOverBottomEdge(main.resource.toString(), peerDrag),
+			mainOverOwnGroup: dragOverBottomEdge(main.resource.toString(), mainDrag),
+		}, {
+			peerOverOwnGroup: { opacity: '0', top: '0px' },
+			peerOverMainGroup: { opacity: '1', top: '50%' },
+			mainOverOwnGroup: { opacity: '0', top: '0px' },
+		});
+	});
+
 	for (const mode of [SessionsChatTabsMode.Single, SessionsChatTabsMode.Multiple]) {
 		test(`split child panes show parent context and only multiple mode can merge them (${mode})`, async () => {
 			const { configurationService, view } = createHarness(disposables);
