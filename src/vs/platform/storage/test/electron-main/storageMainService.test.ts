@@ -773,35 +773,40 @@ suite('StorageMainService', function () {
 			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, undefined], window: ['new', 'new', undefined, 'new'], error: 'failed' });
 		}));
 
-		test('storeImmediately still works after the window closed its storage', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('storeImmediately rejects after the window closed its storage', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const closingWindow = (await application.openWindow(0)).storageService;
 			const otherWindow = (await application.openWindow(0)).storageService;
 			const scope = StorageScope.APPLICATION;
 
-			// A window closes its storage when shutdown starts. An extension task that holds an extension
-			// lock can still run for a short time after that. The value that it stores must not be lost.
+			// A window closes its storage when shutdown starts. `store` is ignored after that.
+			// `storeImmediately` cannot write the value either, so its promise rejects.
 			await closingWindow.close();
-			closingWindow.store('stored', 'value', scope, StorageTarget.MACHINE);
-			await closingWindow.storeImmediately('storedImmediately', 'value', scope, StorageTarget.MACHINE);
+			const result = await closingWindow.storeImmediately('key', 'value', scope, StorageTarget.MACHINE).then(() => 'resolved', () => 'rejected');
 			await timeout(1000);
-
-			const keys = ['stored', 'storedImmediately'];
-			const result = {
-				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
-				otherWindow: keys.map(key => otherWindow.get(key, scope)),
-				otherWindowKeys: otherWindow.keys(scope, StorageTarget.MACHINE),
-				closingWindow: keys.map(key => closingWindow.get(key, scope)),
-			};
+			const stored = { result, mainProcess: application.storageMainService.applicationStorage.get('key'), otherWindow: otherWindow.get('key', scope) };
 			await application.close();
 
-			// `store` is ignored after close. `storeImmediately` is not.
-			deepStrictEqual(result, {
-				mainProcess: [undefined, 'value'],
-				otherWindow: [undefined, 'value'],
-				otherWindowKeys: ['storedImmediately'],
-				closingWindow: [undefined, 'value'],
-			});
+			deepStrictEqual(stored, { result: 'rejected', mainProcess: undefined, otherWindow: undefined });
+		}));
+
+		test('storeImmediately notifies the other windows immediately about a value that a normal flush wrote before', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const window = (await application.openWindow(0)).storageService;
+			const other = (await application.openWindow(0)).storageService;
+			const scope = StorageScope.APPLICATION;
+			await timeout(1000);
+
+			// The window flushes the value after 100ms. The main process sends the change event 100ms after that.
+			const start = Date.now();
+			window.store('key', 'value', scope, StorageTarget.MACHINE);
+			await timeout(120);
+			const beforeStoringImmediately = other.get('key', scope);
+			await window.storeImmediately('key', 'value', scope, StorageTarget.MACHINE);
+			const result = { beforeStoringImmediately, afterStoringImmediately: other.get('key', scope), elapsed: Date.now() - start };
+			await application.close();
+
+			deepStrictEqual(result, { beforeStoringImmediately: undefined, afterStoringImmediately: 'value', elapsed: 120 });
 		}));
 
 		const lockCases: ReadonlyArray<{ readonly name: string; readonly latencies: readonly [number, number] }> = [
@@ -837,14 +842,15 @@ suite('StorageMainService', function () {
 			}));
 		}
 
-		test('storing a secret does not wait for other pending changes and does not write them', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('storing a secret does not wait for the flush delay, and writes the other pending changes with it', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const window = await application.openWindow(5);
 			await timeout(1000);
 
-			// Starting now, the window stores another key every 50ms for one second.
-			// Pending changes are flushed only after 100ms without a new change.
-			for (let i = 0; i < 20; i++) {
+			// The window has a pending change, and stores another value every 50ms for one second.
+			// A normal flush waits until there was no new change for 100ms.
+			window.storageService.store('other', 'pending', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			for (let i = 1; i <= 20; i++) {
 				setTimeout(() => window.storageService.store('other', String(i), StorageScope.APPLICATION, StorageTarget.MACHINE), i * 50);
 			}
 			const start = Date.now();
@@ -856,7 +862,7 @@ suite('StorageMainService', function () {
 			await application.close();
 
 			// One request and one response, 5ms each
-			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 10, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
+			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 10, otherChangeWrittenByThen: 'pending', otherChangeWrittenLater: '20' });
 		}));
 
 		test('a slow response does not cause a second write that overwrites a newer value from another window', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {

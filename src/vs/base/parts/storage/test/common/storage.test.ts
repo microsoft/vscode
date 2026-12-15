@@ -50,71 +50,57 @@ suite('Storage', () => {
 		return { storage, database };
 	}
 
-	test('setImmediately writes the value immediately, and the next flush does not write it again', () => runWithFakedTimers({}, async () => {
+	test('flushImmediately writes all pending changes in one update immediately, and the next flush has nothing left to write', () => runWithFakedTimers({}, async () => {
 		const { storage, database } = await createStorage();
 
-		// Pending changes. The next flush writes them, 100ms from now.
-		void storage.set('a', 'pending');
-		void storage.set('b', 'pending');
-		void storage.set('other', 'pending');
-		const changed: string[] = [];
-		disposables.add(storage.onDidChangeStorage(e => changed.push(e.key)));
-
-		await storage.setImmediately('a', 'new');
-		await storage.setImmediately('b', undefined);
-		await storage.setImmediately('c', 3);
-		const read = ['a', 'b', 'c'].map(key => storage.get(key));
-		await timeout(1000);
-
-		assert.deepStrictEqual({ changed, read, updates: database.updates }, {
-			changed: ['a', 'b', 'c'],
-			read: ['new', undefined, '3'],
-			updates: [
-				{ at: 0, insert: { a: 'new' }, delete: [], notifyImmediately: true },
-				{ at: 0, insert: {}, delete: ['b'], notifyImmediately: true },
-				{ at: 0, insert: { c: '3' }, delete: [], notifyImmediately: true },
-				{ at: 100, insert: { other: 'pending' }, delete: [], notifyImmediately: false },
-			]
-		});
-	}));
-
-	test('whenFlushed resolves when setImmediately wrote the last pending change', () => runWithFakedTimers({}, async () => {
-		const { storage, database } = await createStorage();
-
-		void storage.set('a', 'pending');
+		// Pending changes. A normal flush writes them 100ms from now.
+		void storage.set('a', 'value');
+		void storage.set('b', 2);
 		const flushed = storage.whenFlushed();
-		await storage.setImmediately('a', 'new');
+		await storage.flushImmediately();
 		await flushed;
 
-		assert.deepStrictEqual(database.updates.map(update => update.insert), [{ a: 'new' }]);
+		void storage.delete('a');
+		await storage.flushImmediately();
+		await timeout(1000);
+
+		assert.deepStrictEqual(database.updates, [
+			{ at: 0, insert: { a: 'value', b: '2' }, delete: [], notifyImmediately: true },
+			{ at: 0, insert: {}, delete: ['a'], notifyImmediately: true },
+		]);
 	}));
 
-	test('setImmediately rejects when the database cannot write, and the value is not written later', () => runWithFakedTimers({}, async () => {
+	test('flushImmediately asks the database to notify immediately, also when nothing is pending', async () => {
 		const { storage, database } = await createStorage();
 
-		void storage.set('a', 'pending');
+		await storage.flushImmediately();
+
+		assert.deepStrictEqual(database.updates, [{ at: 0, insert: {}, delete: [], notifyImmediately: true }]);
+	});
+
+	test('flushImmediately rejects when the database cannot write, and the changes are not written later', () => runWithFakedTimers({}, async () => {
+		const { storage, database } = await createStorage();
+
+		void storage.set('a', 'value');
 		database.fails = true;
-		const error = await storage.setImmediately('a', 'new').then(() => undefined, error => error.message);
+		const error = await storage.flushImmediately().then(() => undefined, error => error.message);
 		database.fails = false;
 		await timeout(1000);
 
 		assert.deepStrictEqual({ error, read: storage.get('a'), written: Object.fromEntries(await database.getItems()) }, {
 			error: 'failed',
-			read: 'new',
+			read: 'value',
 			written: {}
 		});
 	}));
 
-	test('setImmediately is not ignored after close', async () => {
+	test('flushImmediately rejects after close', async () => {
 		const { storage, database } = await createStorage();
 
 		await storage.close();
 		void storage.set('ignored', 'value');
-		await storage.setImmediately('key', 'value');
+		const result = await storage.flushImmediately().then(() => 'resolved', () => 'rejected');
 
-		assert.deepStrictEqual({ read: [storage.get('ignored'), storage.get('key')], written: Object.fromEntries(await database.getItems()) }, {
-			read: [undefined, 'value'],
-			written: { key: 'value' }
-		});
+		assert.deepStrictEqual({ result, updates: database.updates }, { result: 'rejected', updates: [] });
 	});
 });
