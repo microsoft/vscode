@@ -790,6 +790,11 @@
 	padding-left: var(--vscode-spacing-sizeNone);
 }
 
+.action-widget .chat-model-picker-tabbed .monaco-list-row.action.chat-model-picker-featured > .action-item-badge,
+.action-widget .chat-model-picker-tabbed .monaco-list-row.action.chat-model-picker-badges-beneath > .detail {
+	margin-left: var(--vscode-spacing-size60);
+}
+
 /* Align the smaller badge text by baseline; keep icons and chevrons centered. */
 .action-widget .chat-model-picker-tabbed .monaco-list-row.action > .title,
 .action-widget .chat-model-picker-tabbed .monaco-list-row.action > .action-item-badge {
