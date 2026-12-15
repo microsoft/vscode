@@ -99,7 +99,7 @@ import { ILanguageModelToolsService, isToolSet } from '../../common/tools/langua
 import { IHandOff, PromptHeader } from '../../common/promptSyntax/promptFileParser.js';
 import { IPromptsService, PromptsStorage } from '../../common/promptSyntax/service/promptsService.js';
 import { GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID, handleModeSwitch } from '../actions/chatActions.js';
-import { captureForkPromptSourceInput, IForkPromptSourceInput } from '../actions/chatForkActions.js';
+import { captureOptimisticInput, IChatOptimisticInput } from './input/chatOptimisticInput.js';
 import { ChatTreeItem, ChatViewPaneTarget, IChatAcceptInputOptions, IChatAccessibilityService, IChatBackgroundActivityPillSections, IChatCodeBlockInfo, IChatFileTreeInfo, IChatFindController, IChatListItemRendererOptions, IChatPasteTargetService, IChatRespondent, IChatWidget, IChatWidgetService, IChatWidgetViewContext, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions, IChatWidgetViewState, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
 import { ChatAttachmentModel } from '../attachments/chatAttachmentModel.js';
 import { IChatAttachmentResolveService } from '../attachments/chatAttachmentResolveService.js';
@@ -432,10 +432,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	} | undefined;
 	private readonly transcriptProgressPart = this._register(new MutableDisposable<DisposableStore>());
 	private readonly transcriptProgressAction = observableValue<{ readonly label: string; readonly run: () => void } | undefined>(this, undefined);
-	private readonly _pendingForkPrompts = observableValue(this, 0);
-	/** Progress of submitted `/fork <prompt>` commands, while this widget shows their source chat and their forks are created. */
-	readonly forkPromptProgress: IObservable<string | undefined> = derived(this, reader =>
-		this._pendingForkPrompts.read(reader) > 0 ? localize('chat.forkPromptProgress', "Forking conversation\u2026") : undefined);
+	private readonly _pendingOptimisticInputs = observableValue<readonly IChatOptimisticInput[]>(this, []);
+	/**
+	 * The progress label of the latest submission that this widget acknowledged before it settled, such as a
+	 * `/fork <prompt>`, while this widget shows the chat it was submitted in. See `IChatSlashCommandOptimisticInput`.
+	 */
+	readonly optimisticInputProgress: IObservable<string | undefined> = derived(this, reader => this._pendingOptimisticInputs.read(reader).at(-1)?.progressLabel);
 	private readonly backgroundActivityPillSections = observableValue<IChatBackgroundActivityPillSections | undefined>(this, undefined);
 	private transcriptProgressActive = false;
 	private readonly transcriptProgressActiveContext: IContextKey<boolean>;
@@ -3915,10 +3917,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!this.viewModel) {
 			return;
 		}
-		const forkProgress = this.forkPromptProgress.get();
-		if (forkProgress) {
-			// Takes precedence over the host's placeholder: the composer was just cleared for this fork.
-			this.inputEditor?.updateOptions({ placeholder: forkProgress });
+		const pendingProgress = this.optimisticInputProgress.get();
+		if (pendingProgress) {
+			// Takes precedence over the host's placeholder: the composer was just cleared for this submission.
+			this.inputEditor?.updateOptions({ placeholder: pendingProgress });
 			this._appliedInputPlaceholder = true;
 			return;
 		}
@@ -3952,29 +3954,29 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	/**
-	 * Acknowledges a submitted `/fork <prompt>`: its draft clears at once, and while this widget shows its source chat,
-	 * its progress shows until the returned disposable is disposed, or until this widget shows another chat, such as the fork.
+	 * Acknowledges a submission that settles later: its draft clears at once, and while this widget shows the chat it was
+	 * submitted in, its progress shows until the returned disposable is disposed, or until this widget shows another chat,
+	 * such as a fork.
 	 */
-	private _trackForkPrompt(forkPromptSourceInput: IForkPromptSourceInput): IDisposable {
-		forkPromptSourceInput.acknowledge();
-		// A queued fork can start once this widget shows another chat.
-		if (this._store.isDisposed || !isEqual(this.viewModel?.sessionResource, forkPromptSourceInput.sessionResource)) {
+	private _trackOptimisticInput(optimisticInput: IChatOptimisticInput): IDisposable {
+		optimisticInput.acknowledge();
+		// A queued submission can start once this widget shows another chat.
+		if (this._store.isDisposed || !isEqual(this.viewModel?.sessionResource, optimisticInput.sessionResource)) {
 			return Disposable.None;
 		}
 		const store = new DisposableStore();
-		this._pendingForkPrompts.set(this._pendingForkPrompts.get() + 1, undefined);
+		this._pendingOptimisticInputs.set([...this._pendingOptimisticInputs.get(), optimisticInput], undefined);
 		store.add(toDisposable(() => {
-			this._pendingForkPrompts.set(this._pendingForkPrompts.get() - 1, undefined);
+			const pending = this._pendingOptimisticInputs.get();
+			const index = pending.indexOf(optimisticInput);
+			this._pendingOptimisticInputs.set(pending.filter((_, i) => i !== index), undefined);
 			if (!this._store.isDisposed) {
 				this._applyInputPlaceholder();
 			}
 		}));
 		store.add(Event.once(this.onDidChangeViewModel)(() => store.dispose()));
 		this._applyInputPlaceholder();
-		const progress = this.forkPromptProgress.get();
-		if (progress) {
-			status(progress);
-		}
+		status(optimisticInput.progressLabel);
 		return store;
 	}
 
@@ -4163,12 +4165,24 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this.input.getAttachedContext().asArray().map(attachment => attachment.id);
 	}
 
-	private _createForkPromptInputCleanup(query: string | undefined, options: IChatAcceptInputOptions | undefined): IForkPromptSourceInput | undefined {
+	/** Captures the draft of a submitted slash command that declares `optimisticInput` and applies to this submission. */
+	private _captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined {
 		// Only a submission of the composer's own draft can own it.
 		if (query || options?.preserveInput) {
 			return undefined;
 		}
-		return captureForkPromptSourceInput(this, this.chatService);
+		const sessionResource = this.viewModel?.sessionResource;
+		const commandPart = sessionResource && this.parsedInput.parts.find((part): part is ChatRequestSlashCommandPart => part instanceof ChatRequestSlashCommandPart);
+		const optimisticInput = commandPart?.slashCommand.optimisticInput;
+		if (!sessionResource || !commandPart || !optimisticInput) {
+			return undefined;
+		}
+		// The argument is read only when asked for, so a submission that never applies leaves the draft alone.
+		const getInput = () => this.getInput();
+		if (optimisticInput.appliesTo && !optimisticInput.appliesTo({ sessionResource, get argument() { return getInput().slice(commandPart.range.endExclusive); } })) {
+			return undefined;
+		}
+		return captureOptimisticInput(this, this.chatService, optimisticInput.progressLabel);
 	}
 
 	private isInputSubmissionBlocked(): boolean {
@@ -4208,11 +4222,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (participant) {
 			return this.acceptParticipantInputInLocalChat(participant, query, options);
 		}
-		// A prompt-bearing fork is a host-owned create-and-send operation. Keep
-		// its captured source draft until its silent callback establishes whether
-		// creation/message acceptance succeeded; ordinary slash commands retain
-		// their existing eager-clear behavior.
-		let forkPromptSourceInput: IForkPromptSourceInput | undefined;
+		// A slash command with `optimisticInput`, such as a `/fork <prompt>`, settles
+		// elsewhere after this submission. Keep its captured draft until its silent
+		// callback establishes whether it completed; other submissions retain their
+		// existing eager-clear behavior.
+		let optimisticInput: IChatOptimisticInput | undefined;
 		const sessionResource = this.viewModel?.sessionResource;
 		const modeInfo = this.input.currentModeInfo;
 		const interaction = this.instantiationService.createInstance(ChatUserInteraction, {
@@ -4240,8 +4254,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				await stopDictationForEditor(this.inputEditor);
 			}
 			// Dictation may flush its final transcript while stopping. Snapshot the
-			// owned source only after that update, immediately before submission.
-			forkPromptSourceInput = this._createForkPromptInputCleanup(query, options);
+			// owned draft only after that update, immediately before submission.
+			optimisticInput = this._captureOptimisticInput(query, options);
 
 			if (this.viewModel) {
 				markChat(this.viewModel.sessionResource, ChatPerfMark.RequestStart);
@@ -4250,10 +4264,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				if (kind === 'queued') {
 					interaction.cancel('queued');
 				}
-			}, forkPromptSourceInput);
+			}, optimisticInput);
 			if (!response) {
-				// Nothing is still running the fork, so its outcome is settled.
-				forkPromptSourceInput?.dispose();
+				// Nothing is still running the command, so its outcome is settled.
+				optimisticInput?.dispose();
 				interaction.cancel('notDispatched');
 				return undefined;
 			}
@@ -4263,7 +4277,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 			return response;
 		} catch (error) {
-			forkPromptSourceInput?.dispose();
+			optimisticInput?.dispose();
 			interaction.cancel(isCancellationError(error) ? 'cancelled' : 'error');
 			throw error;
 		}
@@ -4408,7 +4422,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return blocked;
 	}
 
-	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], forkPromptSourceInput?: IForkPromptSourceInput): Promise<IChatResponseModel | undefined> {
+	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], optimisticInput?: IChatOptimisticInput): Promise<IChatResponseModel | undefined> {
 		if (this.isTranscriptProgressActive || this.isSubmissionBlockedByManagedSettingsRefresh()) {
 			return undefined;
 		}
@@ -4475,17 +4489,17 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				? []
 				: options?.enableImplicitContext === false ? this.input.getAttachedContext().asArray() : this.input.getAttachedAndImplicitContext().asArray(),
 		};
-		// While its source chat is busy, a fork runs here until it settles. Its prompt is acknowledged like a sent one.
-		const onWillExecuteImmediately = forkPromptSourceInput && (() => {
+		// While its chat is busy, such a command runs here until it settles. Its draft is acknowledged like a sent one.
+		const onWillExecuteImmediately = optimisticInput && (() => {
 			this.input.acceptInput(options.storeToHistory ?? isUserQuery, options.preserveFocus, true);
-			return this._trackForkPrompt(forkPromptSourceInput);
+			return this._trackOptimisticInput(optimisticInput);
 		});
 		const immediateCommandResult = !options.suggestedRequestId && this.viewModel.model.hasActiveRequest.get()
 			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions, onWillExecuteImmediately)
 			: undefined;
 		if (immediateCommandResult?.executed) {
-			if (forkPromptSourceInput) {
-				forkPromptSourceInput.clear();
+			if (optimisticInput) {
+				optimisticInput.complete();
 			} else if (!immediateCommandResult.preserveInput) {
 				this.setInput('');
 			}
@@ -4547,7 +4561,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		};
 
 		const attachedContext = this._getAttachedContextForConcurrentSlashCommand(options.preserveInput);
-		if (!options.suggestedRequestId && await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
+		if (!options.suggestedRequestId && await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, optimisticInput)) {
 			return;
 		}
 		const editingViewModel = this.viewModel;
@@ -4735,7 +4749,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
 				...(draft ? { metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,
-				onDidExecuteSlashCommand: forkPromptSourceInput?.clear,
+				onDidExecuteSlashCommand: optimisticInput?.complete,
 				...selectedModelRequestOptions,
 				location: this.location,
 				locationData: this._location.resolveData?.(),
@@ -4791,7 +4805,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
-		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, forkPromptSourceInput ? true : options?.preserveInput);
+		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, optimisticInput ? true : options?.preserveInput);
 
 		if (!options.preserveInput) {
 			// A maintenance command is not the user's goal.
@@ -4799,7 +4813,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		const shouldUnlockQueueOrSteeringMessage = shouldUnlockChatPetQueueOrSteeringMessage(isUserQuery, options.queue);
-		let forkPromptProgress: IDisposable | undefined;
+		let optimisticInputProgress: IDisposable | undefined;
 		let sent: ChatSendResultSent | undefined;
 		try {
 			sent = await acceptAndAwaitSentRequest(result, () => {
@@ -4809,27 +4823,27 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				if (shouldUnlockQueueOrSteeringMessage) {
 					this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
 				}
-				if (forkPromptSourceInput) {
-					// Acknowledge the fork once accepted, also while it waits in the queue:
-					// the draft clears now and comes back unless the fork succeeds.
-					forkPromptProgress = this._trackForkPrompt(forkPromptSourceInput);
+				if (optimisticInput) {
+					// Acknowledge the submission once accepted, also while it waits in the queue:
+					// the draft clears now and comes back unless the command completes.
+					optimisticInputProgress = this._trackOptimisticInput(optimisticInput);
 				}
 				options.onRequestAccepted?.();
 			});
 		} finally {
 			if (!sent) {
-				// A fork that never ran, such as a discarded queued one: the caller releases its draft.
-				forkPromptProgress?.dispose();
+				// A command that never ran, such as a discarded queued one: the caller releases its draft.
+				optimisticInputProgress?.dispose();
 			}
 		}
 		if (!sent) {
 			return;
 		}
-		if (forkPromptSourceInput) {
+		if (optimisticInput) {
 			// The silent command settles after this method returns.
 			sent.data.responseCompletePromise.finally(() => {
-				forkPromptSourceInput.dispose();
-				forkPromptProgress?.dispose();
+				optimisticInput.dispose();
+				optimisticInputProgress?.dispose();
 			});
 		}
 		if (isUserQuery) {
@@ -4879,7 +4893,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return preserveInput ? [] : this.input.getAttachedContext().asArray();
 	}
 
-	private async _executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, clearOwnedForkPromptInput?: () => void): Promise<boolean> {
+	private async _executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, optimisticInput?: IChatOptimisticInput): Promise<boolean> {
 		const viewModel = this.viewModel;
 		if (!viewModel?.model.hasActiveRequest.get()) {
 			return false;
@@ -4909,9 +4923,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			history.push({ role: ChatMessageRole.Assistant, content: [{ type: 'text', value: request.response.response.toString() }] });
 		}
 
-		if (!clearOwnedForkPromptInput) {
-			this.input.acceptInput(storeToHistory, preserveFocus);
-		}
+		// An owned draft is acknowledged like a sent one, and returns if the command throws.
+		this.input.acceptInput(storeToHistory, preserveFocus, optimisticInput ? true : undefined);
+		const progress = optimisticInput && this._trackOptimisticInput(optimisticInput);
 		const prompt = parsedRequest.text.slice(commandPart.range.endExclusive).trimStart();
 		try {
 			await this.chatSlashCommandService.executeCommand(
@@ -4925,9 +4939,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				requestOptions,
 				{ input },
 			);
-			clearOwnedForkPromptInput?.();
+			optimisticInput?.complete();
 			this.chatTipService.recordSlashCommandUsage(commandPart.slashCommand.command);
 		} finally {
+			progress?.dispose();
 			clearChatMarks(viewModel.sessionResource);
 		}
 		return true;

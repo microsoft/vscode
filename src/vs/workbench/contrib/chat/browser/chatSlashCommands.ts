@@ -26,7 +26,7 @@ import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel
 import { getChatSessionType, isUntitledChatSession } from '../common/model/chatUri.js';
 import { ACTION_ID_NEW_CHAT } from './actions/chatActions.js';
 import { ChatSubmitAction, OpenModePickerAction, OpenModelPickerAction } from './actions/chatExecuteActions.js';
-import { parseForkPromptArgument } from './actions/chatForkActions.js';
+import { forkPromptOptimisticInput, parseForkPromptArgument } from './actions/chatForkActions.js';
 import { ManagePluginsAction } from './actions/chatPluginActions.js';
 import { ConfigureToolsAction } from './actions/chatToolActions.js';
 import { IAgentSessionsService } from './agentSessions/agentSessionsService.js';
@@ -227,6 +227,7 @@ export class ChatSlashCommandsContribution extends Disposable {
 				{ label: '/fork', insertText: '', executeImmediately: true },
 				{ label: '/fork <prompt>', insertText: '/fork ', detail: nls.localize('fork.promptDetail', "Fork conversation and send a prompt"), argumentHint: nls.localize('fork.promptArgumentHint', "prompt") },
 			],
+			optimisticInput: forkPromptOptimisticInput,
 			locations: [ChatAgentLocation.Chat],
 			when: ContextKeyExpr.or(
 				ChatContextKeys.lockedToCodingAgent.negate(),
@@ -258,8 +259,8 @@ export class ChatSlashCommandsContribution extends Disposable {
 						throw error;
 					}
 				}
-				// The submitting widget releases this draft once the fork is
-				// created; see `captureForkPromptSourceInput`.
+				// The submitting widget owns this draft until this command
+				// settles; see `forkPromptOptimisticInput`.
 				return { followUp: [], preserveInput: true };
 			}
 

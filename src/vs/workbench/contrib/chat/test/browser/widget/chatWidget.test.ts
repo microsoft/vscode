@@ -294,7 +294,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
-			forkPromptProgress: constObservable(undefined),
+			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
 			chatSessionsService: upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }),
@@ -1403,7 +1403,7 @@ suite('ChatWidget', () => {
 			location: { value: ChatAgentLocation.Chat },
 			viewContext: { value: {} },
 			viewOptions: { value: {} },
-			forkPromptProgress: { value: constObservable(undefined) },
+			optimisticInputProgress: { value: constObservable(undefined) },
 			instantiationService: { value: instantiationService },
 			chatPasteTargetService: { value: { registerTarget: () => Disposable.None } },
 			chatAgentService: { value: { onDidChangeAgents: onDidChangeAgents.event } },
@@ -3118,8 +3118,8 @@ suite('ChatWidget - acceptInput submission', () => {
 			const queued = new DeferredPromise<ChatSendResult>();
 			fixture.chatService.sendRequest.resolves({ kind: 'queued', deferred: queued.p });
 			Object.defineProperties(fixture.widget, {
-				_createForkPromptInputCleanup: { value: () => ({ sessionResource: fixture.original.model.sessionResource, acknowledge: () => { }, clear: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
-				_trackForkPrompt: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
+				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
+				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
 			});
 			const sending = fixture.widget.acceptInput();
 			await timeout(0);

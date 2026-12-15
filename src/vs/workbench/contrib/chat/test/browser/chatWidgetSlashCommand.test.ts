@@ -21,14 +21,16 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { TestExtensionService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IChatAcceptInputOptions } from '../../browser/chat.js';
 import { IChatTipService } from '../../browser/chatTipService.js';
+import { forkPromptOptimisticInput } from '../../browser/actions/chatForkActions.js';
 import { ChatWidget } from '../../browser/widget/chatWidget.js';
+import { IChatOptimisticInput } from '../../browser/widget/input/chatOptimisticInput.js';
 import { toPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatSendRequestOptions, IChatService } from '../../common/chatService/chatService.js';
 import { IChatVariablesService } from '../../common/attachments/chatVariables.js';
 import { ChatAgentLocation, ChatModeKind } from '../../common/constants.js';
 import { LocalChatSessionUri } from '../../common/model/chatUri.js';
 import { ChatAgentService, IChatAgentService } from '../../common/participants/chatAgents.js';
-import { IChatSlashCommandService } from '../../common/participants/chatSlashCommands.js';
+import { IChatSlashCommandOptimisticInput, IChatSlashCommandService, IChatSlashData } from '../../common/participants/chatSlashCommands.js';
 import { ChatRequestSlashCommandPart, IParsedChatRequest } from '../../common/requestParser/chatParserTypes.js';
 import { ChatRequestParser } from '../../common/requestParser/chatRequestParser.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
@@ -39,27 +41,29 @@ import { MockPromptsService } from '../common/promptSyntax/service/mockPromptsSe
 suite('ChatWidget Slash Commands', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const forkCommand: IChatSlashData = { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat], optimisticInput: forkPromptOptimisticInput };
 
-	test('fork prompt cleanup does not inspect the composer for unrelated submissions', () => {
+	test('optimistic input does not inspect the composer for unrelated submissions', () => {
 		const scenarios = [
 			{ resource: URI.parse('agent-host-copilot:/source'), query: 'programmatic prompt', options: undefined },
 			{ resource: URI.parse('agent-host-copilot:/source'), query: undefined, options: { preserveInput: true } },
 			{ resource: URI.parse('local:/source'), query: undefined, options: undefined },
 		];
 		const privateMethods = ChatWidget.prototype as unknown as {
-			_createForkPromptInputCleanup(query: string | undefined, options: IChatAcceptInputOptions | undefined): { clear(): void; dispose(): void } | undefined;
+			_captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined;
 		};
 		for (const { resource, query, options } of scenarios) {
 			const widget = upcastDeepPartial<ChatWidget>({
 				viewModel: { sessionResource: resource },
+				parsedInput: { parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), forkCommand)] },
 				getInput: () => assert.fail('unrelated submissions must not inspect the draft'),
 			});
-			const cleanup = privateMethods._createForkPromptInputCleanup.call(widget, query, options);
+			const cleanup = privateMethods._captureOptimisticInput.call(widget, query, options);
 			assert.strictEqual(cleanup, undefined);
 		}
 	});
 
-	test('fork prompt cleanup clears only the unchanged agent-host source input model', () => {
+	test('a fork prompt\'s optimistic input clears only the unchanged agent-host source input model', () => {
 		const sourceState = observableValue('sourceInput', {
 			inputText: '/fork preserve this',
 			attachments: [{ id: 'source-attachment' }],
@@ -84,55 +88,55 @@ suite('ChatWidget Slash Commands', () => {
 			getInput: () => input,
 			input: { attachmentModel: { getAttachmentIDs: () => attachmentIds, get attachments() { return sourceState.get().attachments; } } },
 			parsedInput: upcastPartial<IParsedChatRequest>({
-				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, '/fork'.length), new Range(1, 1, 1, 6), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
+				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, '/fork'.length), new Range(1, 1, 1, 6), forkCommand)],
 			}),
 		} as unknown as ChatWidget;
 		const privateMethods = ChatWidget.prototype as unknown as {
-			_createForkPromptInputCleanup(query: string | undefined, options: IChatAcceptInputOptions | undefined): { clear(): void; dispose(): void } | undefined;
+			_captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined;
 		};
 
-		const cleanup = privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined);
+		const cleanup = privateMethods._captureOptimisticInput.call(widget, undefined, undefined);
 		assert.ok(cleanup);
-		cleanup.clear();
+		cleanup.complete();
 		assert.deepStrictEqual(sourceState.get(), { inputText: '', attachments: [] });
 		assert.deepStrictEqual(targetState.get(), { inputText: 'new target typing', attachments: [{ id: 'target-attachment' }] });
 
 		sourceState.set({ inputText: '/fork preserve this', attachments: [{ id: 'source-attachment' }] }, undefined);
 		input = '/fork preserve this';
 		attachmentIds = new Set(['source-attachment']);
-		const editedCleanup = privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined)!;
+		const editedCleanup = privateMethods._captureOptimisticInput.call(widget, undefined, undefined)!;
 		sourceState.set({ ...sourceState.get(), inputText: 'new source typing' }, undefined);
-		editedCleanup.clear();
+		editedCleanup.complete();
 		assert.strictEqual(sourceState.get().inputText, 'new source typing');
 
 		sourceState.set({ inputText: '/fork preserve this', attachments: [{ id: 'source-attachment' }] }, undefined);
 		attachmentIds = new Set(['source-attachment']);
-		const attachmentCleanup = privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined)!;
+		const attachmentCleanup = privateMethods._captureOptimisticInput.call(widget, undefined, undefined)!;
 		sourceState.set({ ...sourceState.get(), attachments: [{ id: 'new-attachment' }] }, undefined);
 		attachmentIds = new Set(['new-attachment']);
-		attachmentCleanup.clear();
+		attachmentCleanup.complete();
 		assert.deepStrictEqual(sourceState.get().attachments, [{ id: 'new-attachment' }]);
 
 		widgetModel.sessionResource = URI.parse('local:/source');
-		assert.strictEqual(privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined), undefined);
+		assert.strictEqual(privateMethods._captureOptimisticInput.call(widget, undefined, undefined), undefined);
 		widgetModel.sessionResource = URI.parse('agent-host-copilot:/source');
-		assert.strictEqual(privateMethods._createForkPromptInputCleanup.call(widget, 'programmatic', undefined), undefined);
-		assert.strictEqual(privateMethods._createForkPromptInputCleanup.call(widget, undefined, { preserveInput: true }), undefined);
-		assert.ok(privateMethods._createForkPromptInputCleanup.call(widget, '', undefined), 'an empty query submits the composer input');
+		assert.strictEqual(privateMethods._captureOptimisticInput.call(widget, 'programmatic', undefined), undefined);
+		assert.strictEqual(privateMethods._captureOptimisticInput.call(widget, undefined, { preserveInput: true }), undefined);
+		assert.ok(privateMethods._captureOptimisticInput.call(widget, '', undefined), 'an empty query submits the composer input');
 		widgetModel.sessionResource = URI.parse('remote-example-copilot:/source');
-		assert.ok(privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined), 'remote agent-host sessions own fork-prompt cleanup');
+		assert.ok(privateMethods._captureOptimisticInput.call(widget, undefined, undefined), 'remote agent-host sessions own fork-prompt cleanup');
 
 		input = '  @agent /fork prefixed';
 		(widget as unknown as { parsedInput: IParsedChatRequest }).parsedInput = upcastPartial<IParsedChatRequest>({
-			parts: [new ChatRequestSlashCommandPart(new OffsetRange(9, 14), new Range(1, 10, 1, 15), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
+			parts: [new ChatRequestSlashCommandPart(new OffsetRange(9, 14), new Range(1, 10, 1, 15), forkCommand)],
 		});
-		assert.ok(privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined), 'a global fork after whitespace and an agent mention owns its prompt');
+		assert.ok(privateMethods._captureOptimisticInput.call(widget, undefined, undefined), 'a global fork after whitespace and an agent mention owns its prompt');
 		input = 'plain text /fork mention';
 		(widget as unknown as { parsedInput: IParsedChatRequest }).parsedInput = upcastPartial<IParsedChatRequest>({ parts: [] });
-		assert.strictEqual(privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined), undefined);
+		assert.strictEqual(privateMethods._captureOptimisticInput.call(widget, undefined, undefined), undefined);
 	});
 
-	test('fork prompt cleanup preserves changed attachment content with unchanged IDs', () => {
+	test('a fork prompt\'s optimistic input preserves changed attachment content with unchanged IDs', () => {
 		const original = toPasteVariableEntry('Pasted text', 'original content', { id: 'same-id' });
 		const updated = toPasteVariableEntry('Pasted text', 'edited content', { id: 'same-id' });
 		const inputText = '/fork preserve this';
@@ -150,61 +154,102 @@ suite('ChatWidget Slash Commands', () => {
 			getInput: () => state.get().inputText,
 			input: { attachmentModel: { getAttachmentIDs: () => new Set(state.get().attachments.map(attachment => attachment.id)), get attachments() { return state.get().attachments; } } },
 			parsedInput: upcastPartial<IParsedChatRequest>({
-				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
+				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), forkCommand)],
 			}),
 		} as unknown as ChatWidget;
 		const privateMethods = ChatWidget.prototype as unknown as {
-			_createForkPromptInputCleanup(query: string | undefined, options: IChatAcceptInputOptions | undefined): { clear(): void; dispose(): void } | undefined;
+			_captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined;
 		};
-		const cleanup = privateMethods._createForkPromptInputCleanup.call(widget, undefined, undefined);
+		const cleanup = privateMethods._captureOptimisticInput.call(widget, undefined, undefined);
 		assert.ok(cleanup);
 		state.set({ inputText, attachments: [] }, undefined);
 		state.set({ inputText, attachments: [updated] }, undefined);
-		cleanup.clear();
+		cleanup.complete();
 		assert.deepStrictEqual(state.get(), { inputText, attachments: [updated] });
 	});
 
-	test('fork prompt progress lasts until every fork settles or the widget shows another chat', () => {
+	test('the latest pending submission shows its progress until it settles or the widget shows another chat', () => {
 		const onDidChangeViewModel = disposables.add(new Emitter<void>());
-		const pendingForkPrompts = observableValue('pendingForkPrompts', 0);
-		const forkPromptProgress = derived(reader => pendingForkPrompts.read(reader) > 0 ? 'Forking' : undefined);
+		const pending = observableValue<readonly IChatOptimisticInput[]>('pendingOptimisticInputs', []);
+		const progress = derived(reader => pending.read(reader).at(-1)?.progressLabel);
 		const placeholders: (string | undefined)[] = [];
 		const source = URI.parse('agent-host-copilot:/source');
 		const widget = {
 			_store: disposables.add(new DisposableStore()),
 			viewModel: { sessionResource: source },
-			_pendingForkPrompts: pendingForkPrompts,
-			forkPromptProgress,
+			_pendingOptimisticInputs: pending,
+			optimisticInputProgress: progress,
 			onDidChangeViewModel: onDidChangeViewModel.event,
-			_applyInputPlaceholder: () => placeholders.push(forkPromptProgress.get()),
+			_applyInputPlaceholder: () => placeholders.push(progress.get()),
 		} as unknown as ChatWidget;
 		const privateMethods = ChatWidget.prototype as unknown as {
-			_trackForkPrompt(forkPromptSourceInput: { sessionResource: URI; acknowledge(): void; clear(): void; dispose(): void }): IDisposable;
+			_trackOptimisticInput(optimisticInput: IChatOptimisticInput): IDisposable;
 		};
 		const acknowledged: string[] = [];
-		const track = (name: string, sessionResource = source) => privateMethods._trackForkPrompt.call(widget, { sessionResource, acknowledge: () => acknowledged.push(name), clear: () => { }, dispose: () => { } });
+		const track = (progressLabel: string, sessionResource = source) => privateMethods._trackOptimisticInput.call(widget, { sessionResource, progressLabel, acknowledge: () => acknowledged.push(progressLabel), complete: () => { }, dispose: () => { } });
 
-		const first = track('first');
-		const second = track('second');
-		first.dispose();
-		const afterFirst = forkPromptProgress.get();
-		second.dispose();
-		second.dispose();
-		const afterBoth = forkPromptProgress.get();
-		const third = track('third');
+		const fork = track('Forking');
+		const handoff = track('Handing off');
+		const whileBoth = progress.get();
+		handoff.dispose();
+		const afterHandoff = progress.get();
+		handoff.dispose();
+		fork.dispose();
+		const afterBoth = progress.get();
+		const third = track('Forking');
 		onDidChangeViewModel.fire();
-		const afterSwitch = forkPromptProgress.get();
+		const afterSwitch = progress.get();
 		third.dispose();
 		// Queued in another chat, it starts while this widget shows this one.
-		track('queued elsewhere', URI.parse('agent-host-copilot:/other')).dispose();
+		track('Queued elsewhere', URI.parse('agent-host-copilot:/other')).dispose();
 
-		assert.deepStrictEqual({ acknowledged, afterFirst, afterBoth, afterSwitch, pending: pendingForkPrompts.get(), placeholders }, {
-			acknowledged: ['first', 'second', 'third', 'queued elsewhere'],
-			afterFirst: 'Forking',
+		assert.deepStrictEqual({ acknowledged, whileBoth, afterHandoff, afterBoth, afterSwitch, pending: pending.get().length, placeholders }, {
+			acknowledged: ['Forking', 'Handing off', 'Forking', 'Queued elsewhere'],
+			whileBoth: 'Handing off',
+			afterHandoff: 'Forking',
 			afterBoth: undefined,
 			afterSwitch: undefined,
 			pending: 0,
-			placeholders: ['Forking', 'Forking', 'Forking', undefined, 'Forking', undefined],
+			placeholders: ['Forking', 'Handing off', 'Forking', undefined, 'Forking', undefined],
+		});
+	});
+
+	test('any slash command can opt into optimistic input for the submissions it applies to', () => {
+		const state = observableValue('input', { inputText: '/handoff to cloud', attachments: [] });
+		const submissions: { readonly sessionResource: string; readonly argument: string }[] = [];
+		let optimisticInput: IChatSlashCommandOptimisticInput | undefined = { progressLabel: 'Handing off' };
+		const widget = {
+			viewModel: { sessionResource: URI.parse('local:/source'), model: { inputModel: { state, setState: () => { } } } },
+			chatService: { acquireExistingSession: () => ({ dispose: () => { } }) },
+			getInput: () => state.get().inputText,
+			input: { attachmentModel: { get attachments() { return state.get().attachments; } } },
+			get parsedInput(): IParsedChatRequest {
+				return { text: state.get().inputText, parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 8), new Range(1, 1, 1, 9), { command: 'handoff', detail: 'Hand off', locations: [ChatAgentLocation.Chat], optimisticInput })] };
+			},
+		} as unknown as ChatWidget;
+		const privateMethods = ChatWidget.prototype as unknown as {
+			_captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined;
+		};
+		const capture = () => privateMethods._captureOptimisticInput.call(widget, undefined, undefined);
+
+		const always = capture();
+		always?.dispose();
+		optimisticInput = {
+			progressLabel: 'Handing off',
+			appliesTo: submission => {
+				submissions.push({ sessionResource: submission.sessionResource.toString(), argument: submission.argument });
+				return submission.argument.trim() === 'later';
+			},
+		};
+		const notApplying = capture();
+		optimisticInput = undefined;
+		const undeclared = capture();
+
+		assert.deepStrictEqual({ always: always?.progressLabel, notApplying, undeclared, submissions }, {
+			always: 'Handing off',
+			notApplying: undefined,
+			undeclared: undefined,
+			submissions: [{ sessionResource: 'local:/source', argument: ' to cloud' }],
 		});
 	});
 
@@ -330,5 +375,37 @@ suite('ChatWidget Slash Commands', () => {
 			preservedInputContext: [],
 			recordedSlashCommands: ['btw'],
 		});
+	});
+
+	test('a command that runs during a request acknowledges its optimistic input while it runs, and completes it only on success', async () => {
+		const events: string[] = [];
+		let fail = false;
+		const sessionResource = URI.parse('local:/source');
+		const command: IChatSlashData = { command: 'btw', detail: 'By the way', locations: [ChatAgentLocation.Chat], executeDuringRequest: true, silent: true, optimisticInput: { progressLabel: 'Asking' } };
+		const widget = {
+			viewModel: { sessionResource, model: { hasActiveRequest: { get: () => true }, getRequests: () => [] } },
+			requestParser: { parseChatRequest: (_resource: URI, text: string): IParsedChatRequest => ({ text, parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 4), new Range(1, 1, 1, 5), command)] }) },
+			location: ChatAgentLocation.Chat,
+			input: { currentModeKind: ChatModeKind.Ask, acceptInput: (_storeToHistory: boolean, _preserveFocus: boolean, preserveInput?: boolean) => events.push(preserveInput ? 'accept, keeping the draft' : 'accept') },
+			chatSlashCommandService: { executeCommand: async () => { events.push('execute'); if (fail) { throw new Error('failed'); } } },
+			chatTipService: { recordSlashCommandUsage: () => { } },
+			_trackOptimisticInput: () => { events.push('acknowledge'); return toDisposable(() => events.push('end progress')); },
+		} as unknown as ChatWidget;
+		const privateMethods = ChatWidget.prototype as unknown as {
+			_executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, optimisticInput?: IChatOptimisticInput): Promise<boolean>;
+		};
+		const optimisticInput: IChatOptimisticInput = { sessionResource, progressLabel: 'Asking', acknowledge: () => { }, complete: () => events.push('complete'), dispose: () => { } };
+
+		await privateMethods._executeSlashCommandDuringRequest.call(widget, '/btw why', {}, true, false, optimisticInput);
+		events.push('then a failing one');
+		fail = true;
+		// The caller gives the draft back by disposing the optimistic input.
+		await assert.rejects(privateMethods._executeSlashCommandDuringRequest.call(widget, '/btw why', {}, true, false, optimisticInput));
+
+		assert.deepStrictEqual(events, [
+			'accept, keeping the draft', 'acknowledge', 'execute', 'complete', 'end progress',
+			'then a failing one',
+			'accept, keeping the draft', 'acknowledge', 'execute', 'end progress',
+		]);
 	});
 });

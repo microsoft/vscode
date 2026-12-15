@@ -699,19 +699,19 @@ export class ChatView extends AbstractChatView {
 		this._register(this._widget.onDidChangeDraft(() => this._handleDraftInput()));
 		this._setupTranscriptPreparationProgress(chatModel);
 		this._setupInitialTranscriptContext(chatModel);
-		// A `/fork <prompt>` submitted here shows this leaf's progress bar while its fork is created.
-		let pendingFork: DeferredPromise<void> | undefined;
+		// A submission acknowledged before it settles, such as a `/fork <prompt>`, shows this leaf's progress bar until it settles.
+		let pendingSubmission: DeferredPromise<void> | undefined;
 		this._register(autorun(reader => {
-			const forking = this._widget.forkPromptProgress.read(reader) !== undefined;
-			if (forking && !pendingFork) {
-				pendingFork = new DeferredPromise<void>();
-				this.showProgressWhile(pendingFork.p);
-			} else if (!forking && pendingFork) {
-				pendingFork.complete();
-				pendingFork = undefined;
+			const pending = this._widget.optimisticInputProgress.read(reader) !== undefined;
+			if (pending && !pendingSubmission) {
+				pendingSubmission = new DeferredPromise<void>();
+				this.showProgressWhile(pendingSubmission.p);
+			} else if (!pending && pendingSubmission) {
+				pendingSubmission.complete();
+				pendingSubmission = undefined;
 			}
 		}));
-		this._register(toDisposable(() => pendingFork?.complete()));
+		this._register(toDisposable(() => pendingSubmission?.complete()));
 
 		this._selectionSideChatController = this._register(scopedInstantiationService.createInstance(ResponseSelectionSideChatController, this._widget, isResponseSelectionSupported(), {
 			useActionMenu: () => true,

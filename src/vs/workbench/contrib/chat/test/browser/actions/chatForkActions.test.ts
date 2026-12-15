@@ -7,12 +7,9 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { Range } from '../../../../../../editor/common/core/range.js';
-import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -26,9 +23,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
-import { captureForkPromptSourceInput, ForkConversationAction, IForkConversationOptions } from '../../../browser/actions/chatForkActions.js';
-import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
-import { IDynamicVariable } from '../../../common/attachments/chatVariables.js';
+import { ForkConversationAction, IForkConversationOptions } from '../../../browser/actions/chatForkActions.js';
 import { ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { IChatPetService } from '../../../browser/chatPetService.js';
 import { ChatSlashCommandsContribution } from '../../../browser/chatSlashCommands.js';
@@ -40,7 +35,6 @@ import { IChatModel, IChatRequestModel, ISerializableChatData } from '../../../c
 import { IChatRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { IChatSlashCallback, IChatSlashCommandService, IChatSlashData } from '../../../common/participants/chatSlashCommands.js';
-import { ChatRequestSlashCommandPart, IParsedChatRequest } from '../../../common/requestParser/chatParserTypes.js';
 
 class TestForkConversationAction extends ForkConversationAction {
 	openForkedSession(instantiationService: TestInstantiationService, parentSessionResource: URI, forkedSessionResource: URI, options?: IForkConversationOptions): Promise<void> {
@@ -171,131 +165,6 @@ suite('ForkConversationAction', () => {
 			unknownOutcome: { followUp: [], preserveInput: true },
 			notCreated: 'The fork could not be created',
 		});
-	});
-
-	test('fork prompt source input retains the source chat until the fork outcome is known', () => {
-		// Opening the fork releases the source chat, which persists its draft
-		// when no reference remains. The captured input must outlive that release.
-		const inputText = '/fork keep the source alive';
-		const state = observableValue('sourceInput', { inputText, attachments: [] });
-		const events: string[] = [];
-		const widget = {
-			viewModel: {
-				sessionResource: URI.parse('agent-host-copilot:/source'),
-				model: {
-					inputModel: {
-						state,
-						setState: (change: Partial<ReturnType<typeof state.get>>) => {
-							events.push(`setState ${JSON.stringify(change)}`);
-							state.set({ ...state.get(), ...change }, undefined);
-						},
-					},
-				},
-			},
-			getInput: () => state.get().inputText,
-			input: { attachmentModel: { get attachments() { return state.get().attachments; } } },
-			parsedInput: upcastPartial<IParsedChatRequest>({
-				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
-			}),
-		} as unknown as IChatWidget;
-		const chatService = upcastPartial<IChatService>({
-			acquireExistingSession: (resource: URI) => {
-				events.push(`acquire ${resource.toString()}`);
-				return upcastPartial<IChatModelReference>({ dispose: () => { events.push('release'); } });
-			},
-		});
-
-		const succeeded = captureForkPromptSourceInput(widget, chatService)!;
-		events.push('fork succeeded');
-		succeeded.clear();
-		succeeded.dispose();
-		const succeededState = state.get();
-
-		state.set({ inputText, attachments: [] }, undefined);
-		const failed = captureForkPromptSourceInput(widget, chatService)!;
-		events.push('fork failed');
-		failed.dispose();
-		failed.dispose();
-
-		assert.deepStrictEqual({ events, succeededState, failedState: state.get() }, {
-			events: [
-				'acquire agent-host-copilot:/source',
-				'fork succeeded',
-				'setState {"inputText":"","attachments":[]}',
-				'release',
-				'acquire agent-host-copilot:/source',
-				'fork failed',
-				'release',
-			],
-			succeededState: { inputText: '', attachments: [] },
-			failedState: { inputText, attachments: [] },
-		});
-	});
-
-	test('an acknowledged fork prompt clears at once and returns only to an empty composer when the fork fails', () => {
-		const inputText = '/fork acknowledge me';
-		const state = observableValue('sourceInput', { inputText, attachments: [] as unknown[], contrib: {} as Record<string, unknown> });
-		const composer = { attachmentModel: { get attachments() { return state.get().attachments; } } };
-		// The references in the composer's editor, which reach its input model only after a delay.
-		let editorReferences: IDynamicVariable[] = [];
-		const widget = {
-			viewModel: {
-				sessionResource: URI.parse('agent-host-copilot:/source'),
-				model: { inputModel: { state, setState: (change: Partial<ReturnType<typeof state.get>>) => state.set({ ...state.get(), ...change, contrib: { ...state.get().contrib, ...change.contrib } }, undefined) } },
-			},
-			getInput: () => state.get().inputText,
-			getContrib: (id: string) => id === ChatDynamicVariableModel.ID ? { variables: editorReferences } : undefined,
-			supportsFileReferences: true,
-			input: composer,
-			inputPart: composer,
-			parsedInput: upcastPartial<IParsedChatRequest>({
-				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
-			}),
-		} as unknown as IChatWidget;
-		const chatService = upcastPartial<IChatService>({ acquireExistingSession: () => upcastPartial<IChatModelReference>({ dispose: () => { } }) });
-		const observed: { readonly case: string; readonly whilePending: string; readonly settled: string; readonly references: readonly string[] | undefined }[] = [];
-		const settle = (name: string, outcome: (input: NonNullable<ReturnType<typeof captureForkPromptSourceInput>>) => void) => {
-			state.set({ inputText, attachments: [], contrib: {} }, undefined);
-			const input = captureForkPromptSourceInput(widget, chatService)!;
-			input.acknowledge();
-			const whilePending = state.get().inputText;
-			outcome(input);
-			input.dispose();
-			const references = state.get().contrib[ChatDynamicVariableModel.ID] as IDynamicVariable[] | undefined;
-			observed.push({ case: name, whilePending, settled: state.get().inputText, references: references?.map(reference => reference.id) });
-		};
-
-		settle('succeeded', input => input.clear());
-		settle('failed', () => { });
-		editorReferences = [{ id: 'vscode.file', fullName: 'a.ts', range: new Range(1, 7, 1, 15), data: URI.file('/a.ts') }];
-		settle('failed with a reference newer than its draft', () => { });
-		editorReferences = [];
-		settle('failed after a new draft', () => state.set({ ...state.get(), inputText: 'next prompt' }, undefined));
-		settle('failed after a later fork was acknowledged', () => {
-			state.set({ ...state.get(), inputText: '/fork later' }, undefined);
-			const later = captureForkPromptSourceInput(widget, chatService)!;
-			later.acknowledge();
-			later.clear();
-		});
-		settle('succeeded after the same prompt was typed again', input => {
-			state.set({ ...state.get(), inputText }, undefined);
-			input.clear();
-		});
-		settle('failed after its widget closed', () => { (widget as { input: unknown }).input = undefined; });
-		// Submitted from an inline request edit: the composer's own draft is not the fork's.
-		(widget as { input: unknown }).input = { attachmentModel: { attachments: [] } };
-		settle('from an inline edit', input => input.clear());
-
-		assert.deepStrictEqual(observed, [
-			{ case: 'succeeded', whilePending: '', settled: '', references: [] },
-			{ case: 'failed', whilePending: '', settled: inputText, references: [] },
-			{ case: 'failed with a reference newer than its draft', whilePending: '', settled: inputText, references: ['vscode.file'] },
-			{ case: 'failed after a new draft', whilePending: '', settled: 'next prompt', references: [] },
-			{ case: 'failed after a later fork was acknowledged', whilePending: '', settled: '', references: [] },
-			{ case: 'succeeded after the same prompt was typed again', whilePending: '', settled: inputText, references: [] },
-			{ case: 'failed after its widget closed', whilePending: '', settled: inputText, references: [] },
-			{ case: 'from an inline edit', whilePending: inputText, settled: '', references: undefined },
-		]);
 	});
 
 	test('retains the created target when opening an initial-message fork fails', async () => {
