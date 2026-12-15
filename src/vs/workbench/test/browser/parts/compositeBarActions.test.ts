@@ -29,6 +29,39 @@ suite('CompositeBarActionViewItem', () => {
 		workbench.remove();
 	});
 
+	test('keeps the profile badge outlined and legible when focused in high contrast', () => {
+		workbench.style.setProperty('--vscode-strokeThickness', '1px');
+		workbench.style.setProperty('--vscode-contrastBorder', 'blue');
+		workbench.style.setProperty('--vscode-profileBadge-foreground', 'white');
+		workbench.style.setProperty('--vscode-activityBar-foreground', 'black');
+
+		const activityBar = append(workbench, $('.activitybar'));
+		const globalActions = append(append(activityBar, $('.content')), $('.global-activity'));
+		const actionBar = append(globalActions, $('.monaco-action-bar'));
+		const item = append(actionBar, $('.action-item', { tabindex: '0' }));
+		const badge = append(append(item, $('.profile-badge')), $('.profile-text-overlay'));
+		badge.textContent = 'EM';
+		item.focus();
+
+		const styles = () => {
+			const { color, outlineStyle, outlineWidth, outlineColor } = mainWindow.getComputedStyle(badge);
+			return { color, outline: outlineStyle === 'none' ? undefined : { style: outlineStyle, width: outlineWidth, color: outlineColor } };
+		};
+		workbench.classList.add('hc-black');
+		const dark = styles();
+		workbench.classList.replace('hc-black', 'hc-light');
+		const light = styles();
+		workbench.classList.remove('hc-light');
+		const normal = styles();
+
+		const highContrast = { color: 'rgb(255, 255, 255)', outline: { style: 'solid', width: '1px', color: 'rgb(0, 0, 255)' } };
+		assert.deepStrictEqual({ dark, light, normal }, {
+			dark: highContrast,
+			light: highContrast,
+			normal: { color: 'rgb(0, 0, 0)', outline: undefined },
+		});
+	});
+
 	const layouts = [
 		{ name: 'top activity bar', section: '.header-or-footer.header', compact: true, icon: true, size: 13 },
 		{ name: 'bottom activity bar', section: '.header-or-footer.footer', compact: true, icon: true, size: 13 },
