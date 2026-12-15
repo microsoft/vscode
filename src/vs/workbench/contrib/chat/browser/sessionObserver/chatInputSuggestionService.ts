@@ -19,7 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -159,6 +159,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatService chatService: IChatService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IChatSuggestedRequestService suggestedRequests: IChatSuggestedRequestService,
 	) {
 		super();
 		const provider: InlineCompletionsProvider<InlineCompletions<ISuggestionItem>> = {
@@ -190,9 +191,15 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			store.add(w.onDidChangeViewModel(() => this.syncWidget(w)));
 			store.add(w.inputEditor.onDidChangeModelContent(() => {
 				const session = w.input.boundSessionResource;
+				const text = w.inputEditor.getModel()?.getValue() ?? '';
 				const taken = session && this.taken.get(session);
-				if (session && taken && !startsFrom(w.inputEditor.getModel()?.getValue() ?? '', taken.text)) {
+				if (session && taken && !startsFrom(text, taken.text)) {
 					this.taken.delete(session);
+				}
+				// A steer taken to edit, too, stops counting as sent once the input no longer starts from its words: no dismissal.
+				const steer = session && suggestedRequests.editingSuggestedRequest(session, w.input.inputUri);
+				if (steer && !startsFrom(text, steer.text)) {
+					suggestedRequests.resolveSuggestedRequest(steer.id, 'expired', { reason: 'cleared' });
 				}
 			}));
 			// Focus in any other editor stops every other editor's ghost text; bring it back here.

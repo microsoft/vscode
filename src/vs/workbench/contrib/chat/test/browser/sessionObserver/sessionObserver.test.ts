@@ -152,7 +152,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -202,7 +202,7 @@ suite('chatSessionObserver', () => {
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
 		const configuration = new TestConfigurationService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration, store.add(new ChatSuggestedRequestService())));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -591,7 +591,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const features = new LanguageFeaturesService();
 		const service = store.add(new ChatInputSuggestionService(features, { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
-			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
+			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
@@ -625,6 +625,28 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r1', identical: true }, { id: 'r2' }, { id: 'r3', identical: true }, { id: 'r4', identical: true }]);
 	});
 
+	test('input suggestions: a steer taken to edit stops counting as sent once the composer no longer starts from its words, with no dismissal', () => {
+		const session = URI.parse('agent-host-copilot:/steer-edit');
+		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-steer' })));
+		const widget = {
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, input: { boundSessionResource: session, inputUri: model.uri }, getInput: () => model.getValue(),
+			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: (listener: () => void) => model.onDidChangeContent(listener), updateOptions: () => { }, getOption: () => '', getContribution: () => undefined },
+		} as unknown as IChatWidget;
+		const drafts = store.add(new ChatSuggestedRequestService());
+		store.add(new ChatInputSuggestionService(new LanguageFeaturesService(), { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
+			{ onDidAcceptRequest: Event.None } as unknown as IChatService, new TestConfigurationService(), drafts));
+		const resolved: string[] = [];
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.outcome} ${r.reason}`)));
+		drafts.setSuggestedRequest({ id: 's1', session, text: 'Run only the parser tests', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s1', model.uri);
+		const editing: (string | undefined)[] = [];
+		for (const text of ['Run only the parser tests', 'Run only the parser tests, then lint', 'Run only', 'Lint the docs']) {
+			model.setValue(text);
+			editing.push(drafts.editingSuggestedRequest(session)?.id);
+		}
+		assert.deepStrictEqual({ editing, resolved }, { editing: ['s1', 's1', 's1', undefined], resolved: ['expired cleared'] });
+	});
+
 	test('input suggestions: an untaken send goes with the reply only when it is exactly its words, and then as identical', () => {
 		const session = URI.parse('agent-host-copilotcli:/s16');
 		const { service, accepted, submissions } = suggestionHarness(session);
@@ -650,7 +672,7 @@ suite('chatSessionObserver', () => {
 		} as unknown as IChatWidget & { viewModel: { sessionResource: URI } };
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async () => (await features.inlineCompletionsProvider.all(input)[0].provideInlineCompletions(input, input.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
 
