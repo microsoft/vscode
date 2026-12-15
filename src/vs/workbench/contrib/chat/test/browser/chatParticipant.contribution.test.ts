@@ -10,14 +10,29 @@ import { upcastDeepPartial, upcastPartial } from '../../../../../base/test/commo
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { IViewContainersRegistry, ViewContainerLocation, Extensions as ViewExtensions } from '../../../../common/views.js';
 import { EnablementState } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { IExtension, IExtensionsNotification, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
-import { ChatCompatibilityNotifier } from '../../browser/chatParticipant.contribution.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
 suite('ChatCompatibilityNotifier', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const chatExtensionId = 'GitHub.copilot-chat';
+	let notifierModule: typeof import('../../browser/chatCompatibilityNotifier.js');
+	let containersBeforeImport: string[];
+	let containersAfterImport: string[];
+
+	suiteSetup(async () => {
+		const registry = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
+		containersBeforeImport = registry.getViewContainers(ViewContainerLocation.AuxiliaryBar).map(container => container.id);
+		notifierModule = await import('../../browser/chatCompatibilityNotifier.js');
+		containersAfterImport = registry.getViewContainers(ViewContainerLocation.AuxiliaryBar).map(container => container.id);
+	});
+
+	test('does not register auxiliary view containers when imported', () => {
+		assert.deepStrictEqual(containersAfterImport, containersBeforeImport);
+	});
 
 	function notificationFor(enablementState: EnablementState): IExtensionsNotification {
 		return {
@@ -36,7 +51,7 @@ suite('ChatCompatibilityNotifier', () => {
 		});
 		const contextKeyService = new MockContextKeyService();
 		const productService = upcastDeepPartial<IProductService>({ nameLong: 'Code - OSS', defaultChatAgent: { chatExtensionId } });
-		disposables.add(new ChatCompatibilityNotifier(extensionsWorkbenchService, contextKeyService, productService));
+		disposables.add(new notifierModule.ChatCompatibilityNotifier(extensionsWorkbenchService, contextKeyService, productService));
 		return {
 			isInvalid: () => contextKeyService.getContextKeyValue(ChatContextKeys.extensionInvalid.key),
 			setNotification: (value: IExtensionsNotification | undefined) => {
