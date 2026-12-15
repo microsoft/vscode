@@ -1432,6 +1432,7 @@ class ListViewDragAndDrop<T> implements IListViewDragAndDrop<T> {
 export class List<T> implements ISpliceable<T>, IDisposable {
 
 	private focus = new Trait<T>('focused');
+	private focusClearCount = 0;
 	private selection: Trait<T>;
 	private anchor = new Trait<T>('anchor');
 	private eventBufferer = new EventBufferer();
@@ -1835,6 +1836,9 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			}
 		}
 
+		if (indexes.length === 0) {
+			this.focusClearCount++;
+		}
 		this.focus.set(indexes, browserEvent);
 	}
 
@@ -1860,6 +1864,14 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 		}
 	}
 
+	private async clearFocusAndWaitForScroll(): Promise<boolean> {
+		// Allow our own clear (which subclasses may ignore), but not another clear from a focus listener.
+		const expectedClearCount = this.focusClearCount + 1;
+		this.setFocus([]);
+		await timeout(0);
+		return !this.disposables.isDisposed && this.focusClearCount <= expectedClearCount;
+	}
+
 	async focusNextPage(browserEvent?: UIEvent, filter?: (element: T) => boolean): Promise<void> {
 		let lastPageIndex = this.view.indexAt(this.view.getScrollTop() + this.view.renderHeight);
 		lastPageIndex = lastPageIndex === 0 ? 0 : lastPageIndex - 1;
@@ -1883,11 +1895,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 
 			this.view.setScrollTop(nextpageScrollTop);
 
-			if (this.view.getScrollTop() !== previousScrollTop) {
-				this.setFocus([]);
-
-				// Let the scroll event listener run
-				await timeout(0);
+			if (this.view.getScrollTop() !== previousScrollTop && await this.clearFocusAndWaitForScroll()) {
 				await this.focusNextPage(browserEvent, filter);
 			}
 		}
@@ -1918,11 +1926,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			const previousScrollTop = scrollTop;
 			this.view.setScrollTop(scrollTop - this.view.renderHeight - paddingTop);
 
-			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop) {
-				this.setFocus([]);
-
-				// Let the scroll event listener run
-				await timeout(0);
+			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop && await this.clearFocusAndWaitForScroll()) {
 				await this.focusPreviousPage(browserEvent, filter, getPaddingTop);
 			}
 		}
