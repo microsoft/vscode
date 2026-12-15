@@ -6,9 +6,7 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
-import { Button } from '../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
-import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { Separator, toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -17,6 +15,7 @@ import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IReader, observableSignalFromEvent } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { buildExternalOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkTurnId, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
@@ -27,23 +26,48 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
+import { addChatAttachmentAction, appendChatAttachmentActions } from '../../../../workbench/contrib/chat/browser/attachments/chatAttachmentWidgets.js';
 import { IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry } from '../../../../workbench/contrib/chat/browser/attachments/chatAttachmentWidgetRegistry.js';
 import { IChatRequestSessionLinkVariableEntry, isSessionLinkVariableEntry } from '../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
+import { getChatCompletedStateIcon, getSessionCompletedStateIcon, ISessionAgentMergeService } from '../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import { getSessionConversationStatusLabel } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
+import { SessionStatusIcon } from '../../../../workbench/contrib/sessions/browser/sessionStatusIcon.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { getUntitledSessionTitle, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { findSessionForOpenSessionLink } from './openSessionLinkOpener.contribution.js';
 
 /** What the pill of a session link shows of the session or chat that it links to. */
 interface ISessionLinkState {
+	/** The session or chat whose status the pill shows. */
+	readonly resource: URI;
 	readonly title: string;
-	/** Described by the pill's hover and accessible label, which the pill does not show as an icon. */
 	readonly status: SessionStatus;
+	readonly isRead: boolean;
+	readonly isArchived: boolean;
+	readonly completedStateIcon: ThemeIcon | undefined;
+}
+
+/** Whether the pill shows the status: idle, read and archived sessions need no attention. */
+function needsStatus(state: ISessionLinkState): boolean {
+	if (state.isArchived) {
+		return false;
+	}
+	switch (state.status) {
+		case SessionStatus.InProgress:
+		case SessionStatus.NeedsInput:
+		case SessionStatus.Error:
+			return true;
+		case SessionStatus.Completed:
+			return !state.isRead || !!state.completedStateIcon;
+		default:
+			return false;
+	}
 }
 
 /**
  * The pill for a session or chat link in the chat input. It shows the link
- * type and the title, as the other attachment pills show theirs.
+ * type and the title, as the other attachment pills show theirs, and the
+ * status of the session or chat when it needs attention.
  */
 export class SessionLinkAttachmentWidget extends Disposable implements IChatAttachmentWidgetInstance {
 
@@ -68,8 +92,10 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		private readonly _attachment: IChatRequestSessionLinkVariableEntry,
 		options: { shouldFocusClearButton: boolean; supportsDeletion: boolean },
 		container: HTMLElement,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
 		@IAgentHostConnectionsService connectionsService: IAgentHostConnectionsService,
+		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 		@IOpenerService private readonly _openerService: IOpenerService,
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
 		@IClipboardService private readonly _clipboardService: IClipboardService,
@@ -90,12 +116,15 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		this.element.tabIndex = 0;
 		this.element.role = 'button';
 		this.element.style.cursor = 'pointer';
-		if (options.supportsDeletion) {
-			this._addRemoveHandlers(options.shouldFocusClearButton);
-		}
 		const typeIcon = this._chatId ? Codicon.commentDiscussion : Codicon.agent;
 		dom.append(this.element, dom.$(`span.chat-attached-context-icon${ThemeIcon.asCSSSelector(typeIcon)}`, { 'aria-hidden': 'true' }));
 		const label = dom.append(this.element, dom.$('span.chat-attached-context-custom-text'));
+		const statusContainer = dom.append(this.element, dom.$('span.chat-session-link-attachment-status', { 'aria-hidden': 'true' }));
+		const statusIcon = this._register(instantiationService.createInstance(SessionStatusIcon, statusContainer));
+		statusIcon.setCompact(true);
+		if (options.supportsDeletion) {
+			this._addRemoveHandlers(options.shouldFocusClearButton);
+		}
 
 		const sessionsChanged = observableSignalFromEvent(this, sessionsManagementService.onDidChangeSessions);
 		const session = derived(this, reader => {
@@ -107,6 +136,13 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 			const state = current && this._readState(current, reader);
 			this._displayName = state?.title ?? unknownName;
 			label.textContent = this._displayName;
+			const showStatus = !!state && needsStatus(state);
+			statusContainer.hidden = !showStatus;
+			if (state && showStatus) {
+				statusIcon.setStatus(state.status, state.isRead, false, state.completedStateIcon, state.resource);
+			} else {
+				statusIcon.reset();
+			}
 			if (state) {
 				const statusLabel = getSessionConversationStatusLabel(state.status);
 				this._tooltip = localize('sessionLinkAttachment.tooltip', "{0} · {1}", state.title, statusLabel);
@@ -148,31 +184,35 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		}));
 	}
 
-	/** The state of the chat that the link opens, or else of the session. */
+	/** The state of the chat that the link opens, as the sessions list shows it beside the chat, or else of the session. */
 	private _readState(session: ISession, reader: IReader): ISessionLinkState {
 		const chat = this._chatId ? session.chats.read(reader).find(candidate => candidate.resource.fragment === this._chatId) : undefined;
+		// The Agent Merge configuration is cached per session and chat.
+		const agentMergeConfiguration = () => this._sessionAgentMergeService.getConfigurationObservable(session, chat);
 		if (chat) {
 			return {
+				resource: chat.resource,
 				title: chat.title.read(reader) || localize('sessionLinkAttachment.untitledChat', "Untitled Chat"),
 				status: chat.status.read(reader),
+				isRead: chat.isRead.read(reader),
+				isArchived: chat.isArchived.read(reader),
+				completedStateIcon: getChatCompletedStateIcon(session, chat, reader, agentMergeConfiguration),
 			};
 		}
 		return {
+			resource: session.resource,
 			title: session.title.read(reader) || getUntitledSessionTitle(session.isQuickChat?.read(reader) ?? false),
 			status: session.status.read(reader),
+			// As the sessions list reads a session's row, whose peer chats are read in their own rows.
+			isRead: session.mainChat.read(reader).isRead.read(reader),
+			isArchived: session.isArchived.read(reader),
+			completedStateIcon: getSessionCompletedStateIcon(session, reader, agentMergeConfiguration),
 		};
 	}
 
 	/** Removes the pill as the other attachment pills do: with its clear button, Delete or Backspace, or a middle click. */
 	private _addRemoveHandlers(shouldFocusClearButton: boolean): void {
-		const hoverDelegate = this._register(createInstantHoverDelegate());
-		const clearButton = this._register(new Button(this.element, {
-			supportIcons: true,
-			hoverDelegate,
-			title: localize('sessionLinkAttachment.remove', "Remove"),
-		}));
-		clearButton.element.tabIndex = -1;
-		clearButton.icon = Codicon.closeCompact;
+		const clearButton = addChatAttachmentAction(appendChatAttachmentActions(this.element, this._store), this._store, 'chat-attachment-remove', localize('sessionLinkAttachment.remove', "Remove"), Codicon.closeCompact);
 		this._register(clearButton.onDidClick(e => this._onDidDelete.fire(e)));
 		this._register(dom.addStandardDisposableListener(this.element, dom.EventType.KEY_DOWN, e => {
 			if (e.keyCode === KeyCode.Backspace || e.keyCode === KeyCode.Delete) {

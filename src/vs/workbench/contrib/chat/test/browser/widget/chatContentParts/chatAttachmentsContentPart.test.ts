@@ -372,16 +372,18 @@ suite('ChatAttachmentsContentPart', () => {
 			label: 'microsoft/vscode-internalbacklog-of-a-repository-with-a-long-name#10823',
 			number: '#10823',
 			repositoryIsShortened: true,
+			repositoryOverflowsWith: 'ellipsis',
 			numberIsShortened: false,
 			numberIsInPill: true,
 		};
 		assert.deepStrictEqual(widgets.map(widget => {
-			const repository = widget.element.querySelector<HTMLElement>('.monaco-highlighted-label');
+			const repository = widget.element.querySelector<HTMLElement>('.monaco-icon-name-container');
 			const number = widget.element.querySelector<HTMLElement>('.monaco-icon-suffix-container');
 			return {
 				label: widget.label.element.textContent?.trim(),
 				number: number?.textContent,
 				repositoryIsShortened: !!repository && repository.scrollWidth > repository.clientWidth,
+				repositoryOverflowsWith: repository && mainWindow.getComputedStyle(repository).textOverflow,
 				numberIsShortened: !!number && number.scrollWidth > number.clientWidth,
 				numberIsInPill: !!number && number.getBoundingClientRect().right <= widget.element.getBoundingClientRect().right,
 			};
@@ -866,6 +868,33 @@ suite('ChatAttachmentsContentPart', () => {
 			});
 		});
 
+		test('should keep the width of a pill while it shows its actions', () => {
+			const container = mainWindow.document.createElement('div');
+			mainWindow.document.body.appendChild(container);
+			disposables.add(toDisposable(() => container.remove()));
+			const contextResourceLabels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+			const widget = disposables.add(instantiationService.createInstance(
+				ImageAttachmentWidget,
+				undefined,
+				{ kind: 'image', id: 'screenshot', name: 'Screenshot', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png' },
+				undefined,
+				{ shouldFocusClearButton: false, supportsDeletion: true },
+				container,
+				contextResourceLabels
+			));
+			widget.element.style.width = '120px';
+			const state = () => ({ showsActions: widget.element.classList.contains('chat-attachment-show-actions'), width: widget.element.style.getPropertyValue('--chat-attachment-width') });
+
+			widget.element.dispatchEvent(new MouseEvent('mouseenter'));
+			const hovered = state();
+			widget.element.dispatchEvent(new MouseEvent('mouseleave'));
+
+			assert.deepStrictEqual({ hovered, left: state() }, {
+				hovered: { showsActions: true, width: '120px' },
+				left: { showsActions: false, width: '' },
+			});
+		});
+
 		suite('images that are rendered again', () => {
 			/** The reads of an image wait for these, in order. A read without one completes right away. */
 			let heldReads: Promise<void>[];
@@ -1059,10 +1088,10 @@ suite('ChatAttachmentsContentPart', () => {
 
 				assert.deepStrictEqual({
 					ariaLabel: widget.element.ariaLabel,
-					clearButtonClass: widget.element.querySelector('.monaco-button')?.className,
+					clearButtonLabel: widget.element.querySelector('.chat-attachment-remove')?.getAttribute('aria-label'),
 				}, {
 					ariaLabel: 'Attached image, pasted-image.png (Delete)',
-					clearButtonClass: 'monaco-button codicon codicon-close-compact',
+					clearButtonLabel: 'Remove from context',
 				});
 			});
 		});

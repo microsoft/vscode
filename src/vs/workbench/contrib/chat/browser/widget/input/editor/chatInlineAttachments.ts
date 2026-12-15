@@ -1750,7 +1750,7 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 
 	/** Whether opening the pill's attachment does something, see {@link canOpenAttachment}. */
 	get canOpen(): boolean {
-		return !!this._widget?.supportsPreview || (!!this._widget && !!this._renderedEntry && canOpenAttachment(this._renderedEntry));
+		return this._widget?.canOpen ?? (!!this._widget?.supportsPreview || (!!this._widget && !!this._renderedEntry && canOpenAttachment(this._renderedEntry)));
 	}
 
 	/**
@@ -1771,6 +1771,10 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 	}
 
 	private _measure(): number {
+		const pill = this._widget?.element;
+		if (pill) {
+			this._domNode.style.setProperty('--chat-attachment-width', dom.getWindow(pill).getComputedStyle(pill).width);
+		}
 		return Math.ceil(this._domNode.getBoundingClientRect().width);
 	}
 
