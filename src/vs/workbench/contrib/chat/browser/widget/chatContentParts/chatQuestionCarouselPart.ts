@@ -81,6 +81,7 @@ export interface IChatQuestionCarouselOptions {
 		readonly dismissLabel: string;
 		readonly onDidDismiss: () => void;
 	};
+	/** Whether the form may take focus on render. Navigation within a focused form preserves focus independently. */
 	shouldAutoFocus?: boolean;
 	shouldAutoSelectFirstOption?: boolean;
 	/** Node hosting the answer editors' overflow widgets (e.g. suggest) so they aren't clipped by the carousel. */
@@ -859,18 +860,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	/**
-	 * Returns whether auto-focus should be enabled.
-	 * Disabled when screen reader mode is active or when explicitly disabled via options.
-	 */
-	private _shouldAutoFocus(): boolean {
-		if (this._options.shouldAutoFocus === false) {
-			return false;
-		}
-		// Disable auto-focus for screen reader users to allow them to read the question first
-		return !this._accessibilityService.isScreenReaderOptimized();
-	}
-
-	/**
 	 * Updates the aria-label of the carousel container based on the current question.
 	 */
 	private _updateAriaLabel(): void {
@@ -967,11 +956,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return container;
 	}
 
-	private renderCurrentQuestion(focusContainerForScreenReader: boolean = false): void {
+	private renderCurrentQuestion(navigating = false): void {
 		if (!this._questionContainer) {
 			return;
 		}
 
+		// Capture focus before disposing the previous answer control.
+		const transferFocus = navigating && this.hasFocus();
+		const screenReader = this._accessibilityService.isScreenReaderOptimized();
+		const focusAnswer = !screenReader && (transferFocus || this._options.shouldAutoFocus !== false);
 		const questionRenderStore = new DisposableStore();
 		this._questionRenderStore.value = questionRenderStore;
 
@@ -1092,7 +1085,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Render input based on question type
 		const answersContainer = dom.append(bodyContent, dom.$('.chat-question-answers'));
 		this._answersContainer = answersContainer;
-		this.renderInput(answersContainer, question);
+		this.renderInput(answersContainer, question, focusAnswer);
 
 		const bodyScrollable = questionRenderStore.add(new DomScrollableElement(bodyContent, {
 			vertical: ScrollbarVisibility.Auto,
@@ -1168,7 +1161,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// In screen reader mode, focus the container and announce the question
 		// This must happen after all render calls to avoid focus being stolen
-		if (focusContainerForScreenReader && this._accessibilityService.isScreenReaderOptimized()) {
+		if (navigating && screenReader) {
 			this._focusContainerAndAnnounce();
 		}
 
@@ -1398,16 +1391,16 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			: label;
 	}
 
-	private renderInput(container: HTMLElement, question: IChatQuestion): void {
+	private renderInput(container: HTMLElement, question: IChatQuestion, focusAnswer: boolean): void {
 		switch (question.type) {
 			case 'text':
-				this.renderTextInput(container, question);
+				this.renderTextInput(container, question, focusAnswer);
 				break;
 			case 'singleSelect':
-				this.renderSingleSelect(container, question);
+				this.renderSingleSelect(container, question, focusAnswer);
 				break;
 			case 'multiSelect':
-				this.renderMultiSelect(container, question);
+				this.renderMultiSelect(container, question, focusAnswer);
 				break;
 		}
 	}
@@ -1512,9 +1505,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return editor;
 	}
 
-	private renderTextInput(container: HTMLElement, question: IChatQuestion): void {
+	private renderTextInput(container: HTMLElement, question: IChatQuestion, focusAnswer: boolean): void {
 		if (question.password) {
-			this.renderPasswordInput(container, question);
+			this.renderPasswordInput(container, question, focusAnswer);
 			return;
 		}
 
@@ -1535,12 +1528,12 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._focusAnswer = () => editor.focus();
 
 		// Focus on input when rendered using proper DOM scheduling
-		if (this._shouldAutoFocus()) {
+		if (focusAnswer) {
 			this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(editor.domNode), () => editor.focus()));
 		}
 	}
 
-	private renderPasswordInput(container: HTMLElement, question: IChatQuestion): void {
+	private renderPasswordInput(container: HTMLElement, question: IChatQuestion, focusAnswer: boolean): void {
 		const placeholder = localize('chat.questionCarousel.enterPassword', "Enter password");
 		const inputBox = this._inputBoxes.add(new InputBox(container, undefined, {
 			type: 'password',
@@ -1566,12 +1559,12 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._passwordInputs.set(question.id, inputBox);
 		this._focusAnswer = () => inputBox.focus();
 
-		if (this._shouldAutoFocus()) {
+		if (focusAnswer) {
 			this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(inputBox.element), () => inputBox.focus()));
 		}
 	}
 
-	private renderSingleSelect(container: HTMLElement, question: IChatQuestion): void {
+	private renderSingleSelect(container: HTMLElement, question: IChatQuestion, focusAnswer: boolean): void {
 		const booleanQuestion = isBooleanQuestion(question);
 		const orderedOptions = getOptionsWithDefaultsFirst(question);
 		const selectContainer = dom.$('.chat-question-list');
@@ -1803,7 +1796,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// Focus the list itself, not an option: `aria-activedescendant` is only honoured on the
 		// focused element. Or the custom answer editor, when it already has content or a suggested answer in the user's own words.
-		if (this._shouldAutoFocus()) {
+		if (focusAnswer) {
 			if (freeformEditor && (previousFreeform || (selectedIndex < 0 && this.suggestedOwnWords(question)))) {
 				const capturedFreeform = freeformEditor;
 				this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(capturedFreeform.domNode), () => {
@@ -1820,7 +1813,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 	}
 
-	private renderMultiSelect(container: HTMLElement, question: IChatQuestion): void {
+	private renderMultiSelect(container: HTMLElement, question: IChatQuestion, focusAnswer: boolean): void {
 		const orderedOptions = getOptionsWithDefaultsFirst(question);
 		const selectContainer = dom.$('.chat-question-list');
 		selectContainer.setAttribute('role', 'listbox');
@@ -2011,7 +2004,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 
 		// Focus on the appropriate row when rendered or the custom answer editor if it has content or a suggested answer in the user's own words
-		if (this._shouldAutoFocus()) {
+		if (focusAnswer) {
 			if (freeformEditor && (previousFreeform || ownWordsOnly)) {
 				const capturedFreeform = freeformEditor;
 				this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(capturedFreeform.domNode), () => {

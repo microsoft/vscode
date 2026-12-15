@@ -22,6 +22,8 @@ import { CodeEditorWidget } from '../../../../../../../editor/browser/widget/cod
 import { EditorOption } from '../../../../../../../editor/common/config/editorOptions.js';
 import { createCodeEditorServices } from '../../../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../../../editor/test/common/testTextModel.js';
+import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IAccessibilitySignalService } from '../../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -35,6 +37,7 @@ import { CommandsRegistry, ICommandService } from '../../../../../../../platform
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IUserInteractionService, MockUserInteractionService } from '../../../../../../../platform/userInteraction/browser/userInteractionService.js';
 import { ITextDiffEditorPane, IUntypedEditorInput, isResourceDiffEditorInput, isResourceEditorInput } from '../../../../../../common/editor.js';
 import { EditorInput } from '../../../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
@@ -387,15 +390,17 @@ suite('ChatInputPart', () => {
 		});
 	}
 
-	test('independent access forms and a tool confirmation share one navigable input card', () => {
+	function createRequestInput() {
 		const root = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
 		store.add(toDisposable(() => root.remove()));
 		const container = dom.append(root, dom.$('.interactive-input-part'));
 		const requests = dom.append(container, dom.$('.chat-question-carousel-widget-container.chat-tool-confirmation-carousel-container'));
 		const editor = dom.append(container, dom.$('textarea'));
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
 		const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
 			options: {},
-			instantiationService: workbenchInstantiationService(undefined, store),
+			instantiationService,
 			_widget: { viewModel: { model: { sessionResource: LocalChatSessionUri.forSession('pending') } } },
 			_chatQuestionCarouselWidgets: store.add(new DisposableMap()),
 			_questionCarouselResponseIds: new Map(),
@@ -405,6 +410,43 @@ suite('ChatInputPart', () => {
 			requestCarouselContainer: requests,
 			focus: () => editor.focus(),
 		});
+		return { input, requests, editor, instantiationService };
+	}
+
+	for (const screenReader of [false, true]) {
+		test(`a queued form preserves focus when Enter advances to the next question (screen reader: ${screenReader})`, async () => {
+			const { input, requests, instantiationService } = createRequestInput();
+			instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+				override isScreenReaderOptimized() { return screenReader; }
+			}());
+			const onSubmit = () => assert.fail('Unexpected submission');
+			input.renderQuestionCarousel(new ChatQuestionCarouselData([
+				{ id: 'name', type: 'text', title: 'Name' },
+			], true, 'first'), undefined, { shouldAutoFocus: false, onSubmit });
+			const queued = input.renderQuestionCarousel(new ChatQuestionCarouselData([
+				{ id: 'file', type: 'text', title: 'Which file?' },
+				{ id: 'reason', type: 'text', title: 'Why?' },
+			], true, 'queued'), undefined, { shouldAutoFocus: true, onSubmit })!;
+
+			const next = requests.querySelector<HTMLElement>('[aria-label="Next Request"]')!;
+			next.focus();
+			next.click();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const navigationFocused = mainWindow.document.activeElement === next;
+			const answer = () => queued.domNode.querySelector<HTMLElement>('.native-edit-context, textarea')!;
+			answer().focus();
+			answer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			assert.deepStrictEqual({
+				navigationFocused,
+				title: queued.domNode.querySelector('.chat-question-title')?.textContent?.trim(),
+				focusTransferred: mainWindow.document.activeElement === (screenReader ? queued.domNode : answer()),
+			}, { navigationFocused: true, title: 'Why?', focusTransferred: true });
+		});
+	}
+
+	test('independent access forms and a tool confirmation share one navigable input card', () => {
+		const { input, requests, editor } = createRequestInput();
 		const submitted: string[] = [];
 		const ask = (id: string) => input.renderQuestionCarousel(new ChatQuestionCarouselData([{
 			id: 'access', type: 'singleSelect', title: 'Allow access', allowFreeformInput: false,
