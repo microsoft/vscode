@@ -172,8 +172,8 @@ suite('BrowserViewDebugger', () => {
 			await sessions.get('oopif-a')!.sendCommand(...interception(true));
 			// A nested action re-enables without a matching disable; Playwright only disables when its last listener goes.
 			await sessions.get('root-a')!.sendCommand(...interception(true));
-			await sessions.get('root-b')!.sendCommand(...interception(true));
 			await sessions.get('root-a')!.sendCommand(...interception(false));
+			await sessions.get('root-b')!.sendCommand(...interception(true));
 			await sessions.get('oopif-a')!.sendCommand(...interception(false));
 			// The private root session belongs to VS Code itself, not an automation client.
 			await debuggerInstance.sendCommand(...interception(true));
@@ -184,8 +184,8 @@ suite('BrowserViewDebugger', () => {
 				'root-a:true forwarded, active=true',
 				'oopif-a:true forwarded, active=true',
 				'root-a:true forwarded, active=true',
-				'root-b:true forwarded, active=true',
 				'root-a:false forwarded, active=true',
+				'root-b:true forwarded, active=true',
 				'oopif-a:false forwarded, active=true',
 				'undefined:true forwarded, active=true',
 				'active=false',
