@@ -18,16 +18,34 @@ import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
+import type { ClaudeTransport } from './claudeProxyService.js';
 import { ClaudeSdkMessageRouter } from './claudeSdkMessageRouter.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
 import type { SessionClientToolsModel } from './clientTools/claudeSessionClientToolsModel.js';
+
+/**
+ * The inputs a rebuilt runtime was launched with. The pipeline does not read
+ * them; it hands them back through {@link IRematerializer.acceptLaunch} once it
+ * adopts that runtime.
+ */
+export interface IClaudeLaunch {
+	readonly transport: ClaudeTransport;
+	readonly owner: URI;
+	readonly mcpLaunchEnablementRevision: number;
+}
 
 /**
  * Rebuilds the SDK subprocess without re-firing `onDidMaterializeChat`.
  * Use resume mode only for an existing conversation, not a fresh chat rebuilt before its first send.
  */
 export interface IRematerializer {
-	rematerialize(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }>;
+	rematerialize(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController; readonly launch: IClaudeLaunch }>;
+	/**
+	 * Called once the pipeline has adopted the runtime that {@link rematerialize}
+	 * returned, with that call's `launch`. Not called for a rebuild the pipeline
+	 * discards.
+	 */
+	acceptLaunch(launch: IClaudeLaunch): void;
 }
 
 interface IInterruptFailure {
@@ -709,6 +727,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		this._bindAbortController(built.abortController);
 		this._queue.resetForRebind();
 		this._needsRebind = false;
+		this._rematerializer.acceptLaunch(built.launch);
 		// New SDK starts with the materializer's `Options.model` / effort /
 		// permissionMode but we don't trust that to match `_currentModel`
 		// etc. — reset the applied cache and let `_replayCurrentConfig`
