@@ -612,7 +612,6 @@ export interface IChatQuestion {
 	id: string;
 	type: 'text' | 'singleSelect' | 'multiSelect';
 	title: string;
-	placeholder?: string;
 	message?: string | IMarkdownString;
 	description?: string;
 	options?: { id: string; label: string; value: string; description?: string }[];

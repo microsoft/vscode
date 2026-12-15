@@ -155,8 +155,8 @@ suite('ChatModelFeedbackSurveyService', () => {
 		service.getSurvey(response);
 
 		service.toggle(response);
-		service.updateDraft(response, new Map([['routing', 'yes']]), 1);
-		service.updateDraft(response, new Map([['routing', 'yes'], ['comments', 'some thoughts']]), 1);
+		service.answerChoice(response, 'routing', 'yes');
+		service.setCommentDraft(response, 'some thoughts');
 		service.dismiss(response);
 
 		assert.deepStrictEqual(events.map(e => ({ kind: e.kind, stepId: e.stepId, answerId: e.answerId, comment: e.comment })), [
@@ -174,8 +174,9 @@ suite('ChatModelFeedbackSurveyService', () => {
 		service.getSurvey(response);
 
 		service.toggle(response);
-		service.updateDraft(response, new Map([['routing', 'yes']]), 1);
-		service.submit(response, new Map([['routing', 'yes'], ['comments', 'some thoughts']]));
+		service.answerChoice(response, 'routing', 'yes');
+		service.setCommentDraft(response, 'some thoughts');
+		service.submit(response, 'some thoughts');
 
 		assert.deepStrictEqual({
 			names: [...new Set(publicEvents.map(e => e.eventName))],
@@ -245,7 +246,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		service.getSurvey(response);
 		service.toggle(response);
 
-		service.updateDraft(response, new Map([['routing', 'injected-value']]), 1);
+		service.answerChoice(response, 'routing', 'injected-value');
 
 		assert.deepStrictEqual(events.map(e => e.kind), ['shown', 'opened']);
 	});
@@ -255,7 +256,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		const response = createResponse('req-1');
 		service.getSurvey(response);
 		service.toggle(response);
-		service.submit(response, new Map([['comments', 'done']]));
+		service.submit(response, 'done');
 
 		const afterSubmit = service.getSurvey(response);
 		service.dismiss(response);      // close the acknowledgement
@@ -309,7 +310,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		const response = createResponse('req-1');
 		service.getSurvey(response);
 		service.toggle(response);
-		service.updateDraft(response, new Map([['routing', 'yes']]), 1);
+		service.answerChoice(response, 'routing', 'yes');
 
 		// The user is mid answer, so a newer response must not pull the form away.
 		const superseded = createResponse('req-1', { isLast: false });
@@ -365,7 +366,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 
 		const first = createResponse('req-1');
 		service.getSurvey(first);
-		service.updateDraft(first, new Map([['routing', 'yes']]), 1);
+		service.answerChoice(first, 'routing', 'yes');
 
 		// The next response would normally auto open, but the user is mid answer.
 		const second = createResponse('req-2');
@@ -421,7 +422,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		const response = createResponse('req-1');
 		service.getSurvey(response);
 		service.toggle(response);
-		service.submit(response, new Map([['comments', 'done']]));
+		service.submit(response, 'done');
 
 		service.toggle(response);   // hide the acknowledgement
 		const hidden = service.getSurvey(response)?.status;
@@ -485,7 +486,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		const { service, disposeSession } = await createService({ treatment: makePayload({ chance: { initial: 1 }, cooldownDays: 0 }) });
 		const firstResponse = createResponse('req-1');
 		const first = service.getSurvey(firstResponse);
-		service.updateDraft(firstResponse, new Map([['comments', 'Unfinished feedback']]), 1);
+		service.setCommentDraft(firstResponse, 'Unfinished feedback');
 
 		disposeSession.fire({ sessionResources: [defaultSession], reason: 'disposed' });
 		const otherResponse = createResponse('other-1', { sessionResource: URI.parse('vscode-chat-editor://session-2') });
@@ -610,7 +611,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		});
 	});
 
-	test('submits a survey with only a choice step, reporting the choice before completing', async () => {
+	test('completes a survey whose last step is a choice, since it has no submit button', async () => {
 		const choiceOnly = JSON.stringify({
 			version: CHAT_MODEL_FEEDBACK_SURVEY_CONFIG_VERSION,
 			id: 'choice-only',
@@ -622,7 +623,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 		service.getSurvey(response);
 		service.toggle(response);
 
-		service.submit(response, new Map([['routing', 'yes']]));
+		service.answerChoice(response, 'routing', 'yes');
 
 		assert.deepStrictEqual({
 			kinds: events.map(e => e.kind),
@@ -654,15 +655,11 @@ suite('ChatModelFeedbackSurveyService', () => {
 		const response = createResponse('req-1');
 		service.getSurvey(response);
 		service.toggle(response);
-		service.updateDraft(response, new Map([['routing', 'yes'], ['comments', 'half typed']]), 1);
+		service.answerChoice(response, 'routing', 'yes');
 
-		assert.deepStrictEqual({
-			commentDraft: service.getSurvey(response)?.commentDraft,
-			stepIndex: service.getSurvey(response)?.stepIndex,
-		}, {
-			commentDraft: 'half typed',
-			stepIndex: 1,
-		});
+		service.setCommentDraft(response, 'half typed');
+
+		assert.strictEqual(service.getSurvey(response)?.commentDraft, 'half typed');
 	});
 
 	test('collects nothing without a usable experiment or with feedback disabled', async () => {

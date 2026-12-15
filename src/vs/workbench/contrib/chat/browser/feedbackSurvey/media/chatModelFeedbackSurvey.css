@@ -3,10 +3,91 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* The survey itself is a question carousel, styled by chatQuestionCarousel.css. */
+/* Card chrome, header, title and the close button come from widget/media/chatCard.css. */
 
 .chat-feedback-survey-widget.hidden {
 	display: none;
+}
+
+.chat-feedback-survey-container {
+	margin: 8px 0;
+}
+
+.chat-feedback-survey-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size80);
+}
+
+.chat-feedback-survey-list {
+	display: flex;
+	flex-direction: column;
+}
+
+/*
+ * The card border already shows focus, so the list must not draw a second ring. This needs to
+ * outrank the workbench rule for `[tabindex="0"]:focus` in style.css, hence the extra scoping.
+ */
+.chat-feedback-survey-widget .chat-feedback-survey-container .chat-feedback-survey-list:focus,
+.chat-feedback-survey-widget .chat-feedback-survey-container .chat-feedback-survey-list-item:focus {
+	outline: none;
+}
+
+.chat-feedback-survey-list-item {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
+	border-radius: var(--vscode-cornerRadius-medium);
+	cursor: pointer;
+	user-select: none;
+}
+
+.chat-feedback-survey-list-label {
+	flex: 1;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.4;
+	overflow-wrap: break-word;
+}
+
+.chat-feedback-survey-list-item:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.chat-feedback-survey-list-item.active {
+	background-color: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground));
+	color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
+}
+
+.chat-feedback-survey-list:focus .chat-feedback-survey-list-item.active {
+	background-color: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.chat-feedback-survey-footer {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	min-height: 22px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80) var(--vscode-spacing-size40) var(--vscode-spacing-size160);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+}
+
+.chat-feedback-survey-progress {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+}
+
+.chat-feedback-survey-actions {
+	display: flex;
+	margin-inline-start: auto;
+	min-width: 0;
+}
+
+.chat-feedback-survey-actions > .monaco-button {
+	width: auto;
+	overflow-wrap: anywhere;
 }
 
 /*
