@@ -1699,8 +1699,18 @@ suite('SessionCustomizationDiscovery', () => {
 
 	test('discover refreshes repository targets on rediscovery and watched changes', async () => {
 		const nestedWorkspace = inMemoryPathToUri('/repo/extensions');
+		// The in-memory file system reports changes a few milliseconds after they happen. Wait for the seeded
+		// files to be reported so that discovery does not take them for changes of the files it watches.
+		const seeded = new DeferredPromise<void>();
+		const localRule = inMemoryPathToUri('/repo/extensions/.github/instructions/rule.instructions.md');
+		disposables.add(fileService.onDidFilesChange(e => {
+			if (e.contains(localRule)) {
+				seeded.complete();
+			}
+		}));
 		await seed('/repo/.github/instructions/rule.instructions.md', 'parent');
-		await seed('/repo/extensions/.github/instructions/rule.instructions.md', 'local');
+		await seed(localRule.path, 'local');
+		await seeded.p;
 		let repositoryRoot = '/repo';
 		let agentPathRequests = 0;
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [nestedWorkspace], userHome, inMemoryPathToUri));
