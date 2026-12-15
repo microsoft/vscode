@@ -10,7 +10,7 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../../../editor/common/core/range.js';
 import { ChatDynamicVariableModel } from '../../../../browser/attachments/chatDynamicVariables.js';
-import { IChatWidget } from '../../../../browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { captureOptimisticInput, IChatOptimisticInput } from '../../../../browser/widget/input/chatOptimisticInput.js';
 import { IDynamicVariable } from '../../../../common/attachments/chatVariables.js';
 import { IChatModelReference, IChatService } from '../../../../common/chatService/chatService.js';
@@ -23,6 +23,7 @@ suite('ChatOptimisticInput', () => {
 		// persists its draft when no reference remains, so the captured input must outlive that.
 		const inputText = '/fork keep the source alive';
 		const state = observableValue('sourceInput', { inputText, attachments: [] });
+		const composer = { attachmentModel: { get attachments() { return state.get().attachments; } } };
 		const events: string[] = [];
 		const widget = {
 			viewModel: {
@@ -38,8 +39,11 @@ suite('ChatOptimisticInput', () => {
 				},
 			},
 			getInput: () => state.get().inputText,
-			input: { attachmentModel: { get attachments() { return state.get().attachments; } } },
+			getContrib: () => undefined,
+			input: composer,
+			inputPart: composer,
 		} as unknown as IChatWidget;
+		const chatWidgetService = upcastPartial<IChatWidgetService>({ getAllWidgets: () => [widget] });
 		const chatService = upcastPartial<IChatService>({
 			acquireExistingSession: (resource: URI) => {
 				events.push(`acquire ${resource.toString()}`);
@@ -47,14 +51,14 @@ suite('ChatOptimisticInput', () => {
 			},
 		});
 
-		const completed = captureOptimisticInput(widget, chatService, 'Forking')!;
+		const completed = captureOptimisticInput(widget, chatService, chatWidgetService, 'Forking')!;
 		events.push('completed');
 		completed.complete();
 		completed.dispose();
 		const completedState = state.get();
 
 		state.set({ inputText, attachments: [] }, undefined);
-		const failed = captureOptimisticInput(widget, chatService, 'Forking')!;
+		const failed = captureOptimisticInput(widget, chatService, chatWidgetService, 'Forking')!;
 		events.push('failed');
 		failed.dispose();
 		failed.dispose();
@@ -92,10 +96,13 @@ suite('ChatOptimisticInput', () => {
 			inputPart: composer,
 		} as unknown as IChatWidget;
 		const chatService = upcastPartial<IChatService>({ acquireExistingSession: () => upcastPartial<IChatModelReference>({ dispose: () => { } }) });
+		// Another composer the chat moved to, such as an editor, holds typing that its input model does not have yet.
+		let movedTo: IChatWidget | undefined;
+		const chatWidgetService = upcastPartial<IChatWidgetService>({ getAllWidgets: () => movedTo ? [widget, movedTo] : [widget] });
 		const observed: { readonly case: string; readonly whilePending: string; readonly settled: string; readonly references: readonly string[] | undefined }[] = [];
 		const settle = (name: string, outcome: (input: IChatOptimisticInput) => void) => {
 			state.set({ inputText, attachments: [], contrib: {} }, undefined);
-			const input = captureOptimisticInput(widget, chatService, 'Forking')!;
+			const input = captureOptimisticInput(widget, chatService, chatWidgetService, 'Forking')!;
 			input.acknowledge();
 			const whilePending = state.get().inputText;
 			outcome(input);
@@ -112,7 +119,7 @@ suite('ChatOptimisticInput', () => {
 		settle('failed after a new draft', () => state.set({ ...state.get(), inputText: 'next prompt' }, undefined));
 		settle('failed after a later submission was acknowledged', () => {
 			state.set({ ...state.get(), inputText: '/handoff later' }, undefined);
-			const later = captureOptimisticInput(widget, chatService, 'Handing off')!;
+			const later = captureOptimisticInput(widget, chatService, chatWidgetService, 'Handing off')!;
 			later.acknowledge();
 			later.complete();
 		});
@@ -120,6 +127,11 @@ suite('ChatOptimisticInput', () => {
 			state.set({ ...state.get(), inputText }, undefined);
 			input.complete();
 		});
+		settle('failed while typing in the composer the chat moved to', () => {
+			const elsewhere = { attachmentModel: { attachments: [] } };
+			movedTo = { viewModel: widget.viewModel, getInput: () => 'typed elsewhere', input: elsewhere, inputPart: elsewhere } as unknown as IChatWidget;
+		});
+		movedTo = undefined;
 		settle('failed after its widget closed', () => { (widget as { input: unknown }).input = undefined; });
 		// Submitted from an inline request edit: the composer's own draft is not the command's.
 		(widget as { input: unknown }).input = { attachmentModel: { attachments: [] } };
@@ -132,8 +144,9 @@ suite('ChatOptimisticInput', () => {
 			{ case: 'failed after a new draft', whilePending: '', settled: 'next prompt', references: [] },
 			{ case: 'failed after a later submission was acknowledged', whilePending: '', settled: '', references: [] },
 			{ case: 'completed after the same draft was typed again', whilePending: '', settled: inputText, references: [] },
+			{ case: 'failed while typing in the composer the chat moved to', whilePending: '', settled: '', references: [] },
 			{ case: 'failed after its widget closed', whilePending: '', settled: inputText, references: [] },
-			{ case: 'from an inline edit', whilePending: inputText, settled: '', references: undefined },
+			{ case: 'from an inline edit', whilePending: inputText, settled: inputText, references: undefined },
 		]);
 	});
 });

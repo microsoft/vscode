@@ -3111,30 +3111,35 @@ suite('ChatWidget - acceptInput submission', () => {
 		}
 	});
 
-	test('a queued fork prompt is acknowledged once accepted, and settles once its queued send is dropped or sent', async () => {
+	test('an optimistic submission is acknowledged once sent, while a queued one keeps its draft until it settles', async () => {
+		// A queued submission may run where it reports no outcome, such as in an agent host.
 		const events: string[] = [];
-		const run = async (name: string, outcome: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
+		const run = async (name: string, queuedOutcome?: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
 			const fixture = createSubmissionWidget(undefined, '/fork prompt');
 			const queued = new DeferredPromise<ChatSendResult>();
-			fixture.chatService.sendRequest.resolves({ kind: 'queued', deferred: queued.p });
+			fixture.chatService.sendRequest.resolves(queuedOutcome ? { kind: 'queued', deferred: queued.p } : fixture.sent);
 			Object.defineProperties(fixture.widget, {
 				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
 				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
 			});
 			const sending = fixture.widget.acceptInput();
-			await timeout(0);
-			events.push(`${name}: dispatched`);
-			await queued.complete(outcome(fixture));
+			if (queuedOutcome) {
+				await timeout(0);
+				events.push(`${name}: dispatched`);
+				await queued.complete(queuedOutcome(fixture));
+			}
 			await sending;
 			await timeout(0);
 		};
 
-		await run('dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
-		await run('sent', fixture => fixture.sent);
+		await run('sent');
+		await run('queued, then dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
+		await run('queued, then sent', fixture => fixture.sent);
 
 		assert.deepStrictEqual(events, [
-			'dropped: acknowledge', 'dropped: dispatched', 'dropped: end progress', 'dropped: release draft',
-			'sent: acknowledge', 'sent: dispatched', 'sent: release draft', 'sent: end progress',
+			'sent: acknowledge', 'sent: release draft', 'sent: end progress',
+			'queued, then dropped: dispatched', 'queued, then dropped: release draft',
+			'queued, then sent: dispatched', 'queued, then sent: release draft',
 		]);
 	});
 

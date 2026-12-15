@@ -9,7 +9,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatDynamicVariableModel } from '../../attachments/chatDynamicVariables.js';
 import { getDynamicVariablesForWidget } from '../../attachments/chatVariables.js';
-import { IChatWidget } from '../../chat.js';
+import { IChatWidget, IChatWidgetService } from '../../chat.js';
 
 /**
  * Owns a chat's draft from its submission until the submitted operation's
@@ -45,7 +45,7 @@ const latestAcknowledgedInputs = new WeakMap<object, object>();
  * releases this one. Releasing a chat persists its draft, so the chat is kept
  * alive until the operation settles and its draft is cleared or given back.
  */
-export function captureOptimisticInput(widget: IChatWidget, chatService: IChatService, progressLabel: string): IChatOptimisticInput | undefined {
+export function captureOptimisticInput(widget: IChatWidget, chatService: IChatService, chatWidgetService: IChatWidgetService, progressLabel: string): IChatOptimisticInput | undefined {
 	const sessionResource = widget.viewModel?.sessionResource;
 	if (!sessionResource) {
 		return undefined;
@@ -63,18 +63,27 @@ export function captureOptimisticInput(widget: IChatWidget, chatService: IChatSe
 	const fromComposer = input === widget.inputPart;
 	// The editor's references, such as a `#file` just completed, can be newer than the input model's.
 	const ownedReferences = fromComposer ? getDynamicVariablesForWidget(widget) : [];
+	type Draft = { readonly text: string; readonly attachments: readonly unknown[] };
+	const readComposer = (composer: IChatWidget): Draft => ({ text: composer.getInput(), attachments: composer.input.attachmentModel.attachments });
 	// The composer of a closed widget, or one now showing another chat, no longer holds the draft.
 	const showsChat = () => fromComposer && !!inputModel && widget.input === input && widget.viewModel?.model.inputModel === inputModel;
-	/** The draft as the input model holds it, then as the editor shows it, which runs ahead while the widget shows the chat. */
+	/**
+	 * The draft as the input model holds it, then as every composer showing the chat shows it, including one the chat
+	 * moved to since. A composer runs ahead of the input model, which it updates only after a delay.
+	 */
 	const readDrafts = () => {
 		const state = inputModel?.state.get();
-		const drafts: { readonly text: string; readonly attachments: readonly unknown[] }[] = [{ text: state?.inputText ?? '', attachments: state?.attachments ?? [] }];
-		if (showsChat()) {
-			drafts.push({ text: widget.getInput(), attachments: input.attachmentModel.attachments });
+		const drafts: Draft[] = [{ text: state?.inputText ?? '', attachments: state?.attachments ?? [] }];
+		if (inputModel) {
+			for (const composer of chatWidgetService.getAllWidgets()) {
+				if (composer.viewModel?.model.inputModel === inputModel && composer.input && composer.input === composer.inputPart) {
+					drafts.push(readComposer(composer));
+				}
+			}
 		}
 		return drafts;
 	};
-	const isOwned = (draft: { readonly text: string; readonly attachments: readonly unknown[] }) => draft.text === ownedInput && structuralEquals(draft.attachments, ownedAttachments);
+	const isOwned = (draft: Draft) => draft.text === ownedInput && structuralEquals(draft.attachments, ownedAttachments);
 	const acknowledgment = {};
 	let acknowledged = false;
 	let completed = false;
@@ -82,8 +91,8 @@ export function captureOptimisticInput(widget: IChatWidget, chatService: IChatSe
 		sessionResource,
 		progressLabel,
 		acknowledge: () => {
-			// Right after submission, the most current view decides.
-			if (acknowledged || !fromComposer || !inputModel || !isOwned(readDrafts().at(-1)!)) {
+			// Right after submission, the submitting composer decides.
+			if (acknowledged || !fromComposer || !inputModel || !isOwned(showsChat() ? readComposer(widget) : readDrafts()[0])) {
 				return;
 			}
 			acknowledged = true;
@@ -103,8 +112,8 @@ export function captureOptimisticInput(widget: IChatWidget, chatService: IChatSe
 			completed = true;
 			try {
 				// An acknowledged draft is already gone: what the composer holds now is newer, even when it reads the same.
-				// Otherwise the draft changes only where every view of it agrees.
-				if (!acknowledged && readDrafts().every(isOwned)) {
+				// Otherwise the draft changes only where every view of it agrees, and only for a submission from the composer.
+				if (!acknowledged && fromComposer && readDrafts().every(isOwned)) {
 					inputModel?.setState({ inputText: '', attachments: [] });
 				}
 			} finally {

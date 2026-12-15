@@ -74,6 +74,10 @@ export interface IChatSlashData {
  * one or a later submission from the same chat was acknowledged since. A
  * command that completes, including one whose outcome is unknown, keeps the
  * draft cleared.
+ *
+ * Only a silent command reports its outcome this way. While its chat is busy,
+ * an `executeImmediately` or `executeDuringRequest` command runs at once;
+ * otherwise its submission waits in the queue with its draft, unacknowledged.
  */
 export interface IChatSlashCommandOptimisticInput {
 	/** Shown in the composer, and announced, while the command runs, for example "Forking conversation…". */

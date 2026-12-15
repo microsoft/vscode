@@ -188,10 +188,11 @@ function isTransientChat(widget: IChatWidget): boolean {
 	return widget.location !== ChatAgentLocation.Chat || isInlineChat(widget) || isQuickChat(widget);
 }
 
-export function getImmediateSilentSlashCommandPart(parsedRequest: IParsedChatRequest): ChatRequestSlashCommandPart | undefined {
+/** @param options.anywhere Whether the command may follow other text, such as whitespace; by default it starts the request. */
+export function getImmediateSilentSlashCommandPart(parsedRequest: IParsedChatRequest, options?: { readonly anywhere?: boolean }): ChatRequestSlashCommandPart | undefined {
 	return parsedRequest.parts.find((part): part is ChatRequestSlashCommandPart =>
 		part instanceof ChatRequestSlashCommandPart
-		&& part.range.start === 0
+		&& (options?.anywhere || part.range.start === 0)
 		&& part.slashCommand.executeImmediately === true
 		&& part.slashCommand.silent === true
 	);
@@ -4174,7 +4175,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const sessionResource = this.viewModel?.sessionResource;
 		const commandPart = sessionResource && this.parsedInput.parts.find((part): part is ChatRequestSlashCommandPart => part instanceof ChatRequestSlashCommandPart);
 		const optimisticInput = commandPart?.slashCommand.optimisticInput;
-		if (!sessionResource || !commandPart || !optimisticInput) {
+		// Only a silent command reports its outcome here; see `IChatSlashCommandOptimisticInput`.
+		if (!sessionResource || !commandPart || !optimisticInput || commandPart.slashCommand.silent !== true) {
 			return undefined;
 		}
 		// The argument is read only when asked for, so a submission that never applies leaves the draft alone.
@@ -4182,7 +4184,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (optimisticInput.appliesTo && !optimisticInput.appliesTo({ sessionResource, get argument() { return getInput().slice(commandPart.range.endExclusive); } })) {
 			return undefined;
 		}
-		return captureOptimisticInput(this, this.chatService, optimisticInput.progressLabel);
+		return captureOptimisticInput(this, this.chatService, this.chatWidgetService, optimisticInput.progressLabel);
 	}
 
 	private isInputSubmissionBlocked(): boolean {
@@ -4489,7 +4491,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				? []
 				: options?.enableImplicitContext === false ? this.input.getAttachedContext().asArray() : this.input.getAttachedAndImplicitContext().asArray(),
 		};
-		// While its chat is busy, such a command runs here until it settles. Its draft is acknowledged like a sent one.
+		// While its chat is busy, such a command runs here, wherever it starts in the draft, until it settles. Its draft is acknowledged like a sent one.
 		const onWillExecuteImmediately = optimisticInput && (() => {
 			this.input.acceptInput(options.storeToHistory ?? isUserQuery, options.preserveFocus, true);
 			return this._trackOptimisticInput(optimisticInput);
@@ -4823,9 +4825,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				if (shouldUnlockQueueOrSteeringMessage) {
 					this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
 				}
-				if (optimisticInput) {
-					// Acknowledge the submission once accepted, also while it waits in the queue:
-					// the draft clears now and comes back unless the command completes.
+				// Acknowledge a sent submission at once: the draft clears now and comes back unless
+				// the command completes. A queued one keeps its draft, as it may run where it reports
+				// no outcome, such as in an agent host; while its chat is busy, it runs above instead.
+				if (optimisticInput && ChatSendResult.isSent(result)) {
 					optimisticInputProgress = this._trackOptimisticInput(optimisticInput);
 				}
 				options.onRequestAccepted?.();
@@ -4968,7 +4971,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return resolved.flat();
 	}
 
-	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions, onWillExecute?: () => IDisposable): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
+	/**
+	 * @param onWillExecuteOptimisticInput Given for a submission with optimistic input, which runs here wherever its
+	 * command starts in the draft: queued instead, it could run where it reports no outcome, such as in an agent host.
+	 */
+	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions, onWillExecuteOptimisticInput?: () => IDisposable): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
 		const viewModel = this.viewModel;
 		if (!viewModel) {
 			return { executed: false, preserveInput: false };
@@ -4980,7 +4987,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			forcedAgent: this._lockedAgent?.id ? this.chatAgentService.getAgent(this._lockedAgent.id) : undefined,
 			sessionType: getChatSessionType(viewModel.model.sessionResource)
 		});
-		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest);
+		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest, { anywhere: !!onWillExecuteOptimisticInput });
 		if (!commandPart) {
 			return { executed: false, preserveInput: false };
 		}
@@ -4995,7 +5002,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		const command = commandPart.slashCommand.command;
-		const execution = onWillExecute?.();
+		const execution = onWillExecuteOptimisticInput?.();
 		let result: IChatSlashCommandResult | void;
 		try {
 			result = await this.chatSlashCommandService.executeCommand(
