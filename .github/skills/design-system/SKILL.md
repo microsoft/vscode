@@ -29,7 +29,7 @@ Keep the lookup proportional: a focused styling fix needs the affected component
 | Style hover, focus, selection, or disabled states | [Theming and interaction states](../ux-theming/SKILL.md) and [hover guidance](../hover/SKILL.md) |
 | Adjust spacing, alignment, corners, or layout | [Spacing](foundations/spacing.design.md), [icons beside wrapping text](../../instructions/best-practices.instructions.md#icons-beside-wrapping-text), [shape](foundations/shape.design.md), and [CSS and layout guidance](../ux-css-layout/SKILL.md) |
 | Adjust typography or information hierarchy | [Typography](foundations/typography.design.md), [layout](foundations/layout.design.md), and [content](foundations/content.design.md) |
-| Create branded artwork or an expressive moment, such as a background, loading reveal, celebration, recap, or share card | [Brand expression](foundations/brand-expression.design.md), including [story and personal data](foundations/brand-expression.design.md#choose-what-story-to-tell), and [motion](foundations/motion.design.md#expression-and-delight) |
+| Create branded artwork or an expressive moment, such as a background, loading reveal, concept illustration, or celebration, in the product or on the website | [Brand expression](foundations/brand-expression.design.md), starting from [the surface's job](foundations/brand-expression.design.md#start-from-the-job), and [motion](foundations/motion.design.md#expression-and-delight) |
 | Build a prototype or component example | The same task-specific guidance above, [design-token instructions](../../instructions/design-tokens.instructions.md), and [component fixtures](../component-fixtures/SKILL.md) for examples using real components |
 
 ## Check before presenting UI

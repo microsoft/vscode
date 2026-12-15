@@ -271,13 +271,13 @@ Keep the listening boundary around the input surface rather than moving its cont
 
 ### Expression and delight
 
-Check [Brand expression](brand-expression.design.md#match-intensity-to-the-context) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
+Check [Brand expression](brand-expression.design.md#start-from-the-job) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
 Reuse complete choreography with its existing drawing, timing, and scope. Keep ordinary transitions and loading indicators on their standard timing.
 
 Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
 
-Make expressive background animations calm and seamless, and stop them when their surface leaves view. For shared gradient and fade treatments, see [Gradients and fades](brand-expression.design.md#gradients-and-fades); for patterns that resolve into a subject, see [Modular pattern](brand-expression.design.md#modular-pattern).
+Make expressive background animations calm and seamless, and stop them when their surface leaves view. For shared gradient and glow treatments, see [Gradients and glows](brand-expression.design.md#gradients-and-glows); for patterns that resolve into a subject, see [Modular pattern](brand-expression.design.md#modular-pattern).
 
 Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
 

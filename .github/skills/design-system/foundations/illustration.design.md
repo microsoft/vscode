@@ -27,7 +27,7 @@ This page covers explanatory illustration in the client. For the identity that i
 | Errors, warnings, offline, blocked by policy | No. Use a Codicon. | Problems need clarity, not personality. |
 | Lists, trees, toolbars, menus, hovers, notifications | No. Use Codicons. | Dense, repeated UI. |
 | Loading and progress | No. Use the progress indicator. | Progress already shows that work is happening. |
-| Backgrounds, celebrations, recaps, and share cards | Follow [Brand expression](brand-expression.design.md). | Art can set a mood or mark a moment without depicting an action. |
+| Backgrounds and celebrations | Follow [Brand expression](brand-expression.design.md). | Art can set a mood or mark a moment without depicting an action. |
 
 Use [Codicons](iconography.design.md) for small control glyphs, not larger explanatory pictures.
 
