@@ -6,6 +6,7 @@
 // @ts-check
 
 const cp = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const open = require('open');
 const minimist = require('minimist');
@@ -16,6 +17,10 @@ async function main() {
 		boolean: [
 			'help',
 			'launch'
+		],
+		string: [
+			'connection-token',
+			'connection-token-file'
 		]
 	});
 
@@ -33,8 +38,29 @@ async function main() {
 	const serverArgs = process.argv.slice(2).filter(v => v !== '--launch');
 	const addr = await startServer(serverArgs);
 	if (args['launch']) {
-		open.default(addr);
+		open.default(withConnectionToken(addr, args));
 	}
+}
+
+/**
+ * The server leaves a connection token that was passed in out of the address it prints,
+ * so add it back from the arguments for the browser to open.
+ * @param {string} addr
+ * @param {{ [key: string]: unknown }} args
+ */
+function withConnectionToken(addr, args) {
+	let token;
+	if (typeof args['connection-token'] === 'string') {
+		token = args['connection-token'];
+	} else if (typeof args['connection-token-file'] === 'string') {
+		token = fs.readFileSync(args['connection-token-file'], 'utf8').replace(/\r?\n$/, '');
+	}
+	if (!token) {
+		return addr;
+	}
+	const url = new URL(addr);
+	url.searchParams.set('tkn', token);
+	return url.toString();
 }
 
 function startServer(programArgs) {
