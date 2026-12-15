@@ -1467,22 +1467,43 @@ suite('EditorGroupsService', () => {
 		});
 	});
 
-	test('copyEditors (across groups) keep the order of editors whose copy is a different editor', async () => {
+	test('moveEditors and copyEditors (across groups) keep the order of new editors when the target shows one of them already', async () => {
 		const [part] = await createPart();
-		const group = part.activeGroup;
-		const targetGroup = part.addGroup(group, GroupDirection.RIGHT);
 
-		const [input1, input2, input3] = ['bar1', 'bar2', 'bar3'].map(name => {
-			const input = createTestFileEditorInput(URI.file(`foo/${name}`), TEST_EDITOR_INPUT_ID);
-			input.copy = () => createTestFileEditorInput(URI.file(`foo/${name}-copy`), TEST_EDITOR_INPUT_ID);
-			return input;
+		const result: Record<string, string[]> = {};
+		for (const [label, copy, shownIndex] of [['move', false, 1], ['copy, with copies that are different editors', true, 2]] as const) {
+			const inputs = ['bar1', 'bar2', 'bar3'].map(name => {
+				const input = createTestFileEditorInput(URI.file(`foo/${name}`), TEST_EDITOR_INPUT_ID);
+				input.copy = () => createTestFileEditorInput(URI.file(`foo/${name}-copy`), TEST_EDITOR_INPUT_ID);
+				return input;
+			});
+			const inputTarget = createTestFileEditorInput(URI.file('foo/target'), TEST_EDITOR_INPUT_ID);
+
+			const group = part.addGroup(part.activeGroup, GroupDirection.RIGHT);
+			await group.openEditors(inputs.map(editor => ({ editor, options: { pinned: true } })));
+
+			// The target shows one of the editors left of its active editor
+			const targetGroup = part.addGroup(group, GroupDirection.RIGHT);
+			await targetGroup.openEditors([inputs[shownIndex], inputTarget].map(editor => ({ editor, options: { pinned: true } })));
+			await targetGroup.openEditor(inputTarget);
+
+			const editorsWithOptions = prepareMoveCopyEditors(group, inputs);
+			if (copy) {
+				group.copyEditors(editorsWithOptions, targetGroup);
+			} else {
+				group.moveEditors(editorsWithOptions, targetGroup);
+			}
+
+			result[label] = targetGroup.editors.map(editor => editor.resource!.path);
+
+			part.removeGroup(targetGroup);
+			part.removeGroup(group);
+		}
+
+		assert.deepStrictEqual(result, {
+			'move': ['/foo/bar2', '/foo/target', '/foo/bar1', '/foo/bar3'],
+			'copy, with copies that are different editors': ['/foo/bar3', '/foo/target', '/foo/bar1-copy', '/foo/bar2-copy', '/foo/bar3-copy'],
 		});
-		await group.openEditors([input1, input2, input3].map(editor => ({ editor, options: { pinned: true } })));
-		await targetGroup.openEditor(createTestFileEditorInput(URI.file('foo/target'), TEST_EDITOR_INPUT_ID), { pinned: true });
-
-		group.copyEditors(prepareMoveCopyEditors(group, [input1, input2, input3]), targetGroup);
-
-		assert.deepStrictEqual(targetGroup.editors.map(editor => editor.resource!.path), ['/foo/target', '/foo/bar1-copy', '/foo/bar2-copy', '/foo/bar3-copy']);
 	});
 
 	test('copyEditor (across groups)', async () => {
