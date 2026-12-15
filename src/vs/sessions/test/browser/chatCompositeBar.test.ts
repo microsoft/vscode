@@ -1718,28 +1718,31 @@ suite('Sessions - ChatCompositeBar', () => {
 		});
 	});
 
-	test('double-clicking the empty space of the tab row adds a chat to the session, but not on tabs or actions', () => {
-		disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
-		const { bar, commandService, session, tabs } = createHarness(disposables);
-		const dblclick = (selector: string) => bar.element.querySelector<HTMLElement>(selector)!.dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+	for (const standaloneChat of [false, true]) {
+		test(`double-clicking the empty space of the tab row adds a chat to the session from its pane, but not on tabs or actions (detached: ${standaloneChat})`, () => {
+			disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
+			const { bar, commandService, session, tabs } = createHarness(disposables, { standaloneChat });
+			const dblclick = (selector: string) => bar.element.querySelector<HTMLElement>(selector)!.dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
 
-		dblclick('.chat-composite-bar-tabs-row');
-		dblclick('.chat-composite-bar-tabs');
-		dblclick('.session-chat-tabs-actions');
-		tabs[0].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
-		tabs[1].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+			dblclick('.chat-composite-bar-tabs-row');
+			dblclick('.chat-composite-bar-tabs');
+			dblclick('.session-chat-tabs-actions');
+			tabs[0].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+			tabs[1].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
 
-		assert.deepStrictEqual({
-			calls: commandService.calls,
-			renaming: tabs.map(tab => tab.classList.contains('editing')),
-		}, {
-			calls: [
-				{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session] },
-				{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session] },
-			],
-			renaming: [false, true],
+			// The pane's host context lets the new chat open in the pane, such as beside a detached pane whose session's slot is closed.
+			assert.deepStrictEqual({
+				calls: commandService.calls,
+				renaming: tabs.map(tab => tab.classList.contains('editing')),
+			}, {
+				calls: [
+					{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session, undefined, testPaneContext] },
+					{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session, undefined, testPaneContext] },
+				],
+				renaming: [false, true],
+			});
 		});
-	});
+	}
 
 	test('middle-click in the rename input does not close the chat', () => {
 		const { commandService, tabs } = createHarness(disposables);

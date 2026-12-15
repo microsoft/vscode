@@ -105,6 +105,9 @@ export interface IChatCompositeBarDelegate {
 	/** Activate (show + focus) the given chat within this group. */
 	openChat(resource: URI): void;
 
+	/** Make this the active chat group, so a chat added from its tab row opens in it. */
+	activate?(): void;
+
 	/** A chat tab drag has started for the given chat. */
 	onTabDragStart?(resource: URI): void;
 
@@ -246,7 +249,9 @@ export class ChatCompositeBar extends Disposable {
 			}
 
 			EventHelper.stop(e);
-			void this._commandService.executeCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, session).catch(onUnexpectedError);
+			// The tab row isn't focusable, so the double-click doesn't make its group active by focus.
+			this._delegate?.activate?.();
+			void this._commandService.executeCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, ...sessionMenuArgs(session, undefined, this._sessionHost)).catch(onUnexpectedError);
 		}));
 
 		// Keep the visual scrollbar in sync with native scrolling inside the tabs container
