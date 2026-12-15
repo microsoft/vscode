@@ -347,7 +347,7 @@ suite('Automation dialog creation', () => {
 		const nameInputBox = dialog.container.querySelector<HTMLElement>('.automation-form-input-host > .monaco-inputbox')!;
 
 		assert.deepStrictEqual({
-			bodyChildren: Array.from(body.children, element => element.className),
+			bodyChildren: Array.from(body.children, element => element.classList[0]),
 			titleInScrollableContent: scrollable.contains(titlebar),
 			scrollableChildren: Array.from(scrollable.children, element => element.className),
 			nameInputStyles: {
@@ -356,7 +356,7 @@ suite('Automation dialog creation', () => {
 				border: nameInputBox.style.border,
 			},
 		}, {
-			bodyChildren: ['automation-dialog-progress', 'automation-titlebar', 'automation-dialog-scrollable'],
+			bodyChildren: ['automation-dialog-progress', 'automation-titlebar', 'monaco-scrollable-element'],
 			titleInScrollableContent: false,
 			scrollableChildren: ['automation-form-pane'],
 			nameInputStyles: {
@@ -367,6 +367,25 @@ suite('Automation dialog creation', () => {
 		});
 		dialog.cancelButton.click();
 		await dialog.result;
+	});
+
+	test('scrolls the form natively, so touch works, and shows the VS Code scrollbar except on a phone', async () => {
+		const results = [];
+		for (const phoneNavigation of [undefined, () => Disposable.None]) {
+			const dialog = openDialog({ phoneNavigation });
+			const scrollable = dialog.container.querySelector<HTMLElement>('.automation-dialog-scrollable')!;
+			results.push({
+				phone: !!phoneNavigation,
+				vsCodeScrollbar: !!scrollable.parentElement?.classList.contains('monaco-scrollable-element'),
+				nativeScrollingBlocked: scrollable.style.overflowY === 'hidden',
+			});
+			dialog.cancelButton.click();
+			await dialog.result;
+		}
+		assert.deepStrictEqual(results, [
+			{ phone: false, vsCodeScrollbar: true, nativeScrollingBlocked: false },
+			{ phone: true, vsCodeScrollbar: false, nativeScrollingBlocked: false },
+		]);
 	});
 
 	function toolCatalog(tools: readonly IAutomationTool[] = [{ id: 'read', label: 'Read Files' }, { id: 'edit', label: 'Edit Files' }]): AutomationToolCatalog {

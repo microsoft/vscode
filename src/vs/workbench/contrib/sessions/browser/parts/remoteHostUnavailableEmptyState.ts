@@ -11,11 +11,14 @@ import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Gesture, EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { defaultButtonStyles, defaultCheckboxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 
 export interface IRemoteHostUnavailableEmptyStateContent {
+	/** Icon above the title. Defaults to the disconnected icon. */
+	readonly icon?: ThemeIcon;
 	readonly title: string;
 	/** Omitted when the title already says everything, leaving the title and action to speak. */
 	readonly description?: string;
@@ -42,6 +45,7 @@ export interface IRemoteHostUnavailableEmptyStateContent {
 export class RemoteHostUnavailableEmptyState extends Disposable {
 
 	readonly domNode: HTMLElement;
+	private readonly _icon: HTMLElement;
 	private readonly _title: HTMLElement;
 	private readonly _description: HTMLElement;
 	private readonly _progress: HTMLElement;
@@ -66,9 +70,9 @@ export class RemoteHostUnavailableEmptyState extends Disposable {
 		this.domNode.setAttribute('role', 'group');
 		this.domNode.tabIndex = -1;
 
-		const icon = dom.append(this.domNode, dom.$('.remote-host-unavailable-empty-state-icon'));
-		icon.setAttribute('aria-hidden', 'true');
-		icon.appendChild(renderIcon(Codicon.debugDisconnect));
+		this._icon = dom.append(this.domNode, dom.$('.remote-host-unavailable-empty-state-icon'));
+		this._icon.setAttribute('aria-hidden', 'true');
+		this._icon.appendChild(renderIcon(Codicon.debugDisconnect));
 
 		this._title = dom.append(this.domNode, dom.$('h2.remote-host-unavailable-empty-state-title'));
 		this._description = dom.append(this.domNode, dom.$('p.remote-host-unavailable-empty-state-description.hidden'));
@@ -118,6 +122,7 @@ export class RemoteHostUnavailableEmptyState extends Disposable {
 			return;
 		}
 
+		dom.reset(this._icon, renderIcon(content.icon ?? Codicon.debugDisconnect));
 		this.domNode.setAttribute('aria-label', content.title);
 		this._title.textContent = content.title;
 		this._description.textContent = content.description ?? '';
