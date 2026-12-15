@@ -7990,7 +7990,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return this._changeAgent(chatUri, agent, context);
 		},
 		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => this._getChatMessages(chat, context),
-		getFirstTurnText: (chat: URI, context: AgentChatOperationContext): Promise<string | undefined> => this._getFirstTurnText(chat, context),
+		getFirstTurnText: (chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined> => this._getFirstTurnText(chat, context, providerData),
 	};
 
 	getTurnDiagnosticSnapshot(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot {
@@ -10746,7 +10746,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return entry.getMessages();
 	}
 
-	private async _getFirstTurnText(chat: URI, operationContext: AgentChatOperationContext): Promise<string | undefined> {
+	private async _getFirstTurnText(chat: URI, operationContext: AgentChatOperationContext, providerData: string | undefined): Promise<string | undefined> {
 		if (this._isShuttingDown) {
 			return undefined;
 		}
@@ -10754,13 +10754,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return (await this._getChatMessages(chat, operationContext))[0]?.message.text;
 		}
 		const context = this._resolveChatContext(chat, operationContext);
-		const { sdkSessionId } = context;
-		if (context.target || !sdkSessionId || this._provisionalSessions.get(context.provisionalKey)?.sdkSessionId === sdkSessionId) {
-			return (await this._getChatMessages(chat, operationContext))[0]?.message.text;
+		const sdkSessionId = context.sdkSessionId ?? (providerData === undefined ? context.sessionBackedId : decodeProviderData(providerData)?.sdkSessionId);
+		if (!sdkSessionId) {
+			if (providerData !== undefined) {
+				this._logService.warn(`[Copilot] Cannot read first turn: invalid providerData for ${context.chatKey}`);
+			}
+			return undefined;
+		}
+		if (this._provisionalSessions.get(context.provisionalKey)?.sdkSessionId === sdkSessionId) {
+			return undefined;
+		}
+		if (context.target) {
+			const turns = await context.target.getMessages();
+			return this._isShuttingDown ? undefined : turns[0]?.message.text;
 		}
 		const cached = this._persistedChatHistory.get(context.chatKey);
 		if (cached?.identity === this._persistedChatHistoryIdentity(context, sdkSessionId)) {
-			return (await cached.result).turns[0]?.message.text;
+			const { turns } = await cached.result;
+			return this._isShuttingDown ? undefined : turns[0]?.message.text;
 		}
 
 		const lease = await this._getOrCreateSessionLifetime(context.lifetimeId)?.acquire();
@@ -10771,14 +10782,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// The persisted-events RPC reads historical originals, not the runtime's replay head.
 			const event = await this._withChatStorageClient(context.chatKey, client => findCopilotFirstTurnPrompt(readCopilotSessionEventPages(cursor =>
 				client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 50, direction: 'forward' }), CancellationToken.None)), true);
-			if (event === undefined) {
+			if (event === undefined || this._isShuttingDown) {
 				return undefined;
 			}
 			if (event !== 'reconstruct') {
 				const reference = await this._sessionDataService.tryOpenDatabase(context.resource);
 				try {
-					const saved = await readCopilotCompletionReferences(reference?.object);
-					return getCopilotUserMessageText(event, saved.get(event.id)?.text);
+					const saved = event.id ? await readCopilotCompletionReferences(reference?.object, event.id) : undefined;
+					return this._isShuttingDown ? undefined : getCopilotUserMessageText(event, saved?.get(event.id)?.text);
 				} finally {
 					reference?.dispose();
 				}
@@ -10788,7 +10799,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		} finally {
 			lease.dispose();
 		}
-		return (await this._readPersistedChatHistory(context, sdkSessionId)).turns[0]?.message.text;
+		if (this._isShuttingDown) {
+			return undefined;
+		}
+		const { turns } = await this._readPersistedChatHistory(context, sdkSessionId);
+		return this._isShuttingDown ? undefined : turns[0]?.message.text;
 	}
 
 	private _persistedChatHistoryIdentity(context: IResolvedCopilotChatContext, sdkSessionId: string): string {

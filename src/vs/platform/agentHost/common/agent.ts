@@ -1741,7 +1741,7 @@ export interface IAgentChats {
 	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly Turn[]>;
 
 	/** Read the same text as the first reconstructed turn, without requiring full reconstruction. */
-	getFirstTurnText?(chat: URI, context: AgentChatOperationContext): Promise<string | undefined>;
+	getFirstTurnText?(chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined>;
 
 }
 

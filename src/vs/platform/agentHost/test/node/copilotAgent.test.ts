@@ -12286,7 +12286,11 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		for (const savedText of [undefined, '/review the changes', ''] as const) {
+		for (const { savedText, providerData } of [
+			{ savedText: undefined, providerData: undefined },
+			{ savedText: '/review the changes', providerData: JSON.stringify({ sdkSessionId: 'native-external-title' }) },
+			{ savedText: '', providerData: undefined },
+		]) {
 			test(`external title reads only the prefix of persisted history (saved text: ${JSON.stringify(savedText)})`, async () => {
 				const session = AgentSession.uri('copilotcli', 'external-title');
 				const chat = defaultChatUri(session);
@@ -12299,6 +12303,7 @@ suite('CopilotAgent', () => {
 						await storeCopilotCompletionReferences(database.object, 'host-turn', savedText, [{
 							attachment: { type: MessageAttachmentKind.Simple, label: '/review', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } } },
 						}]);
+						await database.object.setMetadata('copilot.completionReferences', 'unrelated and invalid', 'later-turn');
 					} finally {
 						database.dispose();
 					}
@@ -12333,18 +12338,63 @@ suite('CopilotAgent', () => {
 				afterTest(() => disposeAgent(agent));
 				const credentials = { getCredential: () => { assert.fail('Title history must not request a credential'); } };
 				const context = { ...exactChatContext(session, chat, session), credentials };
-				await agent.materializeChat(chat, context, undefined);
-				const text = await agent.chats.getFirstTurnText!(chat, context);
+				const text = await agent.chats.getFirstTurnText!(chat, context, providerData);
 
 				assert.deepStrictEqual({
 					text, requests, clients: options.map(({ mode, github }) => ({ mode, token: github?.token, useLoggedInUser: github?.useLoggedInUser })), stops: clients.map(client => client.stopCallCount), launches,
 				}, {
 					text: savedText ?? 'Review changes',
-					requests: [undefined, 'prompt-page'].map(cursor => ({ sessionId: 'external-title', cursor, max: 50, direction: 'forward' })),
+					requests: [undefined, 'prompt-page'].map(cursor => ({ sessionId: providerData ? 'native-external-title' : 'external-title', cursor, max: 50, direction: 'forward' })),
 					clients: [{ mode: 'empty', token: undefined, useLoggedInUser: false }], stops: [1], launches: [],
 				});
 			});
 		}
+
+		test('external title reads an open chat without acquiring its newly bound execution credential', async () => {
+			const history = toSessionEvents([{ type: 'user.message', id: 'existing', data: { content: 'Existing first turn' } }]);
+			const { agent, launches } = setup(undefined, [], history);
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'external-title-open');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const context = exactChatContext(session, chat, session);
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			await agent.chats.sendMessage(chat, 'new turn', [directory], undefined, 'new-turn', undefined, context);
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession.discardActiveTurn();
+			const credentials = { getCredential: () => { assert.fail('Title read must not acquire an execution credential'); } };
+
+			assert.deepStrictEqual({
+				text: await agent.chats.getFirstTurnText!(chat, { ...context, credentials }),
+				launches: launches.length,
+			}, { text: 'Existing first turn', launches: 1 });
+		});
+
+		test('external title drops text if shutdown starts during the journal read', async () => {
+			const reading = new DeferredPromise<void>();
+			const finishRead = new DeferredPromise<void>();
+			const { agent } = setup(undefined, [], [], undefined, {
+				onClientCreated: client => {
+					client.rpc.sessions.readPersistedEvents = async () => {
+						await reading.complete();
+						await finishRead.p;
+						return {
+							events: toSessionEvents([{ type: 'user.message', id: 'original', data: { content: 'Do not title during shutdown' } }]),
+							cursor: '', hasMore: false, cursorStatus: 'ok',
+						};
+					};
+				},
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'external-title-shutdown');
+			const chat = defaultChatUri(session);
+			const result = agent.chats.getFirstTurnText!(chat, exactChatContext(session, chat, session));
+			await reading.p;
+			const shutdown = agent.shutdown();
+			await finishRead.complete();
+
+			assert.strictEqual(await result, undefined);
+			await shutdown;
+		});
 
 		for (const { name, prefix, expected } of [
 			{ name: 'legacy assistant turn', prefix: { type: 'assistant.message', data: { content: 'Already running' } }, expected: '' },
