@@ -161,7 +161,7 @@ suite('Debug - Variable Debug View', () => {
 			getActiveViewWithId: <T extends IView>() => view as T
 		}));
 		const command = CommandsRegistry.getCommand(SET_VARIABLE_ID)!;
-		const contextKeyService = upcastPartial<IContextKeyService>({ createOverlay: () => contextKeyService });
+		const contextKeyService: IContextKeyService = upcastPartial<IContextKeyService>({ createOverlay: () => contextKeyService });
 		await openContextMenuForVariableTreeElement(
 			contextKeyService,
 			upcastPartial<IMenuService>({ getMenuActions: () => [] }),
