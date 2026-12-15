@@ -7,7 +7,7 @@ import { isLocalAgentHostProviderDisabledByPolicy } from '../../../../../platfor
 import './media/chatView.css';
 import { $, isHTMLElement, size } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -697,6 +697,19 @@ export class ChatView extends AbstractChatView {
 		this._register(this._widget.onDidChangeDraft(() => this._handleDraftInput()));
 		this._setupTranscriptPreparationProgress(chatModel);
 		this._setupInitialTranscriptContext(chatModel);
+		// A submission acknowledged before it settles, such as a `/fork <prompt>`, shows this leaf's progress bar until it settles.
+		let pendingSubmission: DeferredPromise<void> | undefined;
+		this._register(autorun(reader => {
+			const pending = this._widget.optimisticInputProgress.read(reader) !== undefined;
+			if (pending && !pendingSubmission) {
+				pendingSubmission = new DeferredPromise<void>();
+				this.showProgressWhile(pendingSubmission.p);
+			} else if (!pending && pendingSubmission) {
+				pendingSubmission.complete();
+				pendingSubmission = undefined;
+			}
+		}));
+		this._register(toDisposable(() => pendingSubmission?.complete()));
 
 		this._selectionSideChatController = this._register(scopedInstantiationService.createInstance(ResponseSelectionSideChatController, this._widget, isResponseSelectionSupported(), {
 			useActionMenu: () => true,

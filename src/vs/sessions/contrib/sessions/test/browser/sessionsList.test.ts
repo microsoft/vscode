@@ -551,7 +551,7 @@ suite('Sessions - SessionsList', () => {
 					atRest, withActions,
 				}, { chevronVisible: true, titleAfterChevron: true, atRest: true, withActions: true });
 
-				const initial = getGlyph()?.className;
+				const initiallyWorking = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
 				fixture.mainChat.status.set(SessionStatus.Error, undefined);
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const parentWins = getGlyph()?.className;
@@ -566,8 +566,8 @@ suite('Sessions - SessionsList', () => {
 				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
 				peer.isRead.set(true, undefined);
 				peer.status.set(SessionStatus.Completed, undefined);
-				assert.deepStrictEqual({ initial, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
-					initial: 'codicon codicon-session-in-progress', parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
+				assert.deepStrictEqual({ initiallyWorking, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
+					initiallyWorking: true, parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
 					recollapsed: 'codicon codicon-error', announcesUnresolvedChild: false, workingOnly: true, quiet: undefined,
 				});
 			});

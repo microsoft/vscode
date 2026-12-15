@@ -2098,6 +2098,7 @@ suite('TabbedModelPicker', () => {
 		const { popup } = createPicker({ models: [...models, createFusionModel()], policyDefault: 'auto', selectedModelId: models[0].identifier });
 		const row = Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(candidate => candidate.querySelector('.title')?.textContent === copilotFusionName)!;
 		const title = element(row, '.title').getBoundingClientRect();
+		const discount = element(row, ':scope > .action-item-badge').getBoundingClientRect();
 		const orgDefault = element(row, '.chat-model-picker-org-default-badge').getBoundingClientRect();
 		const detail = element(row, '.detail').getBoundingClientRect();
 		const readout = element(row, '.action-list-item-toolbar .action-label');
@@ -2105,7 +2106,8 @@ suite('TabbedModelPicker', () => {
 			badges: Array.from(row.querySelectorAll('.action-item-badge'), badge => badge.textContent),
 			detail: row.querySelector('.detail')?.textContent,
 			orgDefaultBeneathName: orgDefault.top >= title.bottom,
-			orgDefaultBeforeDetail: orgDefault.right <= detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			orgDefaultBeforeDetail: orgDefault.right < detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			matchingBadgeGaps: discount.left - title.right === detail.left - orgDefault.right,
 			readout: readout.textContent,
 			readoutFits: readout.scrollWidth <= readout.clientWidth,
 			hover: row.title,
@@ -2114,6 +2116,7 @@ suite('TabbedModelPicker', () => {
 			detail: 'Picks or combines the best models for your task',
 			orgDefaultBeneathName: true,
 			orgDefaultBeforeDetail: true,
+			matchingBadgeGaps: true,
 			readout: 'Standard',
 			readoutFits: true,
 			hover: 'Copilot Fusion selects a single model or orchestrates multiple models to complete your task.\nYour organization sets Copilot Fusion as the default for new chats. You can choose another model for this chat.',

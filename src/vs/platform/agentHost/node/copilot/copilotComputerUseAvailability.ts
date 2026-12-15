@@ -25,6 +25,8 @@ export interface ICopilotComputerUseManagedSettings {
 export interface ICopilotComputerUseRuntime {
 	/** Whether this is the local Agent Host and its current startup configuration offers Computer Use. */
 	isOffered(): boolean;
+	/** Whether this is the local Agent Host, which offers Computer Use once its setting is on. */
+	canOffer(): boolean;
 	/** The shared runtime's plugins, as `plugins.list` reports them; `undefined` while it doesn't run. Throws when it can't list them. */
 	listPlugins(): Promise<readonly ICopilotRuntimePlugin[] | undefined>;
 	/** The account's and device's managed settings, resolved without a session; `undefined` while the shared runtime doesn't run or when resolving needs a session. */
@@ -94,7 +96,8 @@ export class CopilotComputerUseAvailability extends Disposable {
 	}
 
 	private async _update(): Promise<ComputerUseAvailabilityState | undefined> {
-		if (!this._runtime.isOffered()) {
+		const offered = this._runtime.isOffered();
+		if (!offered && !this._runtime.canOffer()) {
 			this._policyStale = true;
 			this._publish(undefined);
 			return undefined;
@@ -105,6 +108,12 @@ export class CopilotComputerUseAvailability extends Disposable {
 			if (this._turnedOffByPolicy === undefined) {
 				this._policyStale = true;
 			}
+		}
+		if (!offered) {
+			// Clients can offer to turn on the host's setting, but only once the organization's policy is known to allow it
+			const state = this._turnedOffByPolicy === undefined ? undefined : this._turnedOffByPolicy ? 'blocked' : 'disabled';
+			this._publish(state);
+			return state;
 		}
 		let plugins: readonly ICopilotRuntimePlugin[] | undefined;
 		try {
