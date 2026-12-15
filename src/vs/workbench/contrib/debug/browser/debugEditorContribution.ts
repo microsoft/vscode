@@ -460,7 +460,11 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 		if (model) {
 			this.applyDocumentListeners(model, sf);
 			if (sf && this.uriIdentityService.extUri.isEqual(sf.source.uri, model.uri)) {
+				const hadExceptionWidget = !!this.exceptionWidget;
 				await this.toggleExceptionWidget();
+				if (hadExceptionWidget && !this.exceptionWidget) {
+					this.editor.revealRangeInCenterIfOutsideViewport(sf.range, ScrollType.Smooth);
+				}
 			} else {
 				this.hideHoverWidget();
 			}
