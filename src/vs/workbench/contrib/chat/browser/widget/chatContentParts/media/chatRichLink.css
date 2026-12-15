@@ -71,12 +71,9 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
+.chat-rich-link-label,
 .chat-rich-link-title {
 	max-width: 200px;
-}
-
-.chat-rich-link[data-chat-rich-link-kind='session'] :is(.chat-rich-link-label, .chat-rich-link-title) {
-	max-width: 150px;
 }
 
 .chat-rich-link-label[hidden],
@@ -322,16 +319,15 @@
 	[data-chat-rich-link-kind='session'],
 	[data-chat-rich-link-kind='chat']
 ) {
-	align-items: center;
 	gap: var(--vscode-spacing-size40);
 	max-width: 100%;
-	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size100);
+	padding: 0 var(--vscode-spacing-size60) 0 var(--vscode-spacing-size40);
 	border-color: var(--vscode-button-secondaryBorder, var(--vscode-button-border, transparent));
 	background: var(--vscode-button-secondaryBackground);
 	color: var(--vscode-button-secondaryForeground);
-	font-size: var(--vscode-fontSize-label1);
+	font-size: var(--vscode-chat-font-size-body-xs);
 	font-weight: var(--vscode-fontWeight-regular);
-	line-height: 16px;
+	line-height: 18px;
 }
 
 .chat-rich-link:is(
@@ -379,6 +375,7 @@
 	[data-chat-rich-link-kind='chat']
 ) {
 	color: var(--vscode-button-secondaryForeground);
+	text-decoration: none !important;
 }
 
 .chat-rich-link:is(
@@ -387,7 +384,6 @@
 ) :is(.chat-rich-link-label, .chat-rich-link-title) {
 	flex: 1 1 auto;
 	min-width: 0;
-	max-width: 100%;
 	overflow: hidden;
 	color: inherit;
 	font-weight: inherit;
