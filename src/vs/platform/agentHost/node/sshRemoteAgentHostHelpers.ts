@@ -182,13 +182,7 @@ export function resolveRemotePlatform(unameS: string, unameM: string, libc = '')
 		arch = 'x64';
 	} else if (machine === 'aarch64' || machine === 'arm64') {
 		arch = 'arm64';
-	} else if (machine === 'armv7l') {
-		arch = 'armhf';
 	} else {
-		return undefined;
-	}
-
-	if (platformOs === 'alpine' && arch === 'armhf') {
 		return undefined;
 	}
 

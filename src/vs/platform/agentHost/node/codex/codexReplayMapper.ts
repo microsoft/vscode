@@ -44,9 +44,7 @@ import { CodexItemToolName } from './codexToolNames.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { buildCodexThreadOpenLink, extractCodexCreatedThreadDirectives, getCodexThreadCoordinationCall, type ICodexThreadCoordinationCall } from './codexThreadCoordination.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
-import type { ThreadItem } from './protocol/generated/v2/ThreadItem.js';
-import type { Turn as CodexTurn } from './protocol/generated/v2/Turn.js';
+import type { Thread, ThreadItem, Turn as CodexTurn } from './protocol/generated/codexProtocol.js';
 
 /**
  * Reconstruct protocol {@link Turn}s from codex's `thread/read` response.

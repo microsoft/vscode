@@ -16,3 +16,7 @@
 	flex: 1;
 	padding-left: 8px;
 }
+
+.monaco-workbench .part.panel > .composite.title > .title-actions {
+	min-width: 0;
+}

@@ -32,7 +32,7 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostConnectionChannel, IAgentHostConnectionChannelAction } from '../../common/agentHostConnectionChannel.js';
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
-import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionSuggestSteersConfigKey } from '../../common/agentHostSchema.js';
 import { isNextActionPredictionSteerMessage, readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { readAgentModelPricingMeta } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -520,7 +520,7 @@ class LiveHost {
 		test('create sends VS Code\'s opt-in, and the host serves the session', async () => {
 			a = await host.createChat('a', model);
 			const created = host.agent.observer.latest(a.sdkSessionId)!;
-			assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: true, workIq: false, answerQuestions: false, applySteers: false });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: true, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 			await until('the served chat', () => host.publishedFor(a.chat).some(s => s.served), 30_000, () => host.agent.observer.summary());
 			assert.strictEqual(host.publishedFor(a.chat).at(-1)?.session, a.context.resource.toString(), 'The agent service names the chat\'s session');
 		});
@@ -559,6 +559,16 @@ class LiveHost {
 			const got = later.state as IAgentHostNextActionPredictionState;
 			later.dispose();
 			assert.deepStrictEqual({ epoch: got.epoch, revision: got.revision, reply: got.suggestions.find(s => s.kind === 'reply')?.id }, { epoch: newest.epoch, revision: newest.revision, reply: reply.id });
+		});
+
+		test('a window that asks for a suggestion gets the runtime\'s outcome on its channel alone', async () => {
+			const since = host.agent.observer.calls.length;
+			host.window(a.chat).dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id: 'ask-1' });
+			const settled = await until('the outcome', () => host.channelActions.find(({ action }) => action.type === NextActionPredictionActionType.SuggestionRequestSettled)?.action, 120_000, () => host.agent.observer.summary());
+			assert.deepStrictEqual(host.agent.observer.callsOf('suggest', since).map(c => c.outcome), ['ok']);
+			// Idle, with the hand-back reply open and nothing typed, the open reply is the suggestion: no prediction runs.
+			// A runtime from before it dropped `outcome` still sends it.
+			assert.deepStrictEqual({ ...settled, outcome: undefined }, { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'ask-1', outcome: undefined, suggestionId: reply.id });
 		});
 
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
@@ -615,7 +625,7 @@ class LiveHost {
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
 			// The reset returns enablement to VS Code's default, not the runtime's rollout.
-			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: false, applySteers: false });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 
 			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
@@ -633,6 +643,46 @@ class LiveHost {
 				return host.agent.observer.callsOf('reportInteraction', since).length > 0 && calls.every(c => c.outcome);
 			}, 30_000, () => host.agent.observer.summary());
 			assert.deepStrictEqual(host.agent.observer.callsOf('updateInput', since), [], 'Another client enabling predictions cannot opt VS Code into sharing its drafts');
+		});
+	});
+
+	suite('A released session\'s offers', () => {
+		let host: LiveHost;
+		let model: string;
+
+		suiteSetup(async () => {
+			({ host, model } = await createHost('restore', { [AgentHostNextActionPredictionEnabledConfigKey]: true }));
+		});
+
+		suiteTeardown(async () => {
+			await host?.dispose();
+		});
+
+		test('a turned-off kind of suggestion stays off on resume, and the resumed runtime offers the reply again under its id, which a take links to', async () => {
+			const b = await host.createChat('b', model);
+			host.showChat(b.chat);
+			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionSuggestSteersConfigKey]: false });
+			const toggled = await until('the toggle at the runtime', () => host.agent.observer.calls.find(c => c.sessionId === b.sdkSessionId && c.method === 'options.update' && JSON.stringify(c.params) === JSON.stringify({ execution: { nextActionPrediction: { suggestSteers: false } } }) && c.outcome), 30_000, () => host.agent.observer.summary());
+			assert.deepStrictEqual([toggled.outcome, (toggled.result as { success?: boolean }).success], ['ok', true]);
+			await host.send(b.chat, b.context, 'Say hello in one short sentence. Do not use any tools.');
+			const reply = await until('a reply at the hand-back', () => host.publishedFor(b.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text), 120_000, () => host.agent.observer.summary());
+
+			await host.agent.chats.releaseChat(b.chat, b.context);
+			const opened = host.agent.observer.opened.length;
+			const since = host.agent.observer.calls.length;
+			await host.send(b.chat, b.context, reply.text, withNextActionSuggestion(undefined, { id: reply.id }));
+			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
+			assert.ok(resumed, 'The chat resumed its SDK session');
+			assert.strictEqual(resumed.asked[0]?.suggestSteers, false, 'VS Code asks the resumed session for the user\'s toggle');
+			assert.ok(resumed.events.some(e => e.type === 'next_action_prediction.changed' && e.data.suggestions.some(x => x.id === reply.id)), 'The resumed runtime offered the reply again under its id');
+			await until('the applied report', () => host.agent.observer.callsOf('reportInteraction', since).some(c => c.params.action === 'applied' && c.outcome), 30_000);
+			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, text: c.params.suggestedText, outcome: c.outcome })), [
+				{ action: 'accepted', id: reply.id, text: undefined, outcome: 'ok' },
+				{ action: 'applied', id: reply.id, text: reply.text, outcome: 'ok' },
+			]);
+			// The runtime logs an outcome only for a suggestion it holds: the take linked to the restored reply.
+			await until('the reply sent as is in the runtime\'s log', () => readOutcomes(host.napHome).find(r => String(r.session).endsWith(b.sdkSessionId) && r.suggested === reply.text && r.outcome === 'sent_as_is'), 60_000,
+				() => JSON.stringify(readOutcomes(host.napHome).map(r => [r.suggested, r.outcome])));
 		});
 	});
 
@@ -662,7 +712,7 @@ class LiveHost {
 			const runOnce = async (attempt: number) => {
 				const c = await host.createChat(`c${attempt}`, model);
 				const created = host.agent.observer.latest(c.sdkSessionId)!;
-				assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: true, applySteers: true });
+				assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: false, workIq: false, answerQuestions: true, applySteers: true, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true });
 				await host.send(c.chat, c.context, [
 					'I want a tiny hello-world script in this folder.',
 					'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',
