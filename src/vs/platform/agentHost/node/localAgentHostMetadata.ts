@@ -105,8 +105,7 @@ export async function publishLocalAgentHostEndpointMetadata(userDataPath: string
 	// sharing this registry (e.g. over NFS) do not mistake it for a dead process.
 	const stamped: IAgentHostEndpointMetadata = {
 		...metadata,
-		bootId: metadata.bootId ?? await getLocalBootId(),
-		hostname: metadata.hostname ?? os.hostname(),
+		machineNonce: metadata.machineNonce ?? await getLocalMachineNonce(),
 	};
 	await writeEntryFileAtomicAsync(entriesDirectory, entryPath, stamped, logService);
 }
@@ -146,9 +145,9 @@ export function cleanupLocalAgentHostEndpointSocketSync(endpointPath: string): v
 export async function readLocalAgentHostEndpointRegistry(userDataPath: string, logService?: ILogService): Promise<IAgentHostEndpointMetadata[]> {
 	const entryFiles = await readEntryFilesAsync(getEntriesDirectory(userDataPath), logService);
 	const legacy = await readLegacyRegistryAsync(getLegacyMetadataPath(userDataPath), logService);
-	const localBootId = await getLocalBootId();
+	const localMachineNonce = await getLocalMachineNonce();
 	const isLive = (entry: IAgentHostEndpointMetadata): boolean | undefined =>
-		classifyAgentHostEndpointOrigin(entry, localBootId) === 'foreign' ? undefined : isPidAlive(entry.pid);
+		classifyAgentHostEndpointOrigin(entry, localMachineNonce) === 'foreign' ? undefined : isPidAlive(entry.pid);
 
 	const live: IAgentHostEndpointMetadata[] = [];
 	const publishTimes = new Map<IAgentHostEndpointMetadata, number>();
@@ -173,15 +172,16 @@ export async function readLocalAgentHostEndpointRegistry(userDataPath: string, l
 	return sortForDeterministicOrder(dedupeAgentHostEndpointMetadata(live), publishTimes);
 }
 
-let cachedLocalBootId: Promise<string | undefined> | undefined;
+let cachedLocalMachineNonce: Promise<string | undefined> | undefined;
 
 /**
- * The identifier of the current boot of this machine, or `undefined` where the
- * OS does not provide one (anything but Linux). Matches the Rust CLI's
- * `local_boot_id`, which reads the same file.
+ * An opaque value that is the same for every process whose PIDs this process
+ * can check, or `undefined` where none is available. Only Linux provides one
+ * today (the boot id). Matches the Rust CLI's `local_machine_nonce`, which
+ * reads the same file; callers must only compare it for equality.
  */
-function getLocalBootId(): Promise<string | undefined> {
-	return cachedLocalBootId ??= process.platform === 'linux'
+function getLocalMachineNonce(): Promise<string | undefined> {
+	return cachedLocalMachineNonce ??= process.platform === 'linux'
 		? fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8').then(id => id.trim() || undefined, () => undefined)
 		: Promise.resolve(undefined);
 }

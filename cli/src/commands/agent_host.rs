@@ -1669,8 +1669,7 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			boot_id: None,
-			hostname: None,
+			machine_nonce: None,
 		};
 		agent_host_registry::publish_agent_host_endpoint(&log, &user_data_path, &editor).unwrap();
 

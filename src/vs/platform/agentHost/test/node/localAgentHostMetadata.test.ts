@@ -108,10 +108,9 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		const metadata = createLocalAgentHostEndpointMetadata(userDataPath);
 		await publishLocalAgentHostEndpointMetadata(userDataPath, metadata);
 
-		// The origin fields are stamped at publish time; they are covered by the shared-registry suite.
+		// The machine nonce is stamped at publish time; it is covered by the shared-registry suite.
 		const content = JSON.parse(await fs.promises.readFile(join(entriesDirectory, entryFileName(identity(metadata))), 'utf8'));
-		delete content.bootId;
-		delete content.hostname;
+		delete content.machineNonce;
 		assert.deepStrictEqual({
 			files: await readEntryFileNames(),
 			content,
@@ -269,35 +268,25 @@ suite('Local Agent Host Endpoint Metadata', () => {
 	});
 
 	suite('shared registry across machines', function () {
-		// Boot ids exist only on Linux; elsewhere the legacy PID rule applies.
+		// A machine nonce exists only on Linux; elsewhere the legacy PID rule applies.
 		const linuxOnly = process.platform === 'linux' ? test : test.skip;
 
 		linuxOnly('keeps, and does not return, a live-looking entry published by another machine', async () => {
 			const foreignIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId: 'foreign-instance' };
 			const foreignPath = join(entriesDirectory, entryFileName(foreignIdentity));
-			await fs.promises.writeFile(foreignPath, JSON.stringify({ ...makeEntry(foreignIdentity, 'foreign-token'), bootId: 'another-boot-id', hostname: 'another-host.example' }), 'utf8');
+			await fs.promises.writeFile(foreignPath, JSON.stringify({ ...makeEntry(foreignIdentity, 'foreign-token'), machineNonce: 'another-machine-nonce' }), 'utf8');
 
 			assert.deepStrictEqual(await readLocalAgentHostEndpointRegistry(userDataPath), []);
 			assert.ok(fs.existsSync(foreignPath), 'an entry owned by another machine must not be deleted');
 		});
 
-		linuxOnly('does not delete a different-boot entry even when its host name matches', async () => {
-			// Distinct machines can share a host name, so it cannot prove the entry is ours to delete.
-			const otherBootIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId: 'other-boot-instance' };
-			const otherBootPath = join(entriesDirectory, entryFileName(otherBootIdentity));
-			await fs.promises.writeFile(otherBootPath, JSON.stringify({ ...makeEntry(otherBootIdentity, 'other-boot-token'), bootId: 'an-earlier-boot-id', hostname: os.hostname() }), 'utf8');
-
-			assert.deepStrictEqual(await readLocalAgentHostEndpointRegistry(userDataPath), []);
-			assert.ok(fs.existsSync(otherBootPath));
-		});
-
-		linuxOnly('publishes the boot id and host name of this machine', async () => {
+		linuxOnly('publishes the machine nonce of this machine', async () => {
 			const bootId = (await fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
 			const metadata = createLocalAgentHostEndpointMetadata(userDataPath);
 			await publishLocalAgentHostEndpointMetadata(userDataPath, metadata);
 
 			const written = JSON.parse(await fs.promises.readFile(join(entriesDirectory, entryFileName(metadata)), 'utf8'));
-			assert.deepStrictEqual({ bootId: written.bootId, hostname: written.hostname }, { bootId, hostname: os.hostname() });
+			assert.strictEqual(written.machineNonce, bootId);
 			assert.deepStrictEqual((await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId), [metadata.instanceId]);
 		});
 	});

@@ -34,14 +34,15 @@ pub fn process_exists(pid: u32) -> bool {
 	sys.refresh_process_specifics(Pid::from_u32(pid), ProcessRefreshKind::new())
 }
 
-/// Returns an identifier of the current boot of this machine, where the OS
-/// exposes one. A PID is meaningful only together with the machine and boot
-/// that issued it, so files shared between machines (e.g. a `$HOME` mounted
-/// over NFS) use this to tell whose PIDs they hold. Only Linux provides it
-/// (`/proc/sys/kernel/random/boot_id`); elsewhere this is `None`.
-pub fn local_boot_id() -> Option<&'static str> {
-	static BOOT_ID: OnceLock<Option<String>> = OnceLock::new();
-	BOOT_ID
+/// Returns an opaque string that is the same for every process whose PIDs
+/// this process can check, and different otherwise. A PID is meaningful only
+/// on the machine and boot that issued it, so files shared between machines
+/// (e.g. a `$HOME` mounted over NFS) record this to tell whose PIDs they hold.
+/// Callers must only compare it for equality. Only Linux provides one today
+/// (the boot id, `/proc/sys/kernel/random/boot_id`); elsewhere this is `None`.
+pub fn local_machine_nonce() -> Option<&'static str> {
+	static MACHINE_NONCE: OnceLock<Option<String>> = OnceLock::new();
+	MACHINE_NONCE
 		.get_or_init(|| {
 			#[cfg(target_os = "linux")]
 			{
@@ -54,14 +55,6 @@ pub fn local_boot_id() -> Option<&'static str> {
 				None
 			}
 		})
-		.as_deref()
-}
-
-/// Returns the host name of this machine, if it can be determined.
-pub fn local_hostname() -> Option<&'static str> {
-	static HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
-	HOSTNAME
-		.get_or_init(|| System::new().host_name().filter(|name| !name.is_empty()))
 		.as_deref()
 }
 

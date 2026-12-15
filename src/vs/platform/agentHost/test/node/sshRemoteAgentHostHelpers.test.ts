@@ -57,8 +57,7 @@ suite('SSH Remote Agent Host Helpers', () => {
 			// too to keep deepStrictEqual comparisons against parser output exact.
 			quality: undefined,
 			tunnelName: undefined,
-			bootId: undefined,
-			hostname: undefined,
+			machineNonce: undefined,
 			...overrides,
 		};
 	}

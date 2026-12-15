@@ -107,19 +107,19 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 	});
 
 	test('classifies whose PID namespace an entry belongs to', () => {
-		const origin = (bootId: string | undefined, localBootId: string | undefined) =>
-			classifyAgentHostEndpointOrigin({ bootId }, localBootId);
+		const origin = (machineNonce: string | undefined, localMachineNonce: string | undefined) =>
+			classifyAgentHostEndpointOrigin({ machineNonce }, localMachineNonce);
 		assert.deepStrictEqual([
-			origin(undefined, 'b1'),
-			origin('b1', undefined),
-			origin('b1', 'b1'),
-			origin('b1', 'b2'),
+			origin(undefined, 'n1'),
+			origin('n1', undefined),
+			origin('n1', 'n1'),
+			origin('n1', 'n2'),
 		], ['local', 'local', 'local', 'foreign']);
 	});
 
-	test('round-trips bootId and hostname through the entry parser', () => {
-		const parsed = parseAgentHostEndpointMetadataEntry(createEntry({ bootId: 'boot-1', hostname: 'host-1' }));
-		assert.deepStrictEqual({ bootId: parsed?.bootId, hostname: parsed?.hostname }, { bootId: 'boot-1', hostname: 'host-1' });
+	test('round-trips machineNonce through the entry parser', () => {
+		const parsed = parseAgentHostEndpointMetadataEntry(createEntry({ machineNonce: 'nonce-1' }));
+		assert.strictEqual(parsed?.machineNonce, 'nonce-1');
 	});
 
 	test('dedupes by (type, pid, instanceId), the later entry winning', () => {

@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use crate::async_pipe::get_socket_rw_stream;
 use crate::log;
-use crate::util::machine::{local_boot_id, local_hostname, process_exists};
+use crate::util::machine::{local_machine_nonce, process_exists};
 
 /// Schema version for the shared registry. See module docs: version 1 was
 /// the editor-only, socket-path-only shape; version 2 generalizes the
@@ -96,16 +96,13 @@ pub struct AgentHostEndpointMetadata {
 	pub quality: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub tunnel_name: Option<String>,
-	/// Identifier of the machine boot that owns `pid`, when the OS provides
-	/// one. Lets readers sharing this registry over a network file system
-	/// tell whose PIDs they are looking at. See [`classify_entry_origin`].
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub boot_id: Option<String>,
-	/// Host name of the machine that owns `pid`. Informational only (it shows
-	/// which machine wrote an entry); readers never use it to decide ownership.
+	/// Opaque value naming the PID namespace `pid` belongs to (the machine and
+	/// boot that issued it), when the OS provides one. Lets readers sharing this
+	/// registry over a network file system tell whose PIDs they are looking at;
+	/// they only compare it for equality. See [`classify_entry_origin`].
 	/// Not part of entry identity.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub hostname: Option<String>,
+	pub machine_nonce: Option<String>,
 }
 
 /// The subset of [`AgentHostEndpointMetadata`] that identifies a unique
@@ -142,8 +139,7 @@ impl AgentHostEndpointMetadata {
 			endpoint: AgentHostEndpointAddress::Tcp { host, port },
 			quality,
 			tunnel_name,
-			boot_id: local_boot_id().map(str::to_owned),
-			hostname: local_hostname().map(str::to_owned),
+			machine_nonce: local_machine_nonce().map(str::to_owned),
 		}
 	}
 
@@ -299,19 +295,20 @@ enum EntryOrigin {
 	/// The PID was issued on this machine in this boot (or the entry carries no
 	/// origin information, as written by older builds): a PID check is valid.
 	Local,
-	/// Written under a different boot id: either another machine sharing this
-	/// registry (e.g. `$HOME` on a network file system) or an earlier boot of
-	/// this one. Its PID means nothing here, so the entry must be neither
-	/// trusted nor deleted. A hostname cannot tell those cases apart, since
-	/// distinct machines can share one, so only the boot id decides.
+	/// Written under a different machine nonce: either another machine sharing
+	/// this registry (e.g. `$HOME` on a network file system) or an earlier boot
+	/// of this one. Its PID means nothing here, so the entry must be neither
+	/// trusted nor deleted.
 	Foreign,
 }
 
-/// Decides whose PID namespace an entry belongs to. Without a boot id on
+/// Decides whose PID namespace an entry belongs to. Without a machine nonce on
 /// either side this falls back to the pre-existing behaviour (treat as local).
-fn classify_entry_origin(entry_boot_id: Option<&str>, local_boot_id: Option<&str>) -> EntryOrigin {
-	match (entry_boot_id, local_boot_id) {
-		(Some(entry_boot), Some(local_boot)) if entry_boot != local_boot => EntryOrigin::Foreign,
+fn classify_entry_origin(entry_nonce: Option<&str>, local_nonce: Option<&str>) -> EntryOrigin {
+	match (entry_nonce, local_nonce) {
+		(Some(entry_nonce), Some(local_nonce)) if entry_nonce != local_nonce => {
+			EntryOrigin::Foreign
+		}
 		_ => EntryOrigin::Local,
 	}
 }
@@ -326,10 +323,10 @@ enum EntryDisposition {
 
 fn entry_disposition(
 	entry: &AgentHostEndpointMetadata,
-	local_boot_id: Option<&str>,
+	local_nonce: Option<&str>,
 	pid_exists: impl FnOnce(u32) -> bool,
 ) -> EntryDisposition {
-	match classify_entry_origin(entry.boot_id.as_deref(), local_boot_id) {
+	match classify_entry_origin(entry.machine_nonce.as_deref(), local_nonce) {
 		EntryOrigin::Foreign => EntryDisposition::Foreign,
 		EntryOrigin::Local if pid_exists(entry.pid) => EntryDisposition::Live,
 		EntryOrigin::Local => EntryDisposition::Dead,
@@ -337,7 +334,7 @@ fn entry_disposition(
 }
 
 fn local_entry_disposition(entry: &AgentHostEndpointMetadata) -> EntryDisposition {
-	entry_disposition(entry, local_boot_id(), process_exists)
+	entry_disposition(entry, local_machine_nonce(), process_exists)
 }
 
 fn log_pruned_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
@@ -936,8 +933,7 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			boot_id: None,
-			hostname: None,
+			machine_nonce: None,
 		};
 		publish_agent_host_endpoint(&log, dir.path(), &editor).unwrap();
 
@@ -1195,25 +1191,24 @@ mod tests {
 	fn classify_entry_origin_covers_all_cases() {
 		use EntryOrigin::*;
 		type Case = (
-			Option<&'static str>, // entry boot id
-			Option<&'static str>, // local boot id
+			Option<&'static str>, // entry machine nonce
+			Option<&'static str>, // local machine nonce
 			EntryOrigin,
 		);
 		let cases: [Case; 4] = [
-			// No boot id on either side: legacy PID rule.
-			(None, Some("b1"), Local),
-			(Some("b1"), None, Local),
-			// Same boot.
-			(Some("b1"), Some("b1"), Local),
-			// Different boot: another machine, or an earlier boot of this one.
-			// Equal hostnames cannot prove which, so the entry is never ours to delete.
-			(Some("b1"), Some("b2"), Foreign),
+			// No machine nonce on either side: legacy PID rule.
+			(None, Some("n1"), Local),
+			(Some("n1"), None, Local),
+			// Same machine and boot.
+			(Some("n1"), Some("n1"), Local),
+			// Another machine, or an earlier boot of this one: never ours to delete.
+			(Some("n1"), Some("n2"), Foreign),
 		];
-		for (entry_boot, local_boot, expected) in cases {
+		for (entry_nonce, local_nonce, expected) in cases {
 			assert_eq!(
-				classify_entry_origin(entry_boot, local_boot),
+				classify_entry_origin(entry_nonce, local_nonce),
 				expected,
-				"{entry_boot:?} vs {local_boot:?}"
+				"{entry_nonce:?} vs {local_nonce:?}"
 			);
 		}
 	}
@@ -1221,14 +1216,13 @@ mod tests {
 	#[test]
 	fn entry_disposition_applies_pid_rule_only_to_local_entries() {
 		let mut entry = standalone(4242, "x", 1);
-		entry.boot_id = Some("boot-a".to_string());
-		entry.hostname = Some("host-a".to_string());
+		entry.machine_nonce = Some("nonce-a".to_string());
 
-		let disp = |boot: &str, alive: bool| entry_disposition(&entry, Some(boot), |_| alive);
-		assert_eq!(disp("boot-a", true), EntryDisposition::Live);
-		assert_eq!(disp("boot-a", false), EntryDisposition::Dead);
-		// Another boot id, even with the same hostname: its PID must not even be consulted.
-		let foreign = entry_disposition(&entry, Some("boot-b"), |_| {
+		let disp = |nonce: &str, alive: bool| entry_disposition(&entry, Some(nonce), |_| alive);
+		assert_eq!(disp("nonce-a", true), EntryDisposition::Live);
+		assert_eq!(disp("nonce-a", false), EntryDisposition::Dead);
+		// Another machine nonce: its PID must not even be consulted.
+		let foreign = entry_disposition(&entry, Some("nonce-b"), |_| {
 			panic!("PID of a foreign entry must not be checked")
 		});
 		assert_eq!(foreign, EntryDisposition::Foreign);
@@ -1241,10 +1235,13 @@ mod tests {
 		let log = log::Logger::test();
 		// A live PID here, but the entry claims another machine and boot.
 		let mut foreign = standalone(std::process::id(), "foreign", 100);
-		foreign.boot_id = Some("not-this-boot".to_string());
-		foreign.hostname = Some("some-other-host".to_string());
+		foreign.machine_nonce = Some("not-this-machine".to_string());
 		publish_agent_host_endpoint(&log, dir.path(), &foreign).unwrap();
 		let path = entry_path(dir.path(), &foreign.identity());
+		// The TypeScript reader expects this wire name.
+		assert!(fs::read_to_string(&path)
+			.unwrap()
+			.contains(r#""machineNonce":"not-this-machine""#));
 
 		assert!(read_registry(&log, dir.path()).unwrap().is_empty());
 		assert!(path.exists(), "foreign entry must not be deleted");
@@ -1286,8 +1283,7 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			boot_id: None,
-			hostname: None,
+			machine_nonce: None,
 		};
 		publish_agent_host_endpoint(&log, dir.path(), &editor).unwrap();
 
@@ -1617,8 +1613,7 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			boot_id: None,
-			hostname: None,
+			machine_nonce: None,
 		}
 	}
 

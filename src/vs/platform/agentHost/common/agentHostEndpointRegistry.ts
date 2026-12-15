@@ -58,19 +58,14 @@ export interface IAgentHostEndpointMetadata {
 	readonly quality?: string;
 	readonly tunnelName?: string;
 	/**
-	 * Identifier of the machine boot that owns {@link pid} (Linux:
-	 * `/proc/sys/kernel/random/boot_id`). Registries on a shared file system
-	 * (e.g. an NFS `$HOME`) are read by several machines whose PIDs are
-	 * unrelated; this lets a reader recognise entries it cannot judge.
-	 * Absent on platforms without a boot id and in entries written by older builds.
+	 * Opaque value naming the PID namespace {@link pid} belongs to (the machine
+	 * and boot that issued it), when the OS provides one. Registries on a shared
+	 * file system (e.g. an NFS `$HOME`) are read by several machines whose PIDs
+	 * are unrelated; this lets a reader recognise entries it cannot judge.
+	 * Readers only compare it for equality. Absent on platforms that provide
+	 * none and in entries written by older builds. Not part of entry identity.
 	 */
-	readonly bootId?: string;
-	/**
-	 * Host name of the machine that owns {@link pid}. Informational only: it
-	 * shows which machine wrote an entry, and readers never use it to decide
-	 * ownership. Not part of the entry identity.
-	 */
-	readonly hostname?: string;
+	readonly machineNonce?: string;
 }
 
 /**
@@ -100,8 +95,7 @@ const entryValidator = vObj({
 	endpoint: endpointAddressValidator,
 	quality: vOptionalProp(vString()),
 	tunnelName: vOptionalProp(vString()),
-	bootId: vOptionalProp(vString()),
-	hostname: vOptionalProp(vString()),
+	machineNonce: vOptionalProp(vString()),
 });
 
 /**
@@ -137,25 +131,23 @@ export function parseAgentHostEndpointMetadataEntry(raw: unknown): IAgentHostEnd
 		endpoint: content.endpoint,
 		quality: content.quality,
 		tunnelName: content.tunnelName,
-		bootId: content.bootId,
-		hostname: content.hostname,
+		machineNonce: content.machineNonce,
 	};
 }
 
 /**
  * Whose PID namespace an entry's `pid` belongs to, relative to the reading process:
- * - `local`: issued on this machine in this boot, or the entry carries no origin
- *   information (older builds / no boot id): a PID liveness check is valid.
- * - `foreign`: written under a different boot id: another machine sharing the
- *   registry (e.g. an NFS `$HOME`) or an earlier boot of this one. Its PID means
- *   nothing here, so the entry must be neither trusted nor deleted. Hostnames
- *   are not consulted because distinct machines can share one. Mirrors
- *   `classify_entry_origin` in the Rust CLI.
+ * - `local`: issued on this machine in this boot, or the entry or reader carries
+ *   no machine nonce (older builds, non-Linux): a PID liveness check is valid.
+ * - `foreign`: written under a different machine nonce: another machine sharing
+ *   the registry (e.g. an NFS `$HOME`) or an earlier boot of this one. Its PID
+ *   means nothing here, so the entry must be neither trusted nor deleted.
+ *   Mirrors `classify_entry_origin` in the Rust CLI.
  */
 export type AgentHostEndpointOrigin = 'local' | 'foreign';
 
-export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'bootId'>, localBootId: string | undefined): AgentHostEndpointOrigin {
-	return entry.bootId && localBootId && entry.bootId !== localBootId ? 'foreign' : 'local';
+export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'machineNonce'>, localMachineNonce: string | undefined): AgentHostEndpointOrigin {
+	return entry.machineNonce && localMachineNonce && entry.machineNonce !== localMachineNonce ? 'foreign' : 'local';
 }
 
 /**

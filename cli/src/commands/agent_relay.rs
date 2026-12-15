@@ -203,8 +203,7 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			boot_id: None,
-			hostname: None,
+			machine_nonce: None,
 		}
 	}
 
