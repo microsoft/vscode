@@ -30,7 +30,7 @@ import { IContextMenuService, IContextViewService } from '../../../../platform/c
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
-import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -673,15 +673,24 @@ class VariablesAccessibilityProvider implements IListAccessibilityProvider<IExpr
 }
 
 export const SET_VARIABLE_ID = 'debug.setVariable';
-KeybindingsRegistry.registerCommandAndKeybindingRule({
-	id: SET_VARIABLE_ID,
-	weight: KeybindingWeight.WorkbenchContrib + 5,
-	when: CONTEXT_VARIABLES_FOCUSED,
-	primary: KeyCode.F2,
-	mac: { primary: KeyCode.Enter },
-	handler: (accessor: ServicesAccessor, context?: IVariablesContext) => {
-		// The context menu passes a context for the variable it was opened on, the keybinding acts on the focused element
-		accessor.get(IViewsService).getActiveViewWithId<VariablesView>(VARIABLES_VIEW_ID)?.setValue(context ? variableInternalContext : undefined);
+registerAction2(class extends ViewAction<VariablesView> {
+	constructor() {
+		super({
+			id: SET_VARIABLE_ID,
+			viewId: VARIABLES_VIEW_ID,
+			title: localize('setValue', "Set Value"),
+			f1: false,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib + 5,
+				when: CONTEXT_VARIABLES_FOCUSED,
+				primary: KeyCode.F2,
+				mac: { primary: KeyCode.Enter }
+			}
+		});
+	}
+
+	override runInView(_accessor: ServicesAccessor, view: VariablesView, context?: unknown): void {
+		view.setValue(context ? variableInternalContext : undefined);
 	}
 });
 
