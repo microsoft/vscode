@@ -16,7 +16,7 @@ import { createCheckpoint, ICheckpointPort, restoreCheckpoint } from './contextE
 import { EMPTY_MEMORY, IMemoryPort, pruneMemory, rememberFact, renderMemory } from './contextEngine/memory.js';
 import { optimizeOutput } from './contextEngine/outputOptimizer.js';
 import { IRouteCandidate, routeTask } from './contextEngine/router.js';
-import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind } from './actionPlatformTasks.js';
+import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind, pipelineStopsBefore } from './actionPlatformTasks.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
 
@@ -36,7 +36,20 @@ function agentFailureMessage(resultText: string, lastLines: readonly string[], d
 	return `The agent failed: ${readable.slice(-20).join('\n') || 'the process ended without a result'}`.slice(0, 4000);
 }
 
-const HEALABLE_ERRORS: readonly TaskErrorKind[] = ['git', 'platform', 'conflict'];
+function preflightSection(issueNumber: number): string {
+	return [
+		'# Before you change anything',
+		'',
+		`Analyze issue #${issueNumber} first and write your findings in your first message:`,
+		'',
+		'1. Read the issue body and every comment on it; comments can change or narrow the request.',
+		`2. Check whether a pull request already exists for it (open, draft or merged): \`gh pr list --state all --search "${issueNumber} in:title,body"\`.`,
+		'3. Check whether the code already fixes it: look at the default branch and recent commits for the behavior the issue asks for.',
+		'4. Read the app context notes and the repository README for conventions that apply.',
+		'',
+		'If a pull request already covers the issue or the behavior already exists, do not duplicate it: make no changes, explain what you found and finish with STAGE_DONE. Otherwise continue with the task.',
+	].join('\n');
+}
 
 export class TaskEngineError extends Error {
 
@@ -211,6 +224,7 @@ export interface IEnginePorts {
 	readonly store: IEngineStore;
 	readonly checkpoints?: ICheckpointPort;
 	app(task: ITask, lane: ITaskApp): IEngineApp | undefined;
+	ensureCloned?(task: ITask, lane: ITaskApp): Promise<void>;
 	defaults(): ITaskDefaults;
 	sleep(ms: number, token: CancellationToken): Promise<void>;
 	warn?(taskId: string, appId: string, message: string): void;
@@ -273,15 +287,21 @@ export class TaskEngine {
 
 	async runLane(taskId: string, appId: string, token: CancellationToken): Promise<ITaskApp> {
 		try {
+			await this.ports.ensureCloned?.(this.task(taskId), this.lane(taskId, appId)).catch(() => undefined);
 			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : (lane.stage as string) === 'deploy' ? LaneStage.ReleaseDev : lane.stage }));
 
 			while (!token.isCancellationRequested) {
 				const lane = this.lane(taskId, appId);
+				const pipeline = this.task(taskId).pipeline;
+				const stopsBefore = pipeline ? pipelineStopsBefore(pipeline.preset) : undefined;
+				const deliver = lane.stage === LaneStage.Review && (pipeline ? stopsBefore !== LaneStage.Review : this.deploys());
 
-				const deliver = lane.stage === LaneStage.Review && this.deploys();
-
-				if ((lane.stage === LaneStage.Review && !deliver) || lane.stage === LaneStage.Merged) {
+				if ((lane.stage === LaneStage.Review && !deliver) || lane.stage === LaneStage.Merged || lane.stage === stopsBefore) {
 					return this.setLane(taskId, appId, current => ({ ...current, status: 'done' }));
+				}
+
+				if (pipeline?.ask?.includes(lane.stage) && !lane.approvedGates?.includes(lane.stage)) {
+					return this.setLane(taskId, appId, current => ({ ...current, status: 'waiting', blockedReason: `Waiting for your approval before ${lane.stage}` }));
 				}
 
 				let next: LaneStage;
@@ -310,8 +330,14 @@ export class TaskEngine {
 		}
 	}
 
+	async approveGate(taskId: string, appId: string): Promise<void> {
+		const stage = this.lane(taskId, appId).stage;
+
+		await this.setLane(taskId, appId, current => ({ ...current, approvedGates: [...current.approvedGates ?? [], stage], status: 'running', blockedReason: undefined }));
+	}
+
 	private async selfHeal(taskId: string, appId: string, err: unknown, token: CancellationToken): Promise<boolean> {
-		if (!(err instanceof TaskEngineError) || !HEALABLE_ERRORS.includes(err.kind) || (err.blocked && err.kind !== 'git') || token.isCancellationRequested) {
+		if (!(err instanceof TaskEngineError) || err.kind === 'user' || (err.blocked && err.kind !== 'git' && err.kind !== 'platform' && err.kind !== 'conflict') || token.isCancellationRequested) {
 			return false;
 		}
 
@@ -647,8 +673,10 @@ export class TaskEngine {
 				{ memory }
 			);
 
-			prompt = feedback ? `${briefing.markdown}\n# Previous attempt\n\n${feedback}\n` : briefing.markdown;
-			lane = await this.setLane(taskId, appId, current => ({ ...current, briefing: briefing.markdown }));
+			const markdown = task.issue ? `${briefing.markdown}\n${preflightSection(task.issue.number)}\n` : briefing.markdown;
+
+			prompt = feedback ? `${markdown}\n# Previous attempt\n\n${feedback}\n` : markdown;
+			lane = await this.setLane(taskId, appId, current => ({ ...current, briefing: markdown }));
 		} else {
 			const section = memorySection(memory, Math.max(0, defaults.briefingTokenBudget - estimateTokens(prompt)));
 
@@ -1018,6 +1046,7 @@ export class TaskEngine {
 			await this.cli(taskId, appId, LaneStage.Merge, lane.worktreePath!, ['merge', String(pullRequest.number), '--yes'], token);
 		}
 
+		await this.setLane(taskId, appId, current => current.pullRequest ? { ...current, pullRequest: { ...current.pullRequest, draft: false } } : current);
 		await this.record(taskId, appId, LaneStage.Merge, { output: `#${pullRequest.number}` });
 
 		return LaneStage.ReleaseProd;

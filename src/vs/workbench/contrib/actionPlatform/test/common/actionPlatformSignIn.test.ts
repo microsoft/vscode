@@ -6,7 +6,6 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
-	ACTION_PLATFORM_DEFAULT_SERVER,
 	ActionPlatformSignInModel,
 	ActionPlatformSignInState,
 	resolveSignInServer,
@@ -89,6 +88,6 @@ suite('ActionPlatform sign-in model', () => {
 			resolveSignInServer('', 'https://self.example.io/'),
 			resolveSignInServer(' https://typed.example.io ', 'https://self.example.io'),
 			resolveSignInServer('not a url', undefined),
-		], [ACTION_PLATFORM_DEFAULT_SERVER, 'https://self.example.io', 'https://typed.example.io', undefined]);
+		], [undefined, 'https://self.example.io', 'https://typed.example.io', undefined]);
 	});
 });

@@ -29,7 +29,7 @@ import { IKeybindingService } from '../../../../platform/keybinding/common/keybi
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
@@ -40,7 +40,7 @@ import { IActivityService, NumberBadge } from '../../../services/activity/common
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { VIEWLET_ID } from '../../files/common/files.js';
-import { issueTaskDescription } from '../common/actionPlatformAppIssues.js';
+import { IAppIssue, issueMatches, pageIssues } from '../common/actionPlatformAppIssues.js';
 import { canRunAction, ITask, TaskAction, TaskState } from '../common/actionPlatformTasks.js';
 import { appSummary, DEFAULT_TASK_LIST_FILTER, filterTaskList, groupByPeriod, IRelativeAge, ITaskListFilter, relativeAge, TaskListSort, TaskPeriod } from '../common/actionPlatformTaskList.js';
 import { IActionPlatformAppIssues, IAppIssuesResult } from './actionPlatformAppIssues.js';
@@ -49,7 +49,7 @@ import { ActionPlatformNewTaskInput } from './actionPlatformNewTaskEditor.js';
 import { ACTION_PLATFORM_QUICK_SETUP_COMMAND, isQuickSetupDone } from './actionPlatformQuickSetup.js';
 import { ActionPlatformTaskCommands, stateLabel } from './actionPlatformTasksEditor.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
-import { IActionPlatformWorkspaces } from './actionPlatformWorkspaces.js';
+import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
 const TASKS_VIEW_CONTAINER_ID = 'workbench.view.actionPlatformTasks';
 const TASKS_VIEW_ID = 'workbench.view.actionPlatformTasks.list';
@@ -60,6 +60,9 @@ const tasksIcon = registerIcon('action-platform-tasks-icon', Codicon.tasklist, l
 const STATE_OPTIONS: readonly TaskState[] = [TaskState.Draft, TaskState.Running, TaskState.Waiting, TaskState.ReadyForReview, TaskState.Blocked, TaskState.Failed, TaskState.Done, TaskState.Archived];
 
 type TasksTab = 'tasks' | 'issues';
+
+const ISSUE_PAGE_SIZE = 100;
+const ISSUE_GROUPS_COLLAPSED_KEY = 'actionPlatform.issues.collapsedGroups';
 
 function stateIcon(state: TaskState): { icon: ThemeIcon; tone: string } {
 	switch (state) {
@@ -113,6 +116,22 @@ interface IGroupHeader {
 	readonly store: DisposableStore;
 }
 
+interface IIssueGroup {
+	readonly app: IWorkspaceApp;
+	readonly issues: readonly IAppIssue[];
+	readonly error: string | undefined;
+	readonly header: HTMLButtonElement;
+	readonly chevron: HTMLElement;
+	readonly body: HTMLElement;
+	readonly rows: MutableDisposable<DisposableStore>;
+	items: HTMLElement[];
+}
+
+interface IIssueRowActions {
+	start(): void;
+	menu(anchor: HTMLElement): void;
+}
+
 class TasksPane extends ViewPane {
 
 	private root: HTMLElement | undefined;
@@ -139,6 +158,12 @@ class TasksPane extends ViewPane {
 	private issuesByApp = new Map<string, IAppIssuesResult>();
 	private issuesLoading = false;
 	private issuesRequest = 0;
+	private selectedIssueUrl: string | undefined;
+	private refreshButton: HTMLButtonElement | undefined;
+	private collapsedIssueGroups = new Set<string>();
+	private readonly issuesShown = new Map<string, number>();
+	private readonly issueGroups = new Map<string, IIssueGroup>();
+	private readonly issueActions = new WeakMap<HTMLElement, IIssueRowActions>();
 
 	constructor(
 		options: IViewPaneOptions,
@@ -159,6 +184,7 @@ class TasksPane extends ViewPane {
 		@IDialogService private readonly dialogService: IDialogService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
+		@IStorageService private readonly storageService: IStorageService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 	}
@@ -178,6 +204,15 @@ class TasksPane extends ViewPane {
 		this.issuesHost = append(root, $('.ap-tl-list.ap-tl-issues'));
 
 		this._register(addDisposableListener(this.listHost, EventType.KEY_DOWN, e => this.onListKey(e)));
+		this._register(addDisposableListener(this.issuesHost, EventType.KEY_DOWN, e => this.onIssuesKey(e)));
+		this._register(addDisposableListener(this.issuesHost, EventType.FOCUS_IN, e => {
+			const target = e.target;
+
+			if (isHTMLElement(target) && target.dataset.nav) {
+				this.setRoving(target);
+			}
+		}));
+		this.collapsedIssueGroups = this.readCollapsedIssueGroups();
 		this._register(this.tasksService.onDidChangeTasks(() => this.refresh()));
 		this._register(this.workspaces.onDidChange(() => {
 			this.fillAppSelect();
@@ -192,6 +227,16 @@ class TasksPane extends ViewPane {
 		this.tasksService.ready.then(() => this.refresh());
 		this.syncWithEditor();
 		this.setTab('tasks');
+	}
+
+	private readCollapsedIssueGroups(): Set<string> {
+		try {
+			const stored: unknown = JSON.parse(this.storageService.get(ISSUE_GROUPS_COLLAPSED_KEY, StorageScope.WORKSPACE, '[]'));
+
+			return new Set(Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : []);
+		} catch {
+			return new Set();
+		}
 	}
 
 	protected override layoutBody(height: number, width: number): void {
@@ -267,6 +312,7 @@ class TasksPane extends ViewPane {
 			}
 		});
 		this.filterButton.setAttribute('aria-expanded', 'false');
+		this.refreshButton = this.iconButton(searchBox, Codicon.refresh, localize('actionPlatform.issues.refresh', "Refresh"), () => this.appIssues.refresh());
 
 		const panel = this.filterPanel = append(filters, $('.ap-tl-filter-panel'));
 
@@ -352,6 +398,16 @@ class TasksPane extends ViewPane {
 		if (this.stateSelect) {
 			this.stateSelect.hidden = this.tab !== 'tasks';
 		}
+
+		if (this.searchInput) {
+			this.searchInput.placeholder = this.tab === 'issues' ? localize('actionPlatform.issues.search', "Search issues...") : localize('actionPlatform.taskList.search', "Search tasks...");
+			this.searchInput.setAttribute('aria-label', this.searchInput.placeholder);
+		}
+
+		if (this.refreshButton) {
+			this.refreshButton.hidden = this.tab !== 'issues';
+			this.refreshButton.disabled = this.issuesLoading;
+		}
 	}
 
 	private setFilter(change: Partial<ITaskListFilter>): void {
@@ -394,13 +450,16 @@ class TasksPane extends ViewPane {
 
 		if (active instanceof ActionPlatformTaskInput) {
 			this.selectedTask = active.taskId;
+			this.selectedIssueUrl = this.tasksService.get(active.taskId)?.issue?.url.trim().toLowerCase();
 		} else if (active instanceof ActionPlatformNewTaskInput) {
 			this.selectedTask = undefined;
+			this.selectedIssueUrl = active.form?.issue?.url.trim().toLowerCase();
 		} else {
 			return;
 		}
 
 		this.updateSelection();
+		this.updateIssueSelection();
 	}
 
 	private updateSelection(): void {
@@ -706,6 +765,7 @@ class TasksPane extends ViewPane {
 		const apps = this.workspaces.apps();
 
 		this.issuesLoading = true;
+		this.updateFilterChrome();
 		this.renderIssues();
 
 		const results = await Promise.all(apps.map(async app => [app.key, await this.appIssues.list(app, CancellationToken.None)] as const));
@@ -716,6 +776,7 @@ class TasksPane extends ViewPane {
 
 		this.issuesByApp = new Map(results);
 		this.issuesLoading = false;
+		this.updateFilterChrome();
 		this.renderIssues();
 	}
 
@@ -728,25 +789,20 @@ class TasksPane extends ViewPane {
 
 		const store = new DisposableStore();
 		const focused = getActiveElement();
-		const focusKey = isHTMLElement(focused) && host.contains(focused) ? focused.dataset.issueKey : undefined;
+		const focusKey = isHTMLElement(focused) && host.contains(focused) ? focused.dataset.navKey : undefined;
 		const scrollTop = host.scrollTop;
-		const issueRows = new Map<string, HTMLElement>();
 
 		this.issuesStore.value = store;
+		this.issueGroups.clear();
 		clearNode(host);
+		host.setAttribute('role', 'tree');
+		host.setAttribute('aria-label', localize('actionPlatform.issues.label', "Issues"));
 
-		const toolbar = append(host, $('.ap-tl-issues-toolbar'));
-		const refresh = append(toolbar, $(`button.ap-tl-icon-button${ThemeIcon.asCSSSelector(Codicon.refresh)}`)) as HTMLButtonElement;
-
-		append(toolbar, $('span.ap-tl-muted')).textContent = this.issuesLoading ? localize('actionPlatform.issues.loading', "Loading issues...") : localize('actionPlatform.taskList.issuesHint', "Click an issue to start a task from it.");
-		refresh.type = 'button';
-		refresh.disabled = this.issuesLoading;
-		refresh.setAttribute('aria-label', localize('actionPlatform.issues.refresh', "Refresh"));
-		store.add(this.hoverService.setupDelayedHover(refresh, { content: localize('actionPlatform.issues.refresh', "Refresh") }));
-		store.add(addDisposableListener(refresh, EventType.CLICK, () => this.appIssues.refresh()));
+		if (this.issuesLoading) {
+			append(host, $('.ap-tl-muted.ap-tl-issues-status')).textContent = localize('actionPlatform.issues.loading', "Loading issues...");
+		}
 
 		const apps = this.workspaces.apps().filter(app => !this.filter.appKey || app.key === this.filter.appKey);
-		const needle = this.filter.search.trim().toLowerCase();
 
 		if (!apps.length) {
 			append(host, $('.ap-tl-empty')).textContent = localize('actionPlatform.issues.noApps', "No cloned apps. Clone an app to list its open issues.");
@@ -763,7 +819,7 @@ class TasksPane extends ViewPane {
 				continue;
 			}
 
-			const issues = result.issues.filter(issue => !needle || `#${issue.number} ${issue.title} ${issue.labels.join(' ')}`.toLowerCase().includes(needle));
+			const issues = result.issues.filter(issue => issueMatches(issue, this.filter.search));
 
 			total += issues.length;
 
@@ -771,48 +827,7 @@ class TasksPane extends ViewPane {
 				continue;
 			}
 
-			append(host, $('.ap-tl-group.ap-tl-static')).textContent = app.app.name;
-
-			if (result.error) {
-				append(host, $('.ap-tl-muted.ap-tl-error')).textContent = result.error;
-			}
-
-			for (const issue of issues) {
-				const key = `${app.key}#${issue.number}`;
-				const row = append(host, $('.ap-tl-row'));
-				const text = append(row, $('.ap-tl-text'));
-				const title = append(text, $('.ap-tl-title'));
-				const createTask = () => this.commandService.executeCommand(ActionPlatformTaskCommands.NewTask, { appKey: app.key, description: issueTaskDescription(issue), issue: { number: issue.number, url: issue.url, title: issue.title } });
-
-				row.tabIndex = 0;
-				row.dataset.issueKey = key;
-				issueRows.set(key, row);
-				row.setAttribute('role', 'button');
-				title.textContent = `#${issue.number} ${issue.title}`;
-				append(text, $('.ap-tl-apps')).textContent = issue.labels.join(', ') || app.app.name;
-
-				if (issue.updatedAt) {
-					append(row, $('span.ap-tl-time')).textContent = ageLabel(relativeAge(Date.parse(issue.updatedAt), Date.now()));
-				}
-
-				const external = append(row, $(`button.ap-tl-icon-button.ap-tl-more${ThemeIcon.asCSSSelector(Codicon.linkExternal)}`)) as HTMLButtonElement;
-
-				external.type = 'button';
-				external.tabIndex = -1;
-				external.setAttribute('aria-label', localize('actionPlatform.issues.open', "Open"));
-				store.add(this.hoverService.setupDelayedHover(title, { content: `#${issue.number} ${issue.title}` }));
-				store.add(addDisposableListener(external, EventType.CLICK, e => {
-					e.stopPropagation();
-					this.openerService.open(URI.parse(issue.url), { openExternal: true });
-				}));
-				store.add(addDisposableListener(row, EventType.CLICK, createTask));
-				store.add(addDisposableListener(row, EventType.KEY_DOWN, e => {
-					if (e.key === 'Enter') {
-						e.preventDefault();
-						createTask();
-					}
-				}));
-			}
+			this.renderIssueGroup(host, store, app, issues, result.error);
 		}
 
 		if (!total && !this.issuesLoading && ![...this.issuesByApp.values()].some(result => result.error)) {
@@ -820,9 +835,274 @@ class TasksPane extends ViewPane {
 		}
 
 		host.scrollTop = scrollTop;
+		this.updateIssueSelection();
 
-		if (focusKey) {
-			issueRows.get(focusKey)?.focus();
+		const target = this.navigableIssues().find(element => element.dataset.navKey === focusKey);
+
+		if (target) {
+			target.focus();
+		} else {
+			this.setRoving(this.navigableIssues()[0]);
+		}
+	}
+
+	private renderIssueGroup(host: HTMLElement, store: DisposableStore, app: IWorkspaceApp, issues: readonly IAppIssue[], error: string | undefined): void {
+		const header = append(host, $('button.ap-tl-group.ap-tl-issue-group')) as HTMLButtonElement;
+		const chevron = append(header, $('span.ap-tl-chevron'));
+		const body = append(host, $('.ap-tl-issue-body'));
+		const group: IIssueGroup = { app, issues, error, header, chevron, body, rows: store.add(new MutableDisposable<DisposableStore>()), items: [] };
+
+		header.type = 'button';
+		header.tabIndex = -1;
+		header.dataset.nav = 'group';
+		header.dataset.navKey = `g:${app.key}`;
+		header.dataset.groupKey = app.key;
+		header.setAttribute('role', 'treeitem');
+		header.setAttribute('aria-level', '1');
+		body.setAttribute('role', 'group');
+		append(header, $('span.ap-tl-group-label')).textContent = app.app.name;
+		append(header, $('span.ap-tl-group-count')).textContent = localize('actionPlatform.issues.count', "({0})", issues.length);
+		store.add(addDisposableListener(header, EventType.CLICK, () => this.toggleIssueGroup(group)));
+		this.issueGroups.set(app.key, group);
+		this.fillIssueGroup(group, false);
+	}
+
+	private toggleIssueGroup(group: IIssueGroup): void {
+		const key = group.app.key;
+
+		if (this.collapsedIssueGroups.has(key)) {
+			this.collapsedIssueGroups.delete(key);
+		} else {
+			this.collapsedIssueGroups.add(key);
+		}
+
+		this.storageService.store(ISSUE_GROUPS_COLLAPSED_KEY, JSON.stringify([...this.collapsedIssueGroups]), StorageScope.WORKSPACE, StorageTarget.USER);
+		this.fillIssueGroup(group, true);
+	}
+
+	private fillIssueGroup(group: IIssueGroup, animate: boolean): void {
+		const { app, header, chevron, body } = group;
+		const collapsed = this.collapsedIssueGroups.has(app.key);
+		const rows = new DisposableStore();
+
+		group.rows.value = rows;
+		header.setAttribute('aria-expanded', String(!collapsed));
+		chevron.className = `ap-tl-chevron ${ThemeIcon.asClassName(collapsed ? Codicon.chevronRight : Codicon.chevronDown)}`;
+		clearNode(body);
+		group.items = [];
+		body.hidden = collapsed;
+
+		if (collapsed) {
+			return;
+		}
+
+		body.classList.toggle('ap-tl-reveal', animate);
+
+		if (group.error) {
+			append(body, $('.ap-tl-muted.ap-tl-error')).textContent = group.error;
+		}
+
+		const shown = this.issuesShown.get(app.key) ?? ISSUE_PAGE_SIZE;
+		const { visible, hidden } = pageIssues(group.issues, shown);
+
+		for (const issue of visible) {
+			group.items.push(this.renderIssue(body, rows, app, issue));
+		}
+
+		if (hidden > 0) {
+			const more = append(body, $('button.ap-tl-show-more')) as HTMLButtonElement;
+
+			more.type = 'button';
+			more.tabIndex = -1;
+			more.dataset.nav = 'more';
+			more.dataset.navKey = `m:${app.key}`;
+			more.dataset.groupKey = app.key;
+			more.setAttribute('role', 'treeitem');
+			more.setAttribute('aria-level', '2');
+			more.textContent = localize('actionPlatform.issues.showMore', "Show More ({0})", hidden);
+			group.items.push(more);
+			rows.add(addDisposableListener(more, EventType.CLICK, () => this.showMoreIssues(group)));
+		}
+
+		this.updateIssueSelection();
+	}
+
+	private showMoreIssues(group: IIssueGroup): void {
+		const shown = this.issuesShown.get(group.app.key) ?? ISSUE_PAGE_SIZE;
+
+		this.issuesShown.set(group.app.key, shown + ISSUE_PAGE_SIZE);
+		this.fillIssueGroup(group, false);
+		group.items[shown]?.focus();
+	}
+
+	private renderIssue(container: HTMLElement, store: DisposableStore, app: IWorkspaceApp, issue: IAppIssue): HTMLElement {
+		const key = `${app.key}#${issue.number}`;
+		const row = append(container, $('.ap-tl-row.ap-tl-issue'));
+		const closed = issue.state === 'closed';
+		const icon = append(row, $(`span.ap-tl-issue-icon.${closed ? 'closed' : 'open'}${ThemeIcon.asCSSSelector(closed ? Codicon.issueClosed : Codicon.issueOpened)}`));
+		const text = append(row, $('.ap-tl-text'));
+		const title = append(text, $('.ap-tl-issue-title'));
+		const more = append(row, $(`button.ap-tl-icon-button.ap-tl-more${ThemeIcon.asCSSSelector(Codicon.ellipsis)}`)) as HTMLButtonElement;
+		const fullTitle = `#${issue.number} ${issue.title}`;
+
+		icon.setAttribute('aria-hidden', 'true');
+		row.tabIndex = -1;
+		row.dataset.nav = 'issue';
+		row.dataset.navKey = key;
+		row.dataset.groupKey = app.key;
+		row.dataset.issueUrl = issue.url.trim().toLowerCase();
+		row.setAttribute('role', 'treeitem');
+		row.setAttribute('aria-level', '2');
+		row.setAttribute('aria-label', localize('actionPlatform.issues.rowLabel', "{0}, {1}", fullTitle, closed ? localize('actionPlatform.issues.closed', "Closed") : localize('actionPlatform.issues.open', "Open")));
+		append(title, $('span.ap-tl-issue-number')).textContent = `#${issue.number}`;
+		append(title, $('strong')).textContent = ` ${issue.title}`;
+
+		if (issue.labels.length) {
+			append(text, $('.ap-tl-apps')).textContent = issue.labels.join(', ');
+		}
+
+		if (issue.updatedAt) {
+			const updated = Date.parse(issue.updatedAt);
+
+			if (!Number.isNaN(updated)) {
+				append(row, $('span.ap-tl-time')).textContent = ageLabel(relativeAge(updated, Date.now()));
+			}
+		}
+
+		more.type = 'button';
+		more.tabIndex = -1;
+		more.setAttribute('aria-label', localize('actionPlatform.issues.actions', "Issue Actions"));
+		store.add(this.hoverService.setupDelayedHover(title, { content: fullTitle }));
+		store.add(addDisposableListener(row, EventType.CLICK, () => this.startFromIssue(app, issue)));
+		store.add(addDisposableListener(row, EventType.CONTEXT_MENU, e => {
+			e.preventDefault();
+			this.showIssueMenu(app, issue, { x: e.clientX, y: e.clientY });
+		}));
+		store.add(addDisposableListener(more, EventType.CLICK, e => {
+			e.stopPropagation();
+			this.showIssueMenu(app, issue, more);
+		}));
+		this.issueActions.set(row, {
+			start: () => this.startFromIssue(app, issue),
+			menu: anchor => this.showIssueMenu(app, issue, anchor),
+		});
+
+		return row;
+	}
+
+	private async startFromIssue(app: IWorkspaceApp, issue: IAppIssue): Promise<void> {
+		this.selectedIssueUrl = issue.url.trim().toLowerCase();
+		this.updateIssueSelection();
+		await this.run(() => this.commandService.executeCommand(ActionPlatformTaskCommands.NewTask, { appKey: app.key, description: issue.body, issue: { number: issue.number, url: issue.url, title: issue.title } }));
+		this.syncWithEditor();
+	}
+
+	private showIssueMenu(app: IWorkspaceApp, issue: IAppIssue, anchor: HTMLElement | { x: number; y: number }): void {
+		const actions: IAction[] = [
+			toAction({ id: 'actionPlatform.issues.openInBrowser', label: localize('actionPlatform.issues.openInBrowser', "Open Issue in Browser"), run: () => this.openerService.open(URI.parse(issue.url), { openExternal: true }) }),
+			toAction({ id: 'actionPlatform.issues.copyUrl', label: localize('actionPlatform.issues.copyUrl', "Copy Issue URL"), run: () => this.clipboardService.writeText(issue.url) }),
+			toAction({ id: 'actionPlatform.issues.startTask', label: localize('actionPlatform.issues.startTask', "Start Task"), run: () => this.startFromIssue(app, issue) }),
+		];
+
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => actions,
+		});
+	}
+
+	private updateIssueSelection(): void {
+		for (const row of this.navigableIssues()) {
+			if (row.dataset.nav !== 'issue') {
+				continue;
+			}
+
+			const selected = !!this.selectedIssueUrl && row.dataset.issueUrl === this.selectedIssueUrl;
+
+			row.classList.toggle('selected', selected);
+			row.setAttribute('aria-selected', String(selected));
+		}
+	}
+
+	private navigableIssues(): HTMLElement[] {
+		return [...this.issueGroups.values()].flatMap(group => [group.header, ...group.items]);
+	}
+
+	private setRoving(target: HTMLElement | undefined): void {
+		for (const element of this.navigableIssues()) {
+			element.tabIndex = element === target ? 0 : -1;
+		}
+	}
+
+	private onIssuesKey(e: KeyboardEvent): void {
+		const host = this.issuesHost;
+		const active = getActiveElement();
+
+		if (!host || !isHTMLElement(active) || !active.dataset.nav || active.matches('.ap-tl-more')) {
+			return;
+		}
+
+		const event = new StandardKeyboardEvent(e);
+		const items = this.navigableIssues();
+		const index = items.indexOf(active);
+		const group = active.dataset.groupKey ? this.issueGroups.get(active.dataset.groupKey) : undefined;
+		const isGroup = active.dataset.nav === 'group';
+		const collapsed = !!group && this.collapsedIssueGroups.has(group.app.key);
+		let next: HTMLElement | undefined;
+
+		switch (event.keyCode) {
+			case KeyCode.DownArrow:
+				next = items[Math.min(items.length - 1, index + 1)];
+				break;
+			case KeyCode.UpArrow:
+				next = items[Math.max(0, index - 1)];
+				break;
+			case KeyCode.Home:
+				next = items[0];
+				break;
+			case KeyCode.End:
+				next = items[items.length - 1];
+				break;
+			case KeyCode.RightArrow:
+				if (isGroup && group && collapsed) {
+					this.toggleIssueGroup(group);
+				} else if (isGroup) {
+					next = items[index + 1]?.dataset.groupKey === group?.app.key ? items[index + 1] : undefined;
+				}
+
+				break;
+			case KeyCode.LeftArrow:
+				if (isGroup && group && !collapsed) {
+					this.toggleIssueGroup(group);
+				} else if (!isGroup) {
+					next = group?.header;
+				}
+
+				break;
+			case KeyCode.Enter:
+			case KeyCode.Space:
+				if (isGroup && group) {
+					this.toggleIssueGroup(group);
+				} else {
+					active.click();
+				}
+
+				break;
+			case KeyCode.ContextMenu:
+				this.issueActions.get(active)?.menu(active);
+				break;
+			default:
+				if (event.shiftKey && event.keyCode === KeyCode.F10) {
+					this.issueActions.get(active)?.menu(active);
+					break;
+				}
+
+				return;
+		}
+
+		event.preventDefault();
+
+		if (next) {
+			next.focus();
 		}
 	}
 

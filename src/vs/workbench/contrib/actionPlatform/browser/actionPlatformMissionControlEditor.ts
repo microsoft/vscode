@@ -6,7 +6,7 @@
 import './media/actionPlatformTasks.css';
 import './media/actionPlatformMissionControl.css';
 import './media/actionPlatformTaskDetails.css';
-import { $, addDisposableListener, append, clearNode, Dimension, EventType, getActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventType, getActiveElement, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IAction, toAction } from '../../../../base/common/actions.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
@@ -954,8 +954,29 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		}
 	}
 
+	private stepperScroll = 0;
+	private liveStepper: HTMLElement | undefined;
+
+	private restoreStepperScroll(): void {
+		const restore = () => {
+			if (this.liveStepper) {
+				this.liveStepper.scrollLeft = this.stepperScroll;
+			}
+		};
+
+		restore();
+
+		if (this.liveStepper) {
+			getWindow(this.liveStepper).requestAnimationFrame(restore);
+		}
+	}
+
 	private renderRound(container: HTMLElement, apps: readonly ITaskApp[], many: boolean, roundIndex: number, closed: boolean, store: DisposableStore): void {
 		const stepper = append(container, $(`.ap-td-stepper${closed ? '.closed' : ''}`));
+
+		if (!closed) {
+			this.liveStepper = stepper;
+		}
 
 		stepper.setAttribute('role', 'list');
 		stepper.setAttribute('aria-label', localize('actionPlatform.mc.pipeline', "Task pipeline"));
@@ -967,7 +988,9 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			const control = button(step, '.ap-td-step-button', '', store, () => {
 				this.stageFilter = active ? undefined : stage;
 				this.inspected = active || !this.selectedApp ? undefined : { appId: this.selectedApp, stage };
+				this.stepperScroll = stepper.scrollLeft;
 				this.render();
+				this.restoreStepperScroll();
 			});
 			const dot = append(control, $('span.ap-td-step-dot'));
 			const icon = stepIcon(view.state);
@@ -1078,6 +1101,15 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			}
 
 			append(head, $(`span.ap-t-status.${tone || 'neutral'}`)).textContent = status;
+
+			if (lane.status === 'waiting' && lane.blockedReason?.startsWith('Waiting for your approval')) {
+				const approveButton = iconButton(head, '.ap-td-btn.primary.compact', Codicon.check, localize('actionPlatform.mc.approveContinue', "Approve and Continue"), store, async () => {
+					await this.engine.approveGate(task.id, lane.appId);
+					this.renderScheduler.schedule();
+				});
+
+				approveButton.dataset.focusKey = `approve/${lane.appId}`;
+			}
 
 			if (canRunLaneAction(LaneAction.Retry, lane, context)) {
 				const retryButton = iconButton(head, '.ap-td-btn.compact', Codicon.refresh, localize('actionPlatform.mc.retry', "Retry"), store, () => this.engine.retry([task.id], lane.appId));

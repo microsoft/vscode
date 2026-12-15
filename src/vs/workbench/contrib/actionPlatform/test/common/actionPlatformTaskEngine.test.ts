@@ -384,6 +384,32 @@ suite('ActionPlatform task engine', () => {
 		]);
 	});
 
+	test('a pipeline preset stops before its stage and a gate waits for approval', async () => {
+		const withPipeline = (pipeline: ITask['pipeline']) => harness({ ...makeTask(), pipeline }, { autoReview: true, deploy: { scope: 'dev' } });
+		const testRelease = withPipeline({ preset: 'testRelease' });
+		const pullRequest = withPipeline({ preset: 'pullRequest' });
+		const agentOnly = withPipeline({ preset: 'agentOnly' });
+		const gated = withPipeline({ preset: 'full', ask: [LaneStage.Merge] });
+
+		for (const h of [testRelease, pullRequest, agentOnly, gated]) {
+			await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		}
+
+		const waiting = [laneSummary(gated.task)[0].stage, laneSummary(gated.task)[0].status];
+
+		await gated.engine.approveGate('T-1', 'api');
+		await gated.engine.runLane('T-1', 'api', CancellationToken.None);
+		[testRelease, pullRequest, agentOnly, gated].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([testRelease, pullRequest, agentOnly].map(h => [laneSummary(h.task)[0].stage, laneSummary(h.task)[0].status]).concat([waiting, [laneSummary(gated.task)[0].stage, laneSummary(gated.task)[0].status]]), [
+			[LaneStage.Merge, 'done'],
+			[LaneStage.Review, 'done'],
+			[LaneStage.Commit, 'done'],
+			[LaneStage.Merge, 'waiting'],
+			[LaneStage.Merged, 'done'],
+		]);
+	});
+
 	test('a deploy that the platform already started is followed instead of failing on a transient error', async () => {
 		const started = harness(makeTask(), { autoReview: true, deploy: { scope: 'dev', failOn: 'deployments create', listing: '  amplify-prod 1.0.0 prod  running  platform  2026-12-15T01:21:00Z\n  amplify-dev 1.0.0-rc.1 dev  running  platform  2026-12-15T01:20:38Z' } });
 		const absent = harness(makeTask(), { deploy: { scope: 'dev', failOn: 'deployments create', listing: '  amplify-dev 0.9.0 dev  success  platform  2026-12-15T01:20:38Z' } });

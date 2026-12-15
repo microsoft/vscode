@@ -75,6 +75,25 @@ export interface IPendingPermission {
 	readonly reason: string;
 }
 
+export type PipelinePreset = 'full' | 'testRelease' | 'pullRequest' | 'agentOnly';
+
+export interface ITaskPipeline {
+	readonly preset: PipelinePreset;
+	readonly ask?: readonly LaneStage[];
+}
+
+/**
+ * The stage a pipeline preset stops before, or undefined when it runs to the end.
+ */
+export function pipelineStopsBefore(preset: PipelinePreset): LaneStage | undefined {
+	switch (preset) {
+		case 'testRelease': return LaneStage.Merge;
+		case 'pullRequest': return LaneStage.Review;
+		case 'agentOnly': return LaneStage.Commit;
+		default: return undefined;
+	}
+}
+
 export interface ITaskApp {
 	readonly appId: string;
 	readonly appName: string;
@@ -96,6 +115,7 @@ export interface ITaskApp {
 	readonly contextUpdates?: readonly IProposedContextUpdate[];
 	readonly pendingPermission?: IPendingPermission;
 	readonly sessionId?: string;
+	readonly approvedGates?: readonly LaneStage[];
 }
 
 export interface ITask {
@@ -112,6 +132,7 @@ export interface ITask {
 	readonly createdBy: string;
 	readonly issue?: { readonly number: number; readonly url: string };
 	readonly createIssue?: boolean;
+	readonly pipeline?: ITaskPipeline;
 	readonly defaultsSnapshot: Partial<ITaskDefaults>;
 	readonly archived: boolean;
 }

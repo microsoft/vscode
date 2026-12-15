@@ -441,18 +441,42 @@ export function laneRounds(lane: ITaskApp): readonly ILaneRound[] {
 		return [{ lane }];
 	}
 
-	return groups.map((records, index) => {
+	return groups.map((own, index) => {
+		const records = carryCompleted(groups, index, own);
+
 		if (index === groups.length - 1) {
 			return { lane: { ...lane, stages: records }, ...roundOrigin(groups, index) };
 		}
 
-		const tail = records[records.length - 1];
+		const tail = own[own.length - 1];
 		const closed: ITaskApp = tail.stage === LaneStage.Review
 			? { ...lane, stage: LaneStage.Merged, status: 'done', stages: records }
 			: { ...lane, stage: tail.stage, status: tail.status === 'failed' ? 'failed' : 'done', stages: records };
 
 		return { lane: closed, ...roundOrigin(groups, index) };
 	});
+}
+
+function carryCompleted(groups: readonly (readonly IStageRecord[])[], index: number, own: readonly IStageRecord[]): IStageRecord[] {
+	if (index === 0) {
+		return [...own];
+	}
+
+	const carried: IStageRecord[] = [];
+
+	for (const stage of LANE_STAGES) {
+		if (own.some(record => record.stage === stage)) {
+			continue;
+		}
+
+		const earlier = groups.slice(0, index).flat().filter(record => record.stage === stage && record.status === 'done').pop();
+
+		if (earlier) {
+			carried.push(earlier);
+		}
+	}
+
+	return [...carried, ...own].sort((left, right) => LANE_STAGES.indexOf(left.stage) - LANE_STAGES.indexOf(right.stage));
 }
 
 function roundOrigin(groups: readonly (readonly IStageRecord[])[], index: number): Pick<ILaneRound, 'from' | 'to'> {

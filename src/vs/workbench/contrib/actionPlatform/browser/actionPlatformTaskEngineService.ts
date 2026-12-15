@@ -67,6 +67,7 @@ export interface IActionPlatformTaskEngine {
 	sendInput(taskId: string, appId: string, text: string): Promise<boolean>;
 	resolvePermission(taskId: string, appId: string, allow: boolean): Promise<void>;
 	approveAll(taskId: string): Promise<void>;
+	approveGate(taskId: string, appId: string): Promise<void>;
 	mergePullRequest(taskId: string, appId: string): Promise<void>;
 	isRunning(taskId: string, appId: string): boolean;
 	isAgentRunning(taskId: string, appId: string): boolean;
@@ -205,6 +206,13 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			checkpoints: {
 				load: (taskId, stage) => this.tasks.loadCheckpoint(taskId, stage),
 				save: checkpoint => this.tasks.saveCheckpoint(checkpoint),
+			},
+			ensureCloned: async (task, lane) => {
+				const entry = this.workspaces.apps().find(candidate => candidate.app.id === lane.appId && candidate.project.id === task.projectId);
+
+				if (entry && !this.workspaces.isCloned(entry)) {
+					await this.workspaces.clone(entry);
+				}
 			},
 			app: (task, lane) => {
 				const app = this.workspaces.apps().find(entry => entry.key === lane.appKey || (entry.app.id === lane.appId && entry.project.id === task.projectId));
@@ -481,6 +489,11 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		if (runId) {
 			await this.runtime.resolvePermission(runId, allow);
 		}
+	}
+
+	async approveGate(taskId: string, appId: string): Promise<void> {
+		await this.engine.approveGate(taskId, appId);
+		this.startLane(taskId, appId);
 	}
 
 	async approveAll(taskId: string): Promise<void> {

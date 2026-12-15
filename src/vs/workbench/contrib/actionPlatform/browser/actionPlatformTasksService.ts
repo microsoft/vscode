@@ -28,6 +28,7 @@ import {
 	nextTaskId,
 	filterTasks,
 	TASK_SCHEMA_VERSION,
+	ITaskPipeline,
 } from '../common/actionPlatformTasks.js';
 
 export const IActionPlatformTasksService = createDecorator<IActionPlatformTasksService>('actionPlatformTasks');
@@ -42,6 +43,7 @@ export interface INewTask {
 	readonly defaults: Partial<ITaskDefaults>;
 	readonly createIssue?: boolean;
 	readonly issue?: { readonly number: number; readonly url: string };
+	readonly pipeline?: ITaskPipeline;
 }
 
 export interface ITaskEventRecord {
@@ -195,6 +197,7 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 			defaultsSnapshot: input.defaults,
 			createIssue: input.createIssue,
 			issue: input.issue,
+			pipeline: input.pipeline,
 			archived: false,
 		};
 

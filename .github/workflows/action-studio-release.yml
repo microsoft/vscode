@@ -1,0 +1,134 @@
+name: Action Studio Release
+
+on:
+  push:
+    tags:
+      - 'v*-action.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v1.150.0-action.2
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: action-studio-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-14
+            archive: tar.gz
+          - target: darwin-x64
+            runner: macos-15-intel
+            archive: tar.gz
+          - target: linux-x64
+            runner: ubuntu-22.04
+            archive: tar.gz
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+            archive: tar.gz
+          - target: win32-x64
+            runner: windows-2022
+            archive: zip
+          - target: win32-arm64
+            runner: windows-11-arm
+            archive: zip
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Linux build dependencies
+        if: startsWith(matrix.target, 'linux-')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libxss1 libgtk-3-0 libnss3 libasound2-dev
+
+      - name: Build
+        shell: bash
+        env:
+          ACTION_STUDIO_SKIP_NODE_SETUP: '1'
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: ./action-studio/scripts/build.sh ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          name="action-studio-${version}-${{ matrix.target }}"
+          source="../VSCode-${{ matrix.target }}"
+          mkdir -p dist
+
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            (cd "$source" && 7z a -tzip "$GITHUB_WORKSPACE/dist/${name}.zip" . > /dev/null)
+          else
+            tar -czf "dist/${name}.tar.gz" -C "$source" .
+          fi
+
+          cd dist
+
+          for file in "${name}".*; do
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$file" > "$file.sha256"
+            else
+              shasum -a 256 "$file" > "$file.sha256"
+            fi
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: action-studio-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: action-studio-*
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --prerelease --verify-tag --title "Action Studio ${RELEASE_TAG#v}" --generate-notes
+          fi

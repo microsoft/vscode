@@ -9,6 +9,8 @@ export interface IAppIssue {
 	readonly url: string;
 	readonly labels: string[];
 	readonly updatedAt: string;
+	readonly body: string;
+	readonly state: 'open' | 'closed';
 }
 
 export interface IParsedAppIssues {
@@ -16,7 +18,7 @@ export interface IParsedAppIssues {
 	readonly error?: string;
 }
 
-const APP_ISSUES_FLAGS: readonly string[] = ['--state', 'open', '--limit', '30', '--json', 'number,title,url,labels,updatedAt'];
+const APP_ISSUES_FLAGS: readonly string[] = ['--state', 'open', '--limit', '30', '--json', 'number,title,url,labels,updatedAt,body,state'];
 
 /**
  * The owner/name of a GitHub repository url, or undefined when the url is not a GitHub one.
@@ -35,7 +37,7 @@ export function appIssuesArgv(repository: string): string[] {
 }
 
 /**
- * Parses the JSON printed by `gh issue list --json number,title,url,labels,updatedAt`.
+ * Parses the JSON printed by `gh issue list --json number,title,url,labels,updatedAt,body,state`.
  */
 export function parseAppIssues(output: string): IParsedAppIssues {
 	const text = output.trim();
@@ -71,12 +73,28 @@ export function parseAppIssues(output: string): IParsedAppIssues {
 			url: typeof entry.url === 'string' ? entry.url : '',
 			labels: labels.map(label => typeof label === 'string' ? label : (label as { name?: unknown } | undefined)?.name).filter((name): name is string => typeof name === 'string'),
 			updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',
+			body: typeof entry.body === 'string' ? entry.body : '',
+			state: typeof entry.state === 'string' && entry.state.toLowerCase() === 'closed' ? 'closed' : 'open',
 		});
 	}
 
 	return { issues };
 }
 
-export function issueTaskDescription(issue: IAppIssue): string {
-	return `Resolve #${issue.number}: ${issue.title}\n${issue.url}`;
+/**
+ * Whether the issue number, title or labels contain the search text.
+ */
+export function issueMatches(issue: IAppIssue, search: string): boolean {
+	const needle = search.trim().toLowerCase();
+
+	return !needle || `#${issue.number} ${issue.title} ${issue.labels.join(' ')}`.toLowerCase().includes(needle);
+}
+
+/**
+ * The first `shown` issues and how many are left out.
+ */
+export function pageIssues<T>(issues: readonly T[], shown: number): { readonly visible: readonly T[]; readonly hidden: number } {
+	const visible = issues.slice(0, Math.max(0, shown));
+
+	return { visible, hidden: issues.length - visible.length };
 }

@@ -45,7 +45,10 @@ case "$TARGET" in
   *) echo "Invalid target: $TARGET" >&2; exit 1 ;;
 esac
 
-load_node
+if [ -z "${ACTION_STUDIO_SKIP_NODE_SETUP:-}" ]; then
+  load_node
+fi
+
 corepack enable
 pnpm install --frozen-lockfile
 "$ROOT/action-studio/branding/apply-branding.sh"

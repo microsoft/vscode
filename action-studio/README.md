@@ -18,6 +18,14 @@ Custom VS Code fork maintained by Action Platform. Changes to upstream files are
 
 Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`. The script loads Node from `.nvmrc` (nvm or fnm), enables pnpm via corepack, runs `pnpm install --frozen-lockfile` and `pnpm run gulp vscode-<target>-min`.
 
+## Release
+
+Pushing a tag named `vX.Y.Z-action.N` (or running the `Action Studio Release` workflow with that tag) builds every target on GitHub Actions and publishes a pre-release with one archive and one `.sha256` per target: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64` and `win32-arm64`. Archives are `.tar.gz` on macOS and Linux and `.zip` on Windows. Builds are unsigned.
+
+```bash
+git tag v1.150.0-action.2 && git push origin v1.150.0-action.2
+```
+
 ## Update upstream
 
 ```bash

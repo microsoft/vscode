@@ -7,7 +7,6 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { normalizeServerUrl } from './actionPlatform.js';
 
-export const ACTION_PLATFORM_DEFAULT_SERVER = 'https://cloud.actionplatform.io';
 export const ACTION_PLATFORM_WELCOME_DISMISSED_KEY = 'actionPlatform.welcome.dismissed';
 
 export type ActionPlatformSignInState =
@@ -103,5 +102,5 @@ export function resolveSignInServer(typed: string | undefined, configured: strin
 		return normalizeServerUrl(typed);
 	}
 
-	return normalizeServerUrl(configured) ?? ACTION_PLATFORM_DEFAULT_SERVER;
+	return normalizeServerUrl(configured);
 }

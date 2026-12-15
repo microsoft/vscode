@@ -10,7 +10,6 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -20,8 +19,10 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -33,31 +34,63 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
-import { draftLane, findTaskForIssue } from '../common/actionPlatformTasks.js';
-import { groupAppsByProject, selectionState } from '../common/actionPlatformTaskList.js';
+import { buildPipeline, DEFAULT_PIPELINE_PRESET } from '../common/actionPlatformNewTaskPipeline.js';
+import { draftLane, findTaskForIssue, LaneStage, PipelinePreset } from '../common/actionPlatformTasks.js';
+import { IApplicationRow, initialExpansion, IFormOrigin, IIssueInput, IssueNotice, isFormEdited, issueSwitchAction, planIssueApplications, RequestTracker } from '../common/actionPlatformNewTaskForm.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { ActionPlatformTaskCommands, INewTaskOptions } from './actionPlatformTasksEditor.js';
-import { issueTaskDescription } from '../common/actionPlatformAppIssues.js';
 import { IActionPlatformAppIssues } from './actionPlatformAppIssues.js';
+import { NewTaskActionBar } from './actionPlatformNewTaskActionBar.js';
+import { IApplicationSelection, NewTaskApplicationSelector } from './actionPlatformNewTaskApplications.js';
+import { IPipelineSelection, NewTaskPipelineSelector } from './actionPlatformNewTaskPipeline.js';
+import { NewTaskDescriptionEditor } from './actionPlatformNewTaskDescription.js';
+import { NewTaskSourceBadge } from './actionPlatformNewTaskSourceBadge.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
 const newTaskIcon = registerIcon('action-platform-new-task-icon', Codicon.add, localize('actionPlatform.newTaskIcon', "Icon of the Action Platform New Task page."));
 
+const EXPANDED_GROUPS_KEY = 'actionPlatform.newTask.expandedGroups';
+
+interface IPendingIssue extends IIssueInput {
+	readonly appKey?: string;
+	readonly repoUrl?: string;
+}
+
 interface INewTaskForm {
 	editing?: string;
 	title: string;
 	description: string;
-	apps: Set<string>;
-	appSearch: string;
+	selection: IApplicationSelection;
+	pipeline: IPipelineSelection;
 	provider: AgentCliId;
 	model: string;
 	createIssue: boolean;
 	issue?: { number: number; url: string; title: string; appKey: string };
+	origin?: IFormOrigin;
+	pendingIssue?: IPendingIssue;
+	notice?: IssueNotice;
+	candidates: string[];
+	ready: boolean;
 	advanced: boolean;
-	collapsed: Set<string>;
 	scrollTop: number;
+}
+
+function newSelection(apps: readonly string[]): IApplicationSelection {
+	return { apps: new Set(apps), search: '', showSelected: false, expanded: new Set(), fromIssueKey: undefined, touched: false };
+}
+
+function newPipeline(preset: PipelinePreset = DEFAULT_PIPELINE_PRESET, ask: readonly LaneStage[] = []): IPipelineSelection {
+	return { preset, ask: new Set(ask) };
+}
+
+function noticeText(notice: IssueNotice | undefined): string | undefined {
+	switch (notice) {
+		case 'none': return localize('actionPlatform.newTask.noMatchingApp', "No matching application found for this repository.");
+		case 'notCloned': return localize('actionPlatform.newTask.matchNotCloned', "The application of this repository is not cloned yet. Clone it from the Workspaces page.");
+		default: return undefined;
+	}
 }
 
 /**
@@ -107,24 +140,24 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	static readonly ID = 'workbench.editor.actionPlatformNewTask';
 
 	private root: HTMLElement | undefined;
-	private appsHost: HTMLElement | undefined;
 	private issueHost: HTMLElement | undefined;
-	private issueRequest = 0;
+	private readonly issueRequests = new RequestTracker();
+	private readonly openRequests = new RequestTracker();
 	private readonly issueStore = this._register(new MutableDisposable<DisposableStore>());
-	private countLabel: HTMLElement | undefined;
-	private errorLine: HTMLElement | undefined;
-	private description: HTMLTextAreaElement | undefined;
-	private footerButtons: { cancel: HTMLButtonElement; draft: HTMLButtonElement; send: HTMLButtonElement } | undefined;
+	private description: NewTaskDescriptionEditor | undefined;
+	private descriptionError: HTMLElement | undefined;
+	private selector: NewTaskApplicationSelector | undefined;
+	private actionBar: NewTaskActionBar | undefined;
+	private rowsCache: IApplicationRow[] | undefined;
 	private readonly renderStore = this._register(new MutableDisposable<DisposableStore>());
-	private readonly appsStore = this._register(new MutableDisposable<DisposableStore>());
-	private busy = false;
+	private busy: 'draft' | 'send' | undefined;
 	private signedIn = false;
 
 	constructor(
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
-		@IStorageService storage: IStorageService,
+		@IStorageService private readonly storage: IStorageService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
@@ -134,6 +167,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		@ICommandService private readonly commandService: ICommandService,
 		@IDialogService private readonly dialogService: IDialogService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@IOpenerService private readonly openerService: IOpenerService,
+		@IMarkdownRendererService private readonly markdownRenderer: IMarkdownRendererService,
 	) {
 		super(ActionPlatformNewTaskEditor.ID, group, telemetryService, themeService, storage);
 	}
@@ -144,7 +179,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 	protected override createEditor(parent: HTMLElement): void {
 		this.root = append(parent, $('.action-platform-tasks.ap-nt'));
-		this._register(this.workspaces.onDidChange(() => this.renderApps()));
+		this._register(this.workspaces.onDidChange(() => this.onWorkspacesChanged()));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
 		this.detection.detect();
 		this.loadSession();
@@ -162,8 +197,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 	override clearInput(): void {
 		this.renderStore.clear();
-		this.appsStore.clear();
 		this.issueStore.clear();
+		this.issueRequests.invalidate();
 		super.clearInput();
 	}
 
@@ -179,7 +214,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	}
 
 	/**
-	 * Applies options to the open form: a description or a draft replaces the form, an app is added to the selection.
+	 * Applies options to the open form: an issue, a description or a draft replaces the form (asking first when the user edited it), an app is added to the selection.
 	 */
 	async showNewTask(options: INewTaskOptions = {}): Promise<void> {
 		const input = this.input;
@@ -188,20 +223,29 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			return;
 		}
 
+		const form = input.form;
+		const request = this.openRequests.begin();
 		const replaces = !!(options.description || options.editTaskId || options.issue);
+		const sameIssue = !!options.issue && form?.issue?.url === options.issue.url && !options.editTaskId;
+		const sameDraft = !!options.editTaskId && form?.editing === options.editTaskId;
 
-		if (!input.form) {
+		if (!form) {
 			input.form = this.freshForm(options);
-		} else if (replaces && !(options.editTaskId && input.form.editing === options.editTaskId)) {
-			if (this.isDirty(input.form) && !input.form.issue && !await this.confirmDiscard()) {
+		} else if (replaces && !sameIssue && !sameDraft) {
+			if (issueSwitchAction(form, form.origin) === 'confirm' && !await this.confirmDiscard()) {
 				this.focus();
 
 				return;
 			}
 
+			if (!this.openRequests.isCurrent(request) || this.input !== input) {
+				return;
+			}
+
 			input.form = this.freshForm(options);
-		} else if (options.appKey && this.clonedApps().some(app => app.key === options.appKey)) {
-			input.form.apps.add(options.appKey);
+		} else if (options.appKey && !options.issue && this.clonedApps().some(app => app.key === options.appKey)) {
+			form.selection.apps.add(options.appKey);
+			form.selection.touched = true;
 		}
 
 		this.render();
@@ -210,11 +254,17 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 	private async loadSession(): Promise<void> {
 		this.signedIn = !!await this.platform.session();
-		this.updateFooter();
+		this.updateBar();
 	}
 
 	private clonedApps(): IWorkspaceApp[] {
 		return this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+	}
+
+	private rows(): IApplicationRow[] {
+		this.rowsCache ??= this.clonedApps().map(app => ({ key: app.key, projectName: app.project.name, appName: app.app.name, repository: app.app.url }));
+
+		return this.rowsCache;
 	}
 
 	private currentApps(): IWorkspaceApp[] {
@@ -231,54 +281,141 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		return apps;
 	}
 
+	private persistedExpansion(): string[] | undefined {
+		try {
+			const value: unknown = JSON.parse(this.storage.get(EXPANDED_GROUPS_KEY, StorageScope.PROFILE) ?? 'null');
+
+			return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private persistExpansion(form: INewTaskForm): void {
+		if (!form.issue && !form.editing) {
+			this.storage.store(EXPANDED_GROUPS_KEY, JSON.stringify([...form.selection.expanded]), StorageScope.PROFILE, StorageTarget.USER);
+		}
+	}
+
 	private freshForm(options: INewTaskOptions): INewTaskForm {
 		const defaults = this.detection.defaults();
 		const task = options.editTaskId ? this.tasksService.get(options.editTaskId) : undefined;
+		const base = { ready: false, advanced: false, scrollTop: 0, candidates: [] };
+		let form: INewTaskForm;
 
 		if (task) {
-			return {
+			form = {
+				...base,
 				editing: task.id,
 				title: task.title,
 				description: task.description,
-				apps: new Set(task.apps.map(app => app.appKey ?? '').filter(Boolean)),
-				appSearch: '',
+				selection: newSelection(task.apps.map(app => app.appKey ?? '').filter(Boolean)),
+				pipeline: newPipeline(task.pipeline?.preset, task.pipeline?.ask),
 				provider: task.apps[0]?.provider ?? defaults.provider ?? 'claude',
 				model: task.apps[0]?.model ?? '',
 				createIssue: task.createIssue !== false,
-				advanced: false,
-				collapsed: new Set(),
-				scrollTop: 0,
+				origin: { title: task.title, description: task.description },
+			};
+		} else if (options.issue) {
+			form = {
+				...base,
+				title: options.issue.title,
+				description: options.description ?? '',
+				selection: newSelection([]),
+				pipeline: newPipeline(),
+				provider: defaults.provider ?? 'claude',
+				model: '',
+				createIssue: defaults.createIssue,
+				issue: { ...options.issue, appKey: '' },
+				origin: { title: options.issue.title, description: options.description ?? '' },
+				pendingIssue: { ...options.issue, appKey: options.appKey, repoUrl: options.repoUrl },
+			};
+		} else {
+			const cloned = this.clonedApps();
+			const preselected = options.appKey && cloned.some(app => app.key === options.appKey)
+				? [options.appKey]
+				: cloned.length === 1 ? [cloned[0].key] : this.currentApps().map(app => app.key);
+
+			form = {
+				...base,
+				title: '',
+				description: options.description ?? '',
+				selection: newSelection(preselected),
+				pipeline: newPipeline(),
+				provider: defaults.provider ?? 'claude',
+				model: '',
+				createIssue: defaults.createIssue,
+				origin: options.description ? { title: '', description: options.description } : undefined,
 			};
 		}
 
-		const cloned = this.clonedApps();
-		const preselected = options.appKey && cloned.some(app => app.key === options.appKey)
-			? [options.appKey]
-			: cloned.length === 1 ? [cloned[0].key] : this.currentApps().map(app => app.key);
+		this.prepare(form);
 
-		return {
-			title: options.issue?.title ?? '',
-			issue: options.issue && options.appKey ? { ...options.issue, appKey: options.appKey } : undefined,
-			description: options.description ?? '',
-			apps: new Set(preselected),
-			appSearch: '',
-			provider: defaults.provider ?? 'claude',
-			model: '',
-			createIssue: defaults.createIssue,
-			advanced: false,
-			collapsed: new Set(),
-			scrollTop: 0,
-		};
+		return form;
 	}
 
-	private isDirty(form: INewTaskForm): boolean {
-		const task = form.editing ? this.tasksService.get(form.editing) : undefined;
-
-		if (task) {
-			return form.title.trim() !== task.title || form.description.trim() !== task.description.trim();
+	/**
+	 * Resolves what depends on the loaded applications: the app of an issue and the open groups. Runs once, as soon as the applications are known.
+	 */
+	private prepare(form: INewTaskForm): void {
+		if (form.ready || !this.workspaces.apps().length) {
+			return;
 		}
 
-		return !!(form.title.trim() || form.description.trim());
+		const selection = form.selection;
+		const pending = form.pendingIssue;
+
+		form.ready = true;
+
+		if (pending && form.issue) {
+			const plan = planIssueApplications(
+				pending,
+				this.workspaces.apps().map(app => ({ key: app.key, url: app.app.url, cloned: this.workspaces.isCloned(app) })),
+				pending.appKey,
+				pending.repoUrl,
+			);
+
+			form.pendingIssue = undefined;
+			form.notice = plan.notice;
+			form.candidates = [...plan.candidates];
+			form.issue.appKey = plan.selected[0] ?? '';
+			selection.fromIssueKey = plan.selected[0];
+
+			if (!selection.touched) {
+				selection.apps.clear();
+
+				for (const key of plan.selected) {
+					selection.apps.add(key);
+				}
+			}
+		}
+
+		selection.expanded = initialExpansion(this.rows(), selection.apps, !!pending, this.persistedExpansion());
+	}
+
+	private onWorkspacesChanged(): void {
+		const form = this.form;
+
+		this.rowsCache = undefined;
+
+		if (!form || !this.selector) {
+			return;
+		}
+
+		const wasReady = form.ready;
+
+		this.prepare(form);
+		this.selector.setLoading(this.workspaces.loading && !this.rows().length);
+		this.selector.setRows(this.rows());
+
+		if (!wasReady && form.ready) {
+			this.showIssueState(form);
+		}
+	}
+
+	private showIssueState(form: INewTaskForm): void {
+		this.selector?.setNotice(noticeText(form.notice));
+		this.selector?.setCandidates(form.candidates);
 	}
 
 	private async confirmDuplicateIssue(taskId: string, issue: number): Promise<boolean> {
@@ -300,19 +437,6 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		return confirmed;
 	}
 
-	private button(container: HTMLElement, classes: string, label: string, store: DisposableStore, run: () => unknown): HTMLButtonElement {
-		const button = append(container, $(`button${classes}`)) as HTMLButtonElement;
-
-		button.type = 'button';
-		button.textContent = label;
-		store.add(addDisposableListener(button, EventType.CLICK, e => {
-			e.preventDefault();
-			run();
-		}));
-
-		return button;
-	}
-
 	private render(): void {
 		const form = this.form;
 
@@ -321,22 +445,31 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}
 
 		const store = new DisposableStore();
+		const heading = form.editing
+			? localize('actionPlatform.newTask.editHeading', "Edit {0}", form.editing)
+			: localize('actionPlatform.newTask.heading', "New task");
 
 		this.renderStore.value = store;
 		clearNode(this.root);
+		this.prepare(form);
 
 		const scroll = append(this.root, $('.ap-nt-scroll'));
 		const content = append(scroll, $('.ap-nt-content'));
 
 		content.setAttribute('role', 'form');
-		append(content, $('h1')).textContent = form.editing
-			? localize('actionPlatform.newTask.editHeading', "Edit {0}", form.editing)
-			: localize('actionPlatform.newTask.heading', "New task");
-		content.setAttribute('aria-label', form.editing ? localize('actionPlatform.newTask.editHeading', "Edit {0}", form.editing) : localize('actionPlatform.newTask.heading', "New task"));
+		content.setAttribute('aria-label', heading);
+
+		const header = append(content, $('.ap-nt-header'));
+
+		append(header, $('h1')).textContent = heading;
+
+		if (form.issue) {
+			store.add(new NewTaskSourceBadge(header, form.issue, this.hoverService, this.openerService));
+		}
 
 		const titleField = append(content, $('.ap-nt-field'));
 		const titleLabel = append(titleField, $('label.ap-nt-label'));
-		const title = append(titleField, $('input.ap-nt-input')) as HTMLInputElement;
+		const title = append(titleField, $<HTMLInputElement>('input.ap-nt-input'));
 
 		titleLabel.textContent = localize('actionPlatform.newTask.title', "Title (optional)");
 		title.id = 'ap-nt-title';
@@ -351,7 +484,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		if (form.issue) {
 			const chip = append(content, $('.ap-nt-field.ap-nt-issue'));
 			const text = append(chip, $('span.ap-nt-hint'));
-			const clear = append(chip, $('button.ap-nt-link')) as HTMLButtonElement;
+			const clear = append(chip, $<HTMLButtonElement>('button.ap-nt-link'));
 
 			text.textContent = localize('actionPlatform.newTask.existingIssue', "Working on existing issue #{0}. No new issue is created and the branch uses its number.", form.issue.number);
 			clear.type = 'button';
@@ -364,25 +497,30 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 		const descriptionField = append(content, $('.ap-nt-field'));
 		const descriptionLabel = append(descriptionField, $('label.ap-nt-label'));
-		const description = this.description = append(descriptionField, $('textarea.ap-nt-textarea')) as HTMLTextAreaElement;
 
 		descriptionLabel.textContent = localize('actionPlatform.newTask.description', "Description");
-		description.id = 'ap-nt-description';
-		descriptionLabel.setAttribute('for', description.id);
-		description.placeholder = localize('actionPlatform.newTask.descriptionPlaceholder', "Describe the outcome you want to achieve...");
-		description.value = form.description;
-		store.add(addDisposableListener(description, EventType.INPUT, () => {
-			form.description = description.value;
-			this.showError(undefined);
-		}));
-		append(descriptionField, $('.ap-nt-hint')).textContent = isMacintosh
-			? localize('actionPlatform.newTask.hintMac', "Cmd+Enter creates a draft \u00b7 Escape cancels")
-			: localize('actionPlatform.newTask.hint', "Ctrl+Enter creates a draft \u00b7 Escape cancels");
+		descriptionLabel.setAttribute('for', 'ap-nt-description');
 
-		this.renderApplicationsSection(content, form, store);
+		const description = this.description = store.add(new NewTaskDescriptionEditor(descriptionField, form.description, this.hoverService, this.markdownRenderer));
+
+		this.descriptionError = append(descriptionField, $('.ap-nt-field-error'));
+		this.descriptionError.setAttribute('role', 'alert');
+		store.add(description.onDidChange(value => {
+			form.description = value;
+			this.showDescriptionError(undefined);
+		}));
+
+		this.renderApplications(content, form, store);
+		store.add(new NewTaskPipelineSelector(content, form.pipeline));
 		append(content, $('.ap-nt-divider'));
 		this.renderAgentRow(content, form, store);
-		this.renderFooter(this.root, store);
+
+		this.actionBar = store.add(new NewTaskActionBar(this.root, {
+			cancel: () => this.cancel(),
+			saveDraft: () => this.save(false),
+			send: () => this.save(true),
+		}));
+		this.updateBar();
 
 		store.add(addDisposableListener(this.root, EventType.KEY_DOWN, e => {
 			if (e.key === 'Escape') {
@@ -397,52 +535,43 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		scroll.scrollTop = form.scrollTop;
 	}
 
-	private renderApplicationsSection(content: HTMLElement, form: INewTaskForm, store: DisposableStore): void {
-		const section = append(content, $('.ap-nt-section'));
-		const header = append(section, $('.ap-nt-section-head'));
+	private renderApplications(content: HTMLElement, form: INewTaskForm, store: DisposableStore): void {
+		const selector = this.selector = store.add(new NewTaskApplicationSelector(content, form.selection, {
+			didChangeSelection: () => {
+				this.selector?.setError(undefined);
+				this.renderIssuePicker();
+			},
+			didToggleGroup: () => this.persistExpansion(form),
+			chooseCandidate: key => this.chooseCandidate(form, key),
+		}, this.hoverService));
 
-		this.countLabel = append(header, $('span.ap-nt-label'));
-		append(header, $('span.ap-nt-spacer'));
-		this.button(header, '.ap-nt-link', localize('actionPlatform.newTask.selectAll', "Select All"), store, () => {
-			const visible = groupAppsByProject(this.appRows(), form.appSearch, form.apps).flatMap(group => group.apps.map(app => app.key));
-
-			for (const key of visible) {
-				form.apps.add(key);
-			}
-
-			this.renderApps();
-		});
-		this.button(header, '.ap-nt-link', localize('actionPlatform.newTask.clear', "Clear"), store, () => {
-			form.apps.clear();
-			this.renderApps();
-		});
-
-		const filter = append(section, $('input.ap-nt-input.ap-nt-filter')) as HTMLInputElement;
-
-		filter.placeholder = localize('actionPlatform.newTask.filterApps', "Filter applications...");
-		filter.setAttribute('aria-label', filter.placeholder);
-		filter.value = form.appSearch;
-		store.add(addDisposableListener(filter, EventType.INPUT, () => {
-			form.appSearch = filter.value;
-			this.renderApps();
-		}));
-
-		this.appsHost = append(section, $('.ap-nt-apps'));
-		this.renderApps();
+		selector.setLoading(this.workspaces.loading && !this.rows().length);
+		selector.setRows(this.rows());
+		this.showIssueState(form);
 	}
 
-	private appRows(): { key: string; projectName: string; appName: string; app: IWorkspaceApp }[] {
-		return this.clonedApps().map(app => ({ key: app.key, projectName: app.project.name, appName: app.app.name, app }));
-	}
+	private chooseCandidate(form: INewTaskForm, key: string): void {
+		const selection = form.selection;
+		const row = this.rows().find(candidate => candidate.key === key);
 
-	private updateCount(): void {
-		const form = this.form;
+		selection.apps.clear();
+		selection.apps.add(key);
+		selection.fromIssueKey = key;
+		selection.touched = true;
 
-		if (this.countLabel && form) {
-			const count = this.clonedApps().filter(app => form.apps.has(app.key)).length;
-
-			this.countLabel.textContent = localize('actionPlatform.newTask.applications', "Applications ({0} selected)", count);
+		if (row) {
+			selection.expanded.add(row.projectName);
 		}
+
+		if (form.issue) {
+			form.issue.appKey = key;
+		}
+
+		form.candidates = [];
+		form.notice = undefined;
+		this.selector?.setRows(this.rows());
+		this.showIssueState(form);
+		this.renderIssuePicker();
 	}
 
 	private renderIssuePicker(): void {
@@ -450,7 +579,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		const form = this.form;
 
 		this.issueStore.clear();
-		this.issueRequest++;
+
+		const request = this.issueRequests.begin();
 
 		if (!host || !form) {
 			return;
@@ -459,16 +589,15 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		clearNode(host);
 		host.hidden = true;
 
-		const app = !form.issue && form.apps.size === 1 ? this.clonedApps().find(candidate => candidate.key === [...form.apps][0]) : undefined;
+		const app = !form.issue && form.selection.apps.size === 1 ? this.clonedApps().find(candidate => candidate.key === [...form.selection.apps][0]) : undefined;
 
 		if (!app) {
 			return;
 		}
 
 		const store = new DisposableStore();
-		const request = this.issueRequest;
 		const label = append(host, $('label.ap-nt-label'));
-		const select = append(host, $('select.ap-nt-input')) as HTMLSelectElement;
+		const select = append(host, $<HTMLSelectElement>('select.ap-nt-input'));
 
 		this.issueStore.value = store;
 		host.hidden = false;
@@ -479,7 +608,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		select.add(new Option(localize('actionPlatform.newTask.issuesLoading', "Loading issues..."), ''));
 
 		this.appIssues.list(app, CancellationToken.None).then(result => {
-			if (request !== this.issueRequest) {
+			if (!this.issueRequests.isCurrent(request)) {
 				return;
 			}
 
@@ -502,131 +631,16 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 				form.issue = { number: picked.number, url: picked.url, title: picked.title, appKey: app.key };
 				form.title = form.title || picked.title;
-				form.description = form.description || issueTaskDescription(picked);
+				form.description = form.description || picked.body;
 				this.render();
 			}));
 		});
 	}
 
-	private renderApps(): void {
-		const host = this.appsHost;
-		const form = this.form;
-
-		if (!host || !form) {
-			return;
-		}
-
-		const store = new DisposableStore();
-		const scrollTop = host.scrollTop;
-
-		this.appsStore.value = store;
-		clearNode(host);
-		this.updateCount();
-
-		const rows = this.appRows();
-
-		if (!rows.length) {
-			append(host, $('.ap-nt-empty')).textContent = localize('actionPlatform.newTask.noApps', "No cloned applications. Clone an app from the Workspaces page first.");
-
-			return;
-		}
-
-		const groups = groupAppsByProject(rows, form.appSearch, form.apps);
-
-		if (!groups.length) {
-			append(host, $('.ap-nt-empty')).textContent = localize('actionPlatform.newTask.noMatch', "No applications match \"{0}\".", form.appSearch.trim());
-
-			return;
-		}
-
-		for (const group of groups) {
-			const keys = group.apps.map(app => app.key);
-			const section = append(host, $('.ap-nt-group'));
-			const head = append(section, $('.ap-nt-group-head'));
-			const collapsed = form.collapsed.has(group.project);
-			const toggle = append(head, $(`button.ap-nt-icon-button${ThemeIcon.asCSSSelector(collapsed ? Codicon.chevronRight : Codicon.chevronDown)}`)) as HTMLButtonElement;
-			const label = append(head, $('label.ap-nt-check.ap-nt-group-label'));
-			const box = append(label, $('input')) as HTMLInputElement;
-			const counter = append(head, $('span.ap-nt-muted'));
-			const sync = () => {
-				const state = selectionState(keys, form.apps);
-
-				box.checked = state === 'all';
-				box.indeterminate = state === 'some';
-				counter.textContent = localize('actionPlatform.newTask.groupCount', "{0}/{1}", keys.filter(key => form.apps.has(key)).length, keys.length);
-				this.updateCount();
-			};
-
-			toggle.type = 'button';
-			toggle.setAttribute('aria-expanded', String(!collapsed));
-			toggle.setAttribute('aria-label', collapsed
-				? localize('actionPlatform.newTask.expand', "Expand {0}", group.project)
-				: localize('actionPlatform.newTask.collapse', "Collapse {0}", group.project));
-			store.add(addDisposableListener(toggle, EventType.CLICK, () => {
-				if (collapsed) {
-					form.collapsed.delete(group.project);
-				} else {
-					form.collapsed.add(group.project);
-				}
-
-				this.renderApps();
-			}));
-			box.type = 'checkbox';
-			append(label, $('span.ap-nt-group-name')).textContent = group.project;
-			sync();
-			store.add(addDisposableListener(box, EventType.CHANGE, () => {
-				const select = selectionState(keys, form.apps) !== 'all';
-
-				for (const key of keys) {
-					if (select) {
-						form.apps.add(key);
-					} else {
-						form.apps.delete(key);
-					}
-				}
-
-				this.renderApps();
-				this.renderIssuePicker();
-			}));
-
-			if (collapsed) {
-				continue;
-			}
-
-			const grid = append(section, $('.ap-nt-grid'));
-
-			grid.setAttribute('role', 'group');
-			grid.setAttribute('aria-label', group.project);
-
-			for (const row of group.apps) {
-				const item = append(grid, $('label.ap-nt-check.ap-nt-app'));
-				const check = append(item, $('input')) as HTMLInputElement;
-				const name = append(item, $('span.ap-nt-app-name'));
-
-				check.type = 'checkbox';
-				check.checked = form.apps.has(row.key);
-				name.textContent = row.appName;
-				store.add(this.hoverService.setupDelayedHover(item, { content: `${group.project} / ${row.appName}` }));
-				store.add(addDisposableListener(check, EventType.CHANGE, () => {
-					if (check.checked) {
-						form.apps.add(row.key);
-					} else {
-						form.apps.delete(row.key);
-					}
-
-					sync();
-					this.renderIssuePicker();
-				}));
-			}
-		}
-
-		host.scrollTop = scrollTop;
-	}
-
 	private renderAgentRow(content: HTMLElement, form: INewTaskForm, store: DisposableStore): void {
 		const row = append(content, $('.ap-nt-agent-row'));
 		const agentLabel = append(row, $('label.ap-nt-label'));
-		const agent = append(row, $('select.ap-nt-select')) as HTMLSelectElement;
+		const agent = append(row, $<HTMLSelectElement>('select.ap-nt-select'));
 		const defaults = this.detection.defaults();
 
 		agentLabel.textContent = localize('actionPlatform.newTask.agent', "Agent");
@@ -634,7 +648,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		agentLabel.setAttribute('for', agent.id);
 
 		for (const id of AGENT_CLIS) {
-			const option = append(agent, $('option')) as HTMLOptionElement;
+			const option = append(agent, $<HTMLOptionElement>('option'));
 
 			option.value = id;
 			option.textContent = id === defaults.provider ? localize('actionPlatform.newTask.agentDefault', "{0} (default)", id) : id;
@@ -644,7 +658,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		append(row, $('span.ap-nt-separator'));
 
 		const issueLabel = append(row, $('label.ap-nt-check'));
-		const issue = append(issueLabel, $('input')) as HTMLInputElement;
+		const issue = append(issueLabel, $<HTMLInputElement>('input'));
 
 		issue.type = 'checkbox';
 		issue.checked = form.createIssue && !form.issue;
@@ -660,14 +674,14 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			warning.hidden = form.createIssue;
 		}));
 
-		const details = append(content, $('details.ap-nt-advanced')) as HTMLDetailsElement;
+		const details = append(content, $<HTMLDetailsElement>('details.ap-nt-advanced'));
 
 		details.open = form.advanced;
 		append(details, $('summary')).textContent = localize('actionPlatform.newTask.advanced', "Advanced options");
 
 		const modelField = append(details, $('.ap-nt-field'));
 		const modelLabel = append(modelField, $('label.ap-nt-label'));
-		const model = append(modelField, $('input.ap-nt-input')) as HTMLInputElement;
+		const model = append(modelField, $<HTMLInputElement>('input.ap-nt-input'));
 		const modelPlaceholder = () => defaults.models[form.provider] ?? localize('actionPlatform.newTask.modelDefault', "Agent default");
 
 		modelLabel.textContent = localize('actionPlatform.newTask.model', "Model");
@@ -683,41 +697,20 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}));
 	}
 
-	private renderFooter(root: HTMLElement, store: DisposableStore): void {
-		const footer = append(root, $('.ap-nt-footer'));
-		const left = append(footer, $('.ap-nt-footer-group'));
-
-		this.errorLine = append(footer, $('.ap-nt-error'));
-		this.errorLine.setAttribute('role', 'alert');
-
-		const right = append(footer, $('.ap-nt-footer-group'));
-		const cancel = this.button(left, '.ap-nt-btn', localize('actionPlatform.newTask.cancel', "Cancel"), store, () => this.cancel());
-		const draft = this.button(left, '.ap-nt-btn', localize('actionPlatform.newTask.saveDraft', "Save Draft"), store, () => this.save(false));
-		const send = this.button(right, '.ap-nt-btn.primary', localize('actionPlatform.newTask.send', "Approve and Send"), store, () => this.save(true));
-
-		this.footerButtons = { cancel, draft, send };
-		this.updateFooter();
+	private updateBar(): void {
+		this.actionBar?.setState({
+			busy: this.busy,
+			canSend: this.signedIn,
+			sendBlockedReason: localize('actionPlatform.newTask.signInToSend', "Sign in to send tasks."),
+		});
 	}
 
-	private updateFooter(): void {
-		if (!this.footerButtons) {
-			return;
+	private showDescriptionError(message: string | undefined): void {
+		if (this.descriptionError) {
+			this.descriptionError.textContent = message ?? '';
 		}
 
-		const { cancel, draft, send } = this.footerButtons;
-
-		cancel.disabled = this.busy;
-		draft.disabled = this.busy;
-		send.disabled = this.busy || !this.signedIn;
-		send.title = this.signedIn ? '' : localize('actionPlatform.newTask.signInToSend', "Sign in to send tasks.");
-		send.classList.toggle('busy', this.busy);
-		this.root?.setAttribute('aria-busy', String(this.busy));
-	}
-
-	private showError(message: string | undefined): void {
-		if (this.errorLine) {
-			this.errorLine.textContent = message ?? '';
-		}
+		this.actionBar?.showMessage(undefined);
 	}
 
 	private async cancel(): Promise<void> {
@@ -728,7 +721,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			return;
 		}
 
-		if (form && this.isDirty(form) && !await this.confirmDiscard()) {
+		if (form && isFormEdited(form, form.origin) && !await this.confirmDiscard()) {
 			return;
 		}
 
@@ -745,7 +738,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}
 
 		if (!form.description.trim()) {
-			this.showError(localize('actionPlatform.newTask.descriptionRequired', "Describe the outcome first."));
+			this.showDescriptionError(localize('actionPlatform.newTask.descriptionRequired', "Describe the outcome first."));
 			this.description?.focus();
 
 			return;
@@ -757,26 +750,42 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			return;
 		}
 
-		const apps = this.clonedApps().filter(app => form.apps.has(app.key) && (!form.issue || app.key === form.issue.appKey));
+		const selected = this.clonedApps().filter(app => form.selection.apps.has(app.key));
+
+		if (form.issue && !form.issue.appKey && selected.length > 1) {
+			this.selector?.setError(localize('actionPlatform.newTask.issueOneApp', "An issue belongs to one application. Select only one."));
+
+			return;
+		}
+
+		if (form.issue && !form.issue.appKey && selected.length === 1) {
+			form.issue.appKey = selected[0].key;
+		}
+
+		const issueKey = form.issue?.appKey;
+		const apps = issueKey ? selected.filter(app => app.key === issueKey) : selected;
 		const defaults = this.detection.defaults();
 		const model = form.model.trim() || defaults.models[form.provider];
 		const lanes = apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, form.provider, model));
 
 		if (send && !lanes.length) {
-			this.showError(localize('actionPlatform.newTask.pickApp', "Pick at least one application."));
+			this.selector?.setError(localize('actionPlatform.newTask.pickApp', "Select at least one application."));
 
 			return;
 		}
 
-		this.busy = true;
-		this.showError(undefined);
-		this.updateFooter();
+		const pipeline = buildPipeline(form.pipeline.preset, [...form.pipeline.ask]);
+
+		this.busy = send ? 'send' : 'draft';
+		this.actionBar?.showMessage(undefined);
+		this.selector?.setError(undefined);
+		this.updateBar();
 
 		try {
 			let id: string;
 
 			if (form.editing) {
-				const task = await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue }));
+				const task = await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue, pipeline: task.pipeline ? pipeline : undefined }));
 
 				id = task.id;
 			} else {
@@ -790,6 +799,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 					createdBy: session?.account.label ?? 'local',
 					defaults,
 					createIssue: form.issue ? false : form.createIssue,
+					pipeline,
 					issue: form.issue ? { number: form.issue.number, url: form.issue.url } : undefined,
 				});
 
@@ -800,6 +810,10 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 			if (this.input === input) {
 				this.render();
+
+				if (!send) {
+					this.actionBar?.showMessage(localize('actionPlatform.newTask.draftSaved', "Draft saved."), 'ok');
+				}
 			}
 
 			if (send) {
@@ -808,10 +822,10 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 			await this.commandService.executeCommand(ActionPlatformTaskCommands.Open, id);
 		} catch (err) {
-			this.showError(toErrorMessage(err));
+			this.actionBar?.showMessage(toErrorMessage(err));
 		} finally {
-			this.busy = false;
-			this.updateFooter();
+			this.busy = undefined;
+			this.updateBar();
 		}
 	}
 }

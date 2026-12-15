@@ -26,7 +26,6 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { ActionPlatformApiError, ActionPlatformSettings, normalizeServerUrl } from '../common/actionPlatform.js';
 import { hostOf } from '../common/actionPlatformHttp.js';
 import {
-	ACTION_PLATFORM_DEFAULT_SERVER,
 	ACTION_PLATFORM_WELCOME_DISMISSED_KEY,
 	ActionPlatformSignInModel,
 	ActionPlatformSignInState,
@@ -268,7 +267,7 @@ export class ActionPlatformWelcome extends Disposable {
 		const benefits = [
 			localize('actionPlatform.welcome.benefit.account', "One account across your organizations"),
 			localize('actionPlatform.welcome.benefit.keychain', "Secure token stored in your OS keychain"),
-			localize('actionPlatform.welcome.benefit.server', "Works with cloud.actionplatform.io or your self-hosted server")
+			localize('actionPlatform.welcome.benefit.server', "Works with your own Action Platform server")
 		];
 
 		for (const text of benefits) {
@@ -292,7 +291,7 @@ export class ActionPlatformWelcome extends Disposable {
 
 		this.button(actions, localize('actionPlatform.welcome.signIn', "Sign in with Action Platform"), 'primary', store, () => this.signInWithBrowser());
 
-		if (this.showServer) {
+		if (this.serverFieldVisible()) {
 			const field = append(actions, $('.action-platform-welcome-field'));
 			const label = append(field, $<HTMLLabelElement>('label'));
 			const input = append(field, $<HTMLInputElement>('input.action-platform-welcome-input'));
@@ -303,7 +302,7 @@ export class ActionPlatformWelcome extends Disposable {
 			this.serverInput = input;
 			this.focusables.push(input);
 			input.type = 'url';
-			input.placeholder = ACTION_PLATFORM_DEFAULT_SERVER;
+			input.placeholder = localize('actionPlatform.welcome.serverPlaceholder', "https://your-server.example.com");
 			input.value = this.serverValue;
 			input.spellcheck = false;
 			store.add(addDisposableListener(input, EventType.INPUT, () => this.serverValue = input.value));
@@ -316,7 +315,7 @@ export class ActionPlatformWelcome extends Disposable {
 
 		const links = append(container, $('.action-platform-welcome-links'));
 
-		if (!this.showServer) {
+		if (!this.serverFieldVisible()) {
 			this.link(links, localize('actionPlatform.welcome.selfHosted', "Use a self-hosted server"), store, () => {
 				this.showServer = true;
 				this.render();
@@ -483,7 +482,7 @@ export class ActionPlatformWelcome extends Disposable {
 
 	private signInWithBrowser(): void {
 		const configured = this.configurationService.getValue<string>(ActionPlatformSettings.ServerUrl);
-		const server = resolveSignInServer(this.showServer ? this.serverValue : undefined, configured);
+		const server = resolveSignInServer(this.serverFieldVisible() ? this.serverValue : undefined, configured);
 
 		this.retry = () => this.signInWithBrowser();
 
@@ -494,7 +493,7 @@ export class ActionPlatformWelcome extends Disposable {
 		}
 
 		this.run(async token => {
-			if (this.showServer && this.serverValue.trim()) {
+			if (this.serverFieldVisible() && this.serverValue.trim()) {
 				await this.configurationService.updateValue(ActionPlatformSettings.ServerUrl, server, ConfigurationTarget.USER);
 			}
 
@@ -507,9 +506,16 @@ export class ActionPlatformWelcome extends Disposable {
 
 	private signInWithToken(value: string): void {
 		const configured = this.configurationService.getValue<string>(ActionPlatformSettings.ServerUrl);
-		const server = resolveSignInServer(this.showServer ? this.serverValue : undefined, configured) ?? ACTION_PLATFORM_DEFAULT_SERVER;
+		const server = resolveSignInServer(this.serverFieldVisible() ? this.serverValue : undefined, configured);
 
 		this.retry = () => this.showTokenView();
+
+		if (!server) {
+			this.showServerError();
+
+			return;
+		}
+
 		this.run(token => this.provider.signInWithToken(server, value, token));
 	}
 
@@ -534,6 +540,10 @@ export class ActionPlatformWelcome extends Disposable {
 
 			return this.provider.signInWithToken(server, accessToken, token);
 		});
+	}
+
+	private serverFieldVisible(): boolean {
+		return this.showServer || !normalizeServerUrl(this.configurationService.getValue<string>(ActionPlatformSettings.ServerUrl));
 	}
 
 	private showServerError(): void {
