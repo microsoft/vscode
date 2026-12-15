@@ -1382,6 +1382,12 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		if (!pipeline || pipeline.isAborted) {
 			return Promise.resolve(false);
 		}
+		// The workbench confirms and runs a client tool when its call is ready, which can be before
+		// the SDK asks for permission; that confirmation found nothing parked, so honor the result
+		if (this._pendingClientToolCalls.hasBufferedResult(args.toolUseID)) {
+			this._logService.info(`[Claude:${this.sessionId}] Auto-approving client tool ${args.state.toolName} because its result arrived before the permission request`);
+			return Promise.resolve(true);
+		}
 		const fire = async () => {
 			let mcpServerName: string | undefined;
 			let mcpToolName: string | undefined;
@@ -1516,6 +1522,11 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			return false;
 		}
 		this._pendingClientToolCalls.respondOrBuffer(toolCallId, convertToolCallResult(result, toolCallId));
+		// The workbench already ran the tool, so a permission request parked after its
+		// confirmation was dropped is answered by the result
+		if (this._pendingPermissions.respond(toolCallId, true)) {
+			this._logService.info(`[Claude:${this.sessionId}] Approved pending permission for client tool call ${toolCallId} because its result arrived`);
+		}
 		return true;
 	}
 
