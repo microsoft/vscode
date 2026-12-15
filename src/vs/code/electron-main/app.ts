@@ -286,7 +286,7 @@ export class CodeApplication extends Disposable {
 				return callback(allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission));
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
-				return callback(allowedPermissionsInCore.has(permission));
+				return callback(allowedPermissionsInCore.has(permission) || isWindowManagedFullscreen(webContents, permission));
 			}
 			return callback(false);
 		});
@@ -296,7 +296,7 @@ export class CodeApplication extends Disposable {
 				return allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission);
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
-				return allowedPermissionsInCore.has(permission);
+				return allowedPermissionsInCore.has(permission) || isWindowManagedFullscreen(webContents, permission);
 			}
 			return false;
 		});

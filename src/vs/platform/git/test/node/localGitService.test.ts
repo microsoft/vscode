@@ -15,10 +15,13 @@ import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { join, normalize } from '../../../../base/common/path.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { NullLogService } from '../../../log/common/log.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
+import { IConfigurationService } from '../../../configuration/common/configuration.js';
+import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { LocalGitService } from '../../node/localGitService.js';
 
 interface IExecFileExpectation {
+	command?: string;
 	args: string[];
 	environment?: Record<string, string>;
 	absentEnvironment?: string[];
@@ -29,10 +32,9 @@ interface IExecFileExpectation {
 
 function createExecFile(expectations: IExecFileExpectation[]): typeof cp.execFile {
 	return ((command: string, args: readonly string[], options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
-		assert.strictEqual(command, 'git');
-
 		const expectation = expectations.shift();
-		assert.ok(expectation, `Unexpected git call: ${(args as string[]).join(' ')}`);
+		assert.ok(expectation, `Unexpected git call: ${command} ${(args as string[]).join(' ')}`);
+		assert.strictEqual(command, expectation.command ?? 'git');
 		assert.deepStrictEqual(args, expectation.args);
 		for (const [key, value] of Object.entries(expectation.environment ?? {})) {
 			assert.strictEqual(options.env?.[key], value);
@@ -45,6 +47,32 @@ function createExecFile(expectations: IExecFileExpectation[]): typeof cp.execFil
 
 		return { kill: () => true } as cp.ChildProcess;
 	}) as typeof cp.execFile;
+}
+
+function createMockService(
+	expectations: IExecFileExpectation[],
+	options?: {
+		readonly logService?: ILogService;
+		readonly configurationService?: IConfigurationService;
+		readonly lockRetryDelayMs?: number;
+		readonly platform?: NodeJS.Platform;
+		readonly env?: NodeJS.ProcessEnv;
+	},
+): LocalGitService {
+	return new LocalGitService(
+		options?.logService ?? new NullLogService(),
+		options?.configurationService,
+		createExecFile(expectations),
+		options?.lockRetryDelayMs ?? 250,
+		options?.platform ?? 'linux',
+		options?.env ?? process.env,
+	);
+}
+
+function createGitPathConfig(getPath: () => string | string[] | null | undefined): IConfigurationService {
+	return upcastPartial<IConfigurationService>({
+		getValue: (<T>(key?: string): T => (key === 'git.path' ? getPath() : undefined) as T) as IConfigurationService['getValue'],
+	});
 }
 
 function createDivergedPullError(): cp.ExecFileException {
@@ -98,7 +126,7 @@ suite('LocalGitService', () => {
 				[`GIT_CONFIG_VALUE_${index + 1}`]: 'Authorization: Basic secret',
 			},
 		}];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await service.clone('test-op', 'https://github.com/test/private.git', '/tmp/private', undefined, {
 			authentication: {
@@ -115,7 +143,7 @@ suite('LocalGitService', () => {
 			const expectations: IExecFileExpectation[] = [{
 				args: ['clone', '--depth', '1', ...(ref ? ['--branch', ref] : []), '--', 'https://github.com/test/repo.git', '/tmp/repo'],
 			}];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await service.clone('test-op', 'https://github.com/test/repo.git', '/tmp/repo', ref);
 
@@ -133,7 +161,7 @@ suite('LocalGitService', () => {
 			{ args: ['checkout', '--detach', normalizedCommit] },
 			{ args: ['rev-parse', 'HEAD'], stdout: `${normalizedCommit}\n` },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await service.clone('test-op', 'https://github.com/test/repo.git', '/tmp/repo', commit);
 
@@ -152,7 +180,7 @@ suite('LocalGitService', () => {
 			{ args: ['fetch', '--depth', '1', 'origin', commit] },
 			{ args: ['rev-parse', `${commit}^{commit}`], error: checkoutError },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(service.clone('test-op', 'https://github.com/test/repo.git', targetPath, commit), checkoutError);
 		await assert.rejects(fs.stat(targetPath), error => (error as NodeJS.ErrnoException).code === 'ENOENT');
@@ -169,7 +197,7 @@ suite('LocalGitService', () => {
 			{ args: ['clone', '--depth', '1', '--no-checkout', '--', 'https://github.com/test/repo.git', targetPath] },
 			{ args: ['fetch', '--depth', '1', 'origin', commit], error: new CancellationError() },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(service.clone('test-op', 'https://github.com/test/repo.git', targetPath, commit), isCancellationError);
 		await assert.rejects(fs.stat(targetPath), error => (error as NodeJS.ErrnoException).code === 'ENOENT');
@@ -343,7 +371,7 @@ suite('LocalGitService', () => {
 			args: ['clone', '--depth', '1', '--', 'https://github.com/test/private.git', '/tmp/private'],
 			absentEnvironment: Object.keys(inherited),
 		}];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await service.clone('test-op', 'https://github.com/test/private.git', '/tmp/private', undefined, {
 			authentication: {
@@ -397,7 +425,7 @@ suite('LocalGitService', () => {
 				'GIT_CONFIG_PARAMETERS',
 			],
 		}];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await service.clone('test-op', 'https://github.com/test/private.git', '/tmp/private', undefined, {
 			authentication: {
@@ -416,7 +444,7 @@ suite('LocalGitService', () => {
 			{ args: ['fetch'] },
 			{ args: ['fetch'] },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 		const options = { authentication: { url: 'https://github.com/test/private.git', authorizationHeader: 'Authorization: Basic secret' } };
 
 		await assert.rejects(service.fetch('old-git', '/tmp/private', options), /requires Git 2\.31 or later/);
@@ -430,13 +458,13 @@ suite('LocalGitService', () => {
 		const versionStarted = new DeferredPromise<void>();
 		const versionRelease = new DeferredPromise<void>();
 		const calledArgs: string[][] = [];
-		const service = store.add(new LocalGitService(new NullLogService(), ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			assert.strictEqual(command, 'git');
 			calledArgs.push([...args]);
 			void versionStarted.complete();
 			void versionRelease.p.then(() => callback(null, 'git version 2.31.0\n', ''));
 			return { kill: () => { void versionRelease.complete(); return true; } } as cp.ChildProcess;
-		}) as typeof cp.execFile));
+		}) as typeof cp.execFile, 250, 'linux'));
 
 		const operation = service.fetch('cancelled', '/tmp/private', {
 			authentication: { url: 'https://github.com/test/private.git', authorizationHeader: 'Authorization: Basic secret' },
@@ -453,7 +481,7 @@ suite('LocalGitService', () => {
 		const firstStarted = new DeferredPromise<void>();
 		const firstRelease = new DeferredPromise<void>();
 		const calledArgs: string[][] = [];
-		const service = store.add(new LocalGitService(new NullLogService(), ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			assert.strictEqual(command, 'git');
 			calledArgs.push([...args]);
 			if (calledArgs.length === 1) {
@@ -463,7 +491,7 @@ suite('LocalGitService', () => {
 				queueMicrotask(() => callback(null, '', ''));
 			}
 			return { kill: () => true } as cp.ChildProcess;
-		}) as typeof cp.execFile));
+		}) as typeof cp.execFile, 250, 'linux'));
 
 		const first = service.fetch('op-1', '/tmp/repo');
 		await firstStarted.p;
@@ -486,7 +514,7 @@ suite('LocalGitService', () => {
 		const repoBStarted = new DeferredPromise<void>();
 		const events: string[] = [];
 
-		const service = store.add(new LocalGitService(new NullLogService(), ((_command: string, args: readonly string[], options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((_command: string, args: readonly string[], options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			const label = `${options.cwd}:${args.join(' ')}`;
 			events.push(`start:${label}`);
 			if (options.cwd === '/tmp/repo-a' && args[0] === 'fetch') {
@@ -508,7 +536,7 @@ suite('LocalGitService', () => {
 				});
 			}
 			return { kill: () => true } as cp.ChildProcess;
-		}) as typeof cp.execFile));
+		}) as typeof cp.execFile, 250, 'linux'));
 
 		const opA1 = service.fetch('a1', '/tmp/repo-a');
 		await repoAFirstStarted.p;
@@ -536,10 +564,10 @@ suite('LocalGitService', () => {
 			}
 		}();
 		const error = createPullError('Authorization: Basic dummy-credential', 'Trace2: dummy-credential');
-		const service = store.add(new LocalGitService(logService, createExecFile([{ args: ['--version'], stdout: 'git version 2.31.0\n' }, {
+		const service = store.add(createMockService([{ args: ['--version'], stdout: 'git version 2.31.0\n' }, {
 			args: ['fetch'],
 			error,
-		}])));
+		}], { logService }));
 
 		await assert.rejects(service.fetch('test-op', '/tmp/private', {
 			authentication: { url: 'https://github.com/test/private.git', authorizationHeader: 'Authorization: Basic dummy-credential' },
@@ -562,7 +590,7 @@ suite('LocalGitService', () => {
 			args: ['remote', 'get-url', 'origin'],
 			stdout: 'https://github.com/test/private.git\n',
 		}];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		assert.strictEqual(await service.getRemoteUrl('test-op', '/tmp/private'), 'https://github.com/test/private.git');
 		assert.strictEqual(expectations.length, 0);
@@ -575,7 +603,7 @@ suite('LocalGitService', () => {
 			{ args: ['merge', '--ff-only', '@{u}'] },
 			{ args: ['rev-parse', 'HEAD'], stdout: 'bbbb\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		const changed = await service.pull('test-op', 'C:\\repo');
 
@@ -587,7 +615,7 @@ suite('LocalGitService', () => {
 		const expectations: IExecFileExpectation[] = [
 			{ args: ['rev-parse', '--abbrev-ref', 'HEAD'], stdout: 'HEAD\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		const changed = await service.pull('test-op', '/tmp/repo', { skipDetachedHead: true });
 
@@ -602,7 +630,7 @@ suite('LocalGitService', () => {
 			{ args: ['merge', '--ff-only', '@{u}'] },
 			{ args: ['rev-parse', 'HEAD'], stdout: 'bbbb\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		const changed = await service.pull('test-op', '/tmp/repo', { skipDetachedHead: true });
 
@@ -621,7 +649,7 @@ suite('LocalGitService', () => {
 			{ args: ['reset', '--hard', 'origin/main'] },
 			{ args: ['rev-parse', 'HEAD'], stdout: 'bbbb\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		const changed = await service.pull('test-op', 'C:\\repo', { allowHardResetOnDivergence: true });
 
@@ -636,7 +664,7 @@ suite('LocalGitService', () => {
 			{ args: ['merge', '--ff-only', '@{u}'], error: createDivergedPullError() },
 			{ args: ['status', '--porcelain'], stdout: ' M package.json\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(
 			() => service.pull('test-op', 'C:\\repo', { allowHardResetOnDivergence: true }),
@@ -651,7 +679,7 @@ suite('LocalGitService', () => {
 			{ args: ['rev-parse', 'HEAD'], stdout: 'aaaa\n' },
 			{ args: ['fetch', '--prune'], error: fetchError, stderr: 'fatal: Authentication failed' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(
 			() => service.pull('test-op', 'C:\\repo', { allowHardResetOnDivergence: true }),
@@ -679,7 +707,7 @@ suite('LocalGitService', () => {
 			{ args: ['merge', '--ff-only', '@{u}'] },
 			{ args: ['rev-parse', 'HEAD'], stdout: 'bbbb\n' },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations), 0));
+		const service = store.add(createMockService(expectations, { lockRetryDelayMs: 0 }));
 
 		const changed = await service.pull('test-op', '/tmp/repo');
 
@@ -698,7 +726,7 @@ suite('LocalGitService', () => {
 			{ args: ['fetch'], error: refLockError },
 			{ args: ['fetch'], error: refLockError },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations), 0));
+		const service = store.add(createMockService(expectations, { lockRetryDelayMs: 0 }));
 
 		await assert.rejects(() => service.fetch('test-op', '/tmp/repo'), /Command failed: git fetch/);
 		assert.strictEqual(expectations.length, 0);
@@ -710,7 +738,7 @@ suite('LocalGitService', () => {
 			{ args: ['fetch', '--prune'] },
 			{ args: ['merge', '--ff-only', '@{u}'], error: createDivergedPullError() },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(
 			() => service.pull('test-op', 'C:\\repo'),
@@ -727,7 +755,7 @@ suite('LocalGitService', () => {
 			{ args: ['status', '--porcelain'], stdout: '' },
 			{ args: ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], error: new Error('no upstream configured') as cp.ExecFileException },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(
 			() => service.pull('test-op', 'C:\\repo', { allowHardResetOnDivergence: true }),
@@ -744,7 +772,7 @@ suite('LocalGitService', () => {
 			{ args: ['checkout', '--detach', normalizedCommit] },
 			{ args: ['rev-parse', 'HEAD'], stdout: `${normalizedCommit}\n` },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await service.checkoutCommit('test-op', 'C:\\repo', expectedCommit);
 
@@ -759,7 +787,7 @@ suite('LocalGitService', () => {
 			{ args: ['checkout', '--detach', expectedCommit] },
 			{ args: ['rev-parse', 'HEAD'], stdout: `${checkedOutCommit}\n` },
 		];
-		const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+		const service = store.add(createMockService(expectations));
 
 		await assert.rejects(() => service.checkoutCommit('test-op', 'C:\\repo', expectedCommit), /was not checked out/);
 		assert.strictEqual(expectations.length, 0);
@@ -816,8 +844,8 @@ suite('LocalGitService', () => {
 			}();
 			const service = store.add(new LocalGitService(logService));
 
-			const canonicalRepo = await fs.realpath(repoPath);
-			const canonicalWorktree = await fs.realpath(worktreePath);
+			const expectedRepo = normalize(repoPath);
+			const expectedWorktree = normalize(worktreePath);
 			assert.deepStrictEqual({
 				fromRoot: await service.getRepositoryRoot('op-root', repoPath),
 				fromSubfolder: await service.getRepositoryRoot('op-sub', subPath),
@@ -826,12 +854,49 @@ suite('LocalGitService', () => {
 				fromMissing: await service.getRepositoryRoot('op-missing', join(parent, 'does-not-exist')),
 				loggedErrors,
 			}, {
-				fromRoot: canonicalRepo,
-				fromSubfolder: canonicalRepo,
-				fromWorktree: canonicalWorktree,
+				fromRoot: expectedRepo,
+				fromSubfolder: expectedRepo,
+				fromWorktree: expectedWorktree,
 				fromNonRepo: undefined,
 				fromMissing: undefined,
 				loggedErrors: [],
+			});
+		}).timeout(20_000);
+
+		test('preserves logical repository root for symlinked workspaces and subfolders', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-symlink-root-'));
+			temporaryDirectories.push(parent);
+			const canonicalParent = await fs.realpath(parent);
+			const realRepo = join(canonicalParent, 'real', 'repo');
+			const realSub = join(realRepo, 'src');
+			const linkContainer = join(canonicalParent, 'link');
+			const linkedRepo = join(linkContainer, 'repo');
+			const outsideContainer = join(canonicalParent, 'outside');
+			const linkedSub = join(outsideContainer, 'sublink');
+			await fs.mkdir(realSub, { recursive: true });
+			await fs.mkdir(linkContainer, { recursive: true });
+			await fs.mkdir(outsideContainer, { recursive: true });
+			try {
+				await fs.symlink(realRepo, linkedRepo, 'junction');
+				await fs.symlink(realSub, linkedSub, 'junction');
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+					return; // Symlink creation requires elevated privileges on some Windows setups
+				}
+				throw error;
+			}
+
+			await execFile('git', ['-C', realRepo, 'init', '--initial-branch=main'], { encoding: 'utf8' });
+			const service = store.add(new LocalGitService(new NullLogService()));
+
+			assert.deepStrictEqual({
+				fromLinkedRoot: await service.getRepositoryRoot('op-link-root', linkedRepo),
+				fromLinkedSubfolder: await service.getRepositoryRoot('op-link-sub', join(linkedRepo, 'src')),
+				fromOutsideSublink: await service.getRepositoryRoot('op-outside-sub', linkedSub),
+			}, {
+				fromLinkedRoot: normalize(linkedRepo),
+				fromLinkedSubfolder: normalize(linkedRepo),
+				fromOutsideSublink: normalize(realRepo),
 			});
 		}).timeout(20_000);
 
@@ -840,7 +905,7 @@ suite('LocalGitService', () => {
 				args: ['rev-parse', '--show-toplevel'],
 				stdout: '/tmp/repo with trailing space \r\n',
 			}];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			assert.strictEqual(await service.getRepositoryRoot('op-space', '/tmp/repo with trailing space '), normalize('/tmp/repo with trailing space '));
 			assert.strictEqual(expectations.length, 0);
@@ -869,7 +934,7 @@ suite('LocalGitService', () => {
 				environment: { LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' },
 				stdout: '/repo\n',
 			}];
-			const mockService = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const mockService = store.add(createMockService(expectations));
 			assert.strictEqual(await mockService.getRepositoryRoot('op-locale-env', '/repo'), normalize('/repo'));
 			assert.strictEqual(expectations.length, 0);
 
@@ -879,15 +944,153 @@ suite('LocalGitService', () => {
 			assert.strictEqual(await realService.getRepositoryRoot('op-locale-real', nonRepoDir), undefined);
 		}).timeout(20_000);
 
+		test('rethrows ENOENT when directory exists and git executable is missing', async () => {
+			const existingDir = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-enoent-'));
+			temporaryDirectories.push(existingDir);
+			const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], error: enoent },
+				{ args: ['rev-parse', '--show-toplevel'], error: enoent },
+			];
+			const service = store.add(createMockService(expectations));
+
+			await assert.rejects(() => service.getRepositoryRoot('missing-git', existingDir), err => err === enoent);
+			assert.strictEqual(await service.getRepositoryRoot('missing-dir', join(existingDir, 'does-not-exist')), undefined);
+			assert.strictEqual(expectations.length, 0);
+		});
+
 		test('rethrows cancellation errors', async () => {
 			const expectations: IExecFileExpectation[] = [{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' }];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 			const operation = service.getRepositoryRoot('cancelled-root', '/repo');
 			const rejected = assert.rejects(operation, isCancellationError);
 			await service.cancel('cancelled-root');
 			await rejected;
 			assert.strictEqual(expectations.length, 0);
 		});
+	});
+
+	suite('git executable discovery', () => {
+		test('uses configured git.path string or array hints and re-resolves when configuration changes', async () => {
+			let configuredPath: string | string[] | null | undefined = ['/missing/git', '/custom/bin/git'];
+			const enoent = Object.assign(new Error('spawn /missing/git ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const expectations: IExecFileExpectation[] = [
+				{ command: '/missing/git', args: ['--version'], error: enoent },
+				{ command: '/custom/bin/git', args: ['--version'], stdout: 'git version 2.45.0\n' },
+				{ command: '/custom/bin/git', args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				// Cached for same config value
+				{ command: '/custom/bin/git', args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				// Re-resolved when git.path changes
+				{ command: '/other/git', args: ['--version'], stdout: 'git version 2.46.0\n' },
+				{ command: '/other/git', args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+			];
+			const service = store.add(createMockService(expectations, {
+				configurationService: createGitPathConfig(() => configuredPath),
+			}));
+
+			assert.strictEqual(await service.getRepositoryRoot('op-1', '/repo'), normalize('/repo'));
+			assert.strictEqual(await service.getRepositoryRoot('op-2', '/repo'), normalize('/repo'));
+			configuredPath = '/other/git';
+			assert.strictEqual(await service.getRepositoryRoot('op-3', '/repo'), normalize('/repo'));
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('discovers Git from standard Windows installation directories when git is not on PATH', async () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const winEnv: NodeJS.ProcessEnv = {
+				ProgramW6432: 'C:\\Program Files',
+				'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+				ProgramFiles: 'C:\\Program Files',
+				LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local',
+			};
+			const expectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Program Files (x86)\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Users\\dev\\AppData\\Local\\Programs\\Git\\cmd\\git.exe', args: ['--version'], stdout: 'git version 2.45.0.windows.1\n' },
+				{ command: 'C:\\Users\\dev\\AppData\\Local\\Programs\\Git\\cmd\\git.exe', args: ['rev-parse', '--show-toplevel'], stdout: 'C:/repo\n' },
+			];
+			const service = store.add(createMockService(expectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+
+			assert.strictEqual(await service.getRepositoryRoot('win-discover', 'C:\\repo'), normalize('C:/repo'));
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('resolves Git to an absolute path from PATH on Windows without falling back to bare git', async () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const winEnv: NodeJS.ProcessEnv = {
+				ProgramFiles: 'C:\\Program Files',
+				Path: '.;.\\bin;c:\\program files\\git\\cmd\\;"C:\\Custom Tools\\Git\\cmd"',
+			};
+			const expectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], stdout: 'git version 2.45.0.windows.1\n' },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['rev-parse', '--show-toplevel'], stdout: 'C:/repo\n' },
+			];
+			const service = store.add(createMockService(expectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+
+			assert.strictEqual(await service.getRepositoryRoot('win-path', 'C:\\repo'), normalize('C:/repo'));
+			assert.strictEqual(expectations.length, 0);
+
+			// When Git is absent from standard directories and PATH, reject without invoking bare 'git'
+			const missingExpectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+			];
+			const missingService = store.add(createMockService(missingExpectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+			await assert.rejects(() => missingService.getFetchRemotes('win-missing', 'C:\\repo'), /ENOENT/);
+			assert.strictEqual(missingExpectations.length, 0);
+		});
+
+		test('executes commitFiles with real Git configured via git.path when PATH is empty', async () => {
+			const repoPath = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-outside-path-'));
+			temporaryDirectories.push(repoPath);
+			const runGit = async (...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', repoPath, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			const realGitPath = await (async () => {
+				const lookup = process.platform === 'win32' ? 'where' : 'which';
+				const { stdout } = await execFile(lookup, ['git'], { encoding: 'utf8' });
+				return stdout.split(/\r?\n/).map(line => line.trim()).find(Boolean)!;
+			})();
+
+			await runGit('init', '--initial-branch=main');
+			await runGit('config', 'user.name', 'VS Code Test');
+			await runGit('config', 'user.email', 'vscode-test@example.com');
+			await runGit('config', 'commit.gpgsign', 'false');
+			await fs.writeFile(join(repoPath, 'custom.md'), 'hello');
+
+			const emptyPathEnv: NodeJS.ProcessEnv = { ...process.env, PATH: '', Path: '' };
+			const serviceWithoutGitPath = store.add(new LocalGitService(new NullLogService(), undefined, cp.execFile, 250, 'linux', emptyPathEnv));
+			await assert.rejects(() => serviceWithoutGitPath.commitFiles('no-path', repoPath, [join(repoPath, 'custom.md')], 'should fail'));
+
+			const serviceWithGitPath = store.add(new LocalGitService(
+				new NullLogService(),
+				createGitPathConfig(() => realGitPath),
+				cp.execFile,
+				250,
+				'linux',
+				emptyPathEnv,
+			));
+			await serviceWithGitPath.commitFiles('with-git-path', repoPath, [join(repoPath, 'custom.md')], 'Commit via git.path', { noVerify: true, signCommit: false });
+
+			assert.deepStrictEqual({
+				subject: await runGit('log', '-1', '--pretty=%s'),
+				files: (await runGit('show', '--pretty=', '--name-status', 'HEAD')).split(/\r?\n/),
+			}, {
+				subject: 'Commit via git.path',
+				files: ['A\tcustom.md'],
+			});
+		}).timeout(20_000);
 	});
 
 	suite('getFetchRemotes', () => {
@@ -904,7 +1107,7 @@ suite('LocalGitService', () => {
 					'tabbed\tfile:///path/with\ttab/repo.git (fetch)',
 				].join('\n') + '\n',
 			}];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			const remotes = await service.getFetchRemotes('remotes-op', '/repo');
 
@@ -919,36 +1122,111 @@ suite('LocalGitService', () => {
 
 		test('returns an empty list when no remotes are configured', async () => {
 			const expectations: IExecFileExpectation[] = [{ args: ['remote', '-v'], stdout: '' }];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			assert.deepStrictEqual(await service.getFetchRemotes('remotes-empty', '/repo'), []);
 			assert.strictEqual(expectations.length, 0);
 		});
 	});
 
+	suite('getUpstreamRemote', () => {
+		test('returns the tracked upstream remote, ignoring local "." tracking and detached HEAD', async () => {
+			const trackedExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/feature/x\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/feature/x'], stdout: 'team/upstream\n' },
+			];
+			const localTrackingExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/topic\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/topic'], stdout: '.\n' },
+			];
+			const noUpstreamExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/local-only\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/local-only'], stdout: '\n' },
+			];
+			const detachedExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], error: createPullError('detached', '', 1) },
+			];
+
+			assert.deepStrictEqual({
+				tracked: await store.add(createMockService(trackedExpectations)).getUpstreamRemote('op-1', '/repo'),
+				localTracking: await store.add(createMockService(localTrackingExpectations)).getUpstreamRemote('op-2', '/repo'),
+				noUpstream: await store.add(createMockService(noUpstreamExpectations)).getUpstreamRemote('op-3', '/repo'),
+				detached: await store.add(createMockService(detachedExpectations)).getUpstreamRemote('op-4', '/repo'),
+				remaining: [trackedExpectations.length, localTrackingExpectations.length, noUpstreamExpectations.length, detachedExpectations.length],
+			}, {
+				tracked: 'team/upstream',
+				localTracking: undefined,
+				noUpstream: undefined,
+				detached: undefined,
+				remaining: [0, 0, 0, 0],
+			});
+		});
+
+		test('resolves upstream remote in a real repository and returns undefined when detached or untracked', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-upstream-'));
+			temporaryDirectories.push(parent);
+			const remotePath = join(parent, 'upstream.git');
+			const repoPath = join(parent, 'repo');
+			await fs.mkdir(remotePath);
+			await fs.mkdir(repoPath);
+			const runGit = async (cwd: string, ...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			await runGit(remotePath, 'init', '--bare', '--initial-branch=main');
+			await runGit(repoPath, 'init', '--initial-branch=main');
+			await runGit(repoPath, 'config', 'user.name', 'VS Code Test');
+			await runGit(repoPath, 'config', 'user.email', 'vscode-test@example.com');
+			await runGit(repoPath, 'config', 'commit.gpgsign', 'false');
+			await fs.writeFile(join(repoPath, 'a.txt'), 'init');
+			await runGit(repoPath, 'add', 'a.txt');
+			await runGit(repoPath, 'commit', '-m', 'init');
+			await runGit(repoPath, 'remote', 'add', 'origin', 'https://github.com/fork/vscode.git');
+			await runGit(repoPath, 'remote', 'add', 'upstream', pathToFileURL(remotePath).toString());
+			await runGit(repoPath, 'push', '-u', 'upstream', 'main');
+
+			const service = store.add(new LocalGitService(new NullLogService()));
+			const tracked = await service.getUpstreamRemote('op-tracked', repoPath);
+			await runGit(repoPath, 'checkout', '-b', 'untracked');
+			const untracked = await service.getUpstreamRemote('op-untracked', repoPath);
+			await runGit(repoPath, 'checkout', '--detach', 'HEAD');
+			const detached = await service.getUpstreamRemote('op-detached', repoPath);
+
+			assert.deepStrictEqual({ tracked, untracked, detached }, {
+				tracked: 'upstream',
+				untracked: undefined,
+				detached: undefined,
+			});
+		}).timeout(20_000);
+	});
+
 	suite('commitFiles', () => {
 		test('is a no-op when filePaths is empty', async () => {
 			const expectations: IExecFileExpectation[] = [];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await service.commitFiles('empty-op', '/repo', [], 'Empty commit');
 
 			assert.strictEqual(expectations.length, 0);
 		});
 
-		test('honors noVerify and signCommit options (true, false, undefined)', async () => {
+		test('honors noVerify, signCommit, and requireUserConfig options', async () => {
 			for (const { options, expectedCommitArgs } of [
 				{
 					options: { noVerify: true, signCommit: false },
-					expectedCommitArgs: ['commit', '--no-verify', '--no-gpg-sign', '-m', 'Update file'],
+					expectedCommitArgs: ['-c', 'user.useConfigOnly=true', 'commit', '--no-verify', '--no-gpg-sign', '-m', 'Update file'],
 				},
 				{
-					options: { noVerify: false, signCommit: true },
-					expectedCommitArgs: ['commit', '-S', '-m', 'Update file'],
+					options: { noVerify: false, signCommit: true, requireUserConfig: true },
+					expectedCommitArgs: ['-c', 'user.useConfigOnly=true', 'commit', '-S', '-m', 'Update file'],
+				},
+				{
+					options: { requireUserConfig: false },
+					expectedCommitArgs: ['commit', '-m', 'Update file'],
 				},
 				{
 					options: undefined,
-					expectedCommitArgs: ['commit', '-m', 'Update file'],
+					expectedCommitArgs: ['-c', 'user.useConfigOnly=true', 'commit', '-m', 'Update file'],
 				},
 			]) {
 				const expectations: IExecFileExpectation[] = [
@@ -957,7 +1235,7 @@ suite('LocalGitService', () => {
 					{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
 					{ args: expectedCommitArgs },
 				];
-				const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+				const service = store.add(createMockService(expectations));
 
 				await service.commitFiles('opts-op', '/repo', ['/repo/a.md'], 'Update file', options);
 
@@ -965,12 +1243,44 @@ suite('LocalGitService', () => {
 			}
 		});
 
+		test('rejects commits when Git user identity is unconfigured and requireUserConfig defaults to true', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-user-config-'));
+			temporaryDirectories.push(parent);
+			const repoPath = join(parent, 'repo');
+			const emptyGlobalConfig = join(parent, 'empty-gitconfig');
+			await fs.mkdir(repoPath);
+			await fs.writeFile(emptyGlobalConfig, '');
+			await fs.writeFile(join(repoPath, 'a.md'), 'hello');
+
+			const isolatedEnv: NodeJS.ProcessEnv = {
+				...process.env,
+				GIT_CONFIG_GLOBAL: emptyGlobalConfig,
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_AUTHOR_NAME: undefined,
+				GIT_AUTHOR_EMAIL: undefined,
+				GIT_COMMITTER_NAME: undefined,
+				GIT_COMMITTER_EMAIL: undefined,
+			};
+			delete isolatedEnv.GIT_AUTHOR_NAME;
+			delete isolatedEnv.GIT_AUTHOR_EMAIL;
+			delete isolatedEnv.GIT_COMMITTER_NAME;
+			delete isolatedEnv.GIT_COMMITTER_EMAIL;
+
+			await execFile('git', ['-C', repoPath, 'init', '--initial-branch=main'], { encoding: 'utf8', env: isolatedEnv });
+
+			const service = store.add(new LocalGitService(new NullLogService(), undefined, cp.execFile, 250, process.platform, isolatedEnv));
+			await assert.rejects(
+				() => service.commitFiles('unconfigured-user', repoPath, [join(repoPath, 'a.md')], 'Should require user config', { noVerify: true, signCommit: false }),
+				/tell me who you are|no email was given|unable to auto-detect|empty ident name/i,
+			);
+		}).timeout(20_000);
+
 		test('refuses to commit when unrelated files or partial renames are staged in the index', async () => {
 			const expectations: IExecFileExpectation[] = [
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: 'src/unrelated.ts\0.github/instructions/a.md\0' },
 			];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await assert.rejects(
 				() => service.commitFiles('unrelated-op', '/repo', ['/repo/.github/instructions/a.md'], 'Update'),
@@ -988,9 +1298,9 @@ suite('LocalGitService', () => {
 					stdout: `${stagedName}\0.github/skills/my-skill/SKILL.md\0`,
 				},
 				{ args: ['--literal-pathspecs', 'add', '--', '.github/instructions/a.md', '/repo/.github/skills/my-skill'] },
-				{ args: ['commit', '--no-verify', '--no-gpg-sign', '-m', 'Update'] },
+				{ args: ['-c', 'user.useConfigOnly=true', 'commit', '--no-verify', '--no-gpg-sign', '-m', 'Update'] },
 			];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await service.commitFiles(
 				'allowed-staged-op',
@@ -1007,7 +1317,7 @@ suite('LocalGitService', () => {
 			const expectations: IExecFileExpectation[] = [
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 			];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 			const operation = service.commitFiles('cancel-commit', '/repo', ['/repo/a.md'], 'Update');
 			const rejected = assert.rejects(operation, isCancellationError);
 			await service.cancel('cancel-commit');
@@ -1033,15 +1343,15 @@ suite('LocalGitService', () => {
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
 				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
 				{
-					args: ['commit', '-m', 'No changes'],
+					args: ['-c', 'user.useConfigOnly=true', 'commit', '-m', 'No changes'],
 					stdout: 'On branch main\nnothing to commit, working tree clean\n',
 					error: createPullError('Command failed: git commit', '', 1),
 				},
 			];
 
-			await store.add(new LocalGitService(new NullLogService(), createExecFile(notRepoExpectations))).commitFiles('op-1', '/non-repo', ['/non-repo/a.md'], 'msg');
-			await store.add(new LocalGitService(new NullLogService(), createExecFile(missingPathExpectations))).commitFiles('op-2', '/repo', ['/repo/missing.md'], 'msg');
-			await store.add(new LocalGitService(new NullLogService(), createExecFile(nothingToCommitExpectations))).commitFiles('op-3', '/repo', ['/repo/a.md'], 'No changes');
+			await store.add(createMockService(notRepoExpectations)).commitFiles('op-1', '/non-repo', ['/non-repo/a.md'], 'msg');
+			await store.add(createMockService(missingPathExpectations)).commitFiles('op-2', '/repo', ['/repo/missing.md'], 'msg');
+			await store.add(createMockService(nothingToCommitExpectations)).commitFiles('op-3', '/repo', ['/repo/a.md'], 'No changes');
 
 			assert.deepStrictEqual({
 				notRepoRemaining: notRepoExpectations.length,
@@ -1060,9 +1370,9 @@ suite('LocalGitService', () => {
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
 				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
-				{ args: ['commit', '-m', 'Update'], error: lockError },
+				{ args: ['-c', 'user.useConfigOnly=true', 'commit', '-m', 'Update'], error: lockError },
 			];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await assert.rejects(() => service.commitFiles('lock-op', '/repo', ['/repo/a.md'], 'Update'), /index\.lock/);
 			assert.strictEqual(expectations.length, 0);
@@ -1079,9 +1389,9 @@ suite('LocalGitService', () => {
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
 				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
-				{ args: ['commit', '-m', commitMessage], error: signingError },
+				{ args: ['-c', 'user.useConfigOnly=true', 'commit', '-m', commitMessage], error: signingError },
 			];
-			const service = store.add(new LocalGitService(new NullLogService(), createExecFile(expectations)));
+			const service = store.add(createMockService(expectations));
 
 			await assert.rejects(() => service.commitFiles('sign-fail-op', '/repo', ['/repo/a.md'], commitMessage), signingError);
 			assert.strictEqual(expectations.length, 0);
@@ -1346,7 +1656,7 @@ suite('LocalGitService', () => {
 				return { kill: () => true } as cp.ChildProcess;
 			}) as typeof cp.execFile;
 
-			const service = store.add(new LocalGitService(new NullLogService(), execFileStub));
+			const service = store.add(new LocalGitService(new NullLogService(), undefined, execFileStub, 250, 'linux'));
 
 			await assert.rejects(() => service.commitFiles('cancel-between-steps', '/repo', ['/repo/a.md'], 'Update'), isCancellationError);
 			assert.strictEqual(stepCount, 1);
