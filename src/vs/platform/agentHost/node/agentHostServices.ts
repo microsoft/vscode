@@ -139,7 +139,7 @@ export function registerAgentHostCoreServices(services: ServiceCollection, input
 	services.set(IAgentHostSubscriptionService, new SyncDescriptor(AgentHostSubscriptionService));
 	services.set(IAgentHostChangesetOperationService, new SyncDescriptor(AgentHostChangesetOperationService));
 	services.set(IAgentHostFileEditCoordinator, new SyncDescriptor(AgentHostFileEditCoordinator));
-	services.set(IAgentHostToolFileEncodingService, new SyncDescriptor(AgentHostToolFileEncodingService, [undefined]));
+	services.set(IAgentHostToolFileEncodingService, new SyncDescriptor(AgentHostToolFileEncodingService));
 	services.set(IAgentHostReviewService, new SyncDescriptor(AgentHostReviewService));
 	services.set(IAgentHostChangesetService, new SyncDescriptor(AgentHostChangesetService));
 	services.set(IAgentHostCompletions, new SyncDescriptor(AgentHostCompletions));

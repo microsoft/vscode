@@ -12346,16 +12346,13 @@ export class CopilotAgentSession extends Disposable {
 			}
 			if (isEditTool(input.toolName, getToolCommand(input))) {
 				const filePaths = this._getEditFilePaths(input.toolArgs);
-				const { leases, denial } = await this._acquireToolFileEncodings(input, filePaths);
+				const mode = this._getConfiguredAgentMode();
+				await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
+				// Once tracking waited for the host's changes of the files, so the conversion doesn't run while they do.
+				// A denied edit's tracking ends when the tool call completes, like a failed one's.
+				const denial = await this._acquireToolFileEncodings(input, filePaths);
 				if (denial) {
 					return denial;
-				}
-				const mode = this._getConfiguredAgentMode();
-				try {
-					await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
-				} catch (error) {
-					await this._releaseToolFileEncodings(input.toolCallId, leases);
-					throw error;
 				}
 			}
 		} catch (error) {
@@ -12419,42 +12416,41 @@ export class CopilotAgentSession extends Disposable {
 	/**
 	 * Converts the local files an edit tool changes to UTF-8 when they are in
 	 * the configured `files.encoding`, as the runtime's tools only read and
-	 * write UTF-8. Returns the tool call's leases, or a denial of the tool when
-	 * a file couldn't be converted.
+	 * write UTF-8. Returns a denial of the tool when a file can't be converted.
 	 */
-	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[]): Promise<{ readonly leases: readonly IToolFileEncodingLease[]; readonly denial?: PreToolUseHookOutput }> {
+	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[]): Promise<PreToolUseHookOutput | undefined> {
 		const resources = filePaths.map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
 		if (!resources.length) {
-			return { leases: [] };
+			return undefined;
 		}
 		const generation = this._toolFileEncodingGeneration;
 		const results = await Promise.allSettled(resources.map(resource => this._toolFileEncodings.acquireForEdit(this._toolFileEncodingOwner, resource)));
 		const leases = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
-		const failed = results.findIndex(result => result.status === 'rejected');
-		if (failed !== -1 || this._store.isDisposed || generation !== this._toolFileEncodingGeneration) {
-			await Promise.all(leases.map(lease => this._toolFileEncodings.release(lease)));
-			if (failed === -1) {
+		const failed = results.find(result => result.status === 'rejected');
+		if (failed || this._store.isDisposed || generation !== this._toolFileEncodingGeneration) {
+			await Promise.all(leases.map(lease => lease.release()));
+			if (!failed) {
 				// The chat ended or went idle meanwhile, so the tool won't run.
 				throw new CancellationError();
 			}
-			const error = (results[failed] as PromiseRejectedResult).reason;
-			this._logService.warn(`[Copilot:${this.sessionId}] Could not convert ${resources[failed].toString()} to UTF-8 for ${input.toolName}: ${getErrorMessage(error)}`);
-			const reason = `The edit did not run, and ${resources[failed].fsPath} is unchanged: the file is saved in the encoding set by files.encoding, and it could not be converted for editing (${getErrorMessage(error)}).`;
-			return { leases: [], denial: { permissionDecision: 'deny', permissionDecisionReason: reason, additionalContext: reason } };
+			const reason = localize('copilot.toolFileEncodingDenied', "The edit did not run: {0}", getErrorMessage(failed.reason));
+			this._logService.warn(`[Copilot:${this.sessionId}] Denied ${input.toolName}: ${reason}`);
+			return { permissionDecision: 'deny', permissionDecisionReason: reason, additionalContext: reason };
 		}
 		// Without an id the tool's files are released when the chat goes idle.
 		if (input.toolCallId && leases.length) {
 			this._toolCallFileEncodingLeases.set(input.toolCallId, leases);
 		}
-		return { leases };
+		return undefined;
 	}
 
 	/** Call when a tool call finished, whatever its outcome. Only the first call for a tool call releases its files. */
-	private async _releaseToolFileEncodings(toolCallId: string | undefined, leases = toolCallId !== undefined ? this._toolCallFileEncodingLeases.get(toolCallId) : undefined): Promise<void> {
+	private async _releaseToolFileEncodings(toolCallId: string | undefined): Promise<void> {
+		const leases = toolCallId !== undefined ? this._toolCallFileEncodingLeases.get(toolCallId) : undefined;
 		if (toolCallId !== undefined) {
 			this._toolCallFileEncodingLeases.delete(toolCallId);
 		}
-		await Promise.all((leases ?? []).map(lease => this._toolFileEncodings.release(lease)));
+		await Promise.all((leases ?? []).map(lease => lease.release()));
 	}
 
 	/** Repairs what the runtime's `view` tool read as UTF-8 from a file in the configured `files.encoding`. */

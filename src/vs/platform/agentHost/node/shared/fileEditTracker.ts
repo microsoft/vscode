@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { decodeFileEditDiffTexts } from '../fileEditText.js';
 import { isThenable, SequencerByKey } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IArcTextEdit } from '../../../../base/common/editArcTracker.js';
@@ -291,6 +292,13 @@ export class FileEditTracker extends Disposable {
 			diffHitTimeout = counts.hitTimeout ?? false;
 			if (!diffHitTimeout) {
 				initialEdit = createArcTextEditFromDiff(changes, beforeText, afterText);
+			}
+			// Text in another encoding, like Windows-1252, decodes with U+FFFD for each accent, so its lines are counted byte for byte.
+			const [countedBefore, countedAfter] = decodeFileEditDiffTexts(beforeBytes, afterBytes, true);
+			if (countedBefore !== beforeText || countedAfter !== afterText) {
+				const exact = await this._diffComputeService.computeDiffCounts(countedBefore, countedAfter);
+				addedLines = exact.added;
+				removedLines = exact.removed;
 			}
 		} catch (err) {
 			this._logService.warn(`[FileEditTracker] Failed to compute diff counts: ${filePath}`, err);

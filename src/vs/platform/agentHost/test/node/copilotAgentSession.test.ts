@@ -2014,7 +2014,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		services.set(ICopilotHomeService, new TestCopilotHomeService(URI.file('/mock-home'), options?.copilotHome ? URI.file(options.copilotHome) : undefined));
 	}
 	services.set(IAgentHostFileEditCoordinator, options?.fileEditCoordinator ?? disposables.add(new AgentHostFileEditCoordinator()));
-	services.set(IAgentHostToolFileEncodingService, options?.toolFileEncodingService ?? new SyncDescriptor(AgentHostToolFileEncodingService, [undefined]));
+	services.set(IAgentHostToolFileEncodingService, options?.toolFileEncodingService ?? new SyncDescriptor(AgentHostToolFileEncodingService));
 	const terminalManager = disposables.add(new TestAgentHostTerminalManager());
 	services.set(IAgentHostTerminalManager, terminalManager);
 	if (options?.editServices) {
@@ -25890,9 +25890,7 @@ Use the attached image as context.
 				this.calls.push(`acquire ${resource.path}`);
 				return this.acquire(resource);
 			}
-			async release(): Promise<void> {
-				this.calls.push('release');
-			}
+			readonly lease: IToolFileEncodingLease = { release: async () => { this.calls.push('release'); } };
 			async releaseOwner(): Promise<void> {
 				this.calls.push('release chat');
 			}
@@ -25917,20 +25915,28 @@ Use the attached image as context.
 			});
 		});
 
-		test('denies an edit whose file could not be converted, and releases the files of edits that finished or whose chat ended while they were prepared', async () => {
+		test('converts an edit\'s file while the edit is tracked, denies the edit when it can not, and releases the files of edits that finished or whose chat ended while they were prepared', async () => {
 			const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
 			const encodings = new TestToolFileEncodingService();
 			const capturedRuntime: { current?: ICopilotSessionRuntime } = {};
-			const { session } = await createAgentSession(disposables, { captureRuntime: capturedRuntime, fileEditCoordinator, toolFileEncodingService: encodings });
+			const { session, mockSession } = await createAgentSession(disposables, { captureRuntime: capturedRuntime, fileEditCoordinator, toolFileEncodingService: encodings });
 			const runtime = capturedRuntime.current!;
 			const file = URI.file('/repo/config.txt');
-			const hook = { sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs: { path: file.fsPath, old_str: 'a', new_str: 'b' } };
+			const toolArgs = { path: file.fsPath, old_str: 'a', new_str: 'b' };
+			const hook = { sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs };
 
-			encodings.acquire = async () => { throw new Error('EACCES: permission denied'); };
+			let editingWhileConverted: boolean | undefined;
+			encodings.acquire = async () => {
+				editingWhileConverted = fileEditCoordinator.isEditing(file);
+				throw new Error('config.txt can not be converted.');
+			};
+			mockSession.fire('tool.execution_start', { toolCallId: 'tc-denied', toolName: 'edit', arguments: toolArgs } as SessionEventPayload<'tool.execution_start'>['data']);
 			const denied = await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-denied' });
+			mockSession.fire('tool.execution_complete', { toolCallId: 'tc-denied', success: false, error: { message: 'Denied' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			await timeout(0);
 			const editingAfterDenial = fileEditCoordinator.isEditing(file);
 
-			encodings.acquire = async () => ({ owner: 'chat' });
+			encodings.acquire = async () => encodings.lease;
 			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
 			await runtime.handlePostToolUse({ ...hook, toolCallId: 'tc-edit', toolResult: { resultType: 'success', textResultForLlm: 'File updated.' } });
 			const callsAfterEdit = encodings.calls.splice(0);
@@ -25940,17 +25946,19 @@ Use the attached image as context.
 			const preparing = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-preparing' });
 			await timeout(0);
 			session.dispose();
-			acquired.complete({ owner: 'chat' });
+			acquired.complete(encodings.lease);
 			const cancelled = await preparing.then(() => false, error => isCancellationError(error));
 
 			assert.deepStrictEqual({
-				denied: denied?.permissionDecision,
+				denied: denied?.permissionDecisionReason,
+				editingWhileConverted,
 				editingAfterDenial,
 				callsAfterEdit,
 				cancelled,
 				callsAfterDispose: encodings.calls,
 			}, {
-				denied: 'deny',
+				denied: 'The edit did not run: config.txt can not be converted.',
+				editingWhileConverted: true,
 				editingAfterDenial: false,
 				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
 				cancelled: true,
