@@ -85,8 +85,11 @@ export abstract class PaneComposite<MementoType extends object = object> extends
 
 		// The title area represents the merged view too, so include its context actions (e.g. Reset Location).
 		// Skip duplicates and disabled actions: the merged view is the only visible one, so it can't be hidden from here.
+		// Like the activity bar, prefer resetting a moved container over resetting its view, as both are labelled "Reset Location".
 		const menuActionIds = new Set(menuActions.map(action => action.id));
-		const viewPaneActions = this.viewPaneContainer.panes[0].menuActions.getContextMenuActions().filter(action => action instanceof Separator || (action.enabled && !menuActionIds.has(action.id)));
+		const viewPane = this.viewPaneContainer.panes[0];
+		const viewResetActionId = menuActionIds.has(`${this.viewPaneContainer.viewContainer.id}.resetViewContainerLocation`) ? `${viewPane.id}.resetViewLocation` : undefined;
+		const viewPaneActions = viewPane.menuActions.getContextMenuActions().filter(action => action instanceof Separator || (action.enabled && !menuActionIds.has(action.id) && action.id !== viewResetActionId));
 		return Separator.clean(Separator.join([...menuActions], viewPaneActions));
 	}
 
