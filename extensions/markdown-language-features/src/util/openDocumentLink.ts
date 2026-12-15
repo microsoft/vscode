@@ -223,7 +223,7 @@ export function getAbsoluteLocalFileUri(linkText: string): vscode.Uri | undefine
 }
 
 /**
- * Resolves a local file URI to a folder or file target, moving its fragment to the target's `fragment`.
+ * Resolves a local file URI to a folder or file target. Like the language server, only a heading fragment is kept as `fragment`.
  */
 async function resolveLocalFileTarget(uri: vscode.Uri): Promise<proto.ResolvedDocumentLinkTarget> {
 	const target = uri.with({ fragment: '' });
@@ -235,7 +235,8 @@ async function resolveLocalFileTarget(uri: vscode.Uri): Promise<proto.ResolvedDo
 	} catch {
 		// Open missing files too, as relative links do
 	}
-	return { kind: 'file', uri: target, fragment: uri.fragment || undefined };
+	const headingFragment = uri.fragment && !getSelectionFromLocationFragment(uri.fragment) ? uri.fragment : undefined;
+	return { kind: 'file', uri: target, fragment: headingFragment };
 }
 
 /**

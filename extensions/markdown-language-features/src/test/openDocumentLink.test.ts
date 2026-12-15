@@ -113,6 +113,7 @@ suite('Open Markdown document link', () => {
 
 		const targets = {
 			drivePath: await resolve('c:/notes/todo.md#intro'),
+			lineFragment: await resolve('c:/notes/todo.md#L10'),
 			encodedBackslash: await resolve('C:%5Cnotes%5Ctodo.md'),
 			fileUri: await resolve('file:///c:/notes/todo.md'),
 		};
@@ -121,6 +122,7 @@ suite('Open Markdown document link', () => {
 			resolveCalls: 0,
 			targets: {
 				drivePath: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: 'intro' },
+				lineFragment: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: undefined },
 				encodedBackslash: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: undefined },
 				fileUri: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: undefined },
 			},
