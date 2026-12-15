@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { raceTimeout, timeout } from '../../../../../../base/common/async.js';
+import { raceTimeout } from '../../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -25,6 +25,12 @@ import { isMultilineCommand } from '../runInTerminalHelpers.js';
  * SIGINT.
  */
 const clearPromptInputTimeoutMs = 200;
+
+/**
+ * How long to wait for SIGINT sent to an idle prompt to start a new prompt before sending the
+ * command anyway.
+ */
+const newPromptAfterSigIntTimeoutMs = 1000;
 
 function isTerminalLaunchError(value: unknown): value is ITerminalLaunchError {
 	return typeof value === 'object' && value !== null && 'message' in value;
@@ -156,15 +162,6 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 					this._log(`onDone via process exit (${formatExitCodeOrError(exitCodeOrError)})`);
 					return { type: 'processExit', exitCodeOrError } as const;
 				}),
-				// For sync mode, track idle-on-prompt as a race candidate so that
-				// commands complete when the terminal returns to a prompt. For async
-				// mode this is unnecessary — the OutputMonitor handles idle detection
-				// and the strategy result is not awaited.
-				...(this._isSyncMode ? [
-					trackIdleOnPrompt(this._instance, idlePollInterval, store, idlePollInterval, this._logService, { disableFallbacks: true }).then(() => {
-						this._log('onDone via idle prompt');
-					}),
-				] : []),
 			]);
 
 			// Ensure xterm is available
@@ -202,15 +199,28 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 				if (promptInputModel.value.length > 0) {
 					this._log('Prompt is idle but pending input remains; clearing it with SIGINT');
 					staleMarker = this._commandDetection.executingCommandObject?.marker;
+					const newPromptStarted = Event.toPromise(this._commandDetection.onCommandStarted, store);
 					await this._instance.sendText('\x03', false);
-					// Wait a little before running the command, as `runCommand` does, to
-					// avoid the command line being echoed while the ^C is being evaluated
-					await timeout(100);
+					// Wait for the new prompt before sending the command, to avoid the command
+					// line being echoed while the ^C is being evaluated
+					await raceTimeout(newPromptStarted, newPromptAfterSigIntTimeoutMs);
 				}
 			}
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
+
+			// For sync mode, track idle-on-prompt as a race candidate so that
+			// commands complete when the terminal returns to a prompt. Only start
+			// tracking now, so that the prompt SIGINT started above is not taken
+			// for the command finishing. For async mode this is unnecessary — the
+			// OutputMonitor handles idle detection and the strategy result is not
+			// awaited.
+			const idleOnPrompt = this._isSyncMode
+				? trackIdleOnPrompt(this._instance, idlePollInterval, store, idlePollInterval, this._logService, { disableFallbacks: true }).then(() => {
+					this._log('onDone via idle prompt');
+				})
+				: undefined;
 
 			// Execute the command
 			this._log(`Executing command line \`${commandLine}\``);
@@ -223,7 +233,7 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 
 			// Wait for the terminal to idle
 			this._log('Waiting for done event');
-			const onDoneResult = await Promise.race([onDone, alternateBufferPromise.then(() => ({ type: 'alternateBuffer' } as const))]);
+			const onDoneResult = await Promise.race([onDone, ...(idleOnPrompt ? [idleOnPrompt] : []), alternateBufferPromise.then(() => ({ type: 'alternateBuffer' } as const))]);
 			if (onDoneResult && onDoneResult.type === 'disposal') {
 				throw new Error('The terminal was closed');
 			}

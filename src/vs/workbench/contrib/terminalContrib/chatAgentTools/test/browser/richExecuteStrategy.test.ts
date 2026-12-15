@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual, rejects, strictEqual } from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -240,21 +241,24 @@ suite('RichExecuteStrategy', () => {
 		// Without ETX the command runs at the current prompt, finishing with the marker that
 		// `executingCommandObject` already reported from the command start (B) sequence on. Like bash,
 		// Ctrl+U only removes the input before the cursor; a slow response to it only arrives while
-		// `runCommand` waits to send the command, after the strategy stopped waiting for it.
+		// `runCommand` waits to send the command, after the strategy stopped waiting for it. A slow
+		// command ID setup delays sending the command after the prompt that ETX started is idle.
 		const bash = { shellLaunchConfig: { executable: '/bin/bash' }, os: OperatingSystem.Linux };
 		const pwshWindows = { shellLaunchConfig: { executable: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }, os: OperatingSystem.Windows };
-		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; cursorIndex?: number; isCtrlUResponseSlow?: boolean; isExecuting: boolean }> = {
+		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; cursorIndex?: number; isCtrlUResponseSlow?: boolean; isCommandIdSetupSlow?: boolean; isExecuting: boolean }> = {
 			bashCleanPrompt: { shell: bash, promptValue: '', isExecuting: false },
 			bashPendingInput: { shell: bash, promptValue: 'git sta', isExecuting: false },
 			bashPendingInputCursorInMiddle: { shell: bash, promptValue: 'printf STALE', cursorIndex: 7, isExecuting: false },
 			bashPendingInputSlowCtrlUResponse: { shell: bash, promptValue: 'git sta', isCtrlUResponseSlow: true, isExecuting: false },
 			pwshWindowsPendingInput: { shell: pwshWindows, promptValue: 'git sta', isExecuting: false },
+			pwshWindowsPendingInputSlowCommandIdSetup: { shell: pwshWindows, promptValue: 'git sta', isCommandIdSetupSlow: true, isExecuting: false },
 			bashStillExecuting: { shell: bash, promptValue: 'sleep 100', isExecuting: true },
 		};
 		const resultsByScenario: Record<string, { sentTexts: string[]; exitCode: number | undefined; output: string | undefined }> = {};
-		for (const [name, { shell, promptValue, cursorIndex, isCtrlUResponseSlow, isExecuting }] of Object.entries(scenarios)) {
+		for (const [name, { shell, promptValue, cursorIndex, isCtrlUResponseSlow, isCommandIdSetupSlow, isExecuting }] of Object.entries(scenarios)) {
 			const sentTexts: string[] = [];
 			const onCommandFinishedEmitter = new Emitter<{ marker: object; exitCode: number; getOutput(): string }>();
+			const onCommandStartedEmitter = new Emitter<{ marker: object }>();
 			const onDataEmitter = new Emitter<string>();
 			const onDidChangeInputEmitter = new Emitter<{ value: string }>();
 			let currentMarker = {};
@@ -267,8 +271,11 @@ suite('RichExecuteStrategy', () => {
 			const interrupt = () => {
 				sentTexts.push('\x03');
 				onCommandFinishedEmitter.fire({ marker: currentMarker, exitCode: 130, getOutput: () => '^C' });
+				onDataEmitter.fire('\x1b]633;D;130\x07');
+				onDataEmitter.fire('\x1b]633;A\x07');
 				currentMarker = {};
 				promptInputModel.value = '';
+				onCommandStartedEmitter.fire({ marker: currentMarker });
 			};
 			const marker = {
 				line: 0,
@@ -306,6 +313,9 @@ suite('RichExecuteStrategy', () => {
 					}
 				},
 				runCommand: async (commandLine: string, _shouldExecute: boolean, _commandId?: string, _forceBracketedPasteMode?: boolean, _commandLineForMetadata?: string, skipInterrupt?: boolean) => {
+					if (isCommandIdSetupSlow) {
+						await timeout(20);
+					}
 					pendingCtrlUResponse?.();
 					if (!skipInterrupt && promptInputModel.value.length > 0) {
 						interrupt();
@@ -321,6 +331,7 @@ suite('RichExecuteStrategy', () => {
 			} as unknown as ITerminalInstance;
 			const commandDetection = {
 				onCommandFinished: onCommandFinishedEmitter.event,
+				onCommandStarted: onCommandStartedEmitter.event,
 				get executingCommandObject() { return { marker: currentMarker }; },
 				promptInputModel,
 			} as unknown as ICommandDetectionCapability;
@@ -342,6 +353,7 @@ suite('RichExecuteStrategy', () => {
 			bashPendingInputCursorInMiddle: { sentTexts: ['\x15', '\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			bashPendingInputSlowCtrlUResponse: { sentTexts: ['\x15', '\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			pwshWindowsPendingInput: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
+			pwshWindowsPendingInputSlowCommandIdSetup: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 			bashStillExecuting: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
 		});
 	});
