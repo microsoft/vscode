@@ -969,11 +969,41 @@ export class TaskEngine {
 		const cwd = production ? this.app(taskId, appId).repo : lane.worktreePath!;
 		const reason = `${this.task(taskId).id} ${production ? 'production' : 'test'} delivery of ${lane.branch ?? 'the task branch'}`;
 
-		await this.cli(taskId, appId, stage, cwd, ['deployments', 'create', '--version', version, ...scope ? ['--scope', scope] : [], '--reason', reason, '--yes'], token);
+		try {
+			await this.cli(taskId, appId, stage, cwd, ['deployments', 'create', '--version', version, ...scope ? ['--scope', scope] : [], '--reason', reason, '--yes'], token);
+		} catch (error) {
+			if (!(error instanceof TaskEngineError) || error.kind !== 'platform' || !await this.deploymentStarted(taskId, appId, stage, cwd, version, scope, token)) {
+				throw error;
+			}
+		}
+
 		await this.cli(taskId, appId, stage, cwd, ['deployments', 'wait', '--timeout', '1200'], token, 25 * 60_000);
 		await this.record(taskId, appId, stage, { output: `${version}${scope ? ` to ${scope}` : ''}` });
 
+		if (production) {
+			await this.closeIssue(taskId, appId, cwd, version);
+		}
+
 		return next;
+	}
+
+	private async closeIssue(taskId: string, appId: string, cwd: string, version: string): Promise<void> {
+		const task = this.task(taskId);
+
+		if (!task.issue || task.apps.some(other => other.appId !== appId && other.stage !== LaneStage.Merged)) {
+			return;
+		}
+
+		const comment = `Delivered: merged and released to production as ${version}.`;
+
+		await this.ports.cli.run(cwd, ['gh', 'issue', 'close', task.issue.url, '--reason', 'completed', '--comment', comment], 60_000).catch(() => undefined);
+	}
+
+	private async deploymentStarted(taskId: string, appId: string, stage: LaneStage, cwd: string, version: string, scope: string | undefined, token: CancellationToken): Promise<boolean> {
+		const listing = await this.cli(taskId, appId, stage, cwd, ['deployments', 'list', ...scope ? ['--scope', scope] : [], '--limit', '10'], token, 60_000).catch(() => '');
+		const bare = version.replace(/^v/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+		return new RegExp(`\\s${bare}\\s+\\S+\\s+(?:queued|pending|running|success)\\b`).test(listing);
 	}
 
 	private async mergeStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {

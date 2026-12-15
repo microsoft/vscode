@@ -25,7 +25,7 @@ interface IScenario {
 	readonly autoReview?: boolean;
 	readonly reviews?: string[];
 	readonly quality?: { readonly commands: string[][]; readonly codes: number[] };
-	readonly deploy?: { readonly scope: string; readonly failOn?: string };
+	readonly deploy?: { readonly scope: string; readonly failOn?: string; readonly listing?: string };
 	readonly testOutput?: string;
 	readonly tokenBudget?: number;
 	readonly guardStopped?: string;
@@ -98,7 +98,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 
 				calls.push(`cli ${key}`);
 
-				return { code: scenario.deploy?.failOn === key ? 1 : 0, output: key === 'releases create' ? (argv.includes('--stable') ? 'tag v1.0.0' : 'tag v1.0.0-rc.1') : 'ok' };
+				return { code: scenario.deploy?.failOn === key ? 1 : 0, output: key === 'releases create' ? (argv.includes('--stable') ? 'tag v1.0.0' : 'tag v1.0.0-rc.1') : key === 'deployments list' ? scenario.deploy?.listing ?? '' : 'ok' };
 			},
 			pullRequestMerged: async () => false,
 		},
@@ -378,9 +378,24 @@ suite('ActionPlatform task engine', () => {
 		}
 
 		assert.deepStrictEqual([ok, refused, off].map(h => [laneSummary(h.task)[0].stage, h.calls.filter(call => call.startsWith('cli'))]), [
-			[LaneStage.Merged, ['cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli merge', 'cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait']],
+			[LaneStage.Merged, ['cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli merge', 'cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli issue']],
 			[LaneStage.Merge, ['cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge']],
 			[LaneStage.Review, []],
+		]);
+	});
+
+	test('a deploy that the platform already started is followed instead of failing on a transient error', async () => {
+		const started = harness(makeTask(), { autoReview: true, deploy: { scope: 'dev', failOn: 'deployments create', listing: '  amplify-prod 1.0.0 prod  running  platform  2026-12-15T01:21:00Z\n  amplify-dev 1.0.0-rc.1 dev  running  platform  2026-12-15T01:20:38Z' } });
+		const absent = harness(makeTask(), { deploy: { scope: 'dev', failOn: 'deployments create', listing: '  amplify-dev 0.9.0 dev  success  platform  2026-12-15T01:20:38Z' } });
+
+		for (const h of [started, absent]) {
+			await h.engine.runLane('T-1', 'api', CancellationToken.None);
+			h.engine.dispose();
+		}
+
+		assert.deepStrictEqual([started, absent].map(h => [laneSummary(h.task)[0].stage, h.calls.filter(call => call.startsWith('cli deployments'))]), [
+			[LaneStage.Merged, ['cli deployments create', 'cli deployments list', 'cli deployments wait', 'cli deployments create', 'cli deployments list', 'cli deployments wait']],
+			[LaneStage.DeployDev, ['cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list', 'cli deployments create', 'cli deployments list']],
 		]);
 	});
 
