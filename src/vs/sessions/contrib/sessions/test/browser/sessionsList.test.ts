@@ -44,7 +44,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
-import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -3914,6 +3914,49 @@ suite('Sessions - SessionsList', () => {
 					shortcutLabels: ['New Session', 'Automations', 'Customizations'],
 					sessionRows: 0,
 				});
+			} finally {
+				list.closeFind();
+				await timeout(350);
+			}
+		});
+
+		test('keeps the Find message under the input when the list lays out after the header moved (#275261)', async () => {
+			let messageLayouts = 0;
+			const harness = createListHarness(disposables, [createTestSession('session').session], instantiationService => {
+				instantiationService.stub(IContextViewService, new class extends mock<IContextViewService>() {
+					override showContextView(delegate: IContextViewDelegate) {
+						delegate.render(mainWindow.document.createElement('div'));
+						return { close: () => { } };
+					}
+					override hideContextView() { }
+					override layout() {
+						messageLayouts++;
+					}
+				});
+			});
+			const container = harness.createContainer();
+			const findWidgetContainer = mainWindow.document.createElement('div');
+			const listContainer = mainWindow.document.createElement('div');
+			container.append(findWidgetContainer, listContainer);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				findWidgetContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(200, 400);
+			list.openFind();
+
+			try {
+				const findInput = findWidgetContainer.querySelector<HTMLInputElement>('input');
+				assert.ok(findInput);
+				findInput.value = 'no matching session';
+				findInput.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+
+				messageLayouts = 0;
+				list.layout(200, 400);
+
+				assert.strictEqual(messageLayouts, 1);
 			} finally {
 				list.closeFind();
 				await timeout(350);
