@@ -1575,6 +1575,10 @@ export class CopilotAgentSession extends Disposable {
 		return (await this._pluginCommandApi.marketplaces.refresh(name ? { name } : {})).results;
 	}
 
+	async updatePlugin(name: string) {
+		return this._pluginCommandApi.update({ name });
+	}
+
 	private get _pluginCommandApi(): ICopilotPluginCommandApi {
 		return this._pluginMutations.wrap(this._wrapper.session.rpc.plugins);
 	}
