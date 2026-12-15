@@ -25918,7 +25918,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('converts an edit\'s file while the edit is tracked, denies the edit when it can not, and releases the files of edits that finished, also while they were prepared, or whose chat ended', async () => {
+		test('converts an edit\'s file while the edit is tracked, denies the edit when it can not, and releases the files of edits that finished, also before or while they were converted, or whose chat ended', async () => {
 			const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
 			const encodings = new TestToolFileEncodingService();
 			const capturedRuntime: { current?: ICopilotSessionRuntime } = {};
@@ -25941,25 +25941,40 @@ Use the attached image as context.
 
 			encodings.acquire = async () => encodings.lease;
 			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
+			// A tool call whose id is taken, like a subagent's that repeats the root's, doesn't replace its files.
+			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit', agentId: 'agent-1' });
 			await runtime.handlePostToolUse({ ...hook, toolCallId: 'tc-edit', toolResult: { resultType: 'success', textResultForLlm: 'File updated.' } });
 			const callsAfterEdit = encodings.calls.splice(0);
 
 			const isCancelled = (preparing: Promise<unknown>) => preparing.then(() => false, error => isCancellationError(error));
+			const complete = (toolCallId: string) => mockSession.fire('tool.execution_complete', { toolCallId, success: false, error: { message: 'Aborted' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const waiting = URI.file('/repo/waiting.txt');
+			const discarding = new DeferredPromise<void>();
+			const discard = fileEditCoordinator.runExclusive(waiting, () => discarding.p);
+			const completingBeforeConversion = runtime.handlePreToolUse({ ...hook, toolArgs: { ...toolArgs, path: waiting.fsPath }, toolCallId: 'tc-waiting' });
+			await timeout(0);
+			// Like an aborted tool call, which can complete before its pre-tool hook returns, here while its edit waits for a discard of the file.
+			complete('tc-waiting');
+			discarding.complete();
+			await discard;
+			const cancelledBeforeConversion = await isCancelled(completingBeforeConversion);
 			const completedWhileConverted = new DeferredPromise<IToolFileEncodingLease | undefined>();
 			encodings.acquire = () => completedWhileConverted.p;
 			const completing = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-completing' });
 			await timeout(0);
-			// Like an aborted tool call, which can complete before its pre-tool hook returns.
-			mockSession.fire('tool.execution_complete', { toolCallId: 'tc-completing', success: false, error: { message: 'Aborted' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			complete('tc-completing');
 			completedWhileConverted.complete(encodings.lease);
 			const cancelledAfterCompletion = await isCancelled(completing);
 			const callsAfterCompletion = encodings.calls.splice(0);
 
+			const converted = URI.file('/repo/a.txt');
 			const endedWhileConverted = new DeferredPromise<IToolFileEncodingLease | undefined>();
-			encodings.acquire = () => endedWhileConverted.p;
-			const preparing = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-preparing' });
+			encodings.acquire = resource => resource.path === converted.path ? Promise.resolve(encodings.lease) : endedWhileConverted.p;
+			const patch = '*** Begin Patch\n*** Update File: /repo/a.txt\n@@\n-a\n+b\n*** Update File: /repo/b.txt\n@@\n-a\n+b\n*** End Patch';
+			const preparing = runtime.handlePreToolUse({ ...hook, toolName: 'apply_patch', toolArgs: patch, toolCallId: 'tc-preparing' });
 			await timeout(0);
 			session.dispose();
+			const editingConvertedAfterDispose = fileEditCoordinator.isEditing(converted);
 			endedWhileConverted.complete(encodings.lease);
 			const cancelledAfterDispose = await isCancelled(preparing);
 			await timeout(0);
@@ -25969,19 +25984,25 @@ Use the attached image as context.
 				editingWhileConverted,
 				editingAfterDenial,
 				callsAfterEdit,
+				cancelledBeforeConversion,
 				cancelledAfterCompletion,
 				callsAfterCompletion,
+				editingConvertedAfterDispose,
 				cancelledAfterDispose,
 				callsAfterDispose: encodings.calls,
+				editingConverted: fileEditCoordinator.isEditing(converted),
 			}, {
 				denied: 'The edit did not run: config.txt can not be converted.',
 				editingWhileConverted: true,
 				editingAfterDenial: false,
 				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
+				cancelledBeforeConversion: true,
 				cancelledAfterCompletion: true,
 				callsAfterCompletion: ['acquire /repo/config.txt', 'release'],
+				editingConvertedAfterDispose: true,
 				cancelledAfterDispose: true,
-				callsAfterDispose: ['acquire /repo/config.txt', 'release'],
+				callsAfterDispose: ['acquire /repo/a.txt', 'acquire /repo/b.txt', 'release', 'release'],
+				editingConverted: false,
 			});
 		});
 
