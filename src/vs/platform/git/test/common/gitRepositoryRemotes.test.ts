@@ -212,6 +212,56 @@ suite('gitRepositoryRemotes', () => {
 			});
 		});
 
+		test('skips upstream remote lookup when includeUpstreamRemote is false', async () => {
+			const rootPath = URI.file('/work/repo').fsPath;
+			let upstreamCalled = false;
+			const localGitService = new class extends mock<ILocalGitService>() {
+				override async getRepositoryRoot(): Promise<string | undefined> {
+					return rootPath;
+				}
+				override async getFetchRemotes(): Promise<readonly ILocalGitRemote[]> {
+					return [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' }];
+				}
+				override async getUpstreamRemote(): Promise<string | undefined> {
+					upstreamCalled = true;
+					return 'upstream';
+				}
+			}();
+
+			const readPaths: string[] = [];
+			const remoteFileService = upcastPartial<IFileService>({
+				hasProvider: () => true,
+				stat: async (resource: URI) => {
+					if (resource.path === '/remote/repo/.git') {
+						return upcastPartial<IFileStatWithMetadata>({ isDirectory: true });
+					}
+					throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+				},
+				readFile: async (resource: URI) => {
+					readPaths.push(resource.path);
+					if (resource.path === '/remote/repo/.git/config') {
+						return upcastPartial<IFileContent>({ value: VSBuffer.fromString('[remote "origin"]\n\turl = https://github.com/microsoft/vscode.git\n') });
+					}
+					throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+				},
+			});
+
+			const local = await resolveGitRepositoryRemotes(URI.file('/work/repo'), localGitService, createFileService({}), undefined, { includeUpstreamRemote: false });
+			const remote = await resolveGitRepositoryRemotes(URI.parse('vscode-remote://ssh-remote+host/remote/repo'), new NullLocalGitService(), remoteFileService, undefined, { includeUpstreamRemote: false });
+
+			assert.deepStrictEqual({
+				upstreamCalled,
+				localUpstream: local?.upstreamRemote,
+				remoteUpstream: remote?.upstreamRemote,
+				readPaths,
+			}, {
+				upstreamCalled: false,
+				localUpstream: undefined,
+				remoteUpstream: undefined,
+				readPaths: ['/remote/repo/.git/config'],
+			});
+		});
+
 		test('propagates unexpected errors from ILocalGitService', async () => {
 			const localGitService = new class extends mock<ILocalGitService>() {
 				override async getRepositoryRoot(): Promise<string | undefined> {
