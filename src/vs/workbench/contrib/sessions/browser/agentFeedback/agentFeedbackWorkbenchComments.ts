@@ -9,7 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, runOnChange } from '../../../../../base/common/observable.js';
-import { isEqual } from '../../../../../base/common/resources.js';
+import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -21,6 +21,8 @@ import { IModelService } from '../../../../../editor/common/services/model.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { ILocalizedString } from '../../../../../platform/action/common/action.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { getAgentHostContentFileUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentFeedbackAuthorValue, authorForFeedbackKind } from '../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, ContextKeyExpression } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -29,6 +31,8 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
+import { isIChatSessionFileChange2 } from '../../../../common/chatSessionFileChange.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ICommentController, ICommentInfo, ICommentService, INotebookCommentInfo } from '../../../comments/browser/commentService.js';
 import { CommentController } from '../../../comments/browser/commentsController.js';
@@ -39,16 +43,15 @@ import { IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { IGitHubPullRequestRef } from '../../../../services/sessions/common/session.js';
-import { AGENTS_WINDOW_PR_COMMENTS_SETTING, createAgentFeedbackContext, getDraftFeedbackSessionResource, getPRCommentPullRequests } from './agentFeedbackEditorUtils.js';
+import { AGENTS_WINDOW_PR_COMMENTS_SETTING, createAgentFeedbackContext, getDraftFeedbackSessionResource, getPRCommentPullRequests, getSessionChangeForResource, isSyntheticDiffResource, observeDiffFiles } from './agentFeedbackEditorUtils.js';
 import { acceptIcon, deleteIcon, editIcon, hideIcon } from './agentFeedbackEditorWidget.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { getSessionEditorComments, ISessionEditorComment, SessionEditorCommentSource, toSessionEditorCommentId } from './sessionEditorComments.js';
 
 const AGENT_FEEDBACK_COMMENT_CONTROLLER_ID = 'vscode.agentFeedback';
 
-
-function getThreadKey(sessionResource: URI, commentId: string): string {
-	return `${sessionResource.toString()}\n${commentId}`;
+function getThreadKey(sessionResource: URI, commentId: string, resource: URI): string {
+	return `${getComparisonKey(sessionResource)}\n${commentId}\n${getComparisonKey(resource)}`;
 }
 
 /**
@@ -128,8 +131,9 @@ class AgentFeedbackCommentThread extends Disposable implements CommentThread<IRa
 	private constructor(
 		readonly commentThreadHandle: number,
 		readonly threadId: string,
-		readonly sessionResource: URI | undefined,
+		readonly sessionResource: URI,
 		readonly resourceUri: URI,
+		readonly fileUri: URI,
 		range: IRange,
 		label: string,
 		contextValue: string,
@@ -146,17 +150,17 @@ class AgentFeedbackCommentThread extends Disposable implements CommentThread<IRa
 		this._collapsibleState = collapsibleState;
 	}
 
-	static forComment(handle: number, comment: ISessionEditorComment, collapsibleState: CommentThreadCollapsibleState): AgentFeedbackCommentThread {
+	static forComment(handle: number, comment: ISessionEditorComment, resource: URI, collapsibleState: CommentThreadCollapsibleState): AgentFeedbackCommentThread {
 		// An Agent Host mirrors pull request comments as agent feedback, so they are told apart by their kind rather than their source.
 		const thread = comment.kind === AgentFeedbackKind.PRReview
-			? new AgentFeedbackCommentThread(handle, comment.id, comment.sessionResource, comment.resourceUri, comment.range, localize('agentFeedback.prReviewThreadLabel', "Pull Request Review"), 'prReviewComment', false, collapsibleState)
-			: new AgentFeedbackCommentThread(handle, comment.id, comment.sessionResource, comment.resourceUri, comment.range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', false, collapsibleState);
+			? new AgentFeedbackCommentThread(handle, comment.id, comment.sessionResource, resource, comment.resourceUri, comment.range, localize('agentFeedback.prReviewThreadLabel', "Pull Request Review"), 'prReviewComment', false, collapsibleState)
+			: new AgentFeedbackCommentThread(handle, comment.id, comment.sessionResource, resource, comment.resourceUri, comment.range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', false, collapsibleState);
 		thread.update(comment);
 		return thread;
 	}
 
-	static forTemplate(handle: number, threadId: string, sessionResource: URI | undefined, resource: URI, range: IRange, editorId: string | undefined): AgentFeedbackCommentThread {
-		const thread = new AgentFeedbackCommentThread(handle, threadId, sessionResource, resource, range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', true, CommentThreadCollapsibleState.Expanded);
+	static forTemplate(handle: number, threadId: string, sessionResource: URI, resource: URI, file: URI, range: IRange, editorId: string | undefined): AgentFeedbackCommentThread {
+		const thread = new AgentFeedbackCommentThread(handle, threadId, sessionResource, resource, file, range, localize('agentFeedback.commentThreadLabel', "Agent Feedback"), 'agentFeedback', true, CommentThreadCollapsibleState.Expanded);
 		thread.editorId = editorId;
 		return thread;
 	}
@@ -279,6 +283,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	private readonly _templates = this._register(new DisposableMap<string, AgentFeedbackCommentThread>());
 	private readonly _prReviewStateListeners = this._register(new DisposableMap<string>());
 	private readonly _controllerRegistration = this._register(new MutableDisposable());
+	private readonly _diffFiles;
 	private _nextThreadHandle = 1;
 	private _nextTemplateId = 1;
 	/** A revealed comment whose thread has not been created yet. */
@@ -291,9 +296,12 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		@IModelService private readonly _modelService: IModelService,
 		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IEditorService editorService: IEditorService,
+		@IAgentHostConnectionsService private readonly _agentHostConnectionsService: IAgentHostConnectionsService,
 	) {
 		super();
 
+		this._diffFiles = observeDiffFiles(editorService);
 		const enabled = observableConfigValue(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, false, _configurationService);
 		this._register(runOnChange(observableConfigValue(AGENTS_WINDOW_PR_COMMENTS_SETTING, false, _configurationService), () => {
 			for (const template of this._templates.values()) {
@@ -302,6 +310,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		}));
 		this._register(autorun(reader => {
 			if (enabled.read(reader)) {
+				this._diffFiles.keepObserved(reader.store);
 				this._registerController();
 			} else {
 				this._controllerRegistration.clear();
@@ -317,9 +326,10 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 				this._pruneCommentThreads(sessionResource, this._getSessionComments(sessionResource));
 			}
 		}));
-		this._register(this._agentFeedbackService.onDidRevealSessionComment(({ sessionResource, commentId }) => {
+		this._register(this._agentFeedbackService.onDidRevealSessionComment(({ sessionResource, commentId, resourceUri }) => {
 			if (this._controllerRegistration.value && commentId) {
-				this._revealCommentThread(getThreadKey(sessionResource, commentId));
+				const change = getSessionChangeForResource(sessionResource, resourceUri, this._agentFeedbackService);
+				this._revealCommentThread(getThreadKey(sessionResource, commentId, change?.modifiedUri ?? change?.originalUri ?? resourceUri));
 			}
 		}));
 		this._register(Event.any(
@@ -335,10 +345,11 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 
 	getDocumentComments(resource: URI): Promise<ICommentInfo> {
 		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(resource);
-		const commentThreads = sessionResource ? this._getCommentThreads(sessionResource, resource) : [];
+		const file = sessionResource && this._getFeedbackFile(sessionResource, resource);
+		const commentThreads = sessionResource && file ? this._getCommentThreads(sessionResource, resource, file) : [];
 		const templateThreads = [...this._templates.values()].filter(thread => isEqual(thread.resourceUri, resource));
 		const model = this._modelService.getModel(resource);
-		if (sessionResource) {
+		if (sessionResource && file) {
 			this._prefetchPullRequests(sessionResource, resource);
 		}
 
@@ -348,7 +359,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			threads: [...commentThreads, ...templateThreads],
 			commentingRanges: {
 				resource,
-				ranges: sessionResource && model ? [model.getFullModelRange()] : [],
+				ranges: file && model ? [model.getFullModelRange()] : [],
 				fileComments: false,
 				showRangeBar: false,
 			},
@@ -368,8 +379,13 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			return Promise.resolve();
 		}
 		const revivedResource = URI.revive(resource);
+		const sessionResource = this._agentFeedbackService.getFeedbackSessionResource(revivedResource);
+		const file = sessionResource && this._getFeedbackFile(sessionResource, revivedResource);
+		if (!sessionResource || !file) {
+			return Promise.resolve();
+		}
 		const threadId = `agentFeedback-template-${this._nextTemplateId++}`;
-		const thread = AgentFeedbackCommentThread.forTemplate(this._nextThreadHandle++, threadId, this._agentFeedbackService.getFeedbackSessionResource(revivedResource), revivedResource, range, editorId);
+		const thread = AgentFeedbackCommentThread.forTemplate(this._nextThreadHandle++, threadId, sessionResource, revivedResource, file, range, editorId);
 		this._templates.set(threadId, thread);
 		const pullRequests = this._peekPullRequestsForNewComment(thread);
 		if (pullRequests.length) {
@@ -441,7 +457,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			return Promise.resolve();
 		}
 		if (thread instanceof AgentFeedbackCommentThread && !thread.isTemplate && !thread.isDisposed && thread.comment && thread.canReply) {
-			this._addReply(thread.comment, text);
+			this._addReply(thread.comment, thread.resourceUri, text);
 			return Promise.resolve();
 		}
 
@@ -452,7 +468,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		const { template, sessionResource, range } = newComment;
 		const resource = template.resourceUri;
 		const editor = this._getEditor(resource, template.editorId);
-		this._agentFeedbackService.addFeedback(sessionResource, resource, range, text, undefined, editor ? createAgentFeedbackContext(editor, this._codeEditorService, resource, range) : undefined);
+		this._agentFeedbackService.addFeedback(sessionResource, template.fileUri, range, text, undefined, editor ? createAgentFeedbackContext(editor, this._codeEditorService, resource, range) : undefined);
 		this.deleteCommentThreadMain(template.threadId);
 		return Promise.resolve();
 	}
@@ -518,7 +534,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		switch (action) {
 			case AgentFeedbackCommentAction.Share:
 				if (comment.canConvertToAgentFeedback) {
-					this._convertToAgentFeedback(comment, comment.text);
+					this._convertToAgentFeedback(comment, thread.resourceUri, comment.text);
 				} else if (comment.source === SessionEditorCommentSource.AgentFeedback) {
 					this._agentFeedbackService.acceptFeedback(comment.sessionResource, comment.sourceId);
 					this._agentFeedbackService.setNavigationAnchor(comment.sessionResource, comment.id);
@@ -559,34 +575,34 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		if (comment.source === SessionEditorCommentSource.AgentFeedback) {
 			this._agentFeedbackService.updateFeedback(comment.sessionResource, comment.sourceId, newText);
 		} else {
-			this._convertToAgentFeedback(comment, newText);
+			this._convertToAgentFeedback(comment, thread.resourceUri, newText);
 		}
 	}
 
 	/** Pull request review comments are converted to agent feedback first, so the reply is part of the same feedback. */
-	private _addReply(comment: ISessionEditorComment, text: string): void {
+	private _addReply(comment: ISessionEditorComment, resource: URI, text: string): void {
 		if (comment.source === SessionEditorCommentSource.AgentFeedback) {
 			this._agentFeedbackService.addReply(comment.sessionResource, comment.sourceId, text);
 			return;
 		}
-		const feedback = this._convertToAgentFeedback(comment, comment.text);
+		const feedback = this._convertToAgentFeedback(comment, resource, comment.text);
 		if (feedback) {
 			this._agentFeedbackService.addReply(comment.sessionResource, feedback.id, text);
 		}
 	}
 
-	private _convertToAgentFeedback(comment: ISessionEditorComment, text: string): IAgentFeedback | undefined {
+	private _convertToAgentFeedback(comment: ISessionEditorComment, resource: URI, text: string): IAgentFeedback | undefined {
 		if (!comment.canConvertToAgentFeedback) {
 			return undefined;
 		}
-		const editor = this._getEditor(comment.resourceUri);
+		const editor = this._getEditor(resource);
 		const feedback = this._agentFeedbackService.addFeedback(
 			comment.sessionResource,
 			comment.resourceUri,
 			comment.range,
 			text,
 			comment.suggestion,
-			editor ? createAgentFeedbackContext(editor, this._codeEditorService, comment.resourceUri, comment.range) : undefined,
+			editor ? createAgentFeedbackContext(editor, this._codeEditorService, resource, comment.range) : undefined,
 			comment.sourceId,
 			AgentFeedbackKind.PRReview,
 			undefined,
@@ -747,7 +763,32 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		);
 	}
 
-	private _getCommentThreads(sessionResource: URI, resource: URI): AgentFeedbackCommentThread[] {
+	/** Feedback belongs to the file on the modified side, or the original side for a deletion. */
+	private _getFeedbackFile(sessionResource: URI, resource: URI): URI | undefined {
+		if (isSyntheticDiffResource(resource)) {
+			return undefined;
+		}
+
+		const file = this._diffFiles.get().get(resource);
+		if (file) {
+			return file;
+		}
+
+		const change = getSessionChangeForResource(sessionResource, resource, this._agentFeedbackService);
+		const isOriginal = file === null || (isEqual(change?.originalUri, resource) && !isEqual(change?.modifiedUri, resource));
+		if (isOriginal && (!change || change.modifiedUri)) {
+			return undefined;
+		}
+		if (isIChatSessionFileChange2(change)) {
+			return change.uri;
+		}
+
+		// Standalone edit diffs can display snapshots that aren't part of the chat's current changes.
+		const hostFile = getAgentHostContentFileUri(resource);
+		return hostFile ? this._agentHostConnectionsService.getConnectionByAuthority(resource.authority)?.resourceUris.fromAgentHost(hostFile) : resource;
+	}
+
+	private _getCommentThreads(sessionResource: URI, resource: URI, file: URI): AgentFeedbackCommentThread[] {
 		const sessionKey = sessionResource.toString();
 		if (!this._prReviewStateListeners.has(sessionKey)) {
 			this._prReviewStateListeners.set(sessionKey, runOnChange(this._codeReviewService.getPRReviewState(sessionResource), () => {
@@ -766,11 +807,12 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 		const comments = this._getSessionComments(sessionResource);
 		this._pruneCommentThreads(sessionResource, comments);
 		return comments
-			.filter(comment => isEqual(comment.resourceUri, resource))
-			.map(comment => this._getCommentThread(getThreadKey(sessionResource, comment.id), comment));
+			.filter(comment => isEqual(comment.resourceUri, resource) || isEqual(comment.resourceUri, file))
+			.map(comment => this._getCommentThread(comment, resource));
 	}
 
-	private _getCommentThread(key: string, comment: ISessionEditorComment): AgentFeedbackCommentThread {
+	private _getCommentThread(comment: ISessionEditorComment, resource: URI): AgentFeedbackCommentThread {
+		const key = getThreadKey(comment.sessionResource, comment.id, resource);
 		let thread = this._commentThreads.get(key);
 		if (thread) {
 			thread.update(comment);
@@ -783,16 +825,19 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			this._pendingRevealThreadKey = undefined;
 		}
 		const collapsibleState = isRevealed || comment.state !== AgentFeedbackState.Resolved ? CommentThreadCollapsibleState.Expanded : CommentThreadCollapsibleState.Collapsed;
-		thread = AgentFeedbackCommentThread.forComment(this._nextThreadHandle++, comment, collapsibleState);
+		thread = AgentFeedbackCommentThread.forComment(this._nextThreadHandle++, comment, resource, collapsibleState);
 		this._commentThreads.set(key, thread);
 		return thread;
 	}
 
-	/** Disposes the threads of a session whose comments are gone. */
+	/** Disposes threads whose comments are gone or whose diff snapshots have been released. */
 	private _pruneCommentThreads(sessionResource: URI, comments: readonly ISessionEditorComment[]): void {
-		const liveKeys = new Set(comments.map(comment => getThreadKey(sessionResource, comment.id)));
+		const liveIds = new Set(comments.map(comment => comment.id));
 		for (const [key, thread] of [...this._commentThreads]) {
-			if (isEqual(thread.sessionResource, sessionResource) && !liveKeys.has(key)) {
+			if (!isEqual(thread.sessionResource, sessionResource)) {
+				continue;
+			}
+			if (!liveIds.has(thread.threadId) || (!isEqual(thread.resourceUri, thread.fileUri) && !this._modelService.getModel(thread.resourceUri))) {
 				this._commentThreads.deleteAndDispose(key);
 			}
 		}

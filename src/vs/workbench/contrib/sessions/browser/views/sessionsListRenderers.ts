@@ -403,6 +403,8 @@ export interface ISessionRowConfig {
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
+	/** The title a session's row shows instead of the session's own title, such as the automation that started it. */
+	readonly getTitle?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly externalApplicationBadgeMode?: IObservable<ExternalSessionApplicationBadgeMode>;
 	readonly externalApplicationBadgeShowFrom?: IObservable<boolean>;
 	readonly reportExternalApplicationBadgeModeExperimentTrigger?: () => void;
@@ -1418,8 +1420,6 @@ export interface ISessionOnboardingTarget {
 	readonly archiveAction: boolean;
 }
 
-const SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS = 'external-application-badge-hovered';
-
 export interface ISessionItemTemplate {
 	readonly container: HTMLElement;
 	scheduledIndicator?: HTMLElement;
@@ -1595,12 +1595,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const externalApplicationBadge = DOM.append(titleRow, $('span.session-external-application-badge.session-external-application-badge-title'));
 		externalApplicationBadge.setAttribute('aria-hidden', 'true');
 		const externalApplicationBadgeLabel = DOM.append(externalApplicationBadge, $('span.session-external-application-badge-label'));
-		disposables.add(DOM.addDisposableListener(externalApplicationBadge, DOM.EventType.MOUSE_ENTER, () => {
-			externalApplicationBadge.closest('.monaco-list-row')?.classList.add(SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS);
-		}));
-		disposables.add(DOM.addDisposableListener(externalApplicationBadge, DOM.EventType.MOUSE_LEAVE, () => {
-			externalApplicationBadge.closest('.monaco-list-row')?.classList.remove(SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS);
-		}));
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-title-input.session-inline-rename-input'));
@@ -1724,7 +1718,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			scheduledSessionResources ? reader => scheduledSessionResources.read(reader).has(element.resource.toString()) : undefined);
 		const groupDepth = this.options.getGroupDepth?.(element) ?? 0;
 		setSessionGroupDepth(template.container, groupDepth);
-		template.container.closest('.monaco-list-row')?.classList.remove(SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS);
 		template.renderedSession.set(element, undefined);
 		template.elementDisposables.add(toDisposable(() => {
 			template.renderedSession.set(undefined, undefined);
@@ -2085,7 +2078,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 		// Title — reactive
 		template.elementDisposables.add(autorun(reader => {
-			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
+			const titleText = comparisonAttemptLabel ?? this.rowConfig.getTitle?.(element, reader) ?? element.title.read(reader);
 			template.title.set(titleText, matches);
 		}));
 		const removeHighPriority = this.options.removeHighPriority;
@@ -4095,7 +4088,7 @@ export class SessionsAccessibilityProvider {
 		const attentionSignal = attentionChanged(this, this.attentionService, () => sessionAttentionResources(element, this.rowConfig));
 		return derived(this, reader => {
 			attentionSignal.read(reader);
-			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
+			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? this.rowConfig.getTitle?.(element, reader) ?? element.title.read(reader);
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
 			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), showMetadataWhileActive);

@@ -19935,6 +19935,7 @@ suite('CopilotAgentSession', () => {
 			// the attachment keeps its plain display name.
 			assert.deepStrictEqual(mockSession.sendRequests, [{
 				prompt: `use this\n\n<reminder>\n${expectedSnapshotReadonlyNote([snapshotUri.fsPath])}\n</reminder>`,
+				displayPrompt: 'use this',
 				attachments: [{
 					type: 'file',
 					path: snapshotUri.fsPath,
@@ -42398,6 +42399,43 @@ Use the attached image as context.
 
 			assert.strictEqual(await session.resolveMcpAuthentication({ resource: 'https://api.githubcopilot.com/mcp', scopes: ['repo', 'notifications'], token: 'token-1' }), true);
 			assert.deepStrictEqual(await authPromise, { kind: 'token', accessToken: 'token-1' });
+		});
+
+		test('MCP auth request requires the configured scopes when the challenge names none', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+
+			const authPromise = runtime.handleMcpAuthRequest({
+				requestId: 'auth-configured-scopes',
+				serverName: 'slack',
+				serverUrl: 'https://mcp.slack.com/mcp',
+				reason: 'initial',
+				staticClientConfig: { clientId: 'configured-client-id', publicClient: true, scope: 'search:read.public users:read' },
+				configuredScope: 'search:read.public users:read',
+				resourceMetadata: JSON.stringify({
+					resource: 'https://mcp.slack.com',
+					authorization_servers: ['https://mcp.slack.com'],
+					scopes_supported: ['chat:write', 'search:read.public', 'users:read'],
+				}),
+				wwwAuthenticateParams: { resourceMetadataUrl: 'https://mcp.slack.com/.well-known/oauth-protected-resource' },
+			}, { sessionId: 'test-session-1' });
+
+			const signal = await waitForSignal(s => isAction(s, ActionType.SessionCustomizationUpdated)) as IAgentActionSignal;
+			const customization = (signal.action as Extract<SessionAction, { type: ActionType.SessionCustomizationUpdated }>).customization;
+			if (customization.type !== CustomizationType.McpServer || customization.state.kind !== McpServerStatus.AuthRequired) {
+				assert.fail('Expected an MCP server that requires authentication');
+			}
+
+			assert.deepStrictEqual({
+				requiredScopes: customization.state.requiredScopes,
+				resolvedWithFewerScopes: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['users:read'], token: 'partial-token' }),
+				resolved: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['search:read.public', 'users:read'], token: 'token-1' }),
+				result: await authPromise,
+			}, {
+				requiredScopes: ['search:read.public', 'users:read'],
+				resolvedWithFewerScopes: false,
+				resolved: true,
+				result: { kind: 'token', accessToken: 'token-1' },
+			});
 		});
 
 		test('initial auth for a server impersonating the GitHub MCP name uses the normal auth flow', async () => {

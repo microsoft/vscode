@@ -44,7 +44,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
-import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -303,11 +303,13 @@ suite('Sessions - SessionsList', () => {
 				assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
 			});
 
-			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+			function renderWorkspaceList(compact: boolean) {
 				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
 				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
 				const harness = createNestedStatusHarness([parent.session, sibling.session]);
-				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 				const container = harness.createContainer(400, 500);
 				for (const size of [2, 6, 8, 10, 12, 16, 36]) {
 					container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
@@ -322,14 +324,36 @@ suite('Sessions - SessionsList', () => {
 				list.layout(500, 400);
 				const left = (label: string) => [...container.querySelectorAll('.session-section-label, .session-title, .session-chat-title')]
 					.find(element => element.textContent === label)!.getBoundingClientRect().left;
-				const chatItem = container.querySelector<HTMLElement>('.session-chat-item')!;
-				const chatTitle = chatItem.querySelector<HTMLElement>('.session-chat-title-row')!;
+				return { container, configuration, left };
+			}
+
+			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+				const { left } = renderWorkspaceList(compact);
 				assert.deepStrictEqual({
 					belowWorkspace: left('Sibling') > left('project'),
 					siblingsAligned: left('Sibling') === left('Parent'),
-					belowParent: left('Peer') > left('Parent'),
-					noUnusedStatusSlot: chatTitle.getBoundingClientRect().left === chatItem.getBoundingClientRect().left + parseFloat(mainWindow.getComputedStyle(chatItem).paddingLeft),
-				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true, noUnusedStatusSlot: true });
+					chatStepPastParent: left('Peer') - left('Parent'),
+				}, { belowWorkspace: true, siblingsAligned: true, chatStepPastParent: 12 });
+			});
+
+			test(`grows each step with workbench.tree.indent, as tree levels do, without padding the tree (compact: ${compact})`, () => {
+				const { container, configuration, left } = renderWorkspaceList(compact);
+				const layout = () => ({
+					sessionStep: left('Parent') - left('project'),
+					chatStep: left('Peer') - left('Parent'),
+					treePadding: [...container.querySelectorAll<HTMLElement>('.monaco-tl-twistie')].map(twistie => parseFloat(twistie.style.paddingLeft || '0')).filter(padding => padding !== 0),
+					// Rows whose indent box reveals more guides than their hierarchy draws show stray lines.
+					rowsWithStrayGuides: [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].filter(row => {
+						const indent = row.querySelector<HTMLElement>('.monaco-tl-indent')!;
+						const right = indent.getBoundingClientRect().right;
+						const shown = [...indent.querySelectorAll<HTMLElement>('.indent-guide')].filter(guide => guide.getBoundingClientRect().left < right).length;
+						return shown > Number(row.style.getPropertyValue('--session-indent-guides-indented') || 0);
+					}).map(row => row.getAttribute('aria-label')),
+				});
+				const before = layout();
+				configuration.setUserConfiguration('workbench.tree.indent', 20);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'workbench.tree.indent' }));
+				assert.deepStrictEqual([before.rowsWithStrayGuides, layout()], [[], { sessionStep: before.sessionStep + 12, chatStep: before.chatStep + 12, treePadding: [], rowsWithStrayGuides: [] }]);
 			});
 		}
 
@@ -3914,6 +3938,49 @@ suite('Sessions - SessionsList', () => {
 					shortcutLabels: ['New Session', 'Automations', 'Customizations'],
 					sessionRows: 0,
 				});
+			} finally {
+				list.closeFind();
+				await timeout(350);
+			}
+		});
+
+		test('keeps the Find message under the input when the list lays out after the header moved (#275261)', async () => {
+			let messageLayouts = 0;
+			const harness = createListHarness(disposables, [createTestSession('session').session], instantiationService => {
+				instantiationService.stub(IContextViewService, new class extends mock<IContextViewService>() {
+					override showContextView(delegate: IContextViewDelegate) {
+						delegate.render(mainWindow.document.createElement('div'));
+						return { close: () => { } };
+					}
+					override hideContextView() { }
+					override layout() {
+						messageLayouts++;
+					}
+				});
+			});
+			const container = harness.createContainer();
+			const findWidgetContainer = mainWindow.document.createElement('div');
+			const listContainer = mainWindow.document.createElement('div');
+			container.append(findWidgetContainer, listContainer);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				findWidgetContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(200, 400);
+			list.openFind();
+
+			try {
+				const findInput = findWidgetContainer.querySelector<HTMLInputElement>('input');
+				assert.ok(findInput);
+				findInput.value = 'no matching session';
+				findInput.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+
+				messageLayouts = 0;
+				list.layout(200, 400);
+
+				assert.strictEqual(messageLayouts, 1);
 			} finally {
 				list.closeFind();
 				await timeout(350);
@@ -9303,7 +9370,7 @@ suite('Sessions - SessionsList', () => {
 					const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
-					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, indentItems);
+					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
 					configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 					instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 						override readonly decisions = constObservable(new Map());

@@ -73,7 +73,8 @@ export interface IChatRequestSubmission {
 	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
-	readonly fromSuggestion?: { readonly id: string };
+	/** The suggestion the request uses: `identical` when it is exactly the suggestion's words, which the user didn't take. */
+	readonly fromSuggestion?: { readonly id: string; readonly identical?: true };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
@@ -102,6 +103,8 @@ export interface IChatInputSuggestionService {
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	/** The id of the composer reply the user took with Tab and still holds. */
 	getTakenSuggestion(session: URI): string | undefined;
+	/** The id of the composer reply, not dismissed, whose words `text` exactly is. */
+	getIdenticalSuggestion(session: URI, text: string): string | undefined;
 	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
 	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;

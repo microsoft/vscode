@@ -66,7 +66,7 @@ import { checkModeOption } from '../../common/chat.js';
 import { IChatAgentAttachmentCapabilities, IChatAgentCommand, IChatAgentData, IChatAgentService, UserSelectedTools } from '../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, inChatEditingSessionContextKey, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
-import { IChatLayoutService } from '../../common/widget/chatLayoutService.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../common/widget/chatLayoutService.js';
 import { IChatModel, IChatModelInputState, IChatResponseModel, logChangesToStateModel } from '../../common/model/chatModel.js';
 import { isChatModelIdle } from '../../common/model/chatModelIdle.js';
 import { ChatMode, getModeNameForTelemetry, IChatMode } from '../../common/chatModes.js';
@@ -90,7 +90,7 @@ import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, Nex
 import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
@@ -299,20 +299,6 @@ type ChatPromptRunClassification = {
 	extensionId?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Identifier of the extension that contributed the prompt, when applicable.' };
 	promptName?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Name of the core or extension-contributed prompt.' };
 	promptNameHash?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Hashed name of local or user prompt for privacy.' };
-};
-
-type ChatThinkingStyleUsageEvent = {
-	thinkingStyle: ThinkingDisplayMode;
-	location: ChatAgentLocation;
-	requestKind: 'submit' | 'rerun';
-};
-
-type ChatThinkingStyleUsageClassification = {
-	owner: 'justschen';
-	comment: 'Event fired when a chat request uses the configured thinking style rendering mode.';
-	thinkingStyle: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configured rendering mode for thinking content.' };
-	location: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The location where the request was made.' };
-	requestKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the request was a new submit or a rerun.' };
 };
 
 const supportsAllAttachments: Required<Omit<IChatAgentAttachmentCapabilities, 'terminalCommandPrefix'>> = {
@@ -525,7 +511,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private readonly chatSuggestNextWidget: ChatSuggestNextWidget;
 
 	private bodyDimension: dom.Dimension | undefined;
-	private maximumWidth = 950;
+	/** The size last passed to {@link layout}, before the maximum width is applied. */
+	private requestedLayoutDimension: dom.Dimension | undefined;
+	private maximumWidthOverride: number | undefined;
 	private visibleChangeCount = 0;
 	private requestInProgress: IContextKey<boolean>;
 	private hasActiveRequest: IContextKey<boolean>;
@@ -1346,7 +1334,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		this._register(this.chatSuggestNextWidget.onDidChangeHeight(() => {
 			if (this.bodyDimension) {
-				this.layout(this.bodyDimension.height, this.bodyDimension.width);
+				this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 			}
 		}));
 		this._register(this.chatSuggestNextWidget.onDidSelectPrompt(({ handoff, agentId, withAutopilot }) => {
@@ -1475,6 +1463,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.container.style.fontSize = `${fontSize}px`;
 
 			this.rerenderListIfConnected();
+		}));
+
+		// Update the maximum content width
+		this._register(autorun(reader => {
+			this.chatLayoutService.maxContentWidth.read(reader);
+			this.relayoutForMaximumWidth();
 		}));
 
 		this._register(Event.runAndSubscribe(this.editorOptions.onDidChange, () => this.onDidStyleChange()));
@@ -2160,7 +2154,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// Trigger layout update
 		if (this.bodyDimension) {
-			this.layout(this.bodyDimension.height, this.bodyDimension.width);
+			this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 		}
 	}
 
@@ -4262,29 +4256,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			...this.getSelectedModelRequestOptions(),
 			modeInfo: this.input.currentModeInfo,
 		};
-		const result = await this.chatService.resendRequest(lastRequest, options);
-		this.logThinkingStyleUsage('rerun');
-		return result;
-	}
-
-	private getConfiguredThinkingStyle(): ThinkingDisplayMode {
-		const thinkingStyle = this.configurationService.getValue<ThinkingDisplayMode>(ChatConfiguration.ThinkingStyle);
-		switch (thinkingStyle) {
-			case ThinkingDisplayMode.Collapsed:
-			case ThinkingDisplayMode.CollapsedPreview:
-			case ThinkingDisplayMode.FixedScrolling:
-				return thinkingStyle;
-			default:
-				return ThinkingDisplayMode.FixedScrolling;
-		}
-	}
-
-	private logThinkingStyleUsage(requestKind: ChatThinkingStyleUsageEvent['requestKind']): void {
-		this.telemetryService.publicLog2<ChatThinkingStyleUsageEvent, ChatThinkingStyleUsageClassification>('chat.thinkingStyleUsage', {
-			thinkingStyle: this.getConfiguredThinkingStyle(),
-			location: this.location,
-			requestKind,
-		});
+		await this.chatService.resendRequest(lastRequest, options);
 	}
 
 	private _cancelGoalSummary(): void {
@@ -4782,8 +4754,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
-		this.logThinkingStyleUsage('submit');
-
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
 		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, forkPromptSourceInput ? true : options?.preserveInput);
@@ -5126,11 +5096,51 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputPartMaxHeightOverride = maxHeight;
 	}
 
-	setMaximumWidth(maximumWidth: number): void {
-		this.maximumWidth = maximumWidth;
+	/**
+	 * Overrides the maximum content width from `chat.maxContentWidth`. Pass `undefined` to follow the setting again.
+	 */
+	setMaximumWidth(maximumWidth: number | undefined): void {
+		this.maximumWidthOverride = maximumWidth;
+		this.updateMaximumWidthStyle();
+	}
+
+	private get maximumWidth(): number {
+		return this.maximumWidthOverride ?? this.chatLayoutService.maxContentWidth.get();
+	}
+
+	private relayoutForMaximumWidth(): void {
+		// Inline chat is not width capped.
+		if (this.viewOptions.renderStyle === 'minimal') {
+			return;
+		}
+		this.updateMaximumWidthStyle();
+		if (this._dynamicMessageLayoutData?.enabled) {
+			// A content-sized widget measures its width from its container, which the stylesheet caps, and fits its height to its content.
+			if (this.bodyDimension) {
+				this.doLayout(this.bodyDimension.height, this.container.offsetWidth);
+				this.layoutDynamicChatTreeItemMode();
+			}
+		} else if (this.requestedLayoutDimension) {
+			this.layout(this.requestedLayoutDimension.height, this.requestedLayoutDimension.width);
+		}
+	}
+
+	private updateMaximumWidthStyle(): void {
+		// Inline chat is not width capped, so it keeps the stylesheet default.
+		if (this.container && this.viewOptions.renderStyle !== 'minimal') {
+			this.container.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.maximumWidth));
+		}
 	}
 
 	layout(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
+		this.doLayout(height, width);
+	}
+
+	/**
+	 * Lays out the widget without recording the size as the host's, for relayouts with the already capped {@link bodyDimension}.
+	 */
+	private doLayout(height: number, width: number): void {
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth); // no min width of inline chat
 
 		this.bodyDimension = new dom.Dimension(width, height);
@@ -5161,6 +5171,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 * surfaces and must not call {@link ChatInputPart.layout}.
 	 */
 	layoutForInputHeight(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth);
 		this.bodyDimension = new dom.Dimension(width, height);
 		this._layoutListForInputHeight();
@@ -5233,7 +5244,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				const inputPartHeight = this.input.height.get();
 				const chatSuggestNextWidgetHeight = this.chatSuggestNextWidget.height;
 				const newHeight = Math.min(renderHeight + diff, possibleMaxHeight - inputPartHeight - chatSuggestNextWidgetHeight);
-				this.layout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
+				this.doLayout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
 			});
 		}));
 	}
@@ -5253,7 +5264,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			hasChanged = true;
 		}
 		if (hasChanged) {
-			this.layout(height, width);
+			this.doLayout(height, width);
 		}
 	}
 
@@ -5287,7 +5298,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			? this._dynamicMessageLayoutData.maxHeight
 			: messages.reduce((acc, message) => acc + message.currentRenderedHeight!, 0);
 
-		this.layout(
+		this.doLayout(
 			Math.min(
 				// we add an additional 18px in order to show that there is scrollable content
 				inputHeight + chatSuggestNextWidgetHeight + listHeight + (totalMessages.length > 2 ? 18 : 0),

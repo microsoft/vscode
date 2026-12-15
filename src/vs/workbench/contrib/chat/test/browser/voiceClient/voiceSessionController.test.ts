@@ -1991,6 +1991,23 @@ suite('VoiceSessionController', () => {
 		});
 	});
 
+	test('includes the target agent and follow-up prompt in handoff narration', () => {
+		const controller = createController(new TestVoiceClientService());
+		const sessionResource = URI.parse('chat-session:/handoff-questionnaire');
+		const carousel = new ChatQuestionCarouselData([{
+			id: 'handoff',
+			type: 'singleSelect',
+			title: 'Hand Off',
+			detailedMessage: 'The plan is ready.',
+			allowFreeformInput: false,
+			options: [{ id: '0', label: 'Write the Message', value: '0', description: 'Agent: Writer\nPrompt: Write the greeting.' }],
+		}], true);
+		const model = pendingResponsePartModel(sessionResource, carousel, 'Hand Off');
+		const getAgentStateInfo = Reflect.get(controller, '_getAgentStateInfo') as (model: IChatModel) => { detail?: string };
+
+		assert.ok(getAgentStateInfo.call(controller, model).detail?.includes('options: Write the Message - Agent: Writer Prompt: Write the greeting.'));
+	});
+
 	test('narrates visible questionnaire prompts and choices immediately without internal ids', () => {
 		const voiceClientService = new TestVoiceClientService();
 		const controller = createController(voiceClientService);

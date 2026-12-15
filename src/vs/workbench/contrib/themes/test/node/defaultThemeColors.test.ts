@@ -101,6 +101,22 @@ suite('Default theme colors', () => {
 			}), surfaces.map(surface => ({ surface, readable: true, quieterThanEnteredText: true })));
 		});
 
+		test(`${name} input placeholders meet the contrast requirement`, async () => {
+			const theme = await loadDefaultTheme(file, selector);
+			const inputs = [
+				{ placeholder: 'input.placeholderForeground', background: 'input.background' },
+				{ placeholder: 'agentsChatInput.placeholderForeground', background: 'agentsChatInput.background' },
+			] as const;
+
+			assert.deepStrictEqual(inputs.map(({ placeholder, background }) => {
+				const inputBackground = theme.getColor(background)!;
+				return {
+					placeholder,
+					readable: theme.getColor(placeholder)!.makeOpaque(inputBackground).getContrastRatio(inputBackground) >= 4.5,
+				};
+			}), inputs.map(({ placeholder }) => ({ placeholder, readable: true })));
+		});
+
 		test(`${name} defines a distinct confetti palette visible on workbench surfaces`, async () => {
 			const theme = await loadDefaultTheme(file, selector);
 			const surfaces = ['editor.background', 'sideBar.background', 'agents.background', 'agentsChatInput.background', 'editorWidget.background'];
