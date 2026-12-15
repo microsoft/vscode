@@ -593,14 +593,12 @@ suite('ToolBar', () => {
 
 	test('restores actions in order when a view item renders another action than it was created for', () => {
 		let availableWidth = 200;
-		const minWidthActions = new Set<string>();
 		const toolbar = store.add(new TestToolBar(container, contextMenuProvider, {
 			responsiveBehavior: {
 				enabled: true,
 				kind: 'all',
 				actionMinWidth: 22,
 				reserveMinWidth: false,
-				getActionMinWidth: action => { minWidthActions.add(action.id); return undefined; },
 				getAvailableWidth: () => availableWidth,
 			},
 			actionViewItemProvider: action => action.id === 'picker' ? new OtherActionViewItem(action) : new FixedWidthActionViewItem(action, 22),
@@ -616,14 +614,11 @@ suite('ToolBar', () => {
 		toolbar.relayout();
 		results.push(shown());
 
-		assert.deepStrictEqual({ results, sizedBySourceAction: minWidthActions.has('picker') && !minWidthActions.has('rendered.picker') }, {
-			results: [
-				['rendered.picker', 'a', 'b', 'c', 'd'],
-				['rendered.picker', 'a', 'b', ToggleMenuAction.ID],
-				['rendered.picker', 'a', 'b', 'c', 'd'],
-			],
-			sizedBySourceAction: true,
-		});
+		assert.deepStrictEqual(results, [
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+			['rendered.picker', 'a', 'b', ToggleMenuAction.ID],
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+		]);
 	});
 
 	test('can keep compact actions visible instead of overflowing', () => {

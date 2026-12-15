@@ -349,7 +349,9 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			actionViewItemProvider: (action, options) => {
 				const viewItem = this.actionViewItemProvider(action, options);
 				if (viewItem) {
+					// The toolbar sizes a view item by the action it renders, which pickers can replace
 					this.editorActionViewItems.set(action, viewItem);
+					this.editorActionViewItems.set(viewItem.action, viewItem);
 				}
 				return viewItem;
 			},
