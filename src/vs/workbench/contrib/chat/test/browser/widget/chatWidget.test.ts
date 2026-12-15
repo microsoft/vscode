@@ -1876,11 +1876,14 @@ suite('ChatWidget', () => {
 		]);
 	});
 
-	test('host can lift the default chat width cap', () => {
+	test('chat width follows chat.maxContentWidth unless the host overrides it', () => {
 		const inputWidths: number[] = [];
 		const layoutWidths: number[] = [];
+		const maxContentWidth = observableValue('maxContentWidth', 950);
+		const container = mainWindow.document.createElement('div');
 		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
-			maximumWidth: 950,
+			chatLayoutService: { maxContentWidth },
+			container,
 			viewOptions: {},
 			_location: { location: ChatAgentLocation.Chat },
 			chatSuggestNextWidget: { height: 0 },
@@ -1893,14 +1896,58 @@ suite('ChatWidget', () => {
 			_layoutListForInputHeight: () => { },
 			_onDidLayout: { fire: ({ width }: { width: number }) => layoutWidths.push(width) },
 		});
+		const cssMaxWidths: string[] = [];
+		const layoutWithStyle = (width: number) => {
+			widget.layout(600, width);
+			cssMaxWidths.push(container.style.getPropertyValue('--chat-max-content-width'));
+		};
 
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		maxContentWidth.set(1200, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(Number.POSITIVE_INFINITY, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(950, undefined);
 		widget.setMaximumWidth(Number.POSITIVE_INFINITY);
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
 
-		assert.deepStrictEqual({ inputWidths, layoutWidths }, {
-			inputWidths: [950, 1400],
-			layoutWidths: [950, 1400],
+		assert.deepStrictEqual({ inputWidths, layoutWidths, cssMaxWidths }, {
+			inputWidths: [950, 1200, 1400, 1400, 950],
+			layoutWidths: [950, 1200, 1400, 1400, 950],
+			cssMaxWidths: ['', '1200px', 'none', 'none', '950px'],
+		});
+	});
+
+	test('a content-sized chat follows a chat.maxContentWidth change at the width it gets and fits its content', () => {
+		const layouts: Array<[number, number] | 'fitContent'> = [];
+		const container = mainWindow.document.createElement('div');
+		// The stylesheet now caps the container at the new width.
+		Object.defineProperty(container, 'offsetWidth', { value: 400 });
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			chatLayoutService: { maxContentWidth: observableValue('maxContentWidth', 400) },
+			container,
+			viewOptions: {},
+			_location: { location: ChatAgentLocation.Chat },
+			chatSuggestNextWidget: { height: 0 },
+			inputPartDisposable: { value: { setMaxHeight: () => { }, layout: () => { } } },
+			_layoutListForInputHeight: () => { },
+			_onDidLayout: { fire: ({ width, height }: { width: number; height: number }) => layouts.push([width, height]) },
+			// Like Quick Chat after its sash was dragged and reset.
+			_dynamicMessageLayoutData: { numOfMessages: 2, maxHeight: 800, enabled: true },
+			bodyDimension: new dom.Dimension(600, 300),
+			requestedLayoutDimension: new dom.Dimension(600, 700),
+			layoutDynamicChatTreeItemMode: () => layouts.push('fitContent'),
+		});
+
+		(Reflect.get(ChatWidget.prototype, 'relayoutForMaximumWidth') as (this: ChatWidget) => void).call(widget);
+
+		assert.deepStrictEqual({ layouts, cssMaxWidth: container.style.getPropertyValue('--chat-max-content-width') }, {
+			layouts: [[400, 300], 'fitContent'],
+			cssMaxWidth: '400px',
 		});
 	});
 
