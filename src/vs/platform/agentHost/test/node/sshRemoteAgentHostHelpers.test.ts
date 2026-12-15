@@ -269,8 +269,8 @@ suite('SSH Remote Agent Host Helpers', () => {
 			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'arm64'), { os: 'linux', arch: 'arm64' });
 		});
 
-		test('detects Linux armhf', () => {
-			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'armv7l'), { os: 'linux', arch: 'armhf' });
+		test('rejects Linux armhf', () => {
+			assert.strictEqual(resolveRemotePlatform('Linux', 'armv7l'), undefined);
 		});
 
 		test('detects musl Linux x64 as Alpine', () => {
@@ -281,7 +281,7 @@ suite('SSH Remote Agent Host Helpers', () => {
 			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'aarch64', 'musl\n'), { os: 'alpine', arch: 'arm64' });
 		});
 
-		test('rejects musl Linux armhf because no Alpine CLI artifact exists', () => {
+		test('rejects musl Linux armhf', () => {
 			assert.strictEqual(resolveRemotePlatform('Linux', 'armv7l', 'musl'), undefined);
 		});
 

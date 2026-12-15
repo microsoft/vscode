@@ -17,6 +17,7 @@ import { runWithFakedTimers } from '../../../../../../../base/test/common/virtua
 import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { AgentHostConnectionChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostConnectionChannelsMeta.js';
+import { NextActionPredictionSuggestCapability } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -80,8 +81,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
 			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
 			assert.deepStrictEqual(resolved('discarded', 'unknown'), { suggestionId: 's', action: 'dismissed' });
-			// A steer the user took and cleared is dismissed.
-			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'dismissed' });
+			// Clearing a steer the user took is no dismissal.
+			assert.strictEqual(resolved('expired', 'cleared'), undefined);
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}
@@ -113,6 +114,9 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
+			getIdenticalSuggestion(session: URI, text: string) { const s = this.current.get(session); return s?.text === text ? s.id : undefined; }
+			readonly requestedShows: string[] = [];
+			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
 		}
 
@@ -130,6 +134,8 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly storage?: IStorageService;
 			/** The chat session resource, as a reloaded window shows it again. */
 			readonly resource?: URI;
+			/** A host from before requested suggestions: it serves the channel but never settles a request. */
+			readonly ignoresRequests?: boolean;
 		}
 
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
@@ -142,7 +148,8 @@ suite('AgentHostNextActionPrediction', () => {
 			const channels = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
 			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
-			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
+			const requested: string[] = [];
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme], ...(options.ignoresRequests ? {} : { [NextActionPredictionSuggestCapability]: true }) } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
 			const connection = upcastPartial<IAgentConnection>({
@@ -179,6 +186,8 @@ suite('AgentHostNextActionPrediction', () => {
 								presence.push(p ? [{ chat: subscribedChat, ...p }] : []);
 							} else if (sent.type === NextActionPredictionActionType.InteractionReported) {
 								reports.push(sent.report as IAgentHostNextActionPredictionReport);
+							} else if (sent.type === NextActionPredictionActionType.SuggestionRequested) {
+								requested.push(sent.id as string);
 							}
 						},
 						dispose: () => {
@@ -205,7 +214,9 @@ suite('AgentHostNextActionPrediction', () => {
 			// The protocol client subscribes each channel again after a reconnect: the host sends its state afresh.
 			const resubscribe = () => [...snapshots.values()].forEach(fire => fire());
 			const isSubscribed = (subscribedChat = chat) => channels.has(nextActionPredictionChannel(subscribedChat));
-			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed };
+			// The host settles the latest request the window sent, to that window only.
+			const settleRequest = (outcome: object) => channels.get(nextActionPredictionChannel(chat))?.fire({ type: NextActionPredictionActionType.SuggestionRequestSettled, id: requested.at(-1), ...outcome });
+			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed, requested, settleRequest };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -379,6 +390,21 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
+		test('a queued or steering message of exactly a reply\'s words is attributed to it before its send is accepted', () => {
+			const { resource, feeder, push } = setup();
+			push([suggestion('r')]);
+			assert.deepStrictEqual([feeder.attributionFor(resource, 'text r'), feeder.attributionFor(resource, 'text r please')], [{ id: 'r', identical: true }, undefined]);
+		});
+
+		test('exactly the suggestion\'s words, untaken, are reported applied only: an answer at once, a message through its take', () => {
+			const { resource, feeder, reports, suggestions, push } = setup();
+			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'Blue' }] } })]);
+			suggestions.submit.fire({ session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
+			push([suggestion('r')]);
+			suggestions.submit.fire({ session: resource, text: 'text r', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
+			assert.deepStrictEqual({ reports, take: feeder.attributionFor(resource, 'text r') }, { reports: [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }], take: { id: 'r', identical: true } });
+		});
+
 		test('an answer from a suggestion the runtime withdrew after its surface showed it is still reported accepted, then applied', () => {
 			const { resource, reports, suggestions, push } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
@@ -392,7 +418,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests'), { id: 'r', identical: true });
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
@@ -489,6 +515,46 @@ suite('AgentHostNextActionPrediction', () => {
 			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
+		});
+
+		test('a suggestion the user asks for is requested on the chat\'s channel, and settles with what the host made of it', async () => {
+			const { feeder, resource, push, requested, settleRequest, resubscribe } = setup();
+			push([]);
+			const produced = feeder.suggest(resource);
+			settleRequest({ suggestionId: 'r' });
+			// A reconnect loses a request the host hasn't settled.
+			const lost = feeder.suggest(resource);
+			resubscribe();
+			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
+				requested: 2, produced: { suggestionId: 'r' }, lost: { reason: 'cancelled' }, elsewhere: undefined,
+			});
+		});
+
+		test('a suggestion the user asks for goes after the answer box they just focused, without the presence debounce', async () => {
+			const { feeder, resource, chat, presence, push, focusAnswer, requested } = setup();
+			push([]);
+			await timeout(80);
+			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
+			const sent = presence.length;
+			void feeder.suggest(resource);
+			assert.deepStrictEqual({ focused: presence.slice(sent).at(-1)?.find(p => p.chat === chat)?.focusedAnswer, requested: requested.length }, { focused: { requestId: 'ahp-1', question: 1 }, requested: 1 });
+		});
+
+		test('a host that never settles a requested suggestion is never asked for one', () => {
+			const { feeder, resource, push, requested } = setup({ ignoresRequests: true });
+			push([]);
+			assert.deepStrictEqual({ suggested: feeder.suggest(resource), requested }, { suggested: undefined, requested: [] });
+		});
+
+		test('a reply the user asks for shows in the composer, also one they took, and a steer or an answer shows where it goes', () => {
+			const { feeder, resource, push, suggestions } = setup();
+			push([suggestion('r'), suggestion('s', { kind: 'steer' })]);
+			const local = suggestions.getSuggestion(resource)!.id;
+			const reply = feeder.showRequested(resource, 'r');
+			const steer = feeder.showRequested(resource, 's');
+			push([suggestion('a', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
+			const answer = feeder.showRequested(resource, 'a');
+			assert.deepStrictEqual({ reply, steer, answer, asked: suggestions.requestedShows }, { reply: false, steer: true, answer: true, asked: [local] });
 		});
 
 		test('another host\'s draft changes leave a session\'s steer mark alone', () => {

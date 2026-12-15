@@ -329,9 +329,7 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 
 /** Observes completion without making the SDK callback wait for routing. */
 function observeGitHubTelemetryRouting(agent: CopilotAgent) {
-	const route = spy(agent['_routeGitHubTelemetry']);
-	agent['_routeGitHubTelemetry'] = route;
-	return route;
+	return spy(agent['_sdkTelemetry'], 'route');
 }
 
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
@@ -739,7 +737,7 @@ type CopilotAgentDiscovery = Pick<CopilotClient['rpc']['agents'], 'discover' | '
 type CopilotInstructionDiscovery = Pick<CopilotClient['rpc']['instructions'], 'discover' | 'getDiscoveryPaths'>;
 type CopilotSkillDiscovery = Pick<CopilotClient['rpc']['skills'], 'discover' | 'getDiscoveryPaths'>;
 
-function reportManagedSettings(config: Parameters<CopilotClient['resumeSession']>[1]): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -3946,7 +3944,7 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('reports plugin update availability from the live chat and treats unknown availability as an error', async () => {
+	test('reports plugin update availability from the live chat, including Team assignments', async () => {
 		const session = URI.parse('agent-host-copilotcli:/update-session');
 		const chat = URI.parse('agent-host-copilotcli:/update-session#peer');
 		const liveSession = {
@@ -3959,8 +3957,9 @@ suite('CopilotAgent', () => {
 				{ name: 'failing', marketplace: 'mp', version: '1.0.0' },
 				{ name: 'direct', marketplace: '', version: '1.0.0' },
 				{ name: 'reloaded', marketplace: 'mp', version: '1.0.0' },
-				{ name: 'teamPlugin', marketplace: 'team-mp', version: '1.0.0' },
+				{ name: 'teamPlugin', marketplace: 'team-mp', version: '1.0.0', team: true },
 			],
+			listPluginMarketplaces: async () => [{ name: 'mp' }, { name: 'team-mp', team: true }],
 			checkPluginUpdate: async (name: string) => {
 				switch (name) {
 					case 'current': return { updateAvailable: false, installedVersion: '1.0.0', latestVersion: '1.0.0' };
@@ -3995,6 +3994,7 @@ suite('CopilotAgent', () => {
 			{ name: 'unfetched', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', latestVersion: undefined, error: 'The marketplace catalog has not been fetched yet.' },
 			{ name: 'failing', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', error: 'catalog unavailable' },
 			{ name: 'reloaded', marketplace: 'mp', updateAvailable: false, installedVersion: '2.0.0', latestVersion: '2.0.0' },
+			{ name: 'teamPlugin', marketplace: 'team-mp', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' },
 		];
 		assert.deepStrictEqual({ checks, inactive, requests: client.pluginUpdateRequests }, {
 			checks: expected,
@@ -4008,14 +4008,24 @@ suite('CopilotAgent', () => {
 		const chat = session.with({ fragment: 'peer' });
 		const client = new TestCopilotClient([]);
 		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
-		client.pluginInstallations = ['local', 'team'].map(name => ({ name, marketplace: 'mp', enabled: true }));
+		client.pluginInstallations = [
+			{ name: 'local', marketplace: 'mp', enabled: true },
+			{ name: 'team', marketplace: 'team-mp', enabled: true },
+			{ name: 'disabled-team', marketplace: 'mp', enabled: false, team: true },
+		];
 		const agent = createTestAgent(disposables, { copilotClient: client });
 		afterTest(() => disposeAgent(agent));
+		const sessionUpdates: string[] = [];
 		for (const [sessionId, teamPlugin] of [['other', 'local'], ['selected', 'team']]) {
 			const liveSession = {
 				sessionId, resourceUri: sessionId === 'selected' ? chat : session, ownerSessionUri: session,
-				listInstalledPlugins: async () => [{ name: teamPlugin, marketplace: 'mp', team: true }],
+				listInstalledPlugins: async () => [{ name: teamPlugin, marketplace: teamPlugin === 'team' ? 'team-mp' : 'mp', team: true }],
+				listPluginMarketplaces: async () => [{ name: 'team-mp', team: true }, { name: 'mp' }],
 				checkPluginUpdate: async () => ({ updateAvailable: true }),
+				updatePlugin: async (name: string) => {
+					sessionUpdates.push(`${sessionId}:${name}`);
+					return { previousVersion: '1.0.0', newVersion: '2.0.0', changed: true };
+				},
 				reloadPlugins: async () => { },
 			} as unknown as CopilotAgentSession;
 			chatEntriesBySdkId(agent).set(sessionId, { chatSession: liveSession, dispose() { } });
@@ -4023,11 +4033,16 @@ suite('CopilotAgent', () => {
 		chatBackings(agent).set(chat.toString(), { sdkSessionId: 'selected' });
 
 		const checks = await agent.checkPluginUpdates(session, chat);
-		const results = await agent.updatePlugins(['local@mp', 'team@mp'], session, chat);
-		assert.deepStrictEqual({ checks: checks.map(check => check.name), success: results.map(result => result.success), requests: client.pluginUpdateRequests }, {
-			checks: ['local'],
-			success: [true, false],
+		const results = await agent.updatePlugins(['local@mp', 'team@team-mp', 'disabled-team@mp'], session, chat);
+		assert.deepStrictEqual({ checks: checks.map(check => check.name), results, requests: client.pluginUpdateRequests, sessionUpdates }, {
+			checks: ['local', 'team', 'disabled-team'],
+			results: [
+				{ name: 'local', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+				{ name: 'team', marketplace: 'team-mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+				{ name: 'disabled-team', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+			],
 			requests: [{ name: 'local@mp' }],
+			sessionUpdates: ['selected:team@team-mp', 'selected:disabled-team@mp'],
 		});
 	});
 
@@ -4360,19 +4375,19 @@ suite('CopilotAgent', () => {
 		let refreshing = 0;
 		let maxRefreshing = 0;
 		const reloads: string[] = [];
-		// The user inventory includes disabled plugins; Team-provided plugins update through the team.
+		// Team-provided plugins are eligible for explicit session-scoped updates, not this automatic pass.
 		client.pluginInstallations = [
 			{ name: 'feed', marketplace: 'awesome-copilot', enabled: true },
 			{ name: 'current', marketplace: 'auto', enabled: true },
 			{ name: 'stale', marketplace: 'auto', enabled: false },
-			{ name: 'team-stale', marketplace: 'auto', enabled: true, team: true },
+			{ name: 'team-stale', marketplace: 'auto', enabled: false, team: true },
 			{ name: 'manual-stale', marketplace: 'manual', enabled: true },
 			{ name: 'direct', marketplace: '', enabled: true },
 		];
 		client.pluginMarketplaces = [{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true }, { name: 'auto', source: 'GitHub: owner/auto' }, { name: 'manual', source: 'GitHub: owner/manual' }];
 		const liveSession = {
 			sessionId: 'live-auto-update',
-			listInstalledPlugins: async () => client.pluginInstallations,
+			listInstalledPlugins: async () => client.pluginInstallations.filter(plugin => plugin.enabled),
 			listPluginMarketplaces: async () => [
 				{ name: 'awesome-copilot', isDefault: true },
 				{ name: 'auto' },
@@ -9243,9 +9258,9 @@ suite('CopilotAgent', () => {
 		}(NullTelemetryService));
 		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, telemetryService }) as TestableCopilotAgent;
 		afterTest(() => disposeAgent(agent));
-		const genericForward = spy(agent['_gitHubTelemetryForwarder'], 'forward');
+		const genericForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forward');
 		disposables.add(toDisposable(() => genericForward.restore()));
-		const compactionForward = spy(agent['_gitHubTelemetryForwarder'], 'forwardCompaction');
+		const compactionForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forwardCompaction');
 		disposables.add(toDisposable(() => compactionForward.restore()));
 		await agent.authenticate('https://api.github.com', 'restricted-token');
 		await telemetryService.restrictedEnabled.p;
@@ -20510,7 +20525,7 @@ suite('CopilotAgent', () => {
 					const allowContinue = new DeferredPromise<void>();
 					let launchAttempt = 0;
 
-					const handleLaunch = async (config: Parameters<CopilotClient['resumeSession']>[1]) => {
+					const handleLaunch = async (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 						const attempt = ++launchAttempt;
 						reportManagedSettings(config);
 						launchTelemetryFlags.push(config?.github?.telemetryEnabled);
@@ -21048,7 +21063,7 @@ suite('CopilotAgent', () => {
 					const sessionDataService = disposables.add(new TestSessionDataService());
 					const client = new StopCountingClient([sdkSession(sessionId, workingDirectory)]);
 					const sdk = new MockCopilotSession(sessionId);
-					let capturedConfig: Parameters<ITestCopilotClient['resumeSession']>[1] | undefined;
+					let capturedConfig: CreateSessionOptions | ResumeSessionOptions | undefined;
 					client.createSession = async config => {
 						capturedConfig = config;
 						return sdk as unknown as CopilotSession;
