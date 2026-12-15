@@ -14,11 +14,12 @@ import { isMacintosh, isNative } from '../../../../../../base/common/platform.js
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize, localize2 } from '../../../../../../nls.js';
 import { Action2 } from '../../../../../../platform/actions/common/actions.js';
-import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostComputerUseEnabledSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { COMPUTER_USE_REQUEST_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY, type ComputerUseAvailabilityState, type IComputerUseRequest, type IComputerUseSetupActionV1, type IComputerUseStatusV1, type IComputerUseTurnOnRequest } from '../../../../../../platform/agentHost/common/computerUse.js';
 import { getComputerUseActivationMessage, readComputerUseAvailabilityFromRootState, readComputerUseStatusFromRootState } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator, IInstantiationService, type ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -28,7 +29,7 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
-import { TURN_ON_COMPUTER_USE_COMMAND_ID } from '../../../common/constants.js';
+import { ENABLE_COMPUTER_USE_COMMAND_ID, TURN_ON_COMPUTER_USE_COMMAND_ID } from '../../../common/constants.js';
 import { ComputerUseSetupDialog, type IComputerUseHelperAppSupport, type IComputerUseSetupModel } from './computerUseSetupDialog.js';
 
 export const IComputerUseSetupService = createDecorator<IComputerUseSetupService>('computerUseSetupService');
@@ -275,5 +276,25 @@ export class TurnOnComputerUseAction extends Action2 {
 		const outcome = await computerUseSetupService.turnOn();
 		telemetryService.publicLog2<ComputerUseTurnOnCommandEvent, ComputerUseTurnOnCommandClassification>('computerUseTurnOnCommand', { outcome });
 		notificationService.notify({ ...getComputerUseTurnOnNotification(outcome), telemetry: NotificationTelemetryId.ComputerUseTurnOn });
+	}
+}
+
+/**
+ * Turns on the setting that offers Computer Use to Copilot chats, as the button of Level Up does while it is off. VS Code
+ * then asks to restart, because the Copilot runtime registers its Computer Use plugin when it starts. Not in the Command
+ * Palette, which the Settings editor covers.
+ */
+export class EnableComputerUseAction extends Action2 {
+	constructor() {
+		super({
+			id: ENABLE_COMPUTER_USE_COMMAND_ID,
+			title: localize2('enableComputerUse', "Enable Computer Use"),
+			f1: false,
+			precondition: ChatContextKeys.enabled,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		await accessor.get(IConfigurationService).updateValue(AgentHostComputerUseEnabledSettingId, true, ConfigurationTarget.USER);
 	}
 }
