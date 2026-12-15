@@ -13,9 +13,9 @@ import { isCI, isMacintosh } from '../../../../../../base/common/platform.js';
 import type { ICommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalLogService, type ITerminalLaunchError } from '../../../../../../platform/terminal/common/terminal.js';
 import type { ITerminalInstance } from '../../../../terminal/browser/terminal.js';
-import { trackIdleOnPrompt, type ITerminalExecuteStrategy, type ITerminalExecuteStrategyResult } from './executeStrategy.js';
+import { trackIdleOnPrompt, waitForIdle, type ITerminalExecuteStrategy, type ITerminalExecuteStrategyResult } from './executeStrategy.js';
 import type { IMarker as IXtermMarker } from '@xterm/xterm';
-import { createAltBufferPromise, setupRecreatingStartMarker, stripCommandEchoAndPrompt } from './strategyHelpers.js';
+import { canClearPromptInputWithCtrlU, createAltBufferPromise, isCommandExecuting, setupRecreatingStartMarker, stripCommandEchoAndPrompt } from './strategyHelpers.js';
 import { TerminalChatAgentToolsSettingId } from '../../common/terminalChatAgentToolsConfiguration.js';
 import { isMultilineCommand } from '../runInTerminalHelpers.js';
 
@@ -104,13 +104,13 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 			const idlePollInterval = this._configurationService.getValue<number>(TerminalChatAgentToolsSettingId.IdlePollInterval) ?? 1000;
 
 			// Capture any command that is already executing in the terminal at
-			// strategy entry. `runCommand` (called below) may send ETX (Ctrl+C)
-			// to clear stale prompt input, which kills that prior command and
-			// produces an `onCommandFinished` event with exit code 130. Without
-			// this filter, the race below resolves with the prior command's
-			// finished event before our new command has even started — causing
-			// the new command to be reported as having instantly exited 130 and
-			// cascading to every subsequent command on the same terminal.
+			// strategy entry. `runCommand` (called below) sends ETX (Ctrl+C) to
+			// reclaim the prompt when that command is still running, which kills
+			// it and produces an `onCommandFinished` event with exit code 130.
+			// Without this filter, the race below resolves with the prior
+			// command's finished event before our new command has even started —
+			// causing the new command to be reported as having instantly exited
+			// 130 and cascading to every subsequent command on the same terminal.
 			//
 			// Compare by marker identity rather than command object identity
 			// because `executingCommandObject` calls `promoteToFullCommand()`
@@ -118,7 +118,12 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 			// creates yet another wrapper. Both wrappers share the same
 			// underlying xterm `IMarker` reference from `commandStartMarker`,
 			// so marker identity is a reliable stable comparison.
-			const staleMarker = this._commandDetection.executingCommandObject?.marker;
+			//
+			// Only capture it when a command is actually executing. At an idle
+			// prompt the command we are about to send finishes with that same
+			// marker, so filtering it would drop our own finished event.
+			const isPreviousCommandExecuting = isCommandExecuting(this._commandDetection);
+			const staleMarker = isPreviousCommandExecuting ? this._commandDetection.executingCommandObject?.marker : undefined;
 			const onCommandFinishedFiltered = staleMarker
 				? Event.filter(this._commandDetection.onCommandFinished, e => e.marker !== staleMarker, store)
 				: this._commandDetection.onCommandFinished;
@@ -172,11 +177,24 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 				this._log.bind(this)
 			);
 
+			// At an idle prompt, use Ctrl+U (kill line) to clear any pending input
+			// rather than letting `runCommand` send SIGINT (Ctrl+C). Sending Ctrl+C at
+			// an idle prompt produces a finished event for that prompt, which can be
+			// reported instead of our command (e.g. as exit code 130), and Ctrl+C is
+			// not needed as no command is running.
+			if (!isPreviousCommandExecuting && this._commandDetection.promptInputModel.value.length > 0 && canClearPromptInputWithCtrlU(this._instance)) {
+				this._log('Prompt is idle; clearing pending input with Ctrl+U instead of SIGINT');
+				await this._instance.sendText('\x15', false);
+				await waitForIdle(this._instance.onData, 100);
+			}
+
 			// Execute the command
 			this._log(`Executing command line \`${commandLine}\``);
 			markerRecreation.dispose();
 			const forceBracketedPasteMode = isMacintosh || isMultilineCommand(commandLine);
-			this._instance.runCommand(commandLine, true, commandId, forceBracketedPasteMode, commandLineForMetadata);
+			// Let `runCommand` send SIGINT only when a previous command is still
+			// executing, as the command line would otherwise be typed into that process.
+			this._instance.runCommand(commandLine, true, commandId, forceBracketedPasteMode, commandLineForMetadata, !isPreviousCommandExecuting);
 
 			// Wait for the terminal to idle
 			this._log('Waiting for done event');

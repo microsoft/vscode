@@ -651,6 +651,24 @@ suite('Workbench - TerminalInstance', () => {
 			await runCommandPromise;
 		});
 
+		test('runCommand should clear pending prompt input with ETX unless told to skip the interrupt', async () => {
+			const sentTextBySkipInterrupt: Record<string, unknown[][]> = {};
+			for (const skipInterrupt of [undefined, true]) {
+				const instance = await createTerminalInstance();
+				await writeP(instance.xterm!.raw, '\x1b]633;A\x07$ \x1b]633;B\x07git sta');
+				const sentText: unknown[][] = [];
+				instance.sendText = async (...args) => {
+					sentText.push(args);
+				};
+				await instance.runCommand('echo test', true, undefined, undefined, undefined, skipInterrupt);
+				sentTextBySkipInterrupt[String(skipInterrupt)] = sentText;
+			}
+			deepStrictEqual(sentTextBySkipInterrupt, {
+				undefined: [['\x03', false], ['echo test', true, undefined]],
+				true: [['echo test', true, undefined]],
+			});
+		});
+
 		test('should fire onWillDispose before xterm disposal and onDisposed after xterm disposal', async () => {
 			const instance = await createTerminalInstance();
 			const xterm = await instance.xtermReadyPromise;

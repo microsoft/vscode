@@ -3,17 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { rejects, strictEqual } from 'assert';
+import { deepStrictEqual, rejects, strictEqual } from 'assert';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { OperatingSystem } from '../../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import type { ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { RichExecuteStrategy } from '../../browser/executeStrategy/richExecuteStrategy.js';
+import { TerminalChatAgentToolsSettingId } from '../../common/terminalChatAgentToolsConfiguration.js';
 import type { ITerminalInstance } from '../../../../terminal/browser/terminal.js';
 import type { ICommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { PromptInputState } from '../../../../../../platform/terminal/common/capabilities/commandDetection/promptInputModel.js';
 
 function createLogService(): ITerminalLogService {
 	return new class extends NullLogService { readonly _logBrand = undefined; };
@@ -58,6 +61,7 @@ suite('RichExecuteStrategy', () => {
 		} as unknown as ITerminalInstance;
 		const commandDetection = {
 			onCommandFinished: onCommandFinishedEmitter.event,
+			promptInputModel: { state: PromptInputState.Input, value: '' },
 		} as unknown as ICommandDetectionCapability;
 		const strategy = store.add(new RichExecuteStrategy(
 			instance,
@@ -106,6 +110,7 @@ suite('RichExecuteStrategy', () => {
 		} as unknown as ITerminalInstance;
 		const commandDetection = {
 			onCommandFinished: onCommandFinishedEmitter.event,
+			promptInputModel: { state: PromptInputState.Input, value: '' },
 		} as unknown as ICommandDetectionCapability;
 		const strategy = store.add(new RichExecuteStrategy(
 			instance,
@@ -151,6 +156,7 @@ suite('RichExecuteStrategy', () => {
 		} as unknown as ITerminalInstance;
 		const commandDetection = {
 			onCommandFinished: onCommandFinishedEmitter.event,
+			promptInputModel: { state: PromptInputState.Input, value: '' },
 		} as unknown as ICommandDetectionCapability;
 		const strategy = store.add(new RichExecuteStrategy(
 			instance,
@@ -225,5 +231,93 @@ suite('RichExecuteStrategy', () => {
 			() => strategy.execute('echo hello', CancellationToken.None),
 			/The terminal was closed/
 		);
+	});
+
+	test('only interrupts a still-executing command and reports the result of the command it ran', async () => {
+		// Like the real `runCommand`, the fake sends ETX (Ctrl+C) before the command unless told to skip
+		// it or the prompt is empty. ETX ends the current prompt or still-executing command, whose
+		// finished event carries its marker and exit code 130, and the command then runs at a new prompt.
+		// Without ETX the command runs at the current prompt, finishing with the marker that
+		// `executingCommandObject` already reported from the command start (B) sequence on.
+		const bash = { shellLaunchConfig: { executable: '/bin/bash' }, os: OperatingSystem.Linux };
+		const pwshWindows = { shellLaunchConfig: { executable: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }, os: OperatingSystem.Windows };
+		const scenarios: Record<string, { shell: Partial<Pick<ITerminalInstance, 'shellLaunchConfig' | 'os'>>; promptValue: string; isExecuting: boolean }> = {
+			bashCleanPrompt: { shell: bash, promptValue: '', isExecuting: false },
+			bashPendingInput: { shell: bash, promptValue: 'git sta', isExecuting: false },
+			pwshWindowsPendingInput: { shell: pwshWindows, promptValue: 'git sta', isExecuting: false },
+			bashStillExecuting: { shell: bash, promptValue: 'sleep 100', isExecuting: true },
+		};
+		const resultsByScenario: Record<string, { sentTexts: string[]; exitCode: number | undefined; output: string | undefined }> = {};
+		for (const [name, { shell, promptValue, isExecuting }] of Object.entries(scenarios)) {
+			const sentTexts: string[] = [];
+			const onCommandFinishedEmitter = new Emitter<{ marker: object; exitCode: number; getOutput(): string }>();
+			const onDataEmitter = new Emitter<string>();
+			let currentMarker = {};
+			const promptInputModel = { state: isExecuting ? PromptInputState.Execute : PromptInputState.Input, value: promptValue };
+			const marker = {
+				line: 0,
+				dispose: () => { },
+				onDispose: Event.None,
+			};
+			const xterm = {
+				raw: {
+					registerMarker: () => marker,
+					buffer: {
+						active: {},
+						alternate: {},
+						onBufferChange: () => toDisposable(() => { }),
+					},
+					getContentsAsText: () => '',
+				}
+			};
+			const instance = {
+				xtermReadyPromise: Promise.resolve(xterm),
+				onData: onDataEmitter.event,
+				onDisposed: Event.None,
+				onExit: Event.None,
+				sendText: async (text: string) => {
+					sentTexts.push(text);
+					if (text === '\x15') {
+						promptInputModel.value = '';
+					}
+				},
+				runCommand: async (commandLine: string, _shouldExecute: boolean, _commandId?: string, _forceBracketedPasteMode?: boolean, _commandLineForMetadata?: string, skipInterrupt?: boolean) => {
+					if (!skipInterrupt && promptInputModel.value.length > 0) {
+						sentTexts.push('\x03');
+						onCommandFinishedEmitter.fire({ marker: currentMarker, exitCode: 130, getOutput: () => '^C' });
+						currentMarker = {};
+					}
+					sentTexts.push(commandLine);
+					queueMicrotask(() => {
+						onCommandFinishedEmitter.fire({ marker: currentMarker, exitCode: 0, getOutput: () => 'hello' });
+						onDataEmitter.fire('\x1b]633;D;0\x07');
+						onDataEmitter.fire('\x1b]633;A\x07');
+					});
+				},
+				...shell,
+			} as unknown as ITerminalInstance;
+			const commandDetection = {
+				onCommandFinished: onCommandFinishedEmitter.event,
+				get executingCommandObject() { return { marker: currentMarker }; },
+				promptInputModel,
+			} as unknown as ICommandDetectionCapability;
+			const strategy = store.add(new RichExecuteStrategy(
+				instance,
+				commandDetection,
+				true,
+				new TestConfigurationService({ [TerminalChatAgentToolsSettingId.IdlePollInterval]: 1 }),
+				createLogService(),
+			));
+
+			const result = await strategy.execute('echo hello', CancellationToken.None);
+			resultsByScenario[name] = { sentTexts, exitCode: result.exitCode, output: result.output };
+		}
+
+		deepStrictEqual(resultsByScenario, {
+			bashCleanPrompt: { sentTexts: ['echo hello'], exitCode: 0, output: 'hello' },
+			bashPendingInput: { sentTexts: ['\x15', 'echo hello'], exitCode: 0, output: 'hello' },
+			pwshWindowsPendingInput: { sentTexts: ['echo hello'], exitCode: 0, output: 'hello' },
+			bashStillExecuting: { sentTexts: ['\x03', 'echo hello'], exitCode: 0, output: 'hello' },
+		});
 	});
 });

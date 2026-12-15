@@ -1255,7 +1255,14 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
 	 */
 	sendPath(originalPath: string | URI, shouldExecute: boolean): Promise<void>;
 
-	runCommand(command: string, shouldExecute?: boolean, commandId?: string, bracketedPasteMode?: boolean, commandLineForMetadata?: string): Promise<void>;
+	/**
+	 * Runs a command line in the terminal once its prompt is ready for input.
+	 *
+	 * @param skipInterrupt Never send ETX (Ctrl+C) before the command line. By default it is sent
+	 * to clear pending input on the prompt, which also interrupts a command that is still running
+	 * when the prompt did not become ready in time.
+	 */
+	runCommand(command: string, shouldExecute?: boolean, commandId?: string, bracketedPasteMode?: boolean, commandLineForMetadata?: string, skipInterrupt?: boolean): Promise<void>;
 
 	/**
 	 * Takes a path and returns the properly escaped path to send to a given shell. On Windows, this
