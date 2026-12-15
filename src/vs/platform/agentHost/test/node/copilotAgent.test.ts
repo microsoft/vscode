@@ -25819,6 +25819,36 @@ suite('CopilotAgent', () => {
 			}, { nativeAgents: [], selected: getSdkCustomAgentName(agentFile), registered: ['host-agent'] });
 		});
 
+		test('remote agents without files are published and selected natively by ID', async () => {
+			const fileService = createInMemoryFileService(disposables, Schemas.file);
+			const workspace = URI.file('/workspace');
+			const client = new TestCopilotClient([]);
+			client.discoverAgents = async () => ({
+				agents: [{ id: 'org-reviewer', name: 'org-reviewer', displayName: 'Org Reviewer', description: 'From the organization', source: 'remote' }],
+			});
+			const { agent } = createTestAgentContext(disposables, { copilotClient: client, fileService });
+
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'remote-agent-discovery');
+			await provisionSession(agent, { session, workingDirectories: [workspace] });
+
+			const remoteUri = 'agent-discovery://copilot/agents/remote#org-reviewer';
+			const customizations = await getDefaultChatCustomizations(agent, session);
+			const applied = await agent['_getOrCreateActiveClient'](session, workspace).snapshot(defaultChatUri(session).toString());
+			assert.deepStrictEqual({
+				published: customizations.flatMap(customization => customization.type === CustomizationType.Directory && customization.uri === 'agent-discovery://copilot/agents/remote' ? customization.children?.map(child => ({ uri: child.uri, name: child.name })) ?? [] : []),
+				nativeAgents: applied.nativeAgents?.map(agent => agent.id),
+				selected: getCopilotAgentSelectionName(applied, remoteUri),
+				registered: getCopilotCustomAgents(applied).map(agent => agent.name),
+			}, {
+				published: [{ uri: remoteUri, name: 'Org Reviewer' }],
+				nativeAgents: ['org-reviewer'],
+				selected: 'org-reviewer',
+				registered: [],
+			});
+		});
+
 		test('getChatCustomizations publishes each discovered and live native MCP server once', async () => {
 			const fileService = createInMemoryFileService(disposables, Schemas.file);
 			const workspace = URI.file('/workspace');
