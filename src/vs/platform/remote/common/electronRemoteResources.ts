@@ -10,6 +10,8 @@ export const NODE_REMOTE_RESOURCE_IPC_METHOD_NAME = 'request';
 
 export const NODE_REMOTE_RESOURCE_CHANNEL_NAME = 'remoteResourceHandler';
 
+export const REGISTER_REMOTE_RESOURCE_CHANNEL = 'vscode:registerRemoteResource';
+
 export type NodeRemoteResourceResponse = { body: /* base64 */ string; mimeType?: string; statusCode: number };
 
 export class NodeRemoteResourceRouter implements IClientRouter<string> {

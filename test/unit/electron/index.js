@@ -407,30 +407,88 @@ app.on('ready', async () => {
 	session.defaultSession.setSpellCheckerLanguages([]);
 	session.defaultSession.setSpellCheckerEnabled(false);
 	const outDir = args.build ? 'out-build' : 'out';
-	const [{ createRemoteResourceRequestHandler }, { getRemoteResourceResponseHeaders }] = await Promise.all([
+	const [{ registerRemoteResourceProtocol }, { getRemoteResourceResponseHeaders }, { REGISTER_REMOTE_RESOURCE_CHANNEL }] = await Promise.all([
 		import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/protocol/electron-main/remoteResourceProtocol.js`)).href),
 		import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/server/node/remoteResourceResponse.js`)).href),
+		import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/remote/common/electronRemoteResources.js`)).href),
 	]);
 	/** @type {import('http').IncomingHttpHeaders | undefined} */
 	let remoteResourceRequestHeaders;
-	const remoteResourceServer = http.createServer((request, response) => {
+	/** @type {string[]} */
+	const remoteResourceRequests = [];
+	/** @type {import('http').RequestListener} */
+	const serveRemoteResource = (request, response) => {
+		remoteResourceRequests.push(request.url ?? '');
 		remoteResourceRequestHeaders = request.headers;
+		const redirect = new URL(request.url ?? '/', 'http://localhost').searchParams.get('redirect');
+		if (redirect) {
+			response.writeHead(Number(redirect), { Location: `http://127.0.0.1:${otherRemoteResourceServerAddress.port}/redirect-target` });
+			response.end();
+			return;
+		}
 		response.writeHead(200, {
 			...getRemoteResourceResponseHeaders(request.headers.origin, () => false),
 			'Content-Type': 'image/svg+xml',
 		});
 		response.write('<svg xmlns="http://www.w3.org/2000/svg">');
 		setTimeout(() => response.end('</svg>'), 10);
-	});
-	await new Promise((resolve, reject) => {
-		remoteResourceServer.once('error', reject);
-		remoteResourceServer.listen(0, '127.0.0.1', () => resolve());
-	});
+	};
+	const remoteResourceServer = http.createServer(serveRemoteResource);
+	const otherRemoteResourceServer = http.createServer(serveRemoteResource);
+	await Promise.all([remoteResourceServer, otherRemoteResourceServer].map(server => new Promise((resolve, reject) => {
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => resolve());
+	})));
 	const remoteResourceServerAddress = remoteResourceServer.address();
-	if (!remoteResourceServerAddress || typeof remoteResourceServerAddress === 'string') {
+	const otherRemoteResourceServerAddress = otherRemoteResourceServer.address();
+	if (!remoteResourceServerAddress || typeof remoteResourceServerAddress === 'string' || !otherRemoteResourceServerAddress || typeof otherRemoteResourceServerAddress === 'string') {
 		throw new Error('Remote resource test server did not bind to a TCP port');
 	}
-	protocol.handle('vscode-remote-resource', createRemoteResourceRequestHandler({ warn() { } }));
+	const remoteResourceProtocol = registerRemoteResourceProtocol({ warn() { } });
+	const remoteResourceUrl = `vscode-remote-resource://127.0.0.1:${remoteResourceServerAddress.port}/vscode-remote-resource`;
+	ipcMain.handle('vscode:test-remote-resource-url', (_event, other = false) => other
+		? `vscode-remote-resource://127.0.0.1:${otherRemoteResourceServerAddress.port}/vscode-remote-resource`
+		: remoteResourceUrl);
+	/** @type {Map<string, import('electron').BrowserWindow>} */
+	const remoteResourceOwners = new Map();
+	ipcMain.handle('vscode:test-register-remote-resource', async (_event, authority, resource, owner = 'default') => {
+		let window = remoteResourceOwners.get(owner);
+		if (!window) {
+			window = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false } });
+			remoteResourceOwners.set(owner, window);
+			const pagePath = url.pathToFileURL(path.join(__dirname, 'fixtures/remote-resource.html')).pathname;
+			await window.loadURL(`vscode-file://vscode-app${pagePath}`);
+		}
+		await window.webContents.executeJavaScript(`require('electron').ipcRenderer.invoke(${JSON.stringify(REGISTER_REMOTE_RESOURCE_CHANNEL)}, ${JSON.stringify(authority)}, ${JSON.stringify(resource)})`);
+	});
+	ipcMain.handle('vscode:test-remote-resource-owner', async (_event, owner, action) => {
+		const window = remoteResourceOwners.get(owner);
+		if (!window) {
+			throw new Error('Remote resource owner not found');
+		}
+		if (action === 'reload') {
+			await window.loadURL(window.webContents.getURL());
+		} else if (action === 'destroy') {
+			const destroyed = new Promise(resolve => window.webContents.once('destroyed', resolve));
+			window.destroy();
+			await destroyed;
+			remoteResourceOwners.delete(owner);
+		} else {
+			throw new Error('Unknown remote resource owner action');
+		}
+	});
+	ipcMain.handle('vscode:test-remote-resource-fetch', async (_event, resource, method = 'GET') => {
+		remoteResourceRequests.length = 0;
+		let loaded = false;
+		try {
+			const response = await electronNet.fetch(resource, { method });
+			await response.arrayBuffer();
+			loaded = response.ok;
+		} catch {
+			// Network errors are expected for rejected protocol requests.
+		}
+		return { loaded, requests: [...remoteResourceRequests] };
+	});
 	ipcMain.handle('vscode:test-platform-request', async (_event, options, cancelOnRedirect = false, cancelOnBody = false) => {
 		const [{ nodeRequest }, { CancellationTokenSource }, { streamToBuffer }] = await Promise.all([
 			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/request/node/requestService.js`)).href),
@@ -498,14 +556,13 @@ app.on('ready', async () => {
 			const pagePath = url.pathToFileURL(path.join(__dirname, 'fixtures/remote-resource.html')).pathname;
 			await remoteResourceTestWindow.loadURL(`vscode-file://vscode-app${pagePath}`);
 
-			const remoteResourceUrl = `vscode-remote-resource://127.0.0.1:${remoteResourceServerAddress.port}/vscode-remote-resource`;
 			await remoteResourceTestWindow.webContents.executeJavaScript(`
 				new Promise((resolve, reject) => {
 					const image = new Image();
 					image.crossOrigin = 'anonymous';
 					image.onload = resolve;
 					image.onerror = () => reject(new Error('Remote resource image failed to load'));
-					image.src = ${JSON.stringify(remoteResourceUrl)};
+					image.src = ${JSON.stringify(`${remoteResourceUrl}?path=%2Fimage.svg`)};
 					document.body.append(image);
 				})
 			`);
@@ -918,7 +975,11 @@ app.on('ready', async () => {
 
 	reportFlakyTests(records);
 
-	await new Promise(resolve => remoteResourceServer.close(resolve));
+	for (const window of remoteResourceOwners.values()) {
+		window.destroy();
+	}
+	remoteResourceProtocol.dispose();
+	await Promise.all([remoteResourceServer, otherRemoteResourceServer].map(server => new Promise(resolve => server.close(resolve))));
 	app.exit(exitCode);
 });
 
