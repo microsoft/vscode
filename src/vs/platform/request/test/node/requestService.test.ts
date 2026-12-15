@@ -576,11 +576,11 @@ suite('Request Service', () => {
 			}
 		}
 
-		async function requestWithSystemCertificates(proxied: boolean) {
+		async function requestWithSystemCertificates(proxyProtocol: 'http' | 'https' | undefined) {
 			const [https, http, net] = await Promise.all([import('https'), import('http'), import('net')]);
 			const server = https.createServer({ key: serverCertificate.key, cert: serverCertificate.cert }, (_req, res) => res.end('trusted'));
 			const tunnels: Duplex[] = [];
-			const proxy = http.createServer().on('connect', (req, client, head) => {
+			const tunnel = (req: http.IncomingMessage, client: Duplex, head: Buffer) => {
 				const upstream = net.connect(Number(new URL(`http://${req.url}`).port), '127.0.0.1', () => {
 					client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
 					upstream.write(head);
@@ -590,7 +590,9 @@ suite('Request Service', () => {
 				tunnels.push(client, upstream);
 				upstream.on('error', () => client.destroy());
 				client.on('error', () => upstream.destroy());
-			});
+			};
+			// An HTTPS proxy uses the server's certificate, so the loaded certificate must be trusted for both connections.
+			const proxy = (proxyProtocol === 'https' ? https.createServer({ key: serverCertificate.key, cert: serverCertificate.cert }) : http.createServer()).on('connect', tunnel);
 			const listen = async (target: http.Server) => {
 				await new Promise<void>((resolve, reject) => target.once('error', reject).listen(0, '127.0.0.1', resolve));
 				const address = target.address();
@@ -600,15 +602,20 @@ suite('Request Service', () => {
 			const [serverPort, proxyPort] = await Promise.all([listen(server), listen(proxy)]);
 			// The proxy connects every host to the test server. The proxy agent verifies an IP address target against
 			// `localhost`, so use the certificate's host name, as real requests do.
-			const host = proxied ? new X509Certificate(serverCertificate.cert).subject.replace(/^CN=/, '') : '127.0.0.1';
+			const host = proxyProtocol ? new X509Certificate(serverCertificate.cert).subject.replace(/^CN=/, '') : '127.0.0.1';
 			const request = async (systemCertificates: string[], systemCertificatesEnabled = true) => {
 				const service = new TestRequestService({
-					'http.proxy': proxied ? `http://127.0.0.1:${proxyPort}` : '',
+					'http.proxy': proxyProtocol ? `${proxyProtocol}://127.0.0.1:${proxyPort}` : '',
 					'http.proxyStrictSSL': true,
 					'http.systemCertificates': systemCertificatesEnabled,
 				}, systemCertificates);
 				try {
-					const context = await service.request({ url: `https://${host}:${serverPort}/`, callSite: 'requestService.test.systemCertificates' }, CancellationToken.None);
+					const context = await service.request({
+						url: `https://${host}:${serverPort}/`,
+						// Connect directly even when the environment configures a proxy.
+						agent: proxyProtocol ? undefined : https.globalAgent,
+						callSite: 'requestService.test.systemCertificates'
+					}, CancellationToken.None);
 					return (await streamToBuffer(context.stream)).toString();
 				} catch (error) {
 					return (error as NodeJS.ErrnoException).code;
@@ -631,13 +638,18 @@ suite('Request Service', () => {
 			}
 		}
 
-		for (const proxied of [false, true]) {
-			test(`trusts the loaded certificates ${proxied ? 'through a proxy' : 'directly'}`, async () => {
-				assert.deepStrictEqual(await requestWithSystemCertificates(proxied), {
+		for (const { name, proxyProtocol, tunnels } of [
+			{ name: 'directly', proxyProtocol: undefined, tunnels: 0 },
+			{ name: 'through an HTTP proxy', proxyProtocol: 'http', tunnels: 3 },
+			// Only the trusted request gets past the connection to the proxy.
+			{ name: 'through an HTTPS proxy', proxyProtocol: 'https', tunnels: 1 },
+		] as const) {
+			test(`trusts the loaded certificates ${name}`, async () => {
+				assert.deepStrictEqual(await requestWithSystemCertificates(proxyProtocol), {
 					trusted: 'trusted',
 					untrusted: 'DEPTH_ZERO_SELF_SIGNED_CERT',
 					disabled: 'DEPTH_ZERO_SELF_SIGNED_CERT',
-					tunnels: proxied ? 3 : 0,
+					tunnels,
 				});
 			});
 		}
