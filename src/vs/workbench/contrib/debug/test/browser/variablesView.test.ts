@@ -118,8 +118,8 @@ suite('Debug - Variable Debug View', () => {
 		const range = {
 			startLineNumber: 1,
 			startColumn: 1,
-			endLineNumber: undefined,
-			endColumn: undefined
+			endLineNumber: 1,
+			endColumn: 1
 		};
 		const frame = new StackFrame(thread, 1, null!, 'app.js', 'normal', range, 0, true);
 		const scopes = [
