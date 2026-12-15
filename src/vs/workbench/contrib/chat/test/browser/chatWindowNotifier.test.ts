@@ -326,6 +326,86 @@ suite('ChatWindowNotifier', () => {
 			[IChatToolInvocation.StateKind.Executing, false, 2, true]);
 	});
 
+	test('Allow survives a presentation refresh but cannot approve a replacement command', async () => {
+		const approve = async (command: string) => {
+			const { model, pending } = createModel(store, 'tool');
+			const prepare = (original: string) => ({
+				confirmationMessages: { title: 'Confirm', message: 'Run?' },
+				toolSpecificData: { kind: 'terminal' as const, commandLine: { original }, language: 'sh' },
+			});
+			const tool = new ChatToolInvocation(prepare('echo one'), { id: 'tool', displayName: 'Tool', modelDescription: 'Tool', source: ToolDataSource.Internal }, 'call', undefined, {});
+			const widgets = backgroundWidgets();
+			widgets.openSession = async () => undefined;
+			const host = new class extends TestHostService {
+				override async showToast(): Promise<IToastResult> {
+					tool.updatePreparedInvocation(prepare(command), tool.parameters);
+					return { supported: true, clicked: false, actionIndex: 0 };
+				}
+			}();
+			pending.set([tool], undefined);
+			const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? { title: 'Approve' } : undefined);
+			createNotifier(Object.assign(model, { requestNeedsInput }), widgets, host);
+			await flushNotifications();
+			return [tool.state.get().type, host.forcedFocus];
+		};
+		assert.deepStrictEqual([await approve('echo one'), await approve('echo two')], [
+			[IChatToolInvocation.StateKind.Executing, false], [IChatToolInvocation.StateKind.WaitingForConfirmation, true],
+		]);
+	});
+
+	test('authentication re-entry notifies again but refreshing the server name does not', async () => {
+		const { model, pending } = createModel(store, 'auth');
+		const tool = new ChatToolInvocation(undefined, { id: 'search', displayName: 'Search', modelDescription: 'Search', source: ToolDataSource.Internal }, 'call', undefined, {});
+		pending.set([tool], undefined);
+		const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? { title: 'Authenticate' } : undefined);
+		const host = createNotifier(Object.assign(model, { requestNeedsInput }), backgroundWidgets());
+		const server = { id: 'mcp', name: 'Example', resource: 'https://mcp.example.com' };
+		tool.setAuthenticationRequired(server);
+		await flushNotifications();
+		tool.setAuthenticationRequired({ ...server, name: 'Updated' });
+		await flushNotifications();
+		tool.setAuthenticationResolved();
+		tool.setAuthenticationRequired(server);
+		await flushNotifications();
+		const ids = host.attention.map(item => item.notifyEventId);
+		assert.deepStrictEqual([ids.length, ids[0] === host.acknowledgedEvent, ids[1] !== ids[0]], [2, true, true]);
+	});
+
+	test('a destination visit acknowledges the pending prompt under its original and moved keys', async () => {
+		const { model, pending, requestNeedsInput } = createModel(store, 'original');
+		const focus = store.add(new Emitter<boolean>());
+		const widgets = backgroundWidgets();
+		const visible = upcastPartial<IChatWidget>({
+			visible: true, viewModel: upcastPartial<IChatViewModel>({ model }),
+			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
+		});
+		const host = createNotifier(model, Object.assign(widgets, { lastFocusedWidget: visible }), new TestHostService(focus.event));
+		pending.set([{ kind: 'questionCarousel', resolveId: 'question', questions: [], allowSkip: true }], undefined);
+		requestNeedsInput.set({ title: 'Question' }, undefined);
+		await flushNotifications();
+		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
+		focus.fire(true);
+		assert.deepStrictEqual([host.attention[0].notifyKey, host.acknowledged.slice(-2), host.acknowledgedEvent], [
+			'chat-session:test:/original:needsInput', ['chat-session:test:/original:needsInput', 'chat-session:test:/parent#moved:needsInput'], 'question',
+		]);
+	});
+
+	test('a visible prompt is acknowledged before a background window can request attention', () => {
+		const { model, pending, requestNeedsInput } = createModel(store, 'shown');
+		const focus = store.add(new Emitter<boolean>());
+		const widgets = new class extends TestChatWidgetService {
+			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({
+				visible: true, viewModel: upcastPartial<IChatViewModel>({ model }),
+				domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
+			});
+		}();
+		const host = createNotifier(model, widgets, new TestHostService(focus.event));
+		pending.set([{ kind: 'questionCarousel', resolveId: 'shown-question', questions: [], allowSkip: true }], undefined);
+		requestNeedsInput.set({ title: 'Question' }, undefined);
+		focus.fire(true);
+		assert.deepStrictEqual([host.attention.length, host.acknowledgedEvent], [0, 'shown-question']);
+	});
+
 	test('a preserved request can notify again after acknowledgment with a new completion revision', async () => {
 		const { model, requestInProgress, endLastResponse } = createModel(store, 'retry');
 		const widgets = backgroundWidgets();

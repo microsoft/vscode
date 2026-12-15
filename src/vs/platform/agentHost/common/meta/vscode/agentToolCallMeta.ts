@@ -29,7 +29,7 @@ export interface IToolCallMeta {
 	readonly [imageGenerationToolMetaKey]?: IImageGenerationToolMetadata;
 	/** Provider-measured execution duration for display, in milliseconds. */
 	readonly 'vscode.toolCallDurationMs'?: number;
-	/** Distinguishes repeated requests for confirmation on the same running call. */
+	/** Distinguishes repeated confirmation or authentication prompts on one tool call. */
 	readonly 'vscode.confirmationGeneration'?: number;
 	/** Declares the input schema of a native tool, never a client- or MCP-contributed implementation. */
 	readonly 'vscode.toolInputContract'?: typeof copilotCliToolInputContract;

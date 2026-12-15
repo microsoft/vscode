@@ -121,7 +121,7 @@ import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvid
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPendingInput, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
 import { AgentHostOperationSignIn } from '../../../../chat/browser/agentSessions/agentHost/agentHostOperationSignIn.js';
@@ -2595,31 +2595,31 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	readonly getCompletionEventId = getChatCompletionEventId;
 
-	async resolvePendingInputId(chat: URI, token: CancellationToken): Promise<string | undefined> {
-		const reference = this._options.getConnection()?.getSubscription(StateComponents.Session, this.backendUri, 'AgentHostSessionAdapter.resolvePendingInputId');
-		if (!reference) {
-			return undefined;
-		}
-		let state: SessionState;
-		try {
-			state = await readSubscriptionState(reference.object, token);
-		} finally {
-			reference.dispose();
-		}
-		const resource = isEqual(chat, this.resource) ? state.defaultChat : this.getBackendChatResource(chat)?.toString();
-		const input = state.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
-		switch (input?.kind) {
-			case SessionInputRequestKind.ChatInput:
-				return input.request.id;
-			case SessionInputRequestKind.ToolConfirmation:
-				return input.toolCall.status === ToolCallStatus.PendingResultConfirmation
-					? getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForPostApproval)
-					: getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForConfirmation, readToolCallMeta(input.toolCall)['vscode.confirmationGeneration']);
-			case SessionInputRequestKind.ToolAuthentication:
-				return getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForAuthentication);
-			default:
-				return undefined;
-		}
+	observePendingInput(chat: URI): IObservable<ISessionPendingInput | Error | null | undefined> {
+		const subscription = createActiveSessionSubscriptionObs<SessionState>(this._options, constObservable(true), StateComponents.Session, constObservable(this.backendUri));
+		return derived(reader => {
+			const state = subscription.read(reader).read(reader);
+			if (!state || state instanceof Error) {
+				return state;
+			}
+			const resource = isEqual(chat, this.resource) ? state.defaultChat : this.getBackendChatResource(chat)?.toString();
+			const input = state.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
+			if (!input || input.kind === SessionInputRequestKind.ToolClientExecution) {
+				return null;
+			}
+			if (input.kind === SessionInputRequestKind.ChatInput) {
+				return { id: input.id, eventId: input.request.id };
+			}
+			const tool = input.toolCall;
+			const stage = tool.status === ToolCallStatus.PendingResultConfirmation ? IChatToolInvocation.StateKind.WaitingForPostApproval
+				: tool.status === ToolCallStatus.AuthRequired ? IChatToolInvocation.StateKind.WaitingForAuthentication
+				: IChatToolInvocation.StateKind.WaitingForConfirmation;
+			const generation = readToolCallMeta(tool)['vscode.confirmationGeneration'];
+			// Older hosts reuse the same queue entry for re-asks. Use timestamp-only attention there.
+			const eventId = stage === IChatToolInvocation.StateKind.WaitingForPostApproval ? getToolInputEventId(tool.toolCallId, stage)
+				: generation === undefined ? undefined : getToolInputEventId(tool.toolCallId, stage, generation);
+			return { id: input.id, eventId };
+		});
 	}
 
 	/** Whether the host advertises the chat as a move source; a session's default chat never is. */

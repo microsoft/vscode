@@ -32,7 +32,7 @@ import { ISessionsService } from '../../../../workbench/contrib/sessions/browser
 import { ShownChatReadMarker } from '../../../../workbench/contrib/sessions/browser/shownChatReadMarker.js';
 import { isSideChat, ISideChatPlacementService } from '../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { getChatNotificationKeys } from '../../../../workbench/contrib/chat/common/chatNotification.js';
+import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
@@ -44,6 +44,7 @@ import { ISessionsHostLayoutService } from '../../../../workbench/services/sessi
 import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionPaneContent } from '../../../../workbench/services/sessions/common/sessionPane.js';
 import { ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService } from '../../layout/common/sessionEditorWorkingSet.js';
+import { acknowledgeSessionChat } from '../../sessions/browser/sessionsWindowNotifier.js';
 import { ActiveSideChatTabContext } from '../../../common/agentsWindowContextKeys.js';
 
 /** A side chat in the side pane shows only its chat: its tab names it, and the grid's chat has the Session Activity Bar. */
@@ -106,6 +107,7 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 		@ISessionAgentMergeService sessionAgentMergeService: ISessionAgentMergeService,
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
 		@IHostService hostService: IHostService,
+		@IChatService chatService: IChatService,
 	) {
 		super();
 		this.input = this._register(new ChatEditorInput(chatResource));
@@ -171,7 +173,7 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 			}
 			const acknowledge = () => {
 				if (hostService.hasFocus && getActiveWindow() === mainWindow) {
-					void hostService.clearWindowAttention(getChatNotificationKeys(shown.chat.resource));
+					acknowledgeSessionChat(hostService, chatService, shown.session, shown.chat);
 				}
 			};
 			reader.store.add(addDisposableListener(view.element, EventType.FOCUS_IN, acknowledge));

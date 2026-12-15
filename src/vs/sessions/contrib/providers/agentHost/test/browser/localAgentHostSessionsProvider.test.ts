@@ -44,7 +44,7 @@ import type { InitializeResult } from '../../../../../../platform/agentHost/comm
 import { BackgroundWorkKind, type BackgroundShellWork, type BackgroundSubagentWork, type BackgroundWork } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { toCopilotBackgroundShellMeta } from '../../../../../../platform/agentHost/common/meta/copilotBackgroundWorkMeta.js';
 import { ResourceType, type ResolveSessionConfigResult, type SessionConfigCompletionsResult, type SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus, MessageKind, SessionInputRequestKind, SessionLifecycle, SessionOriginKind, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type ChatOrigin, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerStatus, MessageKind, SessionInputRequestKind, SessionLifecycle, SessionOriginKind, ToolCallContributorKind, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type ChatOrigin, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AHP_CHAT_SCHEME, AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChangesetStatus, isAhpAutomationCatalogChannel, ResponsePartKind, SessionSourceControlOutcome, SessionStatus as ProtocolSessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, withMostRecentRelatedSessionPullRequest, withSessionCreationReference, withSessionExternal, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, readSessionMultiRootMetadata, withSessionMultiRootMetadata, withSessionScratchFolders, withSessionSourceControlState, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, withFolderScopeGitState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -13612,7 +13612,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
-		test('catalog notifications use the mirrored prompt ID for the advertised chat and release the lookup', async () => {
+		test('catalog notifications track mirrored prompts only while observed and tolerate hosts without generations', () => {
 			const rawId = 'notification-input';
 			const defaultChat = 'ahp-chat:/opaque-primary';
 			const peerChat = 'ahp-chat:/opaque-peer';
@@ -13628,8 +13628,20 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 			const active = () => (agentHost.sessionSubscribeCounts.get(sessionUri) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(sessionUri) ?? 0);
 			const before = active();
-			const ids = await Promise.all(session.chats.get().map(chat => session.resolvePendingInputId!(chat.resource, CancellationToken.None)));
-			const approval = async (generation?: number) => {
+			const observations = disposables.add(new DisposableStore());
+			const ids: (string | undefined)[][] = [];
+			for (const chat of session.chats.get()) {
+				const input = session.observePendingInput!(chat.resource);
+				const events: (string | undefined)[] = [];
+				ids.push(events);
+				observations.add(autorun(reader => {
+					const value = input.read(reader);
+					if (value && !(value instanceof Error)) {
+						events.push(value.eventId);
+					}
+				}));
+			}
+			const approval = (generation?: number) => {
 				agentHost.setSessionState(rawId, 'copilotcli', {
 					...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
 					inputNeeded: [{
@@ -13637,12 +13649,28 @@ suite('LocalAgentHostSessionsProvider', () => {
 						toolCall: { status: ToolCallStatus.PendingConfirmation, toolName: 'shell', toolCallId: 'call', displayName: 'Shell', invocationMessage: 'Run', _meta: { 'vscode.confirmationGeneration': generation } },
 					}],
 				});
-				return session.resolvePendingInputId!(session.resource, CancellationToken.None);
 			};
-			const first = await approval();
-			const reask = await approval(12);
-			assert.deepStrictEqual({ ids, distinct: !!first && !!reask && first !== reask, additionalSubscriptions: active() - before }, {
-				ids: ['main-plan', 'peer-question'], distinct: true, additionalSubscriptions: 0,
+			approval();
+			approval();
+			approval(12);
+			for (const generation of [13, 14]) {
+				agentHost.setSessionState(rawId, 'copilotcli', {
+					...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+					inputNeeded: [{
+						kind: SessionInputRequestKind.ToolAuthentication, id: 'auth', chat: defaultChat, turnId: 'turn',
+						toolCall: {
+							status: ToolCallStatus.AuthRequired, toolName: 'search', toolCallId: 'call', displayName: 'Search', invocationMessage: 'Search',
+							confirmed: ToolCallConfirmationReason.NotNeeded, contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp' },
+							auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', authorization_servers: [] } },
+							_meta: { 'vscode.confirmationGeneration': generation },
+						},
+					}],
+				});
+			}
+			observations.dispose();
+			const [plan, first, reask, ...shared] = ids[0];
+			assert.deepStrictEqual({ plan, first, reask, shared: new Set(shared.filter(Boolean)).size, peer: ids[1], additionalSubscriptions: active() - before }, {
+				plan: 'main-plan', first: undefined, reask: undefined, shared: 3, peer: ['peer-question'], additionalSubscriptions: 0,
 			});
 		});
 

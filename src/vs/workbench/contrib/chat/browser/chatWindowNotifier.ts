@@ -9,7 +9,9 @@ import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { equals } from '../../../../base/common/objects.js';
 import { autorun, autorunDelta, autorunIterableDelta, IObservable, IReader } from '../../../../base/common/observable.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -45,14 +47,58 @@ interface IPendingInputAttention {
 	readonly eventId: string | undefined;
 }
 
-function getInputEventId(prompt: ChatResponseConfirmationPart | undefined, reader: IReader): string | undefined {
+const pendingInputs = new WeakMap<IChatModel, Map<ChatResponseConfirmationPart | undefined, IPendingInputAttention>>();
+
+function getInputEventId(prompt: ChatResponseConfirmationPart | undefined, reader?: IReader): string | undefined {
 	if (prompt?.kind === 'toolInvocation') {
 		const state = prompt.state.read(reader);
 		const generation = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation
-			? state.confirmationGeneration ?? state.confirmationMessages?.confirmationGeneration : undefined;
+			? state.confirmationGeneration ?? state.confirmationMessages?.confirmationGeneration
+			: state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.confirmationGeneration : undefined;
 		return getToolInputEventId(prompt.toolCallId, state.type, generation);
 	}
 	return prompt?.kind === 'confirmation' ? undefined : prompt?.resolveId;
+}
+
+/** A visit also covers prompts seen here before a background window requested attention for them. */
+export function acknowledgeChatSession(host: IHostService, resource: URI, models: Iterable<IChatModel>, catalogEventId?: string): void {
+	const through = Date.now();
+	void host.clearWindowAttention(getChatNotificationKeys(resource), through);
+	const key = getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput);
+	const ids = new Set<string>();
+	for (const model of models) {
+		if (!isEqual(getChatNotificationResource(model), resource) || !model.requestNeedsInput.get()) {
+			continue;
+		}
+		const tracked = pendingInputs.get(model);
+		for (const prompt of model.lastRequest?.response?.pendingConfirmations.get() ?? []) {
+			const id = getInputEventId(prompt);
+			if (id !== undefined) {
+				ids.add(id);
+			}
+		}
+		for (const input of tracked?.values() ?? []) {
+			const previousKeys = [...input.keys].filter(candidate => candidate !== key);
+			if (previousKeys.length) {
+				void host.clearWindowAttention(previousKeys, input.timestamp, input.eventId);
+			}
+		}
+	}
+	if (catalogEventId !== undefined) {
+		ids.add(catalogEventId);
+	}
+	for (const id of ids) {
+		void host.clearWindowAttention([key], through, id);
+	}
+}
+
+function getApprovalDetails(tool: IChatToolInvocation) {
+	const data = tool.toolSpecificData;
+	if (data?.kind === 'terminal') {
+		const terminal = migrateLegacyTerminalToolSpecificData(data);
+		return { commandLine: { ...terminal.commandLine }, cwd: terminal.cwd, executionTarget: terminal.executionTarget };
+	}
+	return data?.kind === 'input' ? { rawInput: data.rawInput } : undefined;
 }
 
 interface IChatSessionToast {
@@ -172,7 +218,8 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			widget = visible.length === 1 ? visible[0] : undefined;
 		}
 		if (widget?.viewModel && isVisible(widget)) {
-			void this._hostService.clearWindowAttention(getChatNotificationKeys(getChatNotificationResource(widget.viewModel.model)));
+			const model = widget.viewModel.model;
+			acknowledgeChatSession(this._hostService, getChatNotificationResource(model), [model]);
 		}
 	}
 
@@ -218,6 +265,8 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 	private _trackInput(model: IChatModel, store: DisposableStore): void {
 		const notified = new Map<ChatResponseConfirmationPart | undefined, IPendingInputAttention>();
+		pendingInputs.set(model, notified);
+		store.add(toDisposable(() => pendingInputs.delete(model)));
 		let active: IPendingInputAttention | undefined;
 		store.add(autorun(reader => {
 			const info = model.requestNeedsInput.read(reader);
@@ -278,12 +327,18 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			input.keys.add(dedupeKey);
 			const tool = prompt?.kind === 'toolInvocation' ? prompt : undefined;
 			const state = tool?.state.get();
-			const canConfirm = state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval;
+			const canConfirm = tool && (state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval);
+			const details = canConfirm && getApprovalDetails(tool);
 			await showChatSessionToast(this._hostService, targetWindow, isFocused, {
 				title: info.title,
 				body: this._getNotificationBody(info, prompt),
 				action: canConfirm ? localize('allowAction', "Allow") : localize('openChatAction', "Open Session"),
-				handleAction: canConfirm ? () => tool?.state.get() === state && IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction }) : undefined,
+				handleAction: canConfirm ? () => {
+					const current = tool.state.get();
+					return current.type === state.type && current.confirm === state.confirm
+						&& equals(current.parameters, state.parameters) && equals(current.confirmationMessages, state.confirmationMessages)
+						&& equals(getApprovalDetails(tool), details) && IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+				} : undefined,
 				dedupeKey,
 				timestamp: input.timestamp,
 				eventId: input.eventId,

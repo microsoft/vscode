@@ -13,7 +13,7 @@ import { ActionType, NotificationType, type ActionEnvelope, type INotification }
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { ChangesetStatus, ChatInputQuestionKind, ChatInputResponseKind, ChatInteractivity, ChatOriginKind, MessageKind, SessionSummary, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentSessionUri, buildSubagentSessionUriPrefix, createErrorResponsePart, isSessionStatusRead, isSubagentSession, mergeSessionWithDefaultChat, parseSubagentSessionUri, readHostBuildInfo, readSessionEhcliAdoptable, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, type ChatState, type MarkdownResponsePart, type SessionState, type Turn } from '../../common/state/sessionState.js';
 import { type SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
-import { SessionOriginKind, ToolCallConfirmationReason } from '../../common/state/protocol/state.js';
+import { McpAuthRequiredReason, SessionOriginKind, ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/protocol/state.js';
 import { BackgroundWorkKind, type BackgroundShellWork } from '../../common/state/protocol/channels-chat/state.js';
 import { AgentHostStateManager, ChatRemovalReason, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { deriveLegacyDefaultChat } from '../../common/agentHostLegacyDefaultChat.js';
@@ -68,7 +68,28 @@ suite('AgentHostStateManager', () => {
 		};
 		const first = ask('first');
 		manager.dispatchServerAction(sessionChatUri, { type: ActionType.ChatToolCallConfirmed, turnId: 'turn', toolCallId: 'call', approved: true, confirmed: ToolCallConfirmationReason.UserAction });
-		assert.deepStrictEqual([first, ask('second'), ask('updated')], [[undefined, 'first'], [1, 'second'], [1, 'updated']]);
+		const second = ask('second');
+		assert.deepStrictEqual([first[0] !== undefined, first[0] !== second[0], ask('updated')], [true, true, [second[0], 'updated']]);
+	});
+
+	test('a tool authentication challenge after resuming gets a new shared occurrence', () => {
+		manager.createSession(makeSessionSummary());
+		manager.dispatchServerAction(sessionChatUri, chatTurnStarted('turn', 'hello', new Date(0).toISOString()));
+		manager.dispatchServerAction(sessionChatUri, chatToolCallStart('turn', 'call', 'search', 'Search', { contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp' } }));
+		manager.dispatchServerAction(sessionChatUri, chatToolCallReady('turn', 'call', 'Searching', { confirmed: ToolCallConfirmationReason.NotNeeded }));
+		const ask = () => {
+			manager.dispatchServerAction(sessionChatUri, {
+				type: ActionType.ChatToolCallAuthRequired, turnId: 'turn', toolCallId: 'call',
+				auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', authorization_servers: [] } },
+			});
+			const part = manager.getChatState(sessionChatUri)?.activeTurn?.responseParts[0];
+			assert.ok(part?.kind === ResponsePartKind.ToolCall);
+			return readToolCallMeta(part.toolCall)['vscode.confirmationGeneration'];
+		};
+		const first = ask();
+		manager.dispatchServerAction(sessionChatUri, { type: ActionType.ChatToolCallAuthResolved, turnId: 'turn', toolCallId: 'call' });
+		const second = ask();
+		assert.ok(first !== undefined && second !== undefined && first !== second);
 	});
 
 	test('createSession creates initial state with lifecycle Creating', () => {

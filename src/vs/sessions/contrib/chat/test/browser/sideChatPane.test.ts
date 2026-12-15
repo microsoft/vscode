@@ -27,6 +27,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { EditorCloseContext, IEditorCloseEvent, IEditorIdentifier } from '../../../../../workbench/common/editor.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
+import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
@@ -193,6 +194,7 @@ suite('SideChatPaneContribution', () => {
 		};
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({ isVisible: () => editorVisible, onDidChangePartVisibility: onDidChangePartVisibility.event }));
 		instantiationService.stub(IHostService, upcastPartial<IHostService>({ hasFocus: false, onDidChangeFocus: Event.None, onDidChangeActiveWindow: Event.None }));
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({ chatModels: constObservable([]) }));
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>(editors as unknown as Partial<IEditorService>));
 		const group = upcastPartial<IEditorGroupsService['mainPart']['activeGroup']>({
 			id: 1,
@@ -494,16 +496,25 @@ suite('SideChatPaneContribution', () => {
 	});
 
 	test('only a visible side chat acknowledges attention on reveal, window focus and focus within the tab', () => {
-		const { store, instantiationService, side, setEditorVisible } = setup();
+		const { store, instantiationService, side, sideStatus, session, setEditorVisible } = setup();
+		sideStatus.set(SessionStatus.NeedsInput, undefined);
+		session.observePendingInput = () => constObservable({ id: 'queue', eventId: 'side-prompt' });
 		const focus = store.add(new Emitter<boolean>());
 		const activeWindow = store.add(new Emitter<number>());
 		const cleared: string[][] = [];
+		const prompts: string[] = [];
 		let focused = false;
 		instantiationService.stub(IHostService, upcastPartial<IHostService>({
 			get hasFocus() { return focused; },
 			onDidChangeFocus: focus.event,
 			onDidChangeActiveWindow: activeWindow.event,
-			clearWindowAttention: async keys => { cleared.push([...keys]); },
+			clearWindowAttention: async (keys, _through, eventId) => {
+				if (eventId) {
+					prompts.push(eventId);
+				} else {
+					cleared.push([...keys]);
+				}
+			},
 		}));
 		const tab = store.add(instantiationService.createInstance(SideChatTab, side.resource, () => { }));
 		const element = document.createElement('div');
@@ -522,7 +533,7 @@ suite('SideChatPaneContribution', () => {
 		const beforeReveal = cleared.splice(0);
 		setEditorVisible(true);
 		const keys = ['needsInput', 'idle', 'attention'].map(kind => `chat-session:${side.resource}:${kind}`);
-		assert.deepStrictEqual({ background, beforeReveal, revealed: cleared }, { background: [], beforeReveal: [keys, keys, keys], revealed: [keys] });
+		assert.deepStrictEqual({ background, beforeReveal, revealed: cleared, prompts }, { background: [], beforeReveal: [keys, keys, keys], revealed: [keys], prompts: Array(4).fill('side-prompt') });
 	});
 
 	test('a side chat tab shows the side chat icon, and its status while it works, waits, failed, or is unread', async () => {

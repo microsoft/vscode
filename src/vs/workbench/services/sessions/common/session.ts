@@ -1118,6 +1118,13 @@ export interface ISessionEnvironment {
 	readonly isConnected?: IObservable<boolean>;
 }
 
+export interface ISessionPendingInput {
+	/** Identifies the current queue entry, even when the host cannot identify its occurrence across windows. */
+	readonly id: string;
+	/** Only set when the live chat uses the same identity for this occurrence. */
+	readonly eventId?: string;
+}
+
 export interface ISession {
 	/** Globally unique session ID (`providerId:localId`). */
 	readonly sessionId: string;
@@ -1174,8 +1181,8 @@ export interface ISession {
 	readonly updatedAt: IObservable<Date>;
 	/** Current session status. */
 	readonly status: IObservable<SessionStatus>;
-	/** Identity of the pending prompt as seen by the live chat, resolved on demand for a catalog notification. */
-	resolvePendingInputId?(chat: URI, token: CancellationToken): Promise<string | undefined>;
+	/** First pending prompt, undefined while loading or null when the provider has no prompt. */
+	observePendingInput?(chat: URI): IObservable<ISessionPendingInput | Error | null | undefined>;
 	/** Map a changed catalog revision to a completion ID only when the live chat uses the same identity. */
 	getCompletionEventId?(revision: number): string;
 	/**

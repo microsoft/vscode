@@ -3103,16 +3103,15 @@ export class AgentHostStateManager extends Disposable {
 			const chatEntry = this._chatEntries.get(channel);
 			const sessionKey = chatEntry?.session;
 			const chat = chatEntry?.state;
-			// Stamp re-asks before reduction so live observers, late subscribers and the input queue agree.
-			if (action.type === ActionType.ChatToolCallReady && !action.confirmed) {
+			// Stamp each prompt before reduction so live observers, late subscribers and the input queue agree.
+			if ((action.type === ActionType.ChatToolCallReady && !action.confirmed) || action.type === ActionType.ChatToolCallAuthRequired) {
 				const { toolCallId } = action;
 				const part = chat?.activeTurn?.responseParts.findLast(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
 				if (part?.kind === ResponsePartKind.ToolCall) {
 					const call = part.toolCall;
-					const generation = call.status === ToolCallStatus.Running ? ++this._confirmationGeneration : readToolCallMeta(call)['vscode.confirmationGeneration'];
-					if (generation !== undefined) {
-						action = { ...action, _meta: { ...(action._meta ?? call._meta), ...toToolCallMeta({ 'vscode.confirmationGeneration': generation }) } };
-					}
+					const existing = call.status === ToolCallStatus.PendingConfirmation || call.status === ToolCallStatus.AuthRequired
+						? readToolCallMeta(call)['vscode.confirmationGeneration'] : undefined;
+					action = { ...action, _meta: { ...(action._meta ?? call._meta), ...toToolCallMeta({ 'vscode.confirmationGeneration': existing ?? ++this._confirmationGeneration }) } };
 				}
 			}
 			const chatAction = action as ChatAction;

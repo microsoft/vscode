@@ -29373,6 +29373,7 @@ suite('AgentHostChatContribution', () => {
 			const running = listeners - baseline;
 			fire({
 				type: ActionType.ChatToolCallAuthRequired, turnId, toolCallId: 'search',
+				_meta: { 'vscode.confirmationGeneration': 17 },
 				auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', resource_name: 'Example MCP', authorization_servers: [] } },
 			});
 			await timeout(10);
@@ -29390,11 +29391,13 @@ suite('AgentHostChatContribution', () => {
 				running,
 				waiting,
 				serverName: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.server.name : undefined,
+				generation: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.confirmationGeneration : undefined,
 				resolved,
 			}, {
 				running: 0,
 				waiting: 1,
 				serverName: 'Example (Connector)',
+				generation: 17,
 				resolved: 0,
 			});
 		}));

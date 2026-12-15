@@ -28,6 +28,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 	public pastTenseMessage: string | IMarkdownString | undefined;
 	public confirmationMessages: IToolConfirmationMessages | undefined;
 	private _confirmationGeneration = 0;
+	private _authenticationGeneration = 0;
 	public presentation: IPreparedToolInvocation['presentation'];
 	public readonly toolId: string;
 	public icon?: ThemeIcon;
@@ -465,7 +466,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		return this._state.get();
 	}
 
-	public setAuthenticationRequired(server: IChatMcpAuthenticationRequiredServer, cancel: () => void = () => { }): void {
+	public setAuthenticationRequired(server: IChatMcpAuthenticationRequiredServer, cancel: () => void = () => { }, generation?: number): void {
 		const state = this._state.get();
 		if (state.type !== IChatToolInvocation.StateKind.Executing && state.type !== IChatToolInvocation.StateKind.WaitingForAuthentication) {
 			return;
@@ -473,6 +474,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForAuthentication,
+			confirmationGeneration: state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.confirmationGeneration : generation ?? ++this._authenticationGeneration,
 			server,
 			// Agent-host status can refresh while the same authentication request
 			// remains pending. Keep the callback that identifies and cancels this

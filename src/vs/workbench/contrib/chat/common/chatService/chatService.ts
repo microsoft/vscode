@@ -1114,6 +1114,7 @@ export namespace IChatToolInvocation {
 
 	export interface IChatToolInvocationWaitingForAuthenticationState extends IChatToolInvocationStateBase, IChatToolInvocationPostConfirmState {
 		type: StateKind.WaitingForAuthentication;
+		readonly confirmationGeneration?: number;
 		readonly server: IChatMcpAuthenticationRequiredServer;
 		cancel(): void;
 	}
