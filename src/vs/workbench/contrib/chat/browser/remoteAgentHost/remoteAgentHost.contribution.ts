@@ -163,7 +163,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[AgentHostOpenOnWebAndMobileSettingId]: {
 			type: 'boolean',
 			description: localize('chat.agentHost.openOnWebAndMobile.enabled', "Offer to continue an agent session on the web or in GitHub Mobile, from the session's context and More Actions menus and from the toolbar of its last response. Available for cloud sessions, for sessions of computers shared as GitHub environments and, while this computer can be shared as a GitHub environment, for its local sessions. Sessions of computers shared through dev tunnels can be continued on the web only."),
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
