@@ -1677,7 +1677,6 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		}
 
 		if (options?.enableHeapProfiling) {
-			await contentTracing.enableHeapProfiling();
 			await contentTracing.startRecording({
 				recording_mode: 'record-until-full',
 				included_categories: categories.split(','),
@@ -1685,7 +1684,8 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 					triggers: [
 						{ mode: 'detailed', type: 'periodic_interval', periodic_interval_ms: 10000 }
 					]
-				}
+				},
+				nativeHeapProfiling: {}
 			});
 		} else {
 			const traceOptions = ['record-until-full', 'enable-sampling'];
@@ -1706,7 +1706,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 		this._isTracing = false;
 
-		const path = await contentTracing.stopRecording(`${randomPath(this.environmentMainService.userHome.fsPath, this.productService.applicationName)}.trace.txt`);
+		const path = await contentTracing.stopRecording(`${randomPath(this.environmentMainService.userHome.fsPath, this.productService.applicationName)}.pftrace`);
 
 		// Inform user to report an issue
 		await this.dialogMainService.showMessageBox({
