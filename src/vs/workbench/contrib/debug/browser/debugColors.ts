@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { registerColor, themeColor, foreground, editorInfoForeground, editorWarningForeground, errorForeground, badgeBackground, badgeForeground, listDeemphasizedForeground, contrastBorder, inputBorder, toolbarHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { registerColor, themeColor, foreground, editorInfoForeground, editorWarningForeground, errorForeground, badgeBackground, badgeForeground, listDeemphasizedForeground, listHoverForeground, contrastBorder, inputBorder, toolbarHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Color } from '../../../../base/common/color.js';
@@ -281,6 +281,15 @@ export function registerColors() {
 				color: ${debugConsoleInputIconForegroundColor};
 			}
 		`);
+
+		if (theme.getColor(listHoverForeground)) {
+			// Let hovered output follow the row's list.hoverForeground instead of its severity color, like other lists
+			collector.addRule(`
+				.monaco-workbench .repl .repl-tree .monaco-list-row:hover:not(.selected):not(.focused) .output .expression :is(.value, .source) {
+					color: inherit;
+				}
+			`);
+		}
 
 		if (!theme.defines(debugConsoleInputIconForeground)) {
 			collector.addRule(`
