@@ -63,10 +63,7 @@ export interface IAgentHostToolFileEncodingService {
 	 * can't be converted, in which case the edit must not run: the tool would
 	 * write UTF-8 into the file.
 	 */
-	acquireForEdit(owner: string, resource: URI): Promise<IToolFileEncodingLease | undefined>;
-
-	/** Releases every lease of `owner`, such as a chat that ended. */
-	releaseOwner(owner: string): Promise<void>;
+	acquireForEdit(resource: URI): Promise<IToolFileEncodingLease | undefined>;
 
 	/**
 	 * Reads `resource` as it is saved once edit tool calls release it, so a
@@ -76,10 +73,11 @@ export interface IAgentHostToolFileEncodingService {
 	readFile(resource: URI): Promise<IFileContent>;
 
 	/**
-	 * Decodes a file's content, such as an edit's before and after content,
-	 * like the editor does: content that isn't UTF-8 with the configured encoding.
+	 * Decodes contents of a file, such as an edit's before and after content,
+	 * like the editor does: all of them with the configured encoding when one
+	 * of them isn't UTF-8, so the file decodes the same way on each side.
 	 */
-	decodeText(content: VSBuffer): Promise<string>;
+	decodeTexts(contents: readonly VSBuffer[]): Promise<string[]>;
 }
 
 interface IHeldFile {
@@ -87,8 +85,8 @@ interface IHeldFile {
 	readonly encoding: string;
 	/** The file's bytes and the UTF-8 content the tools saw, or `undefined` when the file didn't exist. */
 	readonly before: { readonly original: VSBuffer; readonly utf8: VSBuffer } | undefined;
-	/** The owners of the leases on the file, one entry per lease. */
-	readonly leases: Set<{ readonly owner: string }>;
+	/** The leases on the file. */
+	readonly leases: Set<object>;
 }
 
 type Iconv = typeof import('@vscode/iconv-lite-umd');
@@ -126,7 +124,7 @@ export class AgentHostToolFileEncodingService implements IAgentHostToolFileEncod
 		return fixLines(text, splitLines(new TextDecoder().decode(content.buffer)), splitLines(decoded), firstLine - 1);
 	}
 
-	async acquireForEdit(owner: string, resource: URI): Promise<IToolFileEncodingLease | undefined> {
+	async acquireForEdit(resource: URI): Promise<IToolFileEncodingLease | undefined> {
 		const encoding = await this._getEncoding();
 		if (!encoding) {
 			return undefined;
@@ -142,14 +140,10 @@ export class AgentHostToolFileEncodingService implements IAgentHostToolFileEncod
 				held = { resource, encoding, before, leases: new Set() };
 				this._files.set(key, held);
 			}
-			const lease = { owner };
+			const lease = {};
 			held.leases.add(lease);
 			return { release: () => this._release(key, lease) };
 		});
-	}
-
-	async releaseOwner(owner: string): Promise<void> {
-		await Promise.all([...this._files].flatMap(([key, held]) => [...held.leases].filter(lease => lease.owner === owner).map(lease => this._release(key, lease))));
 	}
 
 	async readFile(resource: URI): Promise<IFileContent> {
@@ -165,12 +159,13 @@ export class AgentHostToolFileEncodingService implements IAgentHostToolFileEncod
 		});
 	}
 
-	async decodeText(content: VSBuffer): Promise<string> {
-		const encoding = isUtf8(content.buffer) ? undefined : await this._getEncoding();
-		return encoding ? (await this._loadIconv()).decode(content.buffer, encoding) : content.toString();
+	async decodeTexts(contents: readonly VSBuffer[]): Promise<string[]> {
+		const encoding = contents.every(content => isUtf8(content.buffer)) ? undefined : await this._getEncoding();
+		const iconv = encoding && await this._loadIconv();
+		return contents.map(content => iconv ? iconv.decode(content.buffer, encoding) : content.toString());
 	}
 
-	private _release(key: string, lease: { readonly owner: string }): Promise<void> {
+	private _release(key: string, lease: object): Promise<void> {
 		return this._sequencer.queue(key, async () => {
 			const held = this._files.get(key);
 			if (!held?.leases.delete(lease) || held.leases.size > 0) {

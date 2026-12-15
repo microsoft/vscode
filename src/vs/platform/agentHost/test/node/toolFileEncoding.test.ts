@@ -118,7 +118,7 @@ suite('AgentHostToolFileEncodingService', () => {
 		});
 	});
 
-	test('holds a file in UTF-8 while edit tool calls of any chat hold it, under any spelling of its path', async () => {
+	test('holds a file in UTF-8 while edit tool calls hold it, under any spelling of its path', async () => {
 		await fs.mkdir(join(root, 'real'));
 		await fs.symlink(join(root, 'real'), join(root, 'alias'));
 		const config = file('real/config.txt');
@@ -126,8 +126,8 @@ suite('AgentHostToolFileEncodingService', () => {
 		await fileService.writeFile(config, windows1252('se\xF1al\n'));
 		const service = createService();
 
-		const first = await service.acquireForEdit('chat-a', config);
-		const second = await service.acquireForEdit('chat-b', alias);
+		const first = await service.acquireForEdit(config);
+		const second = await service.acquireForEdit(alias);
 		const seenByTools = (await fileService.readFile(alias)).value.toString();
 		await fileService.writeFile(alias, VSBuffer.fromString(`${seenByTools}a\xF1o\n`));
 		const snapshot = hex((await service.readFile(config)).value);
@@ -152,7 +152,7 @@ suite('AgentHostToolFileEncodingService', () => {
 		await fileService.writeFile(emoji, windows1252('se\xF1al\n'));
 		const service = createService();
 
-		const leases = await Promise.all([created, ascii, emoji].map(resource => service.acquireForEdit('chat', resource)));
+		const leases = await Promise.all([created, ascii, emoji].map(resource => service.acquireForEdit(resource)));
 		await fileService.writeFile(created, VSBuffer.fromString('a\xF1o\n'));
 		await fileService.writeFile(ascii, VSBuffer.fromString('valor = 2\na\xF1o\n'));
 		await fileService.writeFile(emoji, VSBuffer.fromString('señal 🎉\n'));
@@ -177,11 +177,11 @@ suite('AgentHostToolFileEncodingService', () => {
 		const service = createService();
 
 		const leases = [
-			await service.acquireForEdit('chat', files.binary),
-			await service.acquireForEdit('chat', files.utf8),
+			await service.acquireForEdit(files.binary),
+			await service.acquireForEdit(files.utf8),
 		];
 		encoding = 'utf8';
-		leases.push(await service.acquireForEdit('chat', files.utf8Setting));
+		leases.push(await service.acquireForEdit(files.utf8Setting));
 
 		assert.deepStrictEqual({ leases, bytes: [await bytes(files.binary), await bytes(files.utf8), await bytes(files.utf8Setting)] }, {
 			leases: [undefined, undefined, undefined],
@@ -189,14 +189,17 @@ suite('AgentHostToolFileEncodingService', () => {
 		});
 	});
 
-	test('decodes content that is not UTF-8 with the encoding, like the editor', async () => {
+	test('decodes contents with the encoding when one of them is not UTF-8, like the editor', async () => {
 		const service = createService();
 
-		const decoded = [await service.decodeText(windows1252('caf\xE9 \x80\n')), await service.decodeText(VSBuffer.fromString('雪 café\n'))];
+		const decoded = [
+			await service.decodeTexts([windows1252('caf\xE9 \x80\n'), VSBuffer.fromString('café\n')]),
+			await service.decodeTexts([VSBuffer.fromString('雪 café\n')]),
+		];
 		encoding = 'utf8';
-		decoded.push(await service.decodeText(windows1252('caf\xE9\n')));
+		decoded.push(await service.decodeTexts([windows1252('caf\xE9\n')]));
 
-		assert.deepStrictEqual(decoded, ['café €\n', '雪 café\n', 'caf\uFFFD\n']);
+		assert.deepStrictEqual(decoded, [['café €\n', 'cafÃ©\n'], ['雪 café\n'], ['caf\uFFFD\n']]);
 	});
 
 	test('leaves a file that changed or was deleted after it was read as it is', async () => {
@@ -210,13 +213,13 @@ suite('AgentHostToolFileEncodingService', () => {
 
 		// Another writer saves the same number of bytes right after the file was read to convert it.
 		fileService.afterRead = () => fileService.writeFile(converted, VSBuffer.fromString('USER\n')).then(() => { });
-		const rejected = await service.acquireForEdit('chat', converted).then(() => undefined, error => error.message);
+		const rejected = await service.acquireForEdit(converted).then(() => undefined, error => error.message);
 
-		const writtenBackLease = await service.acquireForEdit('chat', writtenBack);
+		const writtenBackLease = await service.acquireForEdit(writtenBack);
 		fileService.afterRead = () => fileService.writeFile(writtenBack, VSBuffer.fromString('USER café\n')).then(() => { });
 		await writtenBackLease!.release();
 
-		const deletedLease = await service.acquireForEdit('chat', deleted);
+		const deletedLease = await service.acquireForEdit(deleted);
 		fileService.afterRead = () => fileService.del(deleted);
 		await deletedLease!.release();
 
@@ -242,10 +245,10 @@ suite('AgentHostToolFileEncodingService', () => {
 		await fileService.writeFile(writtenBack, windows1252('caf\xE9\n'));
 		const service = createService();
 
-		const undefinedRejected = await service.acquireForEdit('chat', undefinedByte).then(() => false, () => true);
+		const undefinedRejected = await service.acquireForEdit(undefinedByte).then(() => false, () => true);
 		fileService.failNextWrite = true;
-		const diskFullRejected = await service.acquireForEdit('chat', diskFull).then(() => false, () => true);
-		const lease = await service.acquireForEdit('chat', writtenBack);
+		const diskFullRejected = await service.acquireForEdit(diskFull).then(() => false, () => true);
+		const lease = await service.acquireForEdit(writtenBack);
 		await fileService.writeFile(writtenBack, VSBuffer.fromString('cafè\n'));
 		fileService.failNextWrite = true;
 		await lease!.release();
@@ -264,19 +267,5 @@ suite('AgentHostToolFileEncodingService', () => {
 			// The tool's text, in UTF-8, rather than an empty file.
 			writtenBack: 'cafè\n',
 		});
-	});
-
-	test('releases only the leases of the chat that ends', async () => {
-		const config = file('config.txt');
-		await fileService.writeFile(config, windows1252('se\xF1al\n'));
-		const service = createService();
-		await service.acquireForEdit('chat-a', config);
-		const other = await service.acquireForEdit('chat-b', config);
-
-		await service.releaseOwner('chat-a');
-		const whileOtherHolds = (await fileService.readFile(config)).value.toString();
-		await other!.release();
-
-		assert.deepStrictEqual({ whileOtherHolds, saved: await bytes(config) }, { whileOtherHolds: 'señal\n', saved: hex(windows1252('se\xF1al\n')) });
 	});
 });

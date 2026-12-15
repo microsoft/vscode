@@ -1795,13 +1795,14 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _pendingSessionTakeovers = new PendingRequestRegistry<boolean>();
 	/** File edit tracker for this session. */
 	private readonly _editTracker: FileEditTracker;
-	/** Identifies this chat's holds on files in the configured `files.encoding`, see {@link IAgentHostToolFileEncodingService}. */
-	private readonly _toolFileEncodingOwner = generateUuid();
 	/**
-	 * The files each running edit tool call holds in UTF-8, until it completes. Like the
-	 * edit tracker's holds, they don't end with the turn: a background subagent's edit can outlast it.
+	 * The files each edit tool call holds in UTF-8, see {@link IAgentHostToolFileEncodingService}, with the
+	 * edit coordinator's hold that keeps the host's changes of each, like discarding, waiting until it is
+	 * written back. Registered before the files are converted, and released when the tool call completes
+	 * or the chat ends. Like the edit tracker's holds, they don't end with the turn: a background
+	 * subagent's edit can outlast it.
 	 */
-	private readonly _toolCallFileEncodingLeases = new Map<string, readonly { readonly resource: URI; readonly lease: IToolFileEncodingLease }[]>();
+	private readonly _toolCallFileEncodings = new Map<string, Promise<readonly { readonly lease: IToolFileEncodingLease; readonly editing: IDisposable }[]>>();
 	private readonly _grepSearchNudge: CopilotGrepSearchNudge;
 	private readonly _hookToolDenials = new CopilotHookToolDenials();
 	private readonly _pendingOutputCaptures = new Set<Promise<void>>();
@@ -2962,9 +2963,13 @@ export class CopilotAgentSession extends Disposable {
 			{ storage: this._storageUri, chat: this._chatChannelUri },
 			() => this._ownerSessionUri.toString(),
 			COPILOT_CLI_AGENT_PROVIDER_ID,
-			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path), readFile: resource => this._toolFileEncodings.readFile(resource), decodeText: content => this._toolFileEncodings.decodeText(content) },
+			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path), readFile: resource => this._toolFileEncodings.readFile(resource), decodeTexts: contents => this._toolFileEncodings.decodeTexts(contents) },
 		));
-		this._register(toDisposable(() => void this._toolFileEncodings.releaseOwner(this._toolFileEncodingOwner)));
+		this._register(toDisposable(() => {
+			for (const toolCallId of [...this._toolCallFileEncodings.keys()]) {
+				void this._releaseToolFileEncodings(toolCallId);
+			}
+		}));
 		// The edit tool calls wait for the host's changes of their files (see `_handlePreToolUse`),
 		// so the user can undo changes while the agent works, and the agent is told.
 		this._register(this._fileEditCoordinator.registerCoordinatedProvider(COPILOT_CLI_AGENT_PROVIDER_ID));
@@ -12423,44 +12428,48 @@ export class CopilotAgentSession extends Disposable {
 	 * write UTF-8. Returns a denial of the tool when a file can't be converted.
 	 */
 	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[]): Promise<PreToolUseHookOutput | undefined> {
+		const toolCallId = input.toolCallId;
 		const resources = filePaths.map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
 		// Without an id there's no telling when the tool call completes, to write its files back.
-		if (!input.toolCallId || !resources.length) {
+		if (!toolCallId || !resources.length) {
 			return undefined;
 		}
-		const results = await Promise.allSettled(resources.map(resource => this._toolFileEncodings.acquireForEdit(this._toolFileEncodingOwner, resource)));
-		const files = results.flatMap((result, index) => result.status === 'fulfilled' && result.value ? [{ resource: resources[index], lease: result.value }] : []);
-		const failed = results.find(result => result.status === 'rejected');
-		if (failed || this._store.isDisposed) {
-			await Promise.all(files.map(file => file.lease.release()));
-			if (!failed) {
-				// The chat ended meanwhile, so the tool won't run.
-				throw new CancellationError();
-			}
+		if (this._store.isDisposed) {
+			throw new CancellationError();
+		}
+		const acquiring = Promise.allSettled(resources.map(resource => this._toolFileEncodings.acquireForEdit(resource)));
+		const files = acquiring.then(results => results.flatMap((result, index) => result.status === 'fulfilled' && result.value
+			? [{ lease: result.value, editing: this._fileEditCoordinator.markEditing(resources[index]) }]
+			: []));
+		this._toolCallFileEncodings.set(toolCallId, files);
+		const failed = (await acquiring).find(result => result.status === 'rejected');
+		if (this._toolCallFileEncodings.get(toolCallId) !== files) {
+			// The tool call completed or the chat ended meanwhile, which released the files, so the tool won't run.
+			throw new CancellationError();
+		}
+		if (failed) {
+			await this._releaseToolFileEncodings(toolCallId);
 			const reason = localize('copilot.toolFileEncodingDenied', "The edit did not run: {0}", getErrorMessage(failed.reason));
 			this._logService.warn(`[Copilot:${this.sessionId}] Denied ${input.toolName}: ${reason}`);
 			return { permissionDecision: 'deny', permissionDecisionReason: reason, additionalContext: reason };
-		}
-		if (files.length) {
-			this._toolCallFileEncodingLeases.set(input.toolCallId, files);
 		}
 		return undefined;
 	}
 
 	/** Call when a tool call completed, whatever its outcome. Only the first call for a tool call releases its files. */
 	private async _releaseToolFileEncodings(toolCallId: string | undefined): Promise<void> {
-		const files = toolCallId !== undefined ? this._toolCallFileEncodingLeases.get(toolCallId) : undefined;
+		const files = toolCallId !== undefined ? this._toolCallFileEncodings.get(toolCallId) : undefined;
 		if (toolCallId === undefined || !files) {
 			return;
 		}
-		this._toolCallFileEncodingLeases.delete(toolCallId);
-		// The host's changes of the files, like discarding, wait until they are written back, also when the edit's own hold already ended.
-		const editing = files.map(file => this._fileEditCoordinator.markEditing(file.resource));
-		try {
-			await Promise.all(files.map(file => file.lease.release()));
-		} finally {
-			dispose(editing);
-		}
+		this._toolCallFileEncodings.delete(toolCallId);
+		await Promise.all((await files).map(async file => {
+			try {
+				await file.lease.release();
+			} finally {
+				file.editing.dispose();
+			}
+		}));
 	}
 
 	/** Repairs what the runtime's `view` tool read as UTF-8 from a file in the configured `files.encoding`. */
@@ -13564,9 +13573,13 @@ export class CopilotAgentSession extends Disposable {
 			}
 			turn?.trackToolCompletion(completion);
 		};
+		store.add(wrapper.onEvent(e => {
+			// Unfiltered, so tool calls of provisional Fusion phases, and denied, rejected and timed out ones, which get no post-tool hook, release their files too.
+			if (e.type === 'tool.execution_complete') {
+				void this._releaseToolFileEncodings(e.data.toolCallId);
+			}
+		}));
 		store.add(wrapper.onToolComplete(e => {
-			// Denied, rejected and timed out tool calls get no post-tool hook.
-			void this._releaseToolFileEncodings(e.data.toolCallId);
 			// Billing survives cancellation; capture ownership before display cleanup removes the tool.
 			handleMeteredToolUsage(e);
 			if (this._surfacedProvisionalFusionToolCallIds.delete(e.data.toolCallId) && !this._activeToolCalls.has(e.data.toolCallId)) {
