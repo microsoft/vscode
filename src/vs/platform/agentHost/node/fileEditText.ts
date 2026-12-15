@@ -39,24 +39,28 @@ export function getFileEditTextCodec(contents: readonly Uint8Array[], keepBom: b
 	}
 	return {
 		isUtf8: false,
-		decode: content => Buffer.from(content.buffer, content.byteOffset, content.byteLength).toString('latin1'),
+		decode: decodeOneCharacterPerByte,
 		encode: text => Buffer.from(text, 'latin1'),
 	};
 }
 
 /**
  * Decodes the two sides of a file's diff to compare them and count changed
- * lines, a missing file as empty. UTF-8 decodes as with `TextDecoder`; content
- * in another encoding, like Windows-1252, maps one character per byte, so
- * different bytes, like an accent that changed, never decode to the same text.
+ * lines, a missing file as empty. UTF-8 decodes as with `TextDecoder`; when a
+ * side isn't UTF-8, like text in Windows-1252 or binary content, both sides map
+ * one character per byte, so different bytes, like an accent that changed,
+ * never decode to the same text. Unlike merging, comparing needs no text.
  *
  * @param keepBom Whether UTF-8 text keeps its byte order mark.
  */
 export function decodeFileEditDiffTexts(before: Uint8Array | undefined, after: Uint8Array | undefined, keepBom = false): [string, string] {
 	const contents = [before ?? new Uint8Array(), after ?? new Uint8Array()];
-	const codec = getFileEditTextCodec(contents, keepBom);
-	const decode = (content: Uint8Array) => codec ? codec.decode(content) : new TextDecoder('utf-8', { ignoreBOM: keepBom }).decode(content);
+	const decode = contents.every(content => isUtf8(content)) ? (content: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: keepBom }).decode(content) : decodeOneCharacterPerByte;
 	return [decode(contents[0]), decode(contents[1])];
+}
+
+function decodeOneCharacterPerByte(content: Uint8Array): string {
+	return Buffer.from(content.buffer, content.byteOffset, content.byteLength).toString('latin1');
 }
 
 /** Whether `content` is valid UTF-8. */
