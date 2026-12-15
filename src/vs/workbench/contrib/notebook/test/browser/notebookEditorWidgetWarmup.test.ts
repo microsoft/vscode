@@ -192,6 +192,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
+		// Keep the shared DOM frame runner on native frames so restoring the clock cannot drop a pending frame.
 		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {

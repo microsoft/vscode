@@ -69,6 +69,27 @@ suite('NotebookCellLayoutManager', () => {
 		assert.strictEqual(list.elementHeight(cell2), 200);
 	});
 
+	function createLayoutManager(list: MockList) {
+		const widget = new MockNotebookWidget();
+		return store.add(new NotebookCellLayoutManager(widget as unknown as NotebookEditorWidget, list as unknown as INotebookCellList, new MockLoggingService()));
+	}
+
+	test('clearing pending layouts settles cancelled requests and allows new layouts on the next frame', async () => {
+		const detachedCell = mockCellViewModel();
+		const currentCell = mockCellViewModel();
+		const list = new MockList();
+		list.inRenderingTransaction = true;
+		list.cells.push(detachedCell, currentCell);
+		const manager = createLayoutManager(list);
+
+		const pending = manager.layoutNotebookCell(detachedCell, 200);
+		manager.clearPendingLayouts();
+		await pending;
+		await manager.layoutNotebookCell(currentCell, 300);
+
+		assert.deepStrictEqual([list.elementHeight(detachedCell), list.elementHeight(currentCell)], [100, 300]);
+	});
+
 	test('should schedule updates if already in a rendering transaction', async () => {
 		const cell = mockCellViewModel();
 		const cell2 = mockCellViewModel();
@@ -76,8 +97,7 @@ suite('NotebookCellLayoutManager', () => {
 		list.inRenderingTransaction = true;
 		list.cells.push(cell);
 		list.cells.push(cell2);
-		const widget = new MockNotebookWidget();
-		const mgr = store.add(new NotebookCellLayoutManager(widget as unknown as NotebookEditorWidget, list as unknown as INotebookCellList, new MockLoggingService()));
+		const mgr = createLayoutManager(list);
 
 		const promise = mgr.layoutNotebookCell(cell, 200);
 		mgr.layoutNotebookCell(cell2, 200);

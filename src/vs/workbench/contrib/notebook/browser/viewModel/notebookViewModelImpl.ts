@@ -606,6 +606,10 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 		return index;
 	}
 
+	/**
+	 * Whether the given cell belongs to this view model. Cell handles are only unique within a notebook,
+	 * so a cell of another view model can share a handle with a cell of this one.
+	 */
 	hasCell(cell: ICellViewModel) {
 		return this._handleToViewCellMapping.get(cell.handle) === cell;
 	}

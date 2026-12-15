@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../common/async.js';
+import { toDisposable } from '../../../../common/lifecycle.js';
 import { DEFAULT_PANE_HEADER_SIZE, Pane, PaneView, setGlobalPaneHeaderSize } from '../../../../browser/ui/splitview/paneview.js';
+import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 class TestPane extends Pane {
@@ -76,4 +79,50 @@ suite('Paneview', () => {
 			restoredSize: 22,
 		});
 	});
+
+	test('reveals a pane once its expansion animation ends', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const paneView = store.add(new PaneView(document.createElement('div')));
+		const panes = [store.add(new TestPane(true)), store.add(new TestPane(false)), store.add(new TestPane(false))];
+		for (const pane of panes) {
+			paneView.addPane(pane, pane.minimumSize);
+		}
+		paneView.layout(70, 200);
+
+		let scrollTop = 0;
+		store.add(paneView.onDidScroll(e => scrollTop = e.scrollTop));
+		panes[2].setExpanded(true);
+		const scrollTopWhileAnimating = scrollTop;
+		await timeout(200);
+
+		assert.deepStrictEqual({ scrollTopWhileAnimating, scrollTop, sizes: panes.map(pane => paneView.getPaneSize(pane)) }, {
+			scrollTopWhileAnimating: 0,
+			scrollTop: 16,
+			sizes: [32, 22, 32],
+		});
+	}));
+
+	test('does not reveal an expanding pane once focus moves to another pane', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		const paneView = store.add(new PaneView(container));
+		const panes = [store.add(new TestPane(true)), store.add(new TestPane(false)), store.add(new TestPane(false))];
+		for (const pane of panes) {
+			paneView.addPane(pane, pane.minimumSize);
+		}
+		paneView.layout(50, 200);
+
+		let scrollTop = 0;
+		store.add(paneView.onDidScroll(e => scrollTop = e.scrollTop));
+		const headers = panes.map(pane => pane.element.querySelector<HTMLElement>('.pane-header')!);
+		headers[1].focus({ preventScroll: true });
+		panes[1].setExpanded(true);
+		headers[0].focus({ preventScroll: true });
+		await timeout(200);
+
+		assert.deepStrictEqual({ scrollTop, focusedFirstHeader: document.activeElement === headers[0] }, {
+			scrollTop: 0,
+			focusedFirstHeader: true,
+		});
+	}));
 });

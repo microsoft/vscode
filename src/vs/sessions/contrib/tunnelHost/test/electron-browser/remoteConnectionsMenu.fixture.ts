@@ -25,6 +25,7 @@ import { IQuickInputService } from '../../../../../platform/quickinput/common/qu
 import { INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { RemoteConnectionsOfferDevTunnelSettingId } from '../../../../../workbench/contrib/chat/electron-browser/remoteConnectionsSharing.js';
 import { RemoteConnectionsActionViewItem } from '../../../../../workbench/contrib/chat/electron-browser/toggleRemoteConnectionsActionViewItem.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import '../../../../browser/media/style.css';
 
@@ -33,6 +34,8 @@ interface IRemoteConnectionsMenuFixtureState {
 	/** Whether Dev Tunnel is offered next to GitHub Environment. */
 	readonly offerDevTunnel?: boolean;
 	readonly policyDisabled?: boolean;
+	/** Whether the account has no GitHub Copilot plan. */
+	readonly copilotRequired?: boolean;
 }
 
 const tunnelName = 'dev-workstation';
@@ -42,7 +45,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 	container.classList.add('monaco-workbench', 'agent-sessions-workbench');
 	container.style.position = 'relative';
 	container.style.width = '360px';
-	container.style.height = state.policyDisabled ? '400px' : '340px';
+	container.style.height = state.policyDisabled || state.copilotRequired ? '400px' : '340px';
 	container.style.backgroundColor = 'var(--vscode-editor-background)';
 
 	const github = state.method === 'githubEnvironment';
@@ -74,6 +77,8 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override getTunnelName(): Promise<string | undefined> { return tunnelNameRequest; }
 			}());
 			reg.definePartialInstance(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
+			const entitlement = state.copilotRequired ? ChatEntitlement.Available : ChatEntitlement.Pro;
+			reg.definePartialInstance(IChatEntitlementService, { entitlement, entitlementObs: observableValue('entitlement', entitlement) });
 			reg.defineInstance(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 				override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, github ? 'enabled' : 'disabled');
 				override readonly environmentName = observableValue<string | undefined>(this, undefined);
@@ -142,4 +147,5 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteConnectionsMenu/
 	WithoutDevTunnelGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', offerDevTunnel: false }) }),
 	WithoutDevTunnelSharingDevTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'devTunnel', offerDevTunnel: false }) }),
 	WithoutDevTunnelPolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', offerDevTunnel: false, policyDisabled: true }) }),
+	CopilotRequired: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', copilotRequired: true }) }),
 });
