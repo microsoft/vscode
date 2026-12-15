@@ -4830,17 +4830,19 @@ suite('ClaudeAgent', () => {
 		await bindDefaultChat(agent, session);
 		const materialized: IAgentMaterializeChatEvent[] = [];
 		disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
-		const cancelled = assert.rejects(
-			agent.chats.sendMessage(chat, 'cold send', [workspace], undefined, 'turn-1', undefined, undefined, chatContext(chat)),
-			isCancellationError,
-		);
-		await entered.p;
+		const send = agent.chats.sendMessage(chat, 'cold send', [workspace], undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		const sendSettled = send.then(() => false, () => false);
 		try {
+			// If the send settles before reaching the gate, fail with its own outcome instead of timing out.
+			if (!await Promise.race([entered.p.then(() => true), sendSettled])) {
+				await send;
+				assert.fail('cold send resolved without reaching overlay persistence');
+			}
 			await agent.shutdown();
 		} finally {
 			release.complete();
 		}
-		await cancelled;
+		await assert.rejects(send, isCancellationError);
 
 		// Documents current behavior; Phase 3 follow-up F1 will suppress this late publication.
 		assert.deepStrictEqual({
