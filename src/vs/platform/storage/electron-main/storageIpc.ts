@@ -16,8 +16,8 @@ import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.j
 import { reviveIdentifier, IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
 /**
- * Sends the changes of a storage to the listeners. Changes are
- * collected for a while and sent as one event to reduce IPC traffic.
+ * Sends the change events of one storage to its listeners. Changes are
+ * collected for a short time and sent as one event, to reduce IPC traffic.
  */
 class StorageChangeEmitter extends Disposable {
 
@@ -34,12 +34,12 @@ class StorageChangeEmitter extends Disposable {
 
 		this._register(storage.onDidChangeStorage(e => {
 			this.pendingChanges.push(e);
-			this.sendScheduler.schedule(); // wait anew with every change
+			this.sendScheduler.schedule(); // every change restarts the delay
 		}));
 	}
 
 	/**
-	 * Sends the changes collected so far without waiting any longer.
+	 * Sends the collected changes immediately.
 	 */
 	flush(): void {
 		this.sendScheduler.flush();
@@ -49,9 +49,9 @@ class StorageChangeEmitter extends Disposable {
 		const changed = new Map<Key, Value>();
 		const deleted = new Set<Key>();
 		for (const event of this.pendingChanges) {
-			// Read what the storage has and nothing else: `get` of the shared
-			// application storage would bring a removed key back from the
-			// storage it was moved from, if that storage still has the key.
+			// Read from `items` and do not call `get`. For the shared application
+			// storage, `get` copies a missing key from the application storage.
+			// That would restore a key that was just deleted.
 			const existing = this.storage.items.get(event.key);
 			if (typeof existing === 'string') {
 				changed.set(event.key, existing);
@@ -157,10 +157,9 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 
 				items.delete?.forEach(key => storage.delete(key));
 
-				// A workspace storage has no change events, because only the window
-				// that has the workspace open uses it. A request for one has no profile
-				// either, so without this check it would send the changes of the
-				// application storage.
+				// Workspace storage has no change events, because only one window uses
+				// it. A workspace request also has no profile. Without this check, the
+				// code below would send the change events of the application storage.
 				if (items.announce && !workspace) {
 					const storageChangeEmitter = profile ? this.mapProfileToStorageChangeEmitter.get(profile.id) : this.getApplicationStorageChangeEmitter(applicationShared);
 					storageChangeEmitter?.flush();

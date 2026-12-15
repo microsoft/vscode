@@ -312,7 +312,7 @@ suite('secrets', () => {
 	suite('BaseSecretStorageService waits for the write', () => {
 
 		/**
-		 * A storage service where a `storeImmediately` call takes until the test says so.
+		 * A storage service whose `storeImmediately` call waits until the test lets it continue.
 		 */
 		class TestStoreImmediatelyStorageService extends InMemoryStorageService {
 
@@ -332,14 +332,14 @@ suite('secrets', () => {
 		];
 
 		for (const { name, key, scope } of cases) {
-			test(`set and delete write the secret through, and resolve once it is written (${name})`, async () => {
+			test(`set and delete use storeImmediately and resolve when it resolves (${name})`, async () => {
 				const storageService = store.add(new TestStoreImmediatelyStorageService());
 				const service = store.add(new TestSharedSecretStorageService(false, storageService, new TestEncryptionService(), store.add(new NullLogService())));
 
 				const resolved: string[] = [];
 				const whileWriting = async (operation: string, promise: Promise<void>) => {
 					promise.then(() => resolved.push(operation));
-					await timeout(0); // everything before the write is done by then
+					await timeout(0); // let everything before the write finish
 					const state = { resolved: [...resolved], writingTo: storageService.pendingWrites.map(write => write.scope), stored: storageService.get(secretStorageKey(key), scope) };
 					storageService.pendingWrites.shift()?.written.complete();
 					await promise;
@@ -351,7 +351,7 @@ suite('secrets', () => {
 					delete: await whileWriting('delete', service.delete(key)),
 					resolved
 				}, {
-					// The secret only gets into the storage with `storeImmediately`
+					// Only `storeImmediately` puts the secret into storage
 					set: { resolved: [], writingTo: [scope], stored: undefined },
 					delete: { resolved: ['set'], writingTo: [scope], stored: 'encrypted+value' },
 					resolved: ['set', 'delete']

@@ -141,22 +141,22 @@ export class RemoteStorageService extends AbstractStorageService {
 
 	override async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
 
-		// This window reads the value right away, as with any value it stores
+		// Update this window first, like `store` does
 		this.store(key, value, scope, target);
 
 		const request = this.getStorageRequest(scope);
 		if (!request) {
-			return; // only this window uses the storage
+			return; // workspace storage is not shared with other windows
 		}
 
-		// Storing the value has also added it to the changes of this window that
-		// wait to be written. Those are written once there was no new change for
-		// a while, and the value would then replace what another window has
-		// stored meanwhile. So the value must only ever be sent once, below.
+		// `store` also added the value to the pending changes of this window.
+		// Remove it, because the value is sent directly below. Otherwise the
+		// next flush would send the value a second time, and that could
+		// overwrite a newer value from another window.
 		this.getStorage(scope)?.discardPending(key);
 
-		// The value is sent on its own, and the process that owns the storage
-		// is asked to tell the windows right away.
+		// Send the value now, and ask for the change event to be sent to all
+		// windows immediately.
 		const update: ISerializableUpdateRequest = { ...request, announce: true };
 		if (value === undefined) {
 			update.delete = [key];

@@ -102,9 +102,9 @@ export interface IStorage extends IDisposable {
 	whenFlushed(): Promise<void>;
 
 	/**
-	 * Removes the change of the given key from the changes that wait to
-	 * be written: for a caller that writes the value this storage has for
-	 * the key to the database itself. That value stays.
+	 * Removes the pending change for the given key, so that the next
+	 * flush does not write it to the database. The cached value stays.
+	 * Use this when you write the value to the database yourself.
 	 */
 	discardPending(key: string): void;
 
@@ -374,7 +374,7 @@ export class Storage extends Disposable implements IStorage {
 
 	private async flushPending(): Promise<void> {
 		if (!this.hasPending) {
-			this.releaseWhenFlushed(); // what was to be flushed was removed with `discardPending`
+			this.releaseWhenFlushed(); // `discardPending` removed all pending changes
 			return; // return early if nothing to do
 		}
 

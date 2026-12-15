@@ -47,8 +47,8 @@ export interface ISerializableUpdateRequest extends IBaseSerializableStorageRequ
 	delete?: Key[];
 
 	/**
-	 * Whether to send the changes of the storage to its listeners right
-	 * away, instead of collecting changes for a while first.
+	 * If `true`, the change event for this update is sent to the
+	 * listeners immediately. Otherwise it is sent after a short delay.
 	 */
 	readonly announce?: boolean;
 }

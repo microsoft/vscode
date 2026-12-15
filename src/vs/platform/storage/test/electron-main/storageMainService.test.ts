@@ -275,7 +275,7 @@ suite('StorageMainService', function () {
 		{ name: 'profile', request: { profile: inMemoryProfile, workspace: undefined } },
 	];
 
-	test('storage channel announces the changes of a storage in one message, 100ms after the last change', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+	test('storage channel sends one change event 100ms after the last change', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 		const storageMainService = createStorageService();
 		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
@@ -287,14 +287,14 @@ suite('StorageMainService', function () {
 			{ at: 1000, insert: [['c', '1']] },
 			{ at: 1050, delete: ['c'] },
 			{ at: 2000, delete: ['b'] },
-			{ at: 3000, insert: [['a', '2']] }, // the value it has already
+			{ at: 3000, insert: [['a', '2']] }, // same value as before
 		];
 
 		const announced: Array<{ readonly name: string; readonly at: number } & ISerializableItemsChangeEvent> = [];
 		for (const { name, request } of sharedStorageRequests) {
 			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
 			await channel.call(undefined, 'getItems', request);
-			await timeout(1000); // what initializing the storage changed is announced by then
+			await timeout(1000); // wait until the change events from initialization are sent
 
 			const start = Date.now();
 			const listener = onDidChangeStorage(e => announced.push({ name, at: Date.now() - start, changed: e.changed, deleted: e.deleted }));
@@ -314,7 +314,7 @@ suite('StorageMainService', function () {
 		]));
 	}));
 
-	test('storage channel announces changes at once when an update asks for it', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+	test('storage channel sends the change event immediately when an update asks for it', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 		const storageMainService = createStorageService();
 		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
@@ -325,7 +325,7 @@ suite('StorageMainService', function () {
 		for (const { name, request } of sharedStorageRequests) {
 			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
 			await channel.call(undefined, 'getItems', request);
-			await timeout(1000); // what initializing the storage changed is announced by then
+			await timeout(1000); // wait until the change events from initialization are sent
 
 			let updated = Date.now();
 			const listener = onDidChangeStorage(e => announced.push({ name, after: Date.now() - updated, changed: e.changed }));
@@ -338,11 +338,11 @@ suite('StorageMainService', function () {
 
 			await update('afterTheDelay', false);
 			await update('atOnce', true);
-			await update('atOnce', true); // nothing changes, so there is nothing to announce
+			await update('atOnce', true); // no change, so no event
 
 			listener.dispose();
 		}
-		// A workspace storage has no listeners
+		// Workspace storage has no change events
 		const workspaceUpdate: ISerializableUpdateRequest = { profile: undefined, workspace, insert: [['key', 'value']], announce: true };
 		await channel.call(undefined, 'updateItems', workspaceUpdate);
 		await Promise.all([applicationSharedStorage.close(), profileStorage.close(), storageMainService.workspaceStorage(workspace).close()]);
@@ -354,23 +354,23 @@ suite('StorageMainService', function () {
 	}));
 
 	for (const announce of [false, true]) {
-		test(`storage channel announces a removed key as removed while the storage it was moved from still has it (${announce ? 'announced at once' : 'announced after the delay'})`, () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+		test(`storage channel reports a deleted key as deleted when the application storage still has the key (${announce ? 'sent immediately' : 'sent after the delay'})`, () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 			const storageMainService = createStorageService();
 			const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 			const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
 			const request: IBaseSerializableStorageRequest = { profile: undefined, workspace: undefined, applicationShared: true };
 
-			// The key is in the application storage, where it was before the shared storage existed
+			// The key is in the application storage. It was stored there before the shared storage existed.
 			await storageMainService.applicationStorage.init();
 			storageMainService.applicationStorage.set('key', 'value');
 			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
 			await channel.call(undefined, 'getItems', request);
-			await timeout(1000); // what initializing the storage changed is announced by then
+			await timeout(1000); // wait until the change events from initialization are sent
 			const announced: ISerializableItemsChangeEvent[] = [];
 			const listener = onDidChangeStorage(e => announced.push(e));
 
-			// A window moves the key to the shared storage and removes it there, before it
-			// has written that the key is to be removed from the application storage
+			// A window moves the key to the shared storage and then deletes it there.
+			// The delete from the application storage is not written yet.
 			const moved: ISerializableUpdateRequest = { ...request, insert: [['key', 'value']], announce };
 			await channel.call(undefined, 'updateItems', moved);
 			await timeout(1000);
@@ -538,8 +538,8 @@ suite('StorageMainService', function () {
 		const extensionId = 'publisher.extension';
 
 		/**
-		 * One end of a connection on which every message takes a while to arrive.
-		 * Messages arrive in the order they were sent.
+		 * One end of a connection where every message arrives after a delay.
+		 * Messages arrive in the order in which they were sent.
 		 */
 		class DelayedProtocol implements IMessagePassingProtocol {
 
@@ -569,7 +569,7 @@ suite('StorageMainService', function () {
 		}
 
 		/**
-		 * Keeps the secret that Windows keeps in the shared storage there on every platform.
+		 * Uses the shared storage for the cross-app secret on every platform. In production, only Windows does this.
 		 */
 		class SharedSecretStorageService extends BaseSecretStorageService {
 			protected override useSharedStorage(key: string): boolean {
@@ -578,8 +578,8 @@ suite('StorageMainService', function () {
 		}
 
 		/**
-		 * A main process with its storage and its extension locks, and windows that talk to
-		 * it through the IPC classes real windows use.
+		 * A main process with storage and extension locks. Windows talk to it through
+		 * the same IPC classes that real windows use.
 		 */
 		function createApplication() {
 			const storageMainService = createStorageService();
@@ -603,12 +603,12 @@ suite('StorageMainService', function () {
 				storageMainService,
 
 				/**
-				 * Whether the calls a window makes from now on fail. Does not affect how a window writes its changes that wait to be written.
+				 * If `true`, the calls that a window makes fail from now on. The regular flush of pending changes is not affected.
 				 */
 				failCalls: false,
 
 				/**
-				 * @param latency How long a message between the window and the main process takes, in milliseconds.
+				 * @param latency The time in milliseconds that a message takes between the window and the main process.
 				 */
 				async openWindow(latency: number) {
 					const windowId = ++lastWindowId;
@@ -633,7 +633,7 @@ suite('StorageMainService', function () {
 				},
 
 				async close(): Promise<void> {
-					windows.dispose(); // an open window flushes its storage periodically, which would never end with faked timers
+					windows.dispose(); // an open window flushes its storage periodically. With faked timers, that would never end.
 					await applicationSharedStorage.close();
 				}
 			};
@@ -641,15 +641,15 @@ suite('StorageMainService', function () {
 			return application;
 		}
 
-		test('a secret stored in one window can be read in another window as soon as it is stored', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('another window can read a secret as soon as it is stored', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const windowA = await application.openWindow(0);
 			const windowB = await application.openWindow(0);
-			await windowB.secrets.keys(); // a window reports changes once it has used its secrets
+			await windowB.secrets.keys(); // a window reports secret changes only after it has used its secrets
 			const changedInWindowB: string[] = [];
 			const listener = windowB.secrets.onDidChangeSecret(key => changedInWindowB.push(key));
 
-			// No time may pass: a change that is sent after the regular delay comes too late
+			// No time may pass. A change event that is sent after the normal delay would arrive too late.
 			const keys = ['secret', CROSS_APP_SHARED_SECRET_KEYS[0]];
 			const start = Date.now();
 			const steps: Array<{ readonly changed: string[]; readonly value: string | undefined; readonly ownValue: string | undefined }> = [];
@@ -673,31 +673,31 @@ suite('StorageMainService', function () {
 			});
 		}));
 
-		test('a value that is stored immediately is not replaced by a change of the key that waited to be written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('storeImmediately is not overwritten by an older pending change for the same key', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const { storageService } = await application.openWindow(0);
 			const scope = StorageScope.APPLICATION;
 
-			// A value that waits to be written
+			// A pending insert
 			storageService.store('stored', 'old', scope, StorageTarget.MACHINE);
 			await storageService.storeImmediately('stored', 'new', scope, StorageTarget.MACHINE);
 
-			// A removal that waits to be written
+			// A pending delete
 			await storageService.storeImmediately('removed', 'old', scope, StorageTarget.MACHINE);
 			storageService.remove('removed', scope);
 			await storageService.storeImmediately('removed', 'new', scope, StorageTarget.MACHINE);
 
-			// A value that waits to be written, and that the main process never had
+			// A pending insert that the main process never received
 			storageService.store('neverWritten', 'old', scope, StorageTarget.MACHINE);
 			await storageService.storeImmediately('neverWritten', undefined, scope, StorageTarget.MACHINE);
 
-			// The value cannot be sent: it is not written later with the other changes of the window either
+			// The call fails. The value is also not written later with the pending changes.
 			storageService.store('failed', 'old', scope, StorageTarget.MACHINE);
 			application.failCalls = true;
 			const error = await storageService.storeImmediately('failed', 'new', scope, StorageTarget.MACHINE).then(() => undefined, error => error.message);
 			application.failCalls = false;
 
-			await timeout(1000); // everything that waited is written by now
+			await timeout(1000); // all pending changes are written by now
 			const keys = ['stored', 'removed', 'neverWritten', 'failed'];
 			const result = {
 				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
@@ -709,14 +709,14 @@ suite('StorageMainService', function () {
 			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, undefined], window: ['new', 'new', undefined, 'new'], error: 'failed' });
 		}));
 
-		test('a window that has closed its storage still stores a value immediately', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('storeImmediately still works after the window closed its storage', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const closingWindow = (await application.openWindow(0)).storageService;
 			const otherWindow = (await application.openWindow(0)).storageService;
 			const scope = StorageScope.APPLICATION;
 
-			// A window closes its storage when it starts to shut down. A task of an extension that holds
-			// an extension lock gets time to finish after that, and what it stores last must not be lost.
+			// A window closes its storage when shutdown starts. An extension task that holds an extension
+			// lock can still run for a short time after that. The value that it stores must not be lost.
 			await closingWindow.close();
 			closingWindow.store('stored', 'value', scope, StorageTarget.MACHINE);
 			await closingWindow.storeImmediately('storedImmediately', 'value', scope, StorageTarget.MACHINE);
@@ -726,7 +726,7 @@ suite('StorageMainService', function () {
 			const result = {
 				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
 				otherWindow: keys.map(key => otherWindow.get(key, scope)),
-				// The storage of the closed window itself does not change anymore
+				// The storage of the closed window no longer changes
 				closingWindow: keys.map(key => closingWindow.get(key, scope)),
 			};
 			await application.close();
@@ -741,11 +741,11 @@ suite('StorageMainService', function () {
 		const lockCases: ReadonlyArray<{ readonly name: string; readonly latencies: readonly [number, number] }> = [
 			{ name: 'the next holder is slow', latencies: [1, 20] },
 			{ name: 'the previous holder is slow', latencies: [20, 1] },
-			{ name: 'a message takes longer than a window waits to write its changes', latencies: [120, 1] },
+			{ name: 'a message takes longer than the flush delay', latencies: [120, 1] },
 		];
 
 		for (const { name, latencies } of lockCases) {
-			test(`the next holder of an extension lock reads the secret the previous holder stored last (${name})`, () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			test(`the next holder of an extension lock reads the secret that the previous holder stored (${name})`, () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 				const application = createApplication();
 				let holder = await application.openWindow(latencies[0]);
 				let next = await application.openWindow(latencies[1]);
@@ -754,9 +754,9 @@ suite('StorageMainService', function () {
 				await holder.locks.acquire('request0', extensionId);
 				for (let round = 1; round <= 6; round++) {
 					const granted = next.locks.acquire(`request${round}`, extensionId);
-					await timeout(100); // the next holder waits for the lock by now
+					await timeout(100); // the next holder is waiting for the lock now
 
-					// The holder stores the secret as the last step of its task, then gives up the lock
+					// The holder stores the secret as its last step and then releases the lock
 					const previous = holder;
 					const released = previous.secrets.set('token', `value${round}`).then(() => previous.locks.release(`request${round - 1}`));
 
@@ -771,13 +771,13 @@ suite('StorageMainService', function () {
 			}));
 		}
 
-		test('storing a secret does not wait for the other changes of the window, and does not write them', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('storing a secret does not wait for other pending changes and does not write them', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const window = await application.openWindow(5);
 			await timeout(1000);
 
-			// The window writes something else every 50ms for a second, from the moment the secret is stored.
-			// Its changes that wait to be written are only written once there was no new one for 100ms.
+			// Starting now, the window stores another key every 50ms for one second.
+			// Pending changes are flushed only after 100ms without a new change.
 			for (let i = 0; i < 20; i++) {
 				setTimeout(() => window.storageService.store('other', String(i), StorageScope.APPLICATION, StorageTarget.MACHINE), i * 50);
 			}
@@ -789,18 +789,18 @@ suite('StorageMainService', function () {
 			const otherChangeWrittenLater = application.storageMainService.applicationStorage.get('other');
 			await application.close();
 
-			// One request and its answer, 5ms each
+			// One request and one response, 5ms each
 			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 10, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
 		}));
 
-		test('a value that another window stored after it saw the value is not replaced when a message takes longer than a window waits to write its changes', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('a slow response does not cause a second write that overwrites a newer value from another window', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const slow = await application.openWindow(60);
 			const fast = await application.openWindow(1);
 			const scope = StorageScope.APPLICATION;
 			await timeout(1000);
 
-			// The slow window gets its answer 120ms after it sent the value: its changes that wait are written before that
+			// The slow window gets its response after 120ms. That is longer than the 100ms flush delay.
 			const sawFirst = Event.toPromise(fast.storageService.onDidChangeValue(scope, 'key', disposables));
 			const stored = slow.storageService.storeImmediately('key', 'first', scope, StorageTarget.MACHINE);
 			await sawFirst;
@@ -817,7 +817,7 @@ suite('StorageMainService', function () {
 			deepStrictEqual(values, { mainProcess: 'second', slow: 'second', fast: 'second' });
 		}));
 
-		test('a secret that another window stored later is not replaced when the changes of the first window are written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('a later flush in the first window does not overwrite a secret that another window stored', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const first = await application.openWindow(5);
 			const second = await application.openWindow(5);
@@ -825,7 +825,7 @@ suite('StorageMainService', function () {
 
 			await first.secrets.set('token', 'first');
 			await second.secrets.set('token', 'second');
-			// Makes the first window write its waiting changes, well after the second window stored the secret
+			// Trigger a flush in the first window, long after the second window stored the secret
 			first.storageService.store('other', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
 			await timeout(1000);
 			const values = {

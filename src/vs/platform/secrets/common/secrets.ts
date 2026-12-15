@@ -212,8 +212,9 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		return storageService.get(fullKey, StorageScope.APPLICATION);
 	}
 
-	// Secrets are always written with `storeImmediately`: another window, for example the
-	// next holder of an extension lock, has to read a secret as soon as it is stored
+	// Secrets use `storeImmediately` so that other windows can read a new secret
+	// without delay. For example, an extension in another window may read the
+	// secret right after an extension in this window releases an extension lock.
 
 	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): Promise<void> {
 		return storageService.storeImmediately(fullKey, undefined, this.getStorageScope(key), StorageTarget.MACHINE);

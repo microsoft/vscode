@@ -229,18 +229,17 @@ export interface IStorageService {
 	flush(reason?: WillSaveStateReason): Promise<void>;
 
 	/**
-	 * Like `store`, except that other windows that share the storage
-	 * get the value right away instead of some time later.
+	 * Works like `store`, but sends the value to the other windows
+	 * without the usual delay.
 	 *
-	 * Only use this in the rare case that other windows cannot wait for
-	 * the value. Every call sends a request of its own to the process
-	 * that owns the storage, and that process a message of its own to
-	 * every window.
+	 * Use this only when other windows need the value immediately. Each
+	 * call sends a separate message to every window, so do not use it
+	 * for values that change often.
 	 *
-	 * @returns a `Promise` that resolves once the value is written and
-	 * sent to the other windows, which have it shortly after. It rejects
-	 * if the value could not be written. The value is then not written
-	 * later either.
+	 * @returns a `Promise` that resolves when the value is saved and
+	 * sent to the other windows. They receive it shortly after. The
+	 * promise rejects if the value could not be saved. In that case,
+	 * the value is not saved later.
 	 */
 	storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
