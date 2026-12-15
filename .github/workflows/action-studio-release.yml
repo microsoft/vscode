@@ -67,6 +67,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev libxss1 libgtk-3-0 libnss3 libasound2-dev
 
+      - name: Add signtool to PATH
+        if: startsWith(matrix.target, 'win32-')
+        shell: pwsh
+        run: |
+          $arch = if ('${{ matrix.target }}' -eq 'win32-arm64') { 'arm64' } else { 'x64' }
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\$arch\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+
+          if (-not $tool) {
+            $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          }
+
+          $tool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - name: Build
         shell: bash
         env:
