@@ -164,6 +164,11 @@ Under those traits, 21 of the icons are status icons. Each has its own shape, so
 | Success · Green | Succeeded; Connected or running |
 | Neutral · Gray | Not started; Offline or disconnected; Skipped; Stopped; Unknown |
 
+### Related work and scope
+
+- [#346963](https://github.com/microsoft/vscode/pull/346963) gave Needs input its own color because it looked muddy in light themes. The [proposed Warning color](#proposed-status-colors) could serve this state.
+- [#353197](https://github.com/microsoft/vscode/issues/353197) discusses status icon placement and the gray Done check mark. This proposal does not cover either topic.
+
 ## Accessibility and review
 
 - Include localized status and object identity in an icon-only indicator's accessible name.
