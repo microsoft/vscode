@@ -17,7 +17,9 @@ import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { ILogService } from '../../log/common/log.js';
+import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { isGitObjectId } from '../common/gitObjectId.js';
 import { IGitCommitOptions, IGitNetworkOptions, IGitPullOptions, ILocalGitRemote, ILocalGitService } from '../common/localGitService.js';
 
@@ -38,10 +40,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	private readonly _activeOperations = this._register(new DisposableMap<string, IActiveOperation>());
 	private _supportsAuthenticationEnvironment = false;
 	private _resolvedGitExecutable: { readonly hintsKey: string; readonly path: string } | undefined;
+	private _shellEnv: Promise<NodeJS.ProcessEnv> | undefined;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IConfigurationService private readonly _configurationService?: IConfigurationService,
+		@INativeEnvironmentService private readonly _environmentService?: INativeEnvironmentService,
 		private readonly _execFile: typeof cp.execFile = cp.execFile,
 		private readonly _lockRetryDelayMs: number = 250,
 		private readonly _platform: NodeJS.Platform = process.platform,
@@ -275,10 +279,13 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				throw new CancellationError();
 			}
 
+			// Git helpers such as git-lfs are often only on the user's shell PATH.
+			const shellEnv = await raceCancellationError(this._shellEnv ??= this._resolveShellEnv(), operation.cts.token);
+
 			return new Promise((resolvePromise, rejectPromise) => {
 				this._logService.trace(`[LocalGitService] ${executable} ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
 				let settled = false;
-				const proc = this._execFile(executable, args, { cwd, encoding: 'utf8', env: this._getEnvironment(options) }, (err, stdout, stderr) => {
+				const proc = this._execFile(executable, args, { cwd, encoding: 'utf8', env: this._getEnvironment(shellEnv, options) }, (err, stdout, stderr) => {
 					settled = true;
 					operation.processes.delete(proc);
 					if (operation.cts.token.isCancellationRequested) {
@@ -358,8 +365,20 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		this._logService.error(`[LocalGitService] git ${command} failed:`, error.message, error.stderr ?? '');
 	}
 
-	private _getEnvironment(options: IGitNetworkOptions | undefined): NodeJS.ProcessEnv {
-		const environment: NodeJS.ProcessEnv = { ...this._env };
+	protected async _resolveShellEnv(): Promise<NodeJS.ProcessEnv> {
+		if (!this._configurationService || !this._environmentService) {
+			return {};
+		}
+		try {
+			return await getResolvedShellEnv(this._configurationService, this._logService, this._environmentService.args, this._env);
+		} catch (error) {
+			this._logService.error('[LocalGitService] Unable to resolve shell environment', error);
+			return {};
+		}
+	}
+
+	private _getEnvironment(shellEnv: NodeJS.ProcessEnv, options: IGitNetworkOptions | undefined): NodeJS.ProcessEnv {
+		const environment: NodeJS.ProcessEnv = { ...this._env, ...shellEnv };
 		for (const key of Object.keys(environment)) {
 			const normalizedKey = key.toUpperCase();
 			if (normalizedKey === 'LC_ALL' || normalizedKey === 'LANG' || normalizedKey === 'LANGUAGE') {
