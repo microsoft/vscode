@@ -27,8 +27,7 @@ import { autorun, derived, disposableObservableValue, IObservable, observableVal
 import { ISessionGridPane, paneShownOfSession } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionsService } from '../sessionsService.js';
 import { SessionHasSplitChatsContext, SessionIsMaximizedContext } from '../../common/contextkeys.js';
-import { observeChatMaxContentWidth, toCssMaxContentWidth } from '../../../chat/common/widget/chatLayoutService.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../../chat/common/widget/chatLayoutService.js';
 import { setHostSessionContextKeys } from '../../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
 import { applySessionViewThemeColors } from './sessionBarStyles.js';
@@ -149,7 +148,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		@ISessionHost parentHost: ISessionHost,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsService private readonly _sessionsService: ISessionsService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IChatLayoutService chatLayoutService: IChatLayoutService,
 	) {
 		super();
 
@@ -180,9 +179,8 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._scopedInstantiationService = this._scopedServices.add(instantiationService.createChild(createSessionHostServices(scopedContextKeyService, this.host)));
 
 		// Expose the content cap so aligned chat surfaces do not duplicate it.
-		const maxContentWidth = observeChatMaxContentWidth(configurationService);
 		this._register(autorun(reader => {
-			this.element.style.setProperty('--session-view-centered-content-max-width', toCssMaxContentWidth(maxContentWidth.read(reader)));
+			this.element.style.setProperty('--session-view-centered-content-max-width', toCssMaxContentWidth(chatLayoutService.maxContentWidth.read(reader)));
 		}));
 
 		// The full-width host backs the session while CSS caps its inner content.
