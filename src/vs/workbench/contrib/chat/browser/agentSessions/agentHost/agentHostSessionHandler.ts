@@ -2549,9 +2549,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		const sub = this._config.connection.getSubscriptionUnmanaged(StateComponents.Session, resolvedSession);
 		if (!sub) {
+			this._logService.info(`[AgentHost] No eager session subscription: session=${resolvedSession.toString()}, waitedForCreate=${!!inflight}`);
 			return undefined;
 		}
 		if (sub.value !== undefined) {
+			if (sub.value instanceof Error) {
+				this._logService.warn(`[AgentHost] Eager session subscription failed: session=${resolvedSession.toString()}, waitedForCreate=${!!inflight}`);
+			}
 			return sub.value instanceof Error ? undefined : sub.value;
 		}
 
@@ -6918,7 +6922,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** Resolves a known backend identity or a not-yet-created session address. */
-	private _resolveSessionUri(sessionResource: URI): URI {
+	private _resolveSessionUri(sessionResource: URI, purpose?: 'create'): URI {
 		const provisionalSession = this._provisionalService.get(sessionResource);
 		if (provisionalSession) {
 			return provisionalSession;
@@ -6929,7 +6933,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return advertised;
 		}
 		if (!this._isNewSessionResource(sessionResource)) {
-			return AgentSession.uri(this._config.backendSessionScheme ?? this._config.provider, rawId);
+			const fallback = AgentSession.uri(this._config.backendSessionScheme ?? this._config.provider, rawId);
+			if (purpose === 'create') {
+				this._logService.info(`[AgentHost] createSession using provider fallback: session=${fallback.toString()}, newSession=false, provisional=false, advertised=false`);
+			}
+			return fallback;
 		}
 		return this._config.backendSessionScheme
 			? AgentSession.uri(this._config.backendSessionScheme, rawId)
@@ -7190,7 +7198,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Creates a new backend session and subscribes to its state. */
 	private async _createAndSubscribe(sessionResource: URI, model: ModelSelection | undefined, config?: Record<string, unknown>, importConversation?: IAgentHostImportConversation, onFailureStage?: (stage: AgentHostInvocationFailureStage) => void, cancellationToken: CancellationToken = CancellationToken.None): Promise<URI> {
-		const requestedSession = this._resolveSessionUri(sessionResource);
+		const requestedSession = this._resolveSessionUri(sessionResource, 'create');
 		const meta = this._provisionalService.getInitialSessionMetadata(sessionResource);
 
 		this._logService.trace(`[AgentHost] Creating new session, model=${model?.id ?? '(default)'}, provider=${this._config.provider}`);
@@ -7241,6 +7249,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		let session: URI;
 		try {
+			this._logService.info(`[AgentHost] Sending createSession after eager state lookup: session=${requestedSession.toString()}, provider=${this._config.provider}, initialized=${!!this._config.connection.initializeResult.get()}`);
 			session = await this._config.connection.createSession({
 				session: requestedSession,
 				_meta: meta,
