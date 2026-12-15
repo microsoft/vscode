@@ -18,6 +18,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
@@ -54,6 +55,7 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 		instantiationService.stub(IOnboardingService, {});
 		instantiationService.stub(IChatEntitlementService, {});
 		instantiationService.stub(IAgentsModeService, { isSupported: true, isActive: isAgentsMode });
+		instantiationService.stub(IWorkspaceTrustManagementService, { workspaceTrustInitialized: Promise.resolve(), isWorkspaceTrusted: () => true });
 
 		store.add(instantiationService.createInstance(StartupPageRunnerContribution));
 		lifecycleService.phase = LifecyclePhase.Restored;
@@ -71,18 +73,24 @@ suite('isReadmeStartupEditor', () => {
 
 	test('honors readme only when it does not come from workspace or folder settings', () => {
 		assert.deepStrictEqual([
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }),
-			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }),
-			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }, true),
+			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', defaultValue: 'welcomePage' }, true),
 			// shared profile value wins over an ignored profile-local value
-			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', userValue: 'none', defaultValue: 'welcomePage' }),
-			isReadmeStartupEditor({ value: 'readme', policyValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
-			// ignored workspace value of a restricted setting in an untrusted workspace
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'none', defaultValue: 'welcomePage' }),
-			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }),
-			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }),
-			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }),
-			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
-		], [true, true, true, true, true, true, false, false, false, false]);
+			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', userValue: 'none', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', policyValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }, true),
+			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }, true),
+		], [true, true, true, true, true, false, false, false, false]);
+	});
+
+	test('ignores workspace values in an untrusted workspace, where they do not apply', () => {
+		assert.deepStrictEqual([
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'none', defaultValue: 'welcomePage' }, false),
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, false),
+			isReadmeStartupEditor({ value: 'welcomePage', workspaceValue: 'readme', defaultValue: 'welcomePage' }, false),
+		], [true, true, false]);
 	});
 });

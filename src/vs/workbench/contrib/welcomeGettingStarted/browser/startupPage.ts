@@ -11,6 +11,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IConfigurationService, IConfigurationValue } from '../../../../platform/configuration/common/configuration.js';
 import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
@@ -99,6 +100,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		@IOnboardingService private readonly onboardingService: IOnboardingService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
@@ -142,14 +144,18 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return;
 		}
 
-		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService);
+		// Workspace trust decides whether workspace settings apply to the restricted startup editor setting
+		await this.workspaceTrustManagementService.workspaceTrustInitialized;
+		const isWorkspaceTrusted = this.workspaceTrustManagementService.isWorkspaceTrusted();
+
+		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService, isWorkspaceTrusted);
 		if (enabled && this.lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 
 			// Open the welcome even if we opened a set of default editors
 			if (!this.editorService.activeEditor || this.layoutService.openedDefaultEditors) {
 				const startupEditorSetting = this.configurationService.inspect<string>(configurationKey);
 
-				if (isReadmeStartupEditor(startupEditorSetting)) {
+				if (isReadmeStartupEditor(startupEditorSetting, isWorkspaceTrusted)) {
 					await this.openReadme();
 				} else if (startupEditorSetting.value === 'welcomePage' || startupEditorSetting.value === 'welcomePageInEmptyWorkbench') {
 					await this.openGettingStarted(true);
@@ -275,7 +281,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 	}
 }
 
-function isStartupPageEnabled(configurationService: IConfigurationService, contextService: IWorkspaceContextService, environmentService: IWorkbenchEnvironmentService) {
+function isStartupPageEnabled(configurationService: IConfigurationService, contextService: IWorkspaceContextService, environmentService: IWorkbenchEnvironmentService, isWorkspaceTrusted: boolean) {
 	if (environmentService.skipWelcome) {
 		return false;
 	}
@@ -289,7 +295,7 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
 	}
 
 	return startupEditor.value === 'welcomePage'
-		|| isReadmeStartupEditor(startupEditor)
+		|| isReadmeStartupEditor(startupEditor, isWorkspaceTrusted)
 		|| (contextService.getWorkbenchState() === WorkbenchState.EMPTY && startupEditor.value === 'welcomePageInEmptyWorkbench')
 		|| startupEditor.value === 'terminal';
 }
@@ -298,11 +304,10 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
  * 'readme' is only honored when it does not come from workspace or folder settings: a workspace must not be able
  * to auto-open its README preview, which could load remote content to track the user.
  */
-export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>): boolean {
-	// Policy and memory values take precedence over workspace and folder values. Workspace and folder values
-	// are still reported by inspect when ignored (for example restricted settings in an untrusted workspace),
-	// so they only count when they match the effective value.
-	const isFromWorkspace = startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
-		&& (startupEditor.workspaceFolderValue ?? startupEditor.workspaceValue) === startupEditor.value;
+export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>, isWorkspaceTrusted: boolean): boolean {
+	// The setting is restricted, so workspace and folder values only apply in a trusted workspace,
+	// and policy and memory values take precedence over them.
+	const isFromWorkspace = isWorkspaceTrusted && startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
+		&& (startupEditor.workspaceFolderValue ?? startupEditor.workspaceValue) !== undefined;
 	return startupEditor.value === 'readme' && !isFromWorkspace;
 }
