@@ -6,14 +6,17 @@
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { Configuration, ConfigurationModel, ConfigurationModelParser, ConfigurationParseOptions } from '../../../../../platform/configuration/common/configurationModels.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -26,9 +29,10 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
+import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { TestLifecycleService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IOnboardingService } from '../../../welcomeOnboarding/common/onboardingService.js';
-import { isReadmeStartupEditor, restoreWalkthroughsConfigurationKey, StartupPageRunnerContribution } from '../../browser/startupPage.js';
+import { IReadmeStartupEditorContext, isReadmeStartupEditor, restoreWalkthroughsConfigurationKey, StartupPageRunnerContribution } from '../../browser/startupPage.js';
 
 suite('StartupPageRunnerContribution in Agents mode', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -56,6 +60,7 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 		instantiationService.stub(IChatEntitlementService, {});
 		instantiationService.stub(IAgentsModeService, { isSupported: true, isActive: isAgentsMode });
 		instantiationService.stub(IWorkspaceTrustManagementService, { workspaceTrustInitialized: Promise.resolve(), isWorkspaceTrusted: () => true });
+		instantiationService.stub(IUserDataProfileService, {});
 
 		store.add(instantiationService.createInstance(StartupPageRunnerContribution));
 		lifecycleService.phase = LifecyclePhase.Restored;
@@ -71,29 +76,72 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 suite('isReadmeStartupEditor', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('honors readme only when it does not come from workspace or folder settings', () => {
-		assert.deepStrictEqual([
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }, true),
-			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', defaultValue: 'welcomePage' }, true),
-			// shared profile value wins over an ignored profile-local value
-			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', userValue: 'none', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', policyValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }, true),
-			// a workspace repeating the global readme preference
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
-			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }, true),
-		], [true, true, true, true, true, false, false, false, true, true, false]);
-	});
+	const key = 'workbench.startupEditor';
+	const logService = new NullLogService();
 
-	test('ignores workspace values in an untrusted workspace, where they do not apply', () => {
-		assert.deepStrictEqual([
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'none', defaultValue: 'welcomePage' }, false),
-			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, false),
-			isReadmeStartupEditor({ value: 'welcomePage', workspaceValue: 'readme', defaultValue: 'welcomePage' }, false),
-		], [true, true, false]);
+	interface ISettings {
+		readonly default?: string;
+		readonly policy?: string;
+		readonly application?: string;
+		readonly userLocal?: string;
+		readonly userRemote?: string;
+		readonly workspace?: string;
+		/** Excluded like a profile's own value of a setting that applies to all profiles */
+		readonly isUserLocalExcluded?: boolean;
+		/** Excluded like a restricted setting in an untrusted workspace */
+		readonly isWorkspaceExcluded?: boolean;
+	}
+
+	function parse(value: string | undefined, options?: ConfigurationParseOptions): ConfigurationModel {
+		const parser = new ConfigurationModelParser('test', logService);
+		parser.parse(JSON.stringify(value === undefined ? {} : { [key]: value }), options);
+		return parser.configurationModel;
+	}
+
+	function isReadme(settings: ISettings, context: IReadmeStartupEditorContext): boolean {
+		const configuration = new Configuration(
+			parse(settings.default ?? 'welcomePage'),
+			parse(settings.policy),
+			parse(settings.application),
+			parse(settings.userLocal, settings.isUserLocalExcluded ? { exclude: [key] } : undefined),
+			parse(settings.userRemote),
+			parse(settings.workspace, settings.isWorkspaceExcluded ? { exclude: [key] } : undefined),
+			new ResourceMap(),
+			ConfigurationModel.createEmptyModel(logService),
+			new ResourceMap(),
+			logService
+		);
+		return isReadmeStartupEditor(configuration.inspect<string>(key, {}, testWorkspace()), context);
+	}
+
+	test('honors readme only when it does not come from workspace settings', () => {
+		const trusted = { isWorkspaceTrusted: true, isSharedFromDefaultProfile: false };
+		const untrusted = { isWorkspaceTrusted: false, isSharedFromDefaultProfile: false };
+		const shared = { isWorkspaceTrusted: true, isSharedFromDefaultProfile: true };
+		assert.deepStrictEqual({
+			defaultReadme: isReadme({ default: 'readme' }, trusted),
+			userReadme: isReadme({ userLocal: 'readme' }, trusted),
+			policyReadme: isReadme({ policy: 'readme', workspace: 'welcomePage' }, trusted),
+			workspaceReadme: isReadme({ userLocal: 'welcomePage', workspace: 'readme' }, trusted),
+			workspaceRepeatsUserReadme: isReadme({ userLocal: 'readme', workspace: 'readme' }, trusted),
+			remoteUserOverridesLocalReadme: isReadme({ userLocal: 'readme', userRemote: 'none', workspace: 'readme' }, trusted),
+			untrustedIgnoredWorkspaceNone: isReadme({ userLocal: 'readme', workspace: 'none', isWorkspaceExcluded: true }, untrusted),
+			untrustedIgnoredWorkspaceReadme: isReadme({ userLocal: 'welcomePage', workspace: 'readme', isWorkspaceExcluded: true }, untrusted),
+			sharedReadme: isReadme({ application: 'readme', userLocal: 'none', isUserLocalExcluded: true }, shared),
+			workspaceRepeatsSharedReadme: isReadme({ application: 'readme', userLocal: 'none', isUserLocalExcluded: true, workspace: 'readme' }, shared),
+			workspaceRepeatsIgnoredProfileReadme: isReadme({ application: 'none', userLocal: 'readme', isUserLocalExcluded: true, workspace: 'readme' }, shared),
+		}, {
+			defaultReadme: true,
+			userReadme: true,
+			policyReadme: true,
+			workspaceReadme: false,
+			workspaceRepeatsUserReadme: true,
+			remoteUserOverridesLocalReadme: false,
+			untrustedIgnoredWorkspaceNone: true,
+			untrustedIgnoredWorkspaceReadme: false,
+			sharedReadme: true,
+			workspaceRepeatsSharedReadme: true,
+			workspaceRepeatsIgnoredProfileReadme: false,
+		});
 	});
 });
