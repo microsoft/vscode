@@ -976,7 +976,8 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 	constructor(
 		@IEditorService editorService: IEditorService,
 		@IDebugService debugService: IDebugService,
-		@IContextKeyService contextKeyService: IContextKeyService
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IConfigurationService configurationService: IConfigurationService
 	) {
 		contextKeyService.bufferChangeEvents(() => {
 			this._languageSupportsDisassembleRequest = CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST.bindTo(contextKeyService);
@@ -1006,9 +1007,11 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 		onDidActiveEditorChangeListener();
 		this._onDidActiveEditorChangeListener = editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener);
 
-		// Disassembly is only meaningful while debugging, so close it once the last session ends (but not on restart)
-		this._onDidEndSessionListener = debugService.onDidEndSession(({ restart }) => {
-			if (!restart && debugService.getModel().getSessions().length === 0) {
+		// The Disassembly View follows the focused session.
+		this._onDidEndSessionListener = debugService.onDidEndSession(({ session, restart }) => {
+			if (!restart &&
+				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&
+				debugService.getViewModel().focusedSession === session) {
 				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
 			}
 		});

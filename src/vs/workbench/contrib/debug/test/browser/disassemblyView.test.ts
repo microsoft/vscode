@@ -7,21 +7,72 @@ import assert from 'assert';
 import { $, Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { breakpoint, debugStackframe } from '../../browser/debugIcons.js';
-import { DisassemblyView } from '../../browser/disassemblyView.js';
+import { DisassemblyView, DisassemblyViewContribution } from '../../browser/disassemblyView.js';
 import { IDebugService, IDebugSession, IStackFrame, IThread, IViewModel, State } from '../../common/debug.js';
+import { DisassemblyViewInput } from '../../common/disassemblyViewInput.js';
 import { createMockDebugModel } from './mockDebugModel.js';
+import { IEditorIdentifier } from '../../../../common/editor.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 
 suite('Debug - Disassembly View', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createContribution(closeOnEnd: boolean) {
+		const store = disposables.add(new DisposableStore());
+		const configurationService = new TestConfigurationService({ debug: { disassemblyView: { closeOnEnd } } });
+		const contextKeyService = store.add(new ContextKeyService(configurationService));
+		const focusedSession = upcastPartial<IDebugSession>({ getId: () => 'focused' });
+		const otherSession = upcastPartial<IDebugSession>({ getId: () => 'other' });
+		const onDidEndSession = store.add(new Emitter<{ session: IDebugSession; restart: boolean }>());
+		const editors: IEditorIdentifier[] = [{ groupId: 1, editor: DisassemblyViewInput.instance }];
+		let closeCalls = 0;
+		let closedEditors: readonly IEditorIdentifier[] = [];
+		const editorService = upcastPartial<IEditorService>({
+			activeTextEditorControl: undefined,
+			onDidActiveEditorChange: Event.None,
+			getEditors: () => editors,
+			closeEditors: async editorsToClose => {
+				closeCalls++;
+				closedEditors = editorsToClose;
+			}
+		});
+		const debugService = upcastPartial<IDebugService>({
+			onDidEndSession: onDidEndSession.event,
+			getViewModel: () => upcastPartial<IViewModel>({ focusedSession })
+		});
+		const contribution = new DisassemblyViewContribution(editorService, debugService, contextKeyService, configurationService);
+		store.add(toDisposable(() => contribution.dispose()));
+
+		return { closeCalls: () => closeCalls, closedEditors: () => closedEditors, editors, focusedSession, otherSession, onDidEndSession };
+	}
+
+	test('closes the focused session disassembly when its session ends', () => {
+		const { closeCalls, closedEditors, editors, focusedSession, otherSession, onDidEndSession } = createContribution(true);
+
+		onDidEndSession.fire({ session: otherSession, restart: false });
+		onDidEndSession.fire({ session: focusedSession, restart: true });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
+
+		onDidEndSession.fire({ session: focusedSession, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, editors]);
+	});
+
+	test('keeps the Disassembly View open when closing on session end is disabled', () => {
+		const { closeCalls, closedEditors, focusedSession, onDidEndSession } = createContribution(false);
+
+		onDidEndSession.fire({ session: focusedSession, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
+	});
 
 	test('renders and updates a breakpoint when reopened at a different instruction reference', async () => {
 		const store = disposables.add(new DisposableStore());
