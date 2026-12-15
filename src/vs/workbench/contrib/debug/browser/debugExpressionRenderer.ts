@@ -17,7 +17,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IDebugSession, IExpressionValue } from '../common/debug.js';
 import { Expression, ExpressionContainer, Variable } from '../common/debugModel.js';
 import { ReplEvaluationResult } from '../common/replModel.js';
-import { getExpressionHoverText, IVariableTemplateData, splitExpressionOrScopeHighlights } from './baseDebugView.js';
+import { getExpressionHoverText, IVariableTemplateData, MAX_LINE_RENDER_LENGTH, splitExpressionOrScopeHighlights } from './baseDebugView.js';
 import { handleANSIOutput } from './debugANSIHandling.js';
 import { COPY_EVALUATE_PATH_ID, COPY_VALUE_ID } from './debugCommands.js';
 import { DebugLinkHoverBehavior, DebugLinkHoverBehaviorTypeData, ILinkDetector, LinkDetector } from './linkDetector.js';
@@ -54,11 +54,7 @@ export interface IRenderVariableOptions {
 }
 
 
-/**
- * Lines longer than this are truncated when rendered in debug views: a single huge
- * line can run text shaping out of memory and crash the window. Copy and Copy All keep the full value.
- */
-export const MAX_LINE_RENDER_LENGTH = 10_000;
+export { MAX_LINE_RENDER_LENGTH };
 const MAX_VALUE_RENDER_LENGTH_IN_VIEWLET = 1024;
 const booleanRegex = /^(true|false)$/i;
 const stringRegex = /^(['"]).*\1$/;
