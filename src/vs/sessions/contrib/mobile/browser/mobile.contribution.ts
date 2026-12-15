@@ -37,6 +37,7 @@ import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../
 import { SessionsChatAccessibilityHelp } from '../../chat/browser/sessionsChatAccessibilityHelp.js';
 import './mobileAttachmentContext.js';
 import './mobileBackgroundNotifier.js';
+import { MobileOpenImageCarouselAction } from './mobileImageViewer.js';
 import { mobileConfigurationDefaults } from './mobileConfigurationDefaults.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -101,6 +102,7 @@ AccessibleViewRegistry.register(new SessionsChatAccessibilityHelp(undefined, fal
 AccessibleViewRegistry.register(new MobileAutomationsAccessibilityHelp());
 AccessibleViewRegistry.register(new MobileAutomationsAccessibleView());
 registerWorkbenchContribution2('sessions.mobile.automations', MobileAutomationsContribution, WorkbenchPhase.BlockRestore);
+registerAction2(MobileOpenImageCarouselAction);
 registerAction2(class extends Action2 {
 	constructor() {
 		super({ id: 'sessionsView.manageAutomations', title: localize2('manageAutomations', "Manage Automations"), precondition: ChatAutomationsEnabledContext });

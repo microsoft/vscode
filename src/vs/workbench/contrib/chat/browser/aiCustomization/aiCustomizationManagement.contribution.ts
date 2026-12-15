@@ -52,7 +52,6 @@ import { ICustomizationMigrationHint } from '../../common/promptSyntax/service/c
 import { ICustomizationMigrationTelemetryService } from '../../common/promptSyntax/service/customizationMigrationTelemetryService.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { IChatWidgetService } from '../chat.js';
-import { AgentPluginItemKind } from '../agentPluginEditor/agentPluginItems.js';
 import { getPluginManagedByOrganizationMessage, isPluginRequiredByPolicy } from '../agentPluginActions.js';
 import {
 	AI_CUSTOMIZATION_ITEM_DISABLED_KEY,
@@ -662,31 +661,19 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor, context: AICustomizationContext): Promise<void> {
 		assertAICustomizationManagementSupported(accessor.get(IWorkbenchLayoutService));
-		const agentPluginService = accessor.get(IAgentPluginService);
 		const editorService = accessor.get(IEditorService);
 
 		const pluginUri = extractPluginUri(context);
 		if (!pluginUri) {
 			return;
 		}
-		const plugin = agentPluginService.plugins.get().find(p => p.uri.toString() === pluginUri.toString());
-		if (!plugin) {
-			return;
-		}
-
-		const item = {
-			kind: AgentPluginItemKind.Installed as const,
-			name: plugin.label,
-			description: plugin.fromMarketplace?.description ?? '',
-			marketplace: plugin.fromMarketplace?.marketplace,
-			plugin,
-		};
 
 		// Try to show within the active AI Customization editor (with back navigation)
 		const input = AICustomizationManagementEditorInput.getOrCreate();
 		const pane = await editorService.openEditor(input, { pinned: true });
 		if (pane instanceof AICustomizationManagementEditor) {
-			await pane.showPluginDetail(item);
+			const pluginLabel = typeof context === 'object' && !URI.isUri(context) && typeof context.pluginLabel === 'string' ? context.pluginLabel : undefined;
+			await pane.showPluginDetail(pluginUri, pluginLabel ?? basename(pluginUri));
 		}
 	}
 });
@@ -942,7 +929,7 @@ export class AICustomizationManagementActionsContribution extends Disposable imp
 					if (typeof target !== 'string' && target?.mcpServer) {
 						await pane.showMcpMarketplaceDetail(target.mcpServer.name, target.mcpServer.registryUrl, preserveFocus);
 					} else if (typeof target !== 'string' && target?.connectorName) {
-						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName);
+						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName, target.connect);
 						if (result === CopilotConnectorDetailOpenResult.NotFound) {
 							throw new Error(`Copilot connector '${target.connectorDisplayName ?? target.connectorName}' is not available`);
 						}

@@ -16,10 +16,39 @@ suite('IconSelectBox', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const icons = [Codicon.add, Codicon.lightbulb, Codicon.vm, Codicon.repoForked, Codicon.gitPullRequest, Codicon.terminal, Codicon.beaker, Codicon.rocket];
 
-	function setup(getIconSearchTerms?: (icon: typeof icons[number]) => readonly string[] | undefined) {
+	test('optional grouped hovers replace native titles and follow filtered option lifetimes', () => {
+		const registrations: { label: string | undefined; group: string | undefined; disposed: boolean }[] = [];
+		const box = disposables.add(new IconSelectBox({
+			icons,
+			inputBoxStyles: unthemedInboxStyles,
+			hoverLifecycleOptions: { groupId: 'icon-group' },
+			hoverDelegate: {
+				setupDelayedHover(target, options, lifecycle) {
+					const hover = typeof options === 'function' ? options() : options;
+					const record = { label: typeof hover.content === 'string' ? hover.content : undefined, group: lifecycle?.groupId, disposed: false };
+					registrations.push(record);
+					return toDisposable(() => record.disposed = true);
+				},
+			},
+		}));
+		const nativeTitles = [...box.domNode.querySelectorAll<HTMLElement>('[role="option"]')].map(element => element.title);
+		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
+		input.value = 'rocket';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		const afterFilter = registrations.map(record => ({ ...record }));
+		box.dispose();
+		const native = disposables.add(new IconSelectBox({ icons: [Codicon.rocket], inputBoxStyles: unthemedInboxStyles }));
+		assert.deepStrictEqual({ nativeTitles, afterFilter, allDisposed: registrations.every(record => record.disposed), defaultTitle: native.domNode.querySelector<HTMLElement>('[role="option"]')!.title }, {
+			nativeTitles: icons.map(() => ''),
+			afterFilter: [...icons.map(icon => ({ label: `Icon name: ${icon.id}`, group: 'icon-group', disposed: true })), { label: 'Icon name: rocket', group: 'icon-group', disposed: false }],
+			allDisposed: true, defaultTitle: 'rocket',
+		});
+	});
+
+	function setup(options?: { iconGap?: number; getIconSearchTerms?: (icon: typeof icons[number]) => readonly string[] | undefined }) {
 		const host = append(mainWindow.document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
-		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, getIconSearchTerms }));
+		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, ...options }));
 		append(host, box.domNode);
 		box.layout(new Dimension(150, 260));
 		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
@@ -31,6 +60,41 @@ suite('IconSelectBox', () => {
 		};
 		return { box, input, grid, search };
 	}
+
+	test('spaced icons keep vertical navigation aligned with rendered rows after resizing', () => {
+		const { box, grid } = setup({ iconGap: 8 });
+		const columns = (width: number) => {
+			box.layout(new Dimension(width, 260));
+			grid.focus();
+			box.focusFirst();
+			box.focusNextRow();
+			const options = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
+			const secondRow = options.findIndex(option => option.offsetTop > options[0].offsetTop);
+			const first = options[0].getBoundingClientRect();
+			const second = options[1].getBoundingClientRect();
+			const below = options[secondRow].getBoundingClientRect();
+			return { focused: box.getFocus()[0], secondRow, horizontalGap: second.left - first.right, verticalGap: below.top - first.bottom };
+		};
+		assert.deepStrictEqual([columns(150), columns(100), columns(150)], [
+			{ focused: 2, secondRow: 2, horizontalGap: 24, verticalGap: 8 },
+			{ focused: 1, secondRow: 1, horizontalGap: -36, verticalGap: 8 },
+			{ focused: 2, secondRow: 2, horizontalGap: 24, verticalGap: 8 },
+		]);
+	});
+
+	test('spaced icons keep room for an outer focus ring when revealing the first and last rows', () => {
+		const { box, grid } = setup({ iconGap: 8 });
+		box.layout(new Dimension(150, 160));
+		const visible = () => {
+			const option = grid.querySelector<HTMLElement>('.focused')!.getBoundingClientRect();
+			const viewport = grid.getBoundingClientRect();
+			return option.top - viewport.top >= 4 && viewport.bottom - option.bottom >= 4;
+		};
+		box.focusLast();
+		const last = visible();
+		box.focusFirst();
+		assert.deepStrictEqual({ last, first: visible() }, { last: true, first: true });
+	});
 
 	test('search and grid expose the same labelled active option', () => {
 		const { box, input, grid } = setup();
@@ -190,8 +254,42 @@ suite('IconSelectBox', () => {
 		});
 	});
 
+	test('text options lead the filtered icons, count in the option positions and select through their own event', () => {
+		const host = append(mainWindow.document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const box = disposables.add(new IconSelectBox({
+			icons,
+			inputBoxStyles: unthemedInboxStyles,
+			getTextItems: (filter, current) => {
+				const text = filter === 'ke' ? '★' : !filter ? current : undefined;
+				return text ? [{ text, label: `Text: ${text}` }] : [];
+			},
+		}));
+		append(host, box.domNode);
+		box.layout(new Dimension(150, 260));
+		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
+		const selected: string[] = [];
+		disposables.add(box.onDidSelect(icon => selected.push(icon.id)));
+		disposables.add(box.onDidSelectText(item => selected.push(item.text)));
+		const options = () => [...box.domNode.querySelectorAll<HTMLElement>('[role="option"]')].map(option => `${option.ariaLabel} ${option.getAttribute('aria-posinset')}/${option.getAttribute('aria-setsize')}${option.getAttribute('aria-current') ? ' current' : ''}`);
+		input.value = 'ke';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		const filtered = { options: options(), glyph: box.domNode.querySelector('.focused .icon-select-text')?.textContent };
+		box.domNode.querySelector<HTMLElement>('.focused')!.click();
+		box.setFocus(1);
+		box.domNode.querySelector<HTMLElement>('[role="listbox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		input.value = '';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		box.setCurrent('♥');
+		assert.deepStrictEqual({ filtered, selected, current: options().slice(0, 2) }, {
+			filtered: { options: ['Text: ★ 1/4', 'repo-forked 2/4', 'beaker 3/4', 'rocket 4/4'], glyph: '★' },
+			selected: ['★', 'repo-forked'],
+			current: ['Text: ♥ 1/9 current', 'add 2/9'],
+		});
+	});
+
 	test('additional search terms filter icons', () => {
-		const { box, input, grid, search } = setup(icon => icon.id === 'rocket' ? ['space flight'] : undefined);
+		const { box, input, grid, search } = setup({ getIconSearchTerms: icon => icon.id === 'rocket' ? ['space flight'] : undefined });
 		search('SPACE flight');
 		assert.deepStrictEqual({
 			options: [...grid.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.ariaLabel),

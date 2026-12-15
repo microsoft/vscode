@@ -899,7 +899,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			throw new Error(localize('prArtifact.chatMismatch', "The repair chat no longer belongs to this artifact's session."));
 		}
 		const directories = this.configuration.getEffectiveWorkingDirectories(chat);
-		if (!directories?.length || !this.git.getCurrentBranchName) {
+		if (!directories?.length) {
 			return undefined;
 		}
 		const repository = (core.headRepositoryNameWithOwner ?? core.repositoryNameWithOwner).toLowerCase();

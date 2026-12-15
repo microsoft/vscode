@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 /**
- * Keeps an Editor Window agent-host session's working directories in sync with
- * the multi-root workspace folders it was created against.
+ * Pushes the workspace folders a user adds to or removes from an Editor Window's
+ * multi-root workspace to the agent-host sessions that window follows.
  *
  * ## Why
  *
@@ -14,19 +14,34 @@
  * folder to the workspace would leave existing sessions unable to see it, and
  * removing one would leave them with access the user revoked.
  *
+ * ## Who owns the session's folders
+ *
+ * The session does, on the agent host. Other clients change them too: the
+ * Agents window adds and removes folders of a session that may at the same
+ * time be shown in an Editor Window for its workspace. So this service never
+ * makes the session's folders equal to the workspace's. It only forwards the
+ * edits the user makes to this window's workspace folders — the `added` and
+ * `removed` folders of each workspace folder change — and leaves every other
+ * folder alone, whoever added or removed it.
+ *
  * ## What "reconcile" means
  *
- * There is no "set the whole list" operation in the protocol, only add/remove
- * deltas. So this service compares two lists and emits the difference:
+ * Each workspace folder change is recorded per followed session as a pending
+ * edit: a folder to add or a folder to remove. A later change to the same
+ * folder replaces the earlier one. Reconciling compares those pending edits
+ * with the session's current directories and dispatches the ones not yet
+ * applied, as `session/workingDirectorySet` and
+ * `session/workingDirectoryRemoved`.
  *
- * - **current** — the directories the session has, from its authoritative state.
- * - **desired** — what it should have, derived from today's workspace folders
- *   (see `computeDesiredWorkingDirectories`).
- *
- * Folders in *desired* but not *current* are dispatched as
- * `session/workingDirectorySet`; folders in *current* but not *desired* as
- * `session/workingDirectoryRemoved`. When the two lists already agree, nothing
- * is dispatched. That comparison is the whole job — hence "reconcile".
+ * An edit is retired once it is settled, so a folder another client later
+ * removes or adds again stays as that client left it. It is settled when the
+ * host accepts this window's matching action, as each acknowledgement arrives,
+ * or when the host's confirmed state already reflects it. Either way only
+ * once no action of this window for that folder is still outstanding: the
+ * acknowledgement of an earlier, opposite action must not retire a later edit,
+ * and confirmed state that predates an outstanding action says nothing about
+ * it. A snapshot that discards the outstanding actions, as a reconnect that
+ * outlived the host's replay buffer does, settles them too.
  *
  * The primary directory (index 0) is deliberately excluded from removals: it is
  * the agent's fixed process root, so a session keeps it even after the user
@@ -34,24 +49,25 @@
  *
  * ## When it runs
  *
- * `reconcile` runs automatically on any signal that could change either list —
- * workspace folders, workspace trust, session state, or completion of the
- * protocol handshake — and can also be awaited explicitly before sending a
- * prompt, so the agent sees the current set. Runs are serialized per session,
- * and overlapping triggers collapse into one follow-up pass.
+ * `reconcile` runs automatically on any signal that could let a pending edit be
+ * applied — workspace folders, workspace trust, session state, or completion of
+ * the protocol handshake — and can also be awaited explicitly before sending a
+ * prompt, so the agent sees the user's latest edits. Runs are serialized per
+ * session, and overlapping triggers collapse into one follow-up pass. With no
+ * pending edit, a run dispatches nothing.
  *
  * That pre-send pass is also the backstop for eligibility inputs that are not
  * themselves triggers, such as provider capabilities arriving after a session
  * registers.
  *
- * ## Ownership
+ * ## Dispatch
  *
  * Dispatch is ordinary optimistic AHP traffic: no acknowledgement is awaited.
  * The agent host stays authoritative — it validates every action, may reject
  * it, and the client then rolls back. Untrusted folders are never added, though
  * removals still proceed since they only reduce access.
  *
- * A folder stays in the session, even after it leaves the workspace, while the
+ * A folder the user removed from the workspace stays in the session while the
  * host would refuse its removal:
  *
  * - **Chat-scoped** — a chat lists it in its own `workingDirectories` (for
@@ -66,7 +82,7 @@
  *   before sending a prompt, tries it once more, since the host may have
  *   released the folder without changing anything the client can observe.
  *
- * Only sessions that can safely follow the workspace are eligible; see
+ * Only sessions bound to this window's workspace are eligible; see
  * {@link AgentHostSessionWorkingDirectorySynchronizer._isEligible}.
  */
 
@@ -74,28 +90,28 @@ import { SequencerByKey } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { ResourceSet } from '../../../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ActionEnvelope, ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ACTION_INTRODUCED_IN, compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { readSessionMultiRootMetadata, readSessionWorkspaceless, SessionLifecycle, SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { computeDesiredWorkingDirectories, hasImmutablePrimaryWorkingDirectory } from './agentHostNewSessionFolderService.js';
+import { hasImmutablePrimaryWorkingDirectory } from './agentHostNewSessionFolderService.js';
 
 export const IAgentHostSessionWorkingDirectorySynchronizer = createDecorator<IAgentHostSessionWorkingDirectorySynchronizer>('agentHostSessionWorkingDirectorySynchronizer');
 
-/** A live session the synchronizer should keep aligned with the workspace. */
+/** A live session the synchronizer should forward this window's workspace folder edits to. */
 export interface IAgentHostWorkingDirectoryRegistration {
 	readonly session: URI;
 	/** Agent-host provider id, used to read the provider's advertised capabilities. */
@@ -110,20 +126,19 @@ export interface IAgentHostSessionWorkingDirectorySynchronizer {
 
 	/**
 	 * Starts following `registration` until the returned disposable is disposed.
-	 * Reconciliation then runs whenever the workspace, trust, session state, or
-	 * protocol handshake changes.
+	 * Workspace folders the user adds or removes from then on are forwarded to
+	 * the session. Registering does not change the session's folders by itself.
 	 */
 	register(registration: IAgentHostWorkingDirectoryRegistration): IDisposable;
 
 	/**
-	 * Compares the session's current working directories against the folders it
-	 * should have for today's workspace and dispatches the difference as add /
-	 * remove actions. A no-op when they already match.
+	 * Dispatches the workspace folder edits not yet applied to the session as
+	 * add / remove actions. A no-op when there are none.
 	 *
 	 * Callers can await this before sending a prompt so the agent sees the
-	 * latest set. Rejects when a folder that needs adding is untrusted — safe
-	 * removals are still dispatched first. Removals the host refused earlier are
-	 * tried once more; folders a chat is scoped to are still kept.
+	 * user's latest edits. Rejects when a folder that needs adding is untrusted —
+	 * safe removals are still dispatched first. Removals the host refused earlier
+	 * are tried once more; folders a chat is scoped to are still kept.
 	 */
 	reconcile(session: URI, token: CancellationToken): Promise<void>;
 }
@@ -145,6 +160,15 @@ interface IAgentHostWorkingDirectoryRegistrationEntry extends IAgentHostWorkingD
 	 * state updates would otherwise re-enter reconciliation.
 	 */
 	dispatching: boolean;
+	/** Folders, in client space, the user added to the workspace whose addition is not settled yet. */
+	readonly pendingAdditions: ResourceSet;
+	/** Folders, in client space, the user removed from the workspace whose removal is not settled yet. */
+	readonly pendingRemovals: ResourceSet;
+	/**
+	 * How many working-directory actions this window dispatched per folder, in
+	 * client space, that the host has not answered yet.
+	 */
+	readonly outstanding: ResourceMap<number>;
 	/**
 	 * Folders, in client space, whose removal the host rejected. They are not
 	 * dispatched again until an input changes, since the host would refuse them
@@ -171,7 +195,7 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
-		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._scheduleAll('workspace folder change')));
+		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(e => this._onDidChangeWorkspaceFolders(e)));
 		this._register(this._workspaceTrustManagementService.onDidChangeTrust(() => this._scheduleAll('workspace trust change')));
 		this._register(this._workspaceTrustManagementService.onDidChangeTrustedFolders(() => this._scheduleAll('trusted folders change')));
 	}
@@ -180,13 +204,14 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 	 * Starts following a session until the returned disposable is disposed.
 	 *
 	 * Builds the mutable bookkeeping entry for the session and wires the four
-	 * triggers that can invalidate its working directories, each of which
-	 * schedules a reconcile:
+	 * triggers that can let a pending workspace folder edit be applied, each of
+	 * which schedules a reconcile:
 	 *
-	 * - **session state changed** — its directory set moved, so re-diff it.
-	 *   Skipped while this synchronizer is dispatching its own actions, and
-	 *   while the subscription rolls back a host-rejected action, since either
-	 *   would immediately redispatch what just happened.
+	 * - **session state changed** — the session may have hydrated, or a chat may
+	 *   have released a folder the user removed. Skipped while this synchronizer
+	 *   is dispatching its own actions, and while the subscription rolls back a
+	 *   host-rejected action, since either would immediately redispatch what just
+	 *   happened.
 	 * - **protocol handshake settled** — the working-directory actions only
 	 *   exist from AHP 0.7, so a session registered before the negotiated
 	 *   version is known must be re-evaluated once it arrives.
@@ -194,8 +219,12 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 	 * Workspace-folder and trust changes are the other two triggers; they affect
 	 * every session and are subscribed once in the constructor.
 	 *
-	 * The returned disposable removes the entry, so a session registered twice
-	 * (re-subscribe after a state error) replaces the previous registration.
+	 * The returned disposable removes the entry. A session registered again
+	 * (re-subscribe after a state error) replaces the previous registration and
+	 * takes over its pending edits, so callers must register the replacement
+	 * before disposing the previous registration. The replaced subscription's
+	 * outstanding actions are gone with it, so its edits are dispatched again
+	 * unless the new state already reflects them.
 	 */
 	register(registration: IAgentHostWorkingDirectoryRegistration): IDisposable {
 		// The Agents window has no workspace folders to follow.
@@ -203,8 +232,10 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 			return Disposable.None;
 		}
 		const key = registration.session.toString();
-		this._registrations.get(key)?.store.dispose();
+		const previous = this._registrations.get(key);
+		previous?.store.dispose();
 
+		const toKey = (uri: URI) => this._uriIdentityService.extUri.getComparisonKey(uri);
 		const store = new DisposableStore();
 		const entry: IAgentHostWorkingDirectoryRegistrationEntry = {
 			...registration,
@@ -213,23 +244,32 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 			automaticReconcileAgain: false,
 			automaticReconcileScheduled: false,
 			dispatching: false,
-			refusedRemovals: new ResourceSet(uri => this._uriIdentityService.extUri.getComparisonKey(uri)),
+			pendingAdditions: new ResourceSet([...previous?.pendingAdditions ?? []], toKey),
+			pendingRemovals: new ResourceSet([...previous?.pendingRemovals ?? []], toKey),
+			outstanding: new ResourceMap<number>(toKey),
+			refusedRemovals: new ResourceSet(toKey),
 			refusedInputs: undefined,
 		};
 		// A rejected envelope is announced before the rollback lands, and cleared
 		// once it has been applied, so `onDidChange` in between can be ignored.
 		store.add(registration.subscription.onWillApplyAction(envelope => {
 			entry.applyingRejectedAction = !!envelope.rejectionReason;
-			if (envelope.rejectionReason && envelope.action.type === ActionType.SessionWorkingDirectoryRemoved) {
-				const directory = registration.connection.resourceUris.fromAgentHost(URI.parse(envelope.action.directory));
-				this._logService.trace(`[AgentHostWorkingDirectories] Host kept ${directory.toString()} in ${key}: ${envelope.rejectionReason}`);
-				entry.refusedRemovals.add(directory);
-				entry.refusedInputs = this._refusalInputsKey(registration.subscription.value, refused => entry.refusedRemovals.has(registration.connection.resourceUris.fromAgentHost(URI.parse(refused))));
-			}
+			this._onDidReceiveAction(entry, envelope);
 		}));
 		store.add(registration.subscription.onDidApplyAction(() => {
 			entry.applyingRejectedAction = false;
 		}));
+		// These replay envelopes without announcing each one.
+		if (registration.subscription.onDidCancelSnapshotRefresh) {
+			store.add(registration.subscription.onDidCancelSnapshotRefresh(envelopes => {
+				for (const envelope of envelopes) {
+					this._onDidReceiveAction(entry, envelope);
+				}
+			}));
+		}
+		if (registration.subscription.onDidApplySnapshot) {
+			store.add(registration.subscription.onDidApplySnapshot(() => this._onDidApplySnapshot(entry)));
+		}
 		store.add(registration.subscription.onDidChange(() => {
 			if (!entry.applyingRejectedAction && !entry.dispatching) {
 				this._scheduleReconcile(entry, 'subscription change');
@@ -237,8 +277,8 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 		}));
 		store.add(autorun(reader => {
 			// Re-runs once the handshake completes, since eligibility depends on
-			// the negotiated protocol version. Also runs immediately, which is
-			// what performs the initial reconcile for an already-connected host.
+			// the negotiated protocol version. Also runs immediately, which
+			// applies edits taken over from a replaced registration.
 			registration.connection.initializeResult.read(reader);
 			this._scheduleReconcile(entry, 'protocol initialization');
 		}));
@@ -254,6 +294,75 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 	}
 
 	/**
+	 * Records the folders the user added to or removed from this window's
+	 * workspace as pending edits of every followed session; a later edit of a
+	 * folder replaces an earlier one.
+	 */
+	private _onDidChangeWorkspaceFolders(e: IWorkspaceFoldersChangeEvent): void {
+		for (const registration of this._registrations.values()) {
+			for (const { uri } of e.added) {
+				registration.pendingRemovals.delete(uri);
+				registration.pendingAdditions.add(uri);
+			}
+			for (const { uri } of e.removed) {
+				registration.pendingAdditions.delete(uri);
+				registration.pendingRemovals.add(uri);
+			}
+		}
+		this._scheduleAll('workspace folder change');
+	}
+
+	/**
+	 * Settles this window's working-directory action the host answered: a
+	 * refused removal is kept until an input changes, and an accepted action
+	 * retires the matching edit once no other action of this window for that
+	 * folder is outstanding. Runs as each envelope is applied, so a batch that
+	 * also carries another client's later edit of the folder can't be
+	 * mistaken for an edit still to apply.
+	 */
+	private _onDidReceiveAction(entry: IAgentHostWorkingDirectoryRegistrationEntry, envelope: ActionEnvelope): void {
+		const action = envelope.action;
+		if (action.type !== ActionType.SessionWorkingDirectorySet && action.type !== ActionType.SessionWorkingDirectoryRemoved) {
+			return;
+		}
+		const directory = entry.connection.resourceUris.fromAgentHost(URI.parse(action.directory));
+		if (envelope.rejectionReason && action.type === ActionType.SessionWorkingDirectoryRemoved) {
+			this._logService.trace(`[AgentHostWorkingDirectories] Host kept ${directory.toString()} in ${entry.session.toString()}: ${envelope.rejectionReason}`);
+			entry.refusedRemovals.add(directory);
+			entry.refusedInputs = this._refusalInputsKey(entry.subscription.value, refused => entry.refusedRemovals.has(entry.connection.resourceUris.fromAgentHost(URI.parse(refused))));
+		}
+		if (envelope.origin?.clientId !== entry.connection.clientId) {
+			return;
+		}
+		const outstanding = Math.max(0, (entry.outstanding.get(directory) ?? 0) - 1);
+		if (outstanding > 0) {
+			entry.outstanding.set(directory, outstanding);
+			return;
+		}
+		entry.outstanding.delete(directory);
+		if (!envelope.rejectionReason) {
+			(action.type === ActionType.SessionWorkingDirectorySet ? entry.pendingAdditions : entry.pendingRemovals).delete(directory);
+		}
+	}
+
+	/**
+	 * A snapshot that leaves no action of this client pending discarded the
+	 * outstanding ones, as a reconnect beyond the host's replay buffer does.
+	 * Discarded actions aren't resent, and the snapshot is authoritative, so
+	 * their edits are settled rather than applied over what the snapshot shows.
+	 */
+	private _onDidApplySnapshot(entry: IAgentHostWorkingDirectoryRegistrationEntry): void {
+		if (entry.subscription.hasPendingActions) {
+			return;
+		}
+		for (const [directory] of entry.outstanding) {
+			entry.pendingAdditions.delete(directory);
+			entry.pendingRemovals.delete(directory);
+		}
+		entry.outstanding.clear();
+	}
+
+	/**
 	 * Reconciles every followed session after a workspace-wide change, which
 	 * also lets refused removals be tried again.
 	 */
@@ -265,9 +374,9 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 	}
 
 	/**
-	 * Compares the session's current working directories against the folders it
-	 * should have for today's workspace and dispatches the difference. Runs are
-	 * serialized per session so two callers cannot interleave their dispatches.
+	 * Dispatches the session's pending workspace folder edits that are not yet
+	 * applied. Runs are serialized per session so two callers cannot interleave
+	 * their dispatches.
 	 *
 	 * See {@link IAgentHostSessionWorkingDirectorySynchronizer.reconcile}.
 	 */
@@ -331,19 +440,15 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 		if (current.length === 0) {
 			return;
 		}
-		// The session's own primary stays the primary; only its peers follow the workspace.
-		const desired = computeDesiredWorkingDirectories(
-			current[0],
-			current,
-			this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri),
-			this._uriIdentityService.extUri,
-		);
-		// `slice(1)` on both sides keeps the immutable primary out of the diff.
 		const toKey = (uri: URI) => this._uriIdentityService.extUri.getComparisonKey(uri);
+		this._dropAppliedEdits(registration, current[0], toKey);
+		if (registration.pendingAdditions.size === 0 && registration.pendingRemovals.size === 0) {
+			return;
+		}
+		// `slice(1)` keeps the immutable primary out of the removals.
 		const currentSet = new ResourceSet(current, toKey);
-		const desiredSet = new ResourceSet(desired, toKey);
-		const additions = desired.slice(1).filter(directory => !currentSet.has(directory));
-		const candidates = current.slice(1).filter(directory => !desiredSet.has(directory));
+		const additions = [...registration.pendingAdditions].filter(directory => !currentSet.has(directory));
+		const candidates = current.slice(1).filter(directory => registration.pendingRemovals.has(directory));
 		if (retryRefused) {
 			registration.refusedRemovals.clear();
 			registration.refusedInputs = undefined;
@@ -382,21 +487,20 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 
 		registration.dispatching = true;
 		try {
+			const dispatch = (type: ActionType.SessionWorkingDirectorySet | ActionType.SessionWorkingDirectoryRemoved, directory: URI) => {
+				registration.outstanding.set(directory, (registration.outstanding.get(directory) ?? 0) + 1);
+				registration.connection.dispatch(session.toString(), { type, directory: registration.connection.resourceUris.toAgentHost(directory).toString() });
+			};
 			// An untrusted addition blocks only the additions; removals are always
-			// safe because they can only reduce the agent's access.
+			// safe because they can only reduce the agent's access. The user may
+			// have reversed an edit while trust resolved.
 			if (!trustError) {
-				for (const directory of additions) {
-					registration.connection.dispatch(session.toString(), {
-						type: ActionType.SessionWorkingDirectorySet,
-						directory: registration.connection.resourceUris.toAgentHost(directory).toString(),
-					});
+				for (const directory of additions.filter(directory => registration.pendingAdditions.has(directory))) {
+					dispatch(ActionType.SessionWorkingDirectorySet, directory);
 				}
 			}
-			for (const directory of removals) {
-				registration.connection.dispatch(session.toString(), {
-					type: ActionType.SessionWorkingDirectoryRemoved,
-					directory: registration.connection.resourceUris.toAgentHost(directory).toString(),
-				});
+			for (const directory of removals.filter(directory => registration.pendingRemovals.has(directory))) {
+				dispatch(ActionType.SessionWorkingDirectoryRemoved, directory);
 			}
 		} finally {
 			registration.dispatching = false;
@@ -404,6 +508,33 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 
 		if (trustError) {
 			throw trustError;
+		}
+	}
+
+	/**
+	 * Retires the pending edits the host's confirmed state already reflects,
+	 * such as a folder another client added first, so a folder another client
+	 * removes or adds again afterwards stays as that client left it. Folders
+	 * with an outstanding action of this window are left alone: confirmed state
+	 * that predates the action says nothing about it. The primary can't be
+	 * removed, so a removal of it is dropped too.
+	 */
+	private _dropAppliedEdits(registration: IAgentHostWorkingDirectoryRegistrationEntry, primary: URI, toKey: (uri: URI) => string): void {
+		const confirmedState = registration.subscription.verifiedValue;
+		if (!confirmedState || confirmedState instanceof Error) {
+			return;
+		}
+		const confirmed = new ResourceSet((confirmedState.workingDirectories ?? []).map(directory => registration.connection.resourceUris.fromAgentHost(URI.parse(directory))), toKey);
+		for (const directory of [...registration.pendingAdditions]) {
+			if (confirmed.has(directory) && !registration.outstanding.has(directory)) {
+				registration.pendingAdditions.delete(directory);
+			}
+		}
+		const primaryKey = toKey(primary);
+		for (const directory of [...registration.pendingRemovals]) {
+			if (toKey(directory) === primaryKey || (!confirmed.has(directory) && !registration.outstanding.has(directory))) {
+				registration.pendingRemovals.delete(directory);
+			}
 		}
 	}
 

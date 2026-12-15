@@ -388,6 +388,37 @@
 	white-space: nowrap;
 }
 
+/* The levels that a walkthrough goes through, such as Beginner to Advanced, on one line */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .category-levels {
+	margin: calc(-1 * var(--vscode-spacing-size40)) 0 var(--vscode-spacing-size80) 28px;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .category-level-separator {
+	margin: 0 var(--vscode-spacing-size60);
+}
+
+/* A walkthrough that stands out until it's first opened */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .getting-started-category.highlighted {
+	background: color-mix(in srgb, var(--vscode-button-background) 16%, var(--vscode-welcomePage-tileBackground));
+	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) color-mix(in srgb, var(--vscode-button-background) 75%, transparent);
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .getting-started-category.highlighted:hover {
+	background: color-mix(in srgb, var(--vscode-button-background) 24%, var(--vscode-welcomePage-tileHoverBackground));
+}
+
+.monaco-workbench.hc-black .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .getting-started-category.highlighted,
+.monaco-workbench.hc-light .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .getting-started-category.highlighted {
+	background: var(--vscode-welcomePage-tileBackground);
+	box-shadow: none;
+	border-color: var(--vscode-contrastActiveBorder);
+}
+
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .featured-badge {
 	position: absolute;
 	top: 0;

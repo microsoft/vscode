@@ -44,6 +44,7 @@ import { BlockedSessionsList, IBlockedSessionsHeaderActionContext, ICommandCente
 import { SessionActionFeedback } from './sessionActionFeedback.js';
 import { BlockedSessionsIndicatorModel, RequiresInputKind } from './blockedSessionsIndicatorModel.js';
 import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../../workbench/services/sessions/common/sessionWorkspaceDisplay.js';
+import { ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceTitleAriaLabel, renderSessionWorkspaceTitle } from '../../../../workbench/services/sessions/browser/sessionWorkspaceTitle.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../../workbench/services/environment/browser/environmentService.js';
@@ -55,10 +56,13 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 
 /**
- * Internal command behind the command-center dropdown header's "Show All
+ * Internal command behind the blocked-sessions dropdown header's "Show All
  * Sessions" action.
  */
 const SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.showAllSessions';
+
+/** Internal command behind the command-center dropdown header's Search action. */
+const SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.searchSessions';
 
 /** Internal command behind the blocked-sessions dropdown header's bulk-ignore action. */
 const IGNORE_ALL_INPUT_NEEDED_COMMAND_ID = 'sessions.blockedSessions.ignoreAllInputNeeded';
@@ -82,9 +86,9 @@ export function registerCommandCenterSessionsHeaderActions(): IDisposable {
 	return combinedDisposable(
 		MenuRegistry.appendMenuItem(Menus.CommandCenterSessionsHeader, {
 			command: {
-				id: SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
-				title: localize('showAllSessions', "Show All Sessions"),
-				icon: Codicon.listSelection,
+				id: SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
+				title: localize('searchCommandCenterSessions', "Search Sessions"),
+				icon: Codicon.search,
 			},
 			group: 'navigation',
 			order: 1,
@@ -139,6 +143,9 @@ export function registerBlockedSessionsHeaderCommands(): IDisposable {
 	return combinedDisposable(
 		CommandsRegistry.registerCommand(SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
 			context.showAllSessions();
+		}),
+		CommandsRegistry.registerCommand(SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
+			context.search?.();
 		}),
 		CommandsRegistry.registerCommand(IGNORE_ALL_INPUT_NEEDED_COMMAND_ID, (_accessor, context: IBlockedSessionsHeaderActionContext) => {
 			context.ignoreAllSessions();
@@ -265,6 +272,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		@IChatWindowService private readonly chatWindowService: IChatWindowService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IContextMenuService contextMenuService: IContextMenuService,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super(undefined, action, options);
 		this._windowHost = getWindowHost(sessionHost);
@@ -308,7 +316,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		// Re-render when the active session's workspace or quick-chat kind changes
 		this._register(autorun(reader => {
 			const sessionData = this._windowHost.session.read(reader);
-			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader);
+			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader, sessionWorkspacesService);
 			this._isQuickChat = sessionData?.isQuickChat?.read(reader) ?? false;
 			this._lastRenderState = undefined;
 			this._render();

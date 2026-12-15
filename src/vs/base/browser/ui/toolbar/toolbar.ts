@@ -62,6 +62,7 @@ export interface IToolBarOptions {
 	renderDropdownAsPopover?: boolean;
 	moreIcon?: ThemeIcon;
 	allowContextMenu?: boolean;
+	focusOnlyEnabledItems?: boolean;
 	skipTelemetry?: boolean;
 	hoverDelegate?: IHoverDelegate;
 	trailingSeparator?: boolean;
@@ -135,6 +136,7 @@ export class ToolBar extends Disposable {
 			ariaLabel: options.ariaLabel,
 			actionRunner: options.actionRunner,
 			allowContextMenu: options.allowContextMenu,
+			focusOnlyEnabledItems: options.focusOnlyEnabledItems,
 			highlightToggledItems: options.highlightToggledItems,
 			hoverDelegate: options.hoverDelegate,
 			actionViewItemProvider: (action, viewItemOptions) => {
@@ -291,6 +293,11 @@ export class ToolBar extends Disposable {
 	/** Includes primary actions temporarily moved to the responsive overflow menu. */
 	hasPrimaryAction(id: string): boolean {
 		return this.originalPrimaryActions.some(action => action.id === id);
+	}
+
+	/** Like {@link hasPrimaryAction}, but also finds the actions of primary submenus, which show as dropdowns. */
+	hasPrimaryOrSubmenuAction(id: string): boolean {
+		return this.originalPrimaryActions.some(action => action.id === id || action instanceof SubmenuAction && action.actions.some(child => child.id === id));
 	}
 
 	hasOverflow(): boolean {

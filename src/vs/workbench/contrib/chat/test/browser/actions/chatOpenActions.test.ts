@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -13,7 +16,8 @@ import { ServiceIdentifier } from '../../../../../../platform/instantiation/comm
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationHandle, INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IChatViewOpenOptions, ModeOpenChatGlobalAction } from '../../../browser/actions/chatActions.js';
-import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../browser/chat.js';
+import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { IChatViewHostService, IChatViewHostSessionStart } from '../../../browser/chatViewHost.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -79,6 +83,58 @@ suite('Open Chat', () => {
 
 		assert.deepStrictEqual(calls, ['notification', 'notification', 'revealWidget']);
 	});
+
+	test('a partial query waits until the chat it opens is shown, or that chat\'s input would replace it, but sets it after 5 seconds if the chat is never shown', () => runWithFakedTimers({}, async () => {
+		const calls: string[] = [];
+		let viewModel: IChatViewModel | undefined;
+		let waiting = new DeferredPromise<void>();
+		const onDidChangeViewModel = disposables.add(new Emitter<IChatWidgetViewModelChangeEvent>({ onDidAddFirstListener: () => waiting.complete() }));
+		const widget = upcastPartial<IChatWidget>({
+			get viewModel() { return viewModel; },
+			onDidChangeViewModel: onDidChangeViewModel.event,
+			input: upcastPartial<IChatWidget['input']>({ currentModeKind: ChatModeKind.Agent, setChatMode: () => { }, showScrollbarUntilAccept: () => { } }),
+			setInput: (query?: string) => { calls.push(`input: ${query}`); },
+			focusInput: () => { calls.push('focus'); },
+		});
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: undefined, revealWidget: async () => widget }));
+		const unrelatedServices: ServiceIdentifier<unknown>[] = [IChatService, ILanguageModelToolsService, IHostService, IChatAgentService, ICommandService, IFileService, ILanguageModelsService, ISCMService, ILogService, IConfigurationService];
+		for (const service of unrelatedServices) {
+			instantiationService.stub(service, {});
+		}
+		const openChat = async (query: string) => {
+			const start = Date.now();
+			await instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
+				constructor() { super(ChatMode.Agent); }
+			}().run(accessor, { query, isPartialQuery: true }));
+			calls.push(`done after ${Date.now() - start}ms`);
+		};
+
+		// The chat is shown, as when the Chat view is open
+		viewModel = upcastPartial<IChatViewModel>({});
+		await openChat('shown');
+
+		// The chat is still being shown, as when the Chat view opens for the first time
+		viewModel = undefined;
+		const opening = openChat('opening');
+		await Promise.race([waiting.p, opening]);
+		calls.push('chat shown');
+		viewModel = upcastPartial<IChatViewModel>({});
+		onDidChangeViewModel.fire({ previousSessionResource: undefined, currentSessionResource: URI.parse('chat:shown') });
+		await opening;
+
+		// The chat is never shown, as when it cannot load
+		viewModel = undefined;
+		waiting = new DeferredPromise<void>();
+		await openChat('never shown');
+
+		assert.deepStrictEqual(calls, [
+			'input: shown', 'focus', 'done after 0ms',
+			'chat shown', 'input: opening', 'focus', 'done after 0ms',
+			'input: never shown', 'focus', 'done after 5000ms',
+		]);
+	}));
 
 	test('a session opened in the Chat view starts, moves and completes in the host of the Chat view\'s chats, which holds what it needs until the start ends, and gets back a request it does not show', async () => {
 		const calls: unknown[] = [];

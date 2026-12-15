@@ -5,7 +5,6 @@
 
 import * as assert from 'assert';
 import { autorun, derived, observableValue } from '@vscode/observables';
-import 'mocha';
 import * as vscode from 'vscode';
 import { getGitCommitPresentation, GitLinkPresentationResolver, normalizeGitRemoteUrl, resolveGitCommitHref } from '../preview/linkPresentation/gitLinkPresentationResolver';
 import { createAsyncLinkPresentation, ImmutableLinkPresentationCache } from '../preview/linkPresentation/linkPresentationResolver';

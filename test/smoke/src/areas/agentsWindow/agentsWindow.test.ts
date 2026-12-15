@@ -59,10 +59,12 @@ const DEV_CONTAINER_HANDOFF_REPLY = 'MOCKED_DEV_CONTAINER_HANDOFF_RESPONSE';
 const DEV_CONTAINER_HANDOFF_CHILD_SCENARIO_ID = 'smoke-dev-container-handoff-child';
 /** Docker label of the volumes of Dev Container environments, see `devContainerEnvironmentLabel`. */
 const DEV_CONTAINER_ENVIRONMENT_LABEL = 'vscode.agents.environment';
+const APPLE_CONTAINER_SCENARIO_ID = 'smoke-apple-container-agent-host';
+const APPLE_CONTAINER_REPLY = 'MOCKED_APPLE_CONTAINER_RESPONSE';
 
-/** Points the Agent Host in a container at the mock server, which the container reaches through `vscode-smoke.test`. */
-function devContainerMockEnvironment(port: number): Record<string, string> {
-	const mockServerUrl = `http://vscode-smoke.test:${port}`;
+/** Points the Agent Host in a container at the mock server, which the container reaches at `host`. */
+function devContainerMockEnvironment(port: number, host = 'vscode-smoke.test'): Record<string, string> {
+	const mockServerUrl = `http://${host}:${port}`;
 	return {
 		COPILOT_API_URL: mockServerUrl,
 		COPILOT_DEBUG_GITHUB_API_URL: mockServerUrl,
@@ -72,15 +74,22 @@ function devContainerMockEnvironment(port: number): Record<string, string> {
 	};
 }
 
-function prepareDevContainerWorkspace(workspacePath: string, port: number, options: ApplicationOptions): void {
+/**
+ * Writes the workspace's Dev Container configuration. Its container reaches the mock server through `vscode-smoke.test`,
+ * unless `network` gives another host and the container's run arguments.
+ */
+function prepareDevContainerWorkspace(workspacePath: string, port: number, options: ApplicationOptions, network: { readonly mockServerHost: string; readonly runArgs: readonly string[] } = {
+	mockServerHost: 'vscode-smoke.test',
+	runArgs: ['--add-host=vscode-smoke.test:host-gateway'],
+}): void {
 	const configDirectory = path.join(workspacePath, '.devcontainer');
 	fs.mkdirSync(configDirectory, { recursive: true });
 	fs.writeFileSync(path.join(configDirectory, 'devcontainer.json'), JSON.stringify({
 		name: 'Agents Window Smoke',
 		image: 'mcr.microsoft.com/devcontainers/base:ubuntu-24.04',
 		remoteUser: 'vscode',
-		runArgs: ['--add-host=vscode-smoke.test:host-gateway'],
-		containerEnv: devContainerMockEnvironment(port),
+		runArgs: network.runArgs,
+		containerEnv: devContainerMockEnvironment(port, network.mockServerHost),
 		postCreateCommand: getDevContainerCliInstallCommand(options.codePath),
 	}, null, 2));
 }
@@ -213,6 +222,118 @@ function installDockerPrerequisite(logger: Logger, required: boolean): void {
 			this.skip();
 		}
 		assert.ok(docker.available, `Expected a reachable Linux Docker daemon: ${docker.reason}`);
+	});
+}
+
+const APPLE_CONTAINER_PROBE_TIMEOUT_MS = 60_000;
+/** Starting Apple container's services can first install its recommended Linux kernel. */
+const APPLE_CONTAINER_START_TIMEOUT_MS = 5 * 60_000;
+
+/** A container in the JSON of Apple's `container list`. */
+interface IAppleContainer {
+	readonly id: string;
+	readonly configuration: { readonly labels?: Record<string, string>; readonly image: { readonly reference: string } };
+	readonly status: { readonly state: string };
+}
+
+/** Apple's `container` CLI on the PATH or in `/usr/local/bin`, where its installer puts it. */
+function findAppleContainerCli(): string | undefined {
+	return [...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean), '/usr/local/bin']
+		.map(directory => path.join(directory, 'container'))
+		.find(candidate => {
+			try {
+				fs.accessSync(candidate, fs.constants.X_OK);
+				return fs.statSync(candidate).isFile();
+			} catch {
+				return false;
+			}
+		});
+}
+
+function runAppleContainer(args: readonly string[]): string {
+	const cli = findAppleContainerCli();
+	assert.ok(cli, 'Expected Apple\'s container CLI');
+	return cp.execFileSync(cli, args, { encoding: 'utf8' });
+}
+
+/** The address of this machine on Apple container's default network, at which its containers reach it. */
+function getAppleContainerHostAddress(): string {
+	const networks: { readonly id: string; readonly status?: { readonly ipv4Gateway?: string } }[] = JSON.parse(runAppleContainer(['network', 'list', '--format', 'json']));
+	const gateway = networks.find(network => network.id === 'default')?.status?.ipv4Gateway;
+	assert.ok(gateway, 'Expected the gateway of Apple container\'s default network');
+	return gateway;
+}
+
+/** Lists Apple's containers with the `key=value` label. */
+function listAppleContainers(label: string): IAppleContainer[] {
+	const separator = label.indexOf('=');
+	const containers: IAppleContainer[] = JSON.parse(runAppleContainer(['list', '--all', '--format', 'json']));
+	return containers.filter(container => container.configuration.labels?.[label.slice(0, separator)] === label.slice(separator + 1));
+}
+
+/** Removes Apple's containers with the label, and the images that the Dev Containers CLI built for them. */
+function removeAppleContainers(label: string): void {
+	const containers = listAppleContainers(label);
+	if (!containers.length) {
+		return;
+	}
+	runAppleContainer(['rm', '--force', ...containers.map(container => container.id)]);
+	const builtImages = [...new Set(containers.map(container => container.configuration.image.reference))]
+		.filter(image => /^(?:docker\.io\/library\/)?vsc-/.test(image));
+	if (builtImages.length) {
+		runAppleContainer(['image', 'rm', ...builtImages]);
+	}
+}
+
+function execAppleContainer(cli: string, args: readonly string[], timeout: number): Promise<{ readonly error?: string }> {
+	return new Promise(resolve => {
+		cp.execFile(cli, args, { encoding: 'utf8', timeout }, (error, _stdout, stderr) => {
+			resolve(error ? { error: stderr.trim() || error.message } : {});
+		});
+	});
+}
+
+/**
+ * Whether this Mac can run virtual machines, which Apple's containers are. A macOS VM without nested virtualization, like
+ * a CI agent, can install and start Apple's container CLI, but not run its containers.
+ */
+function hasHypervisorSupport(): boolean {
+	try {
+		return cp.execFileSync('/usr/sbin/sysctl', ['-n', 'kern.hv_support'], { encoding: 'utf8' }).trim() === '1';
+	} catch {
+		return false;
+	}
+}
+
+/** Checks that Apple's container CLI is installed and its services run, starting them like a Dev Container connection. */
+async function probeAppleContainer(logger: Logger, label: string): Promise<{ readonly available: boolean; readonly reason?: string }> {
+	if (!hasHypervisorSupport()) {
+		return { available: false, reason: 'this Mac cannot run virtual machines (kern.hv_support is not 1), e.g. a VM without nested virtualization' };
+	}
+	const cli = findAppleContainerCli();
+	if (!cli) {
+		return { available: false, reason: 'Apple\'s container CLI is not on the PATH or in /usr/local/bin' };
+	}
+	const status = await execAppleContainer(cli, ['system', 'status'], APPLE_CONTAINER_PROBE_TIMEOUT_MS);
+	if (!status.error) {
+		return { available: true };
+	}
+	logger.log(`${label}: Apple container's services are not running (${status.error}), starting them`);
+	const start = await execAppleContainer(cli, ['system', 'start', '--enable-kernel-install'], APPLE_CONTAINER_START_TIMEOUT_MS);
+	return start.error ? { available: false, reason: `Cannot start Apple container's services: ${start.error}` } : { available: true };
+}
+
+/** Skips the suite without Apple container, which CI's macOS runners can't run: they are VMs without nested virtualization. */
+function installAppleContainerPrerequisite(logger: Logger): void {
+	before('check Apple container availability', async function () {
+		this.timeout(APPLE_CONTAINER_PROBE_TIMEOUT_MS + APPLE_CONTAINER_START_TIMEOUT_MS + 15_000);
+		const label = this.test?.parent?.title ?? 'Apple container';
+		const appleContainer = await probeAppleContainer(logger, label);
+		if (!appleContainer.available) {
+			logger.log(`Skipping ${label}: ${appleContainer.reason}`);
+			this.skip();
+		}
+		logger.log(`${label}: Apple container is available`);
 	});
 }
 
@@ -393,6 +514,81 @@ export function setup(logger: Logger, quality: Quality) {
 			} catch (error) {
 				logger.log(`Agents Window (Dev Container AgentHost) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 				await dumpFailureDiagnostics(app, logger, 'Agents Window (Dev Container AgentHost)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
+				throw error;
+			}
+		});
+	});
+
+	const appleContainerPlatform = process.platform === 'darwin' && process.arch === 'arm64';
+	if (!runDevContainerSuite || !appleContainerPlatform) {
+		logger.log(`Skipping Agents Window (Apple container Dev Container AgentHost): ${!runDevContainerSuite ? 'not supported on Exploration builds' : 'Apple container needs macOS on Apple silicon'}`);
+	}
+	(runDevContainerSuite && appleContainerPlatform ? describe : describe.skip)('Agents Window (Apple container Dev Container AgentHost)', () => {
+		installAppleContainerPrerequisite(logger);
+
+		// Identifies the container of this run: every run uses the same workspace path.
+		const runLabel = `vscode.smoke.appleContainer=${randomUUID()}`;
+		const appleContainer = setupAgentHostSuite(logger, {
+			serverLabel: 'Apple container Dev Container AgentHost',
+			mockServerHost: '0.0.0.0',
+			registerScenarios: ({ ScenarioBuilder, registerScenario }) => {
+				registerScenario(APPLE_CONTAINER_SCENARIO_ID, new ScenarioBuilder().emit(APPLE_CONTAINER_REPLY).build());
+			},
+			settings: {
+				'chat.agentHost.devContainer.enabled': true,
+				'chat.agentHost.devContainer.worktree.enabled': false,
+				'chat.agentHost.devContainer.appleContainer.enabled': true,
+				// With `docker`, Docker runs the container whenever it is installed.
+				'chat.agentHost.devContainer.containerEngine': 'appleContainer',
+				'chat.remoteAgentHostsEnabled': true,
+				// Apple's containers share this client's network, so their Agent Host resolves proxies through this client. A
+				// proxy configured on the machine cannot reach the mock server on Apple container's network.
+				'http.useLocalProxyConfiguration': false,
+			},
+			// Apple's containers ignore `--add-host`, and reach this machine at the gateway of Apple container's network.
+			prepareWorkspace: (workspacePath, options) => prepareDevContainerWorkspace(workspacePath, appleContainer.mockServer.port, options, {
+				mockServerHost: getAppleContainerHostAddress(),
+				runArgs: [`--label=${runLabel}`],
+			}),
+			cleanupWorkspace: workspacePath => {
+				removeDevContainerConfiguration(workspacePath);
+				removeAppleContainers(runLabel);
+			},
+		});
+
+		it('Starts a session in an Apple container', async function () {
+			this.timeout(10 * 60 * 1000);
+			const app = this.app as Application;
+
+			try {
+				const requestsBefore = appleContainer.mockServer.requestCount();
+				await app.workbench.agentsWindow.waitForNewSessionView();
+				await app.workbench.agentsWindow.selectSessionType('Copilot');
+				await app.workbench.agentsWindow.selectDevContainer();
+				const prompt = `start Apple container [scenario:${APPLE_CONTAINER_SCENARIO_ID}]`;
+				await app.workbench.agentsWindow.submitNewSessionPrompt(prompt, 1_800);
+				await app.workbench.agentsWindow.waitForSessionPreparation(prompt);
+				await app.workbench.agentsWindow.waitForActiveSessionView(5 * 60 * 1000);
+				const text = await app.workbench.agentsWindow.waitForAssistantText(APPLE_CONTAINER_REPLY, 5 * 60 * 1000);
+				logger.log(`Agents Window (Apple container Dev Container AgentHost) response: ${text}`);
+				assert.ok(
+					appleContainer.mockServer.requestCount() > requestsBefore,
+					'expected the mock LLM server to receive the Apple container Agent Host request'
+				);
+
+				const rendererLogs = await waitForLogContent(
+					() => readRendererLogs(appleContainer.logsPath),
+					/\[AgentHost\] _invokeAgent called for resource: remote-devcontainer__/,
+					30_000,
+				);
+				assert.match(rendererLogs, /\[AgentHost\] _invokeAgent called for resource: remote-devcontainer__/);
+				assert.deepStrictEqual(listAppleContainers(runLabel).map(container => ({
+					localFolder: container.configuration.labels?.['devcontainer.local_folder'],
+					state: container.status.state,
+				})), [{ localFolder: app.workspacePathOrFolder, state: 'running' }], 'Expected the Dev Container of the workspace to run in Apple container');
+			} catch (error) {
+				logger.log(`Agents Window (Apple container Dev Container AgentHost) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				await dumpFailureDiagnostics(app, logger, 'Agents Window (Apple container Dev Container AgentHost)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
 				throw error;
 			}
 		});

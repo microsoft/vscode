@@ -30,7 +30,10 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { IActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution } from '../../../workbench/common/contributions.js';
-import { getEditorWindowSessionResource, notifyEditorWindowSessionUnsupported, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { getEditorWindowSessionResource, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+import { IProgressService } from '../../../platform/progress/common/progress.js';
 import { OpenInVSCodeTitleBarWidget } from '../widget/openInVSCodeWidget.js';
 import { IChat, ISession } from '../../../workbench/services/sessions/common/session.js';
 
@@ -60,6 +63,18 @@ export class OpenInVSCodeAction extends Action2 {
 		const productService = accessor.get(IProductService);
 		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 		const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
+		const notificationService = accessor.get(INotificationService);
+		const agentHostConnectionsService = accessor.get(IAgentHostConnectionsService);
+		const tunnelAgentHostService = accessor.get(ITunnelAgentHostService);
+		const sshRemoteAgentHostService = accessor.get(ISSHRemoteAgentHostService);
+		const locationPreferenceService = accessor.get(IRemoteAgentHostLocationPreferenceService);
+		const tunnelAuthorityServices: IGitHubEnvironmentTunnelAuthorityServices = {
+			sessionsProvidersService,
+			devTunnelService: accessor.get(IGitHubEnvironmentDevTunnelService),
+			dialogService: accessor.get(IDialogService),
+			progressService: accessor.get(IProgressService),
+			notificationService,
+		};
 
 		const scheme = productService.quality === 'stable'
 			? 'vscode'
@@ -84,21 +99,33 @@ export class OpenInVSCodeAction extends Action2 {
 		const folder = workspace?.folders[0];
 		const rawFolderUri = workspace?.isVirtualWorkspace ? undefined : folder?.workingDirectory;
 
-		if (!rawFolderUri || !resolveRemoteFolderUri(rawFolderUri, activeSession.providerId, sessionsProvidersService, remoteAgentHostService)) {
+		let remoteAuthority = resolveRemoteAuthority(activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
+		let canOpenFolder = !!rawFolderUri && !!resolveRemoteFolderUri(rawFolderUri, activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
+		if (rawFolderUri && !canOpenFolder && rawFolderUri.scheme === AGENT_HOST_SCHEME) {
+			// Editor windows can't connect through a GitHub environment, but they can through a Dev Tunnel of its computer.
+			const tunnelAuthority = await resolveGitHubEnvironmentTunnelAuthority(activeSession.providerId, tunnelAuthorityServices);
+			if (tunnelAuthority === 'canceled') {
+				return;
+			}
+			if (tunnelAuthority !== 'unavailable') {
+				remoteAuthority = tunnelAuthority;
+				canOpenFolder = true;
+			}
+		}
+
+		if (!rawFolderUri || !canOpenFolder) {
 			await openerService.open(URI.from({ scheme, query: params.toString() }), { openExternal: true });
 			return;
 		}
 
 		// eslint-disable-next-line local/code-agent-host-uri-mapping -- opens the remote folder in a new window from its wrapped host URI
 		const folderUri = rawFolderUri.scheme === AGENT_HOST_SCHEME ? fromAgentHostUri(rawFolderUri) : rawFolderUri;
-		const remoteAuthority = resolveRemoteAuthority(
-			activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
 
-		const chatSession = getEditorWindowSessionResource(context?.chat.resource ?? activeSession.resource, activeSession.providerId, sessionsProvidersService, remoteAgentHostService, accessor.get(IAgentHostConnectionsService), accessor.get(ITunnelAgentHostService), accessor.get(ISSHRemoteAgentHostService), accessor.get(IRemoteAgentHostLocationPreferenceService));
+		const chatSession = getEditorWindowSessionResource(context?.chat.resource ?? activeSession.resource, activeSession.providerId, sessionsProvidersService, remoteAgentHostService, agentHostConnectionsService, tunnelAgentHostService, sshRemoteAgentHostService, locationPreferenceService);
 		if (URI.isUri(chatSession)) {
 			params.set('session', chatSession.toString());
 		} else {
-			notifyEditorWindowSessionUnsupported(accessor.get(INotificationService), chatSession);
+			notifyEditorWindowSessionUnsupported(notificationService, chatSession);
 		}
 
 		if (remoteAuthority) {

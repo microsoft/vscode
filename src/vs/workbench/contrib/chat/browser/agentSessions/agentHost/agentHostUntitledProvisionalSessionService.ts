@@ -72,7 +72,7 @@ import { areSessionWorkingDirectoriesEqual } from '../../../../../../platform/ag
 import { MessageKind, StateComponents, withSessionMultiRootMetadata, type Message, type ModelSelection } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
-import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
@@ -80,7 +80,10 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -443,7 +446,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private readonly _entries = new ResourceMap<IEntry>();
 	private readonly _pending = new ResourceMap<Promise<ProvisionalOperationResult>>();
 	private readonly _preparedConfigs = new ResourceMap<IPreparedSessionConfig>();
-	private _preparedConfigGeneration = 0;
+	private _preparationGeneration = 0;
 	private readonly _resolvedConfigs = new ResourceMap<ResolveSessionConfigResult>();
 	private readonly _resolvedConfigRequestSeq = new ResourceMap<number>();
 	private readonly _resolvedConfigConnections = new ResourceMap<IAgentHostSessionResolution>();
@@ -461,6 +464,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private readonly _retired = new ResourceSet();
 	private readonly _sequencer = new SequencerByKey<string>();
 	private readonly _onDidChange = this._register(new Emitter<URI>());
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
@@ -477,8 +481,10 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
+		this._sandboxSource = instantiationService.createInstance(AgentHostSandboxSource);
 
 		// Local host only: quitting waits for it, so start tearing down drafts early (not awaited) to overlap the rest of shutdown.
 		if (!_environmentService.remoteAuthority) {
@@ -572,9 +578,17 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		bindRootState();
 		this._register(this._agentHostService.onAgentHostStart(bindRootState));
 		this._register(this._agentHostService.onAgentHostStart(() => this._retryPendingBackendDisposals()));
-		this._register(Event.any(this._agentHostService.onAgentHostStart, this._workspaceTrustManagementService.onDidChangeTrust, this._workspaceTrustManagementService.onDidChangeTrustedFolders)(() => {
-			this._preparedConfigGeneration++;
+		const onDidChangeTrust = Event.any(this._workspaceTrustManagementService.onDidChangeTrust, this._workspaceTrustManagementService.onDidChangeTrustedFolders);
+		this._register(Event.any(this._agentHostService.onAgentHostStart, onDidChangeTrust)(() => {
+			this._preparationGeneration++;
 			this._preparedConfigs.clear();
+		}));
+		this._register(onDidChangeTrust(() => {
+			for (const [sessionResource, entry] of this._entries) {
+				if (entry.ownsBackend && !entry.disposed && entry.generation) {
+					void this._queue(sessionResource, () => this._reconcileGeneration(sessionResource, entry));
+				}
+			}
 		}));
 	}
 
@@ -694,7 +708,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return;
 		}
 		const seq = ++this._resolvedConfigRequestSequence;
-		const generation = this._preparedConfigGeneration;
+		const generation = this._preparationGeneration;
 		this._resolvedConfigRequestSeq.set(sessionResource, seq);
 		try {
 			const resolution = this._agentHostConnectionsService.resolveSessionResource(sessionResource);
@@ -706,7 +720,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			this._resolvedConfigConnections.set(sessionResource, resolution);
 			const resolveConfig = async () => {
 				if (!await isAgentHostTargetFolderTrusted(workingDirectory, this._workspaceTrustManagementService)
-					|| token.isCancellationRequested || this._store.isDisposed || generation !== this._preparedConfigGeneration || this._resolvedConfigRequestSeq.get(sessionResource) !== seq
+					|| token.isCancellationRequested || this._store.isDisposed || generation !== this._preparationGeneration || this._resolvedConfigRequestSeq.get(sessionResource) !== seq
 					|| !isEqual(workingDirectory, this._newSessionFolderService.resolveNewSessionPrimary(sessionResource))
 					|| !this._isCurrentConfigConnection(sessionResource, resolution)
 					|| isLocalAgentHostProviderDisabledByPolicy(provider, this._configurationService)) {
@@ -717,7 +731,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			const result = await raceTimeout(raceCancellation(resolveConfig(), token), SessionConfigPreparationTimeout, () => {
 				this._logService.warn('[AgentHostProvisional] Initial session configuration timed out; continuing without prepared pickers');
 			});
-			if (!result || token.isCancellationRequested || generation !== this._preparedConfigGeneration || this._resolvedConfigRequestSeq.get(sessionResource) !== seq
+			if (!result || token.isCancellationRequested || generation !== this._preparationGeneration || this._resolvedConfigRequestSeq.get(sessionResource) !== seq
 				|| isLocalAgentHostProviderDisabledByPolicy(provider, this._configurationService)) {
 				return;
 			}
@@ -917,38 +931,73 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		return newAgentHostSessionUri(provider, generateUuid(), this._agentHostService.initializeResult.get());
 	}
 
+	/** Bind trust to the exact draft and folders checked, including across asynchronous launch steps. */
+	private async _resolveLaunchTarget(sessionResource: URI, entry: IEntry) {
+		const { workingDirectory, configVersion } = entry;
+		const workingDirectories = this._computeEntryWorkingDirectories(entry);
+		const generation = this._preparationGeneration;
+		const trust = this._workspaceTrustManagementService;
+		let trusted: boolean;
+		try {
+			trusted = !workingDirectories || workingDirectories.length <= 1
+				? await isAgentHostTargetFolderTrusted(workingDirectory, trust)
+				: trust.isWorkspaceTrusted() && (await Promise.all(workingDirectories.map(folder => isAgentHostTargetFolderTrusted(folder, trust)))).every(Boolean);
+		} catch (error) {
+			this._logService.warn('[AgentHostProvisional] Failed to verify working directory trust', error);
+			trusted = false;
+		}
+		const isCurrent = () => this._entries.get(sessionResource) === entry && !entry.disposed
+			&& generation === this._preparationGeneration && entry.configVersion === configVersion
+			&& this._sameUri(entry.workingDirectory, workingDirectory)
+			&& this._sameWorkingDirectories(entry.provider, this._computeEntryWorkingDirectories(entry), workingDirectories);
+		return { workingDirectory, workingDirectories, configVersion, trusted, isCurrent };
+	}
+
 	/**
 	 * Ensures the published generation realizes the draft's current folder and config.
 	 * It keeps the previous generation hidden until a valid candidate can replace it, discarding stale candidates along the way.
 	 */
 	private async _reconcileGeneration(sessionResource: URI, entry: IEntry): Promise<URI | undefined> {
 		while (this._entries.get(sessionResource) === entry && !entry.disposed) {
+			if (!entry.ownsBackend) {
+				return entry.generation?.backendSession;
+			}
+
+			const { workingDirectory, workingDirectories, trusted, isCurrent } = await this._resolveLaunchTarget(sessionResource, entry);
+			if (!isCurrent()) {
+				continue;
+			}
+			if (!trusted) {
+				await this._retireGeneration(sessionResource, entry);
+				return undefined;
+			}
 			const currentGeneration = this._generationMatchingDesiredState(entry);
 			if (currentGeneration) {
 				return currentGeneration.backendSession;
 			}
 
-			const workingDirectory = entry.workingDirectory;
-			const workingDirectories = this._computeEntryWorkingDirectories(entry);
-			const configVersion = entry.configVersion;
 			let config = { ...entry.config };
 			const metadata = this.getInitialSessionMetadata(sessionResource);
-
-			// Prewarming is silent; first Send owns interactive trust, so never create in an untrusted target.
-			if (!await isAgentHostTargetFolderTrusted(workingDirectory, this._workspaceTrustManagementService)) {
-				await this._retireGeneration(sessionResource, entry);
-				return undefined;
-			}
-
 			const candidate = this._newProvisionalUri(entry.provider);
 			let created: URI;
 			let launchModel: ModelSelection | undefined;
 			try {
-				config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, entry.provider, workingDirectory, config);
-				if (this._entries.get(sessionResource) !== entry || entry.disposed) {
-					return undefined;
+				if (entry.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+					try {
+						const pendingSource = this._sandboxSource.sync(this._agentHostService);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (!isCurrent()) {
+							continue;
+						}
+						if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+							config[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source', error);
+					}
 				}
-				if (entry.configVersion !== configVersion || !this._sameUri(entry.workingDirectory, workingDirectory)) {
+				config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, entry.provider, workingDirectory, config);
+				if (!isCurrent()) {
 					continue;
 				}
 				entry.config = { ...config };
@@ -970,11 +1019,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 				return undefined;
 			}
 
-			if (this._entries.get(sessionResource) !== entry
-				|| entry.disposed
-				|| entry.configVersion !== configVersion
-				|| !this._sameUri(entry.workingDirectory, workingDirectory)
-				|| !this._sameWorkingDirectories(entry.provider, this._computeEntryWorkingDirectories(entry), workingDirectories)) {
+			if (!isCurrent()) {
 				await this._disposeBackend(created, 'obsolete provisional candidate');
 				continue;
 			}
@@ -1091,19 +1136,23 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			const imported = this._importConversationStore.take(newSessionResource);
 
 			while (this._entries.get(oldSessionResource) === oldEntry && !oldEntry.disposed) {
-				// The workbench cache is authoritative; backend state can lag synchronous chip edits.
-				const config = { ...oldEntry.config };
-				const configVersion = oldEntry.configVersion;
-				// The draft's own primary is authoritative: it mirrors what
-				// `_computeEntryWorkingDirectories(oldEntry)` sends to the backend, so
-				// the scalar and the array can't diverge. A cleared primary
-				// (`undefined`, last folder removed) therefore lets the host choose
-				// rather than resurrecting a folder that no longer exists.
-				const targetWorkingDirectory = oldEntry.workingDirectory;
-				if (!oldEntry.usesWorkspaceRootSet && (this._computeWorkingDirectories(targetWorkingDirectory, provider)?.length ?? 0) > 1) {
+				if (!oldEntry.usesWorkspaceRootSet && (this._computeWorkingDirectories(oldEntry.workingDirectory, provider)?.length ?? 0) > 1) {
 					oldEntry.usesWorkspaceRootSet = true;
 				}
-				const targetWorkingDirectories = this._computeEntryWorkingDirectories(oldEntry);
+				const target = await raceCancellation(this._resolveLaunchTarget(oldSessionResource, oldEntry), token);
+				if (!target || token.isCancellationRequested) {
+					this._restoreImportedConversation(newSessionResource, imported);
+					throw new CancellationError();
+				}
+				if (!target.isCurrent()) {
+					continue;
+				}
+				if (!target.trusted) {
+					await this._retireGeneration(oldSessionResource, oldEntry);
+					break;
+				}
+				// The workbench cache is authoritative; backend state can lag synchronous chip edits.
+				const config = { ...oldEntry.config };
 				const metadata = this.getInitialSessionMetadata(newSessionResource);
 				const matchingGeneration = oldEntry.provider === provider ? this._generationMatchingDesiredState(oldEntry) : undefined;
 				const reusableGeneration = !imported && matchingGeneration && equals(matchingGeneration.metadata ?? {}, metadata ?? {}) ? matchingGeneration : undefined;
@@ -1133,16 +1182,26 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				if (!reused) {
-					if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
-						this._restoreImportedConversation(newSessionResource, imported);
-						return undefined;
+					if (provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+						try {
+							const pendingSource = this._sandboxSource.sync(this._agentHostService);
+							const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+							if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+								config[SessionConfigKey.SandboxSource] = sandboxSource;
+							}
+						} catch (error) {
+							this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source for folder change', error);
+						}
+					}
+					if (!target.isCurrent()) {
+						continue;
 					}
 					try {
 						created = await this._agentHostService.createSession({
 							provider,
 							session: newBackendSession,
 							_meta: metadata,
-							workingDirectories: targetWorkingDirectories,
+							workingDirectories: target.workingDirectories,
 							config,
 							...(imported ? { model: imported.model, importConversation: imported } : {}),
 							progressToken: generateUuid(),
@@ -1166,9 +1225,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 					return undefined;
 				}
-				if (oldEntry.configVersion !== configVersion
-					|| !this._sameUri(oldEntry.workingDirectory, targetWorkingDirectory)
-					|| !this._sameWorkingDirectories(oldEntry.provider, this._computeEntryWorkingDirectories(oldEntry), targetWorkingDirectories)) {
+				if (!target.isCurrent()) {
 					if (reused) {
 						continue;
 					}
@@ -1186,11 +1243,11 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 
 				const oldGeneration = oldEntry.generation;
 				// Publish the real mapping before retiring the untitled entry so consumers never observe a partial swap.
-				const newEntry = this._createEntry(provider, config, configVersion, targetWorkingDirectory, oldEntry.resolvedConfig);
+				const newEntry = this._createEntry(provider, config, target.configVersion, target.workingDirectory, oldEntry.resolvedConfig);
 				newEntry.ownsBackend = false;
 				newEntry.usesWorkspaceRootSet = oldEntry.usesWorkspaceRootSet;
 				this._updateActiveClientScope(newEntry);
-				newEntry.generation = { backendSession: created, workingDirectory: targetWorkingDirectory, workingDirectories: targetWorkingDirectories, metadata };
+				newEntry.generation = { backendSession: created, workingDirectory: target.workingDirectory, workingDirectories: target.workingDirectories, metadata };
 				const boundResource = newSessionResource.with({ path: created.path });
 				this._entries.set(boundResource, newEntry);
 				if (!isEqual(boundResource, newSessionResource)) {
@@ -1521,6 +1578,14 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
+		const provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource);
+		const root = this._agentHostService.rootState.value;
+		if (provider === COPILOT_CLI_AGENT_PROVIDER_ID && root && !(root instanceof Error) && root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+			const sandboxSource = this._sandboxSource.getSourceId(this._agentHostService.clientConnectionKind);
+			if (sandboxSource) {
+				config[SessionConfigKey.SandboxSource] = sandboxSource;
+			}
+		}
 
 		const configuredDefaults = getChatDefaultConfiguration(this._configurationService);
 		const configuredApprovals = getAgentHostApprovalDefault(this._configurationService);

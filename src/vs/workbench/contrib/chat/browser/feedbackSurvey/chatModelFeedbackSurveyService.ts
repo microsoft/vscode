@@ -17,11 +17,12 @@ import { IWorkbenchAssignmentService } from '../../../../services/assignment/com
 import { ChatModelFeedbackSurveyStepKind, IChatModelFeedbackSurveyConfig, matchesChatModelFeedbackSurvey, parseChatModelFeedbackSurveyConfig } from '../../common/feedbackSurvey/chatModelFeedbackSurveyConfig.js';
 import { expandModelMatchCandidates, modelSelectorAliases } from '../../common/expPayload.js';
 import { CHAT_MODEL_FEEDBACK_SURVEY_TELEMETRY_COMMAND_ID, ChatModelFeedbackSurveyEventKind, IChatModelFeedbackSurveyTelemetryEvent } from '../../common/feedbackSurvey/chatModelFeedbackSurveyTelemetry.js';
-import { ILanguageModelsService } from '../../common/languageModels.js';
+import { ILanguageModelsService, isUserProvidedModel } from '../../common/languageModels.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { IChatResponseViewModel } from '../../common/model/chatViewModel.js';
 import { IChatSessionsService } from '../../common/chatSessionsService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
+import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
 
 /** Name of the experiment treatment carrying the survey payload. */
 export const CHAT_MODEL_FEEDBACK_SURVEY_TREATMENT = 'chatModelFeedbackSurvey';
@@ -116,6 +117,8 @@ interface IMutableSurveyState {
 	openTrigger: ChatModelFeedbackSurveyOpenTrigger | undefined;
 	/** Dimensions read from the response when the survey was created. */
 	readonly dimensions: IChatModelFeedbackSurveyDimensions;
+	/** The same dimensions with anything user provided removed, since these reach VS Code telemetry. */
+	readonly publicDimensions: IChatModelFeedbackSurveyPublicDimensions;
 	/** Guards against re-emitting `shown` when a virtualized row is re-rendered. */
 	shownReported: boolean;
 	/** Text already reported, so submitting and dismissing cannot report it twice. */
@@ -123,6 +126,45 @@ interface IMutableSurveyState {
 }
 
 type IChatModelFeedbackSurveyDimensions = Pick<IChatModelFeedbackSurveyTelemetryEvent, 'modelId' | 'resolvedModelId' | 'modeId' | 'harness' | 'sessionType'>;
+
+/** The survey event as mirrored to VS Code telemetry, which never carries free text. */
+type ChatModelFeedbackSurveyPublicEvent = {
+	kind: ChatModelFeedbackSurveyEventKind;
+	surveyId: string;
+	surveyInstanceId: string;
+	stepCount: number;
+	trigger: ChatModelFeedbackSurveyOpenTrigger | undefined;
+	stepId: string | undefined;
+	stepIndex: number | undefined;
+	answerId: string | undefined;
+	modelId: string | undefined;
+	resolvedModelId: string | undefined;
+	modeId: string | undefined;
+	harness: string | undefined;
+	sessionType: string | undefined;
+	requestId: string;
+};
+
+type IChatModelFeedbackSurveyPublicDimensions = Pick<ChatModelFeedbackSurveyPublicEvent, 'modelId' | 'resolvedModelId' | 'modeId' | 'harness' | 'sessionType'>;
+
+type ChatModelFeedbackSurveyPublicClassification = {
+	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the survey was shown, opened, answered, submitted, or dismissed.' };
+	surveyId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the experiment-configured survey.' };
+	surveyInstanceId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'A random identifier linking events for one survey instance.' };
+	stepCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of questions in the survey.' };
+	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What opened the survey: the user, the prompting chance, or switching away from the surveyed model.' };
+	stepId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configured identifier of the answered multiple choice question.' };
+	stepIndex: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The zero-based index of the answered or abandoned question.' };
+	answerId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The selected predefined option identifier. Never contains free text.' };
+	modelId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The model selected for the surveyed request.' };
+	resolvedModelId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The model the surveyed request was resolved to, for example by Auto.' };
+	modeId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chat mode of the surveyed request.' };
+	harness: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Agent Host harness of the surveyed session, when applicable.' };
+	sessionType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chat session type of the surveyed session.' };
+	requestId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the surveyed request.' };
+	owner: 'lramos15';
+	comment: 'Tracks the inline model feedback survey funnel and its multiple choice answers. Free text is only ever sent to GitHub restricted telemetry.';
+};
 
 /** Whether the user is part way through answering, as opposed to done or not started. */
 function isInProgress(state: IMutableSurveyState): boolean {
@@ -257,6 +299,7 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 			isSubmitted: false,
 			openTrigger: undefined,
 			dimensions: this.readDimensions(response),
+			publicDimensions: this.readPublicDimensions(response),
 			shownReported: false,
 		};
 		this._states.set(key, state);
@@ -650,6 +693,28 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 		};
 	}
 
+	/**
+	 * Dimensions safe for VS Code telemetry. Model ids follow the same policy as the model picker's
+	 * events, so a model the user brought reports as `unknown`; the id is read from the model's
+	 * metadata because a remote Agent Host's identifier is prefixed with its connection authority.
+	 * A resolved model is only reported when the selected model is built in, since it is otherwise
+	 * whatever a custom endpoint answered with.
+	 */
+	private readPublicDimensions(response: IChatResponseViewModel): IChatModelFeedbackSurveyPublicDimensions {
+		const request = response.model.request;
+		const selectedModelId = request?.modelId;
+		const metadata = selectedModelId ? this.languageModelsService.lookupLanguageModel(selectedModelId) : undefined;
+		const builtInMetadata = selectedModelId && metadata && !isUserProvidedModel({ identifier: selectedModelId, metadata }, this.languageModelsService) ? metadata : undefined;
+		const session = getChatSessionTelemetryContext(response.sessionResource);
+		return {
+			modelId: selectedModelId ? (escapeModelIdForTelemetry(builtInMetadata?.id) ?? 'unknown') : undefined,
+			resolvedModelId: builtInMetadata ? escapeModelIdForTelemetry(this.getResolvedModelId(response)) : undefined,
+			modeId: request?.modeInfo?.telemetryModeId,
+			harness: this.getHarness(response.sessionResource) ?? session.harness,
+			sessionType: session.sessionType,
+		};
+	}
+
 	private report(
 		state: IMutableSurveyState,
 		kind: ChatModelFeedbackSurveyEventKind,
@@ -672,5 +737,34 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 		// Best effort: the survey must never interfere with the chat session.
 		this.commandService.executeCommand(CHAT_MODEL_FEEDBACK_SURVEY_TELEMETRY_COMMAND_ID, event)
 			.catch(err => this.logService.trace(`[chatModelFeedbackSurvey] failed to report '${kind}': ${err}`));
+
+		// A step event with a comment holds only free text, so there is nothing to mirror.
+		if (event.comment === undefined) {
+			this.reportPublic(event, state.publicDimensions);
+		}
+	}
+
+	/**
+	 * Mirrors an event that carries no free text to VS Code telemetry. Fields are copied one by
+	 * one rather than spread so a field added to the restricted payload is never public by default.
+	 * The dimensions come from the sanitized set, never from the restricted payload.
+	 */
+	private reportPublic(event: IChatModelFeedbackSurveyTelemetryEvent, dimensions: IChatModelFeedbackSurveyPublicDimensions): void {
+		this.telemetryService.publicLog2<ChatModelFeedbackSurveyPublicEvent, ChatModelFeedbackSurveyPublicClassification>('chatModelFeedbackSurvey', {
+			kind: event.kind,
+			surveyId: event.surveyId,
+			surveyInstanceId: event.surveyInstanceId,
+			stepCount: event.stepCount,
+			trigger: event.trigger,
+			stepId: event.stepId,
+			stepIndex: event.stepIndex,
+			answerId: event.answerId,
+			modelId: dimensions.modelId,
+			resolvedModelId: dimensions.resolvedModelId,
+			modeId: dimensions.modeId,
+			harness: dimensions.harness,
+			sessionType: dimensions.sessionType,
+			requestId: event.requestId,
+		});
 	}
 }

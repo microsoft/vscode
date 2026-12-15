@@ -27,6 +27,9 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
+import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
+import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
+import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -113,6 +116,7 @@ suite('ModelRoutersWidget', () => {
 		const onDidError = store.add(new Emitter<string>());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
 			override error(message: string) { onDidError.fire(message); }
+			override info() { }
 		}());
 		const onDidShowMenu = store.add(new Emitter<string[]>());
 		/** The action the next menu is left with, as a click on it does. */
@@ -210,7 +214,7 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('the form writes a new router to the user\'s folder', async () => {
-		const { container, fileService, button, type, shows } = createWidget();
+		const { container, fileService, button, type } = createWidget();
 		button('Add Router').click();
 		// Routes can run on the agent's models, not on ones that route themselves.
 		const selects = () => [...container.querySelector('.model-router-form-route')!.querySelectorAll('select')];
@@ -225,29 +229,36 @@ suite('ModelRoutersWidget', () => {
 		type('Guidance for route 1', 'Plan first.\nThen run the tests.');
 		type('Router name', 'Daily Driver');
 		type('Router description', 'Opus for features, Haiku for the rest.');
-		button('Create').click();
-		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
-		const taken = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
+		// A field says what is wrong with it once it is typed in, and the router can't be created until every field is right.
+		const problems = () => ({
+			fields: [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label')),
+			message: [...mainWindow.document.querySelectorAll('.monaco-inputbox-message')].at(-1)?.textContent,
+			canCreate: !button('Create').classList.contains('disabled'),
+		});
+		const taken = problems();
 		type('Router name', 'Work Day');
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('Route 1 name', 'Feature');
 		type('When to use route 1', 'Building a feature.');
-		button('Create').click();
-		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
-		const incomplete = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
+		const incomplete = { fields: problems().fields, canCreate: problems().canCreate };
 		type('When to use route 2', 'Quick questions.');
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
+		// Typing while the router is written doesn't turn Create back on, which would write it twice.
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		const canCreateWhileWriting = !button('Create').classList.contains('disabled');
 		await written;
 		assert.deepStrictEqual({
 			offered,
 			taken,
 			incomplete,
+			canCreateWhileWriting,
 			content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString(),
 		}, {
 			offered: [['Opus', 'Haiku'], ['Default', 'Low', 'High'], ['Default', 'Long (1M)']],
-			taken: 'A router named daily-driver already exists.',
-			incomplete: 'Say when to use each route.',
+			taken: { fields: ['Router name'], message: 'A router named daily-driver already exists.', canCreate: false },
+			incomplete: { fields: [], canCreate: false },
+			canCreateWhileWriting: false,
 			content: [
 				'version: 1',
 				'display-name: Work Day',
@@ -265,6 +276,32 @@ suite('ModelRoutersWidget', () => {
 				'    when: Quick questions.',
 				'',
 			].join('\n'),
+		});
+	});
+
+	test('a field says what is wrong with it once it is left, and again as routers and routes change', () => {
+		const { container, button, type, unlistModel, listModels } = createWidget();
+		button('Add Router').click();
+		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
+		// Leaving a field, without depending on the window having the focus, which it need not have where the tests run.
+		const leave = (ariaLabel: string) => container.querySelector(`[aria-label="${ariaLabel}"]`)!.dispatchEvent(new FocusEvent('blur'));
+		const opened = invalid();
+		leave('Router name');
+		leave('Router description');
+		const left = invalid();
+		// The name is taken until the router taking it goes.
+		type('Router name', 'Daily Driver');
+		unlistModel('daily');
+		const freed = invalid();
+		// A cleared route keeps its error when the routes are drawn again for a model the agent lists.
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 1', '');
+		listModels(model('claude-sonnet', 'Sonnet'));
+		assert.deepStrictEqual({ opened, left, freed, redrawn: invalid() }, {
+			opened: [],
+			left: ['Router name', 'Router description'],
+			freed: ['Router description'],
+			redrawn: ['Router description', 'When to use route 1'],
 		});
 	});
 
@@ -327,7 +364,7 @@ suite('ModelRoutersWidget', () => {
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
 		const { container, fileService, button, type, shows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = (changes: { description: string; when: string }) => [
+		const content = (changes: { description: string; when: string; examples?: string }) => [
 			'version: 1',
 			'display-name: Daily Driver',
 			`description: ${changes.description}`,
@@ -338,27 +375,28 @@ suite('ModelRoutersWidget', () => {
 			'  - name: feature',
 			'    model: [opus, claude-opus]',
 			`    when: ${changes.when}`,
-			'    examples:',
-			'      - add a setting',
+			...(changes.examples ? ['    examples:', `      - ${changes.examples}`] : []),
 			'  - model: claude-haiku',
 			'    context-size: long',
 			'    when: Quick questions.',
 			'',
 		].join('\n');
-		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Mine\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		const row = container.querySelector<HTMLElement>('.monaco-list-row')!;
 		row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		await shows(() => !!container.querySelector('.model-router-form'));
 		const shown = {
 			title: container.querySelector('.model-router-form-title')!.textContent,
 			name: container.querySelector<HTMLInputElement>('[aria-label="Router name"]')!.value,
+			// The example requests an earlier version listed are part of `when`.
+			when: container.querySelector<HTMLTextAreaElement>('[aria-label="When to use route 1"]')!.value,
 			// A model the agent does not list is offered as the file writes it, and a context size the model does not have stays.
 			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form select')].map(select => select.selectedOptions[0]?.textContent),
 		};
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building or changing a feature.');
 		// The file changes under the form: the save is refused, though the file is as long as it was.
-		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.' })}`));
+		await fileService.writeFile(file, VSBuffer.fromString(`# Ours\n${content({ description: 'Opus for features.', when: 'Building a feature.', examples: 'add a setting' })}`));
 		button('Save').click();
 		await shows(() => !!container.querySelector('.model-router-form .mcp-config-form-error')!.textContent);
 		const refused = container.querySelector('.model-router-form .mcp-config-form-error')!.textContent;
@@ -371,9 +409,9 @@ suite('ModelRoutersWidget', () => {
 		button('Save').click();
 		await written;
 		assert.deepStrictEqual({ shown, refused, saved: (await fileService.readFile(file)).value.toString() }, {
-			shown: { title: 'Edit Model Router', name: 'Daily Driver', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
+			shown: { title: 'Edit Model Router', name: 'Daily Driver', when: 'Building a feature. Examples: "add a setting"', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
-			// Only what changed is written, so the file's comments stay.
+			// Only what changed is written, so the file's comments stay. A `when` that is written takes the place of the listed examples.
 			saved: `# Ours\n${content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' })}`,
 		});
 	});
@@ -385,12 +423,85 @@ suite('ModelRoutersWidget', () => {
 		await fileService.writeFile(router('daily-driver'), VSBuffer.fromString(content('Daily Driver')));
 		await fileService.writeFile(router('broken'), VSBuffer.fromString(content('Broken')));
 		const openedName = () => container.querySelector<HTMLInputElement>('[aria-label="Router name"]')?.value;
-		await widget.openRouterOfFile(router('unlisted'));
+		const results = [await widget.openRouterOfFile(router('unlisted'))];
 		const unlisted = openedName();
-		await widget.openRouterOfFile(router('daily-driver'));
+		results.push(await widget.openRouterOfFile(router('daily-driver')));
 		const opened = openedName();
-		await widget.openRouterOfFile(router('broken'));
-		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName() }, { unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver' });
+		results.push(await widget.openRouterOfFile(router('broken')), await widget.openRouterOfFile(router('daily-driver')));
+		assert.deepStrictEqual({ unlisted, opened, whileAFormShows: openedName(), results }, {
+			unlisted: undefined, opened: 'Daily Driver', whileAFormShows: 'Daily Driver',
+			results: [
+				{ kind: 'blocked', reason: 'unlisted.model-router.yaml is not one of the model routers listed here.' },
+				{ kind: 'form' },
+				{ kind: 'blocked', reason: 'Save or cancel the model router that is open first.' },
+				{ kind: 'form' },
+			],
+		});
+	});
+
+	test('a request to tune a router says what the decision did with the message and how the routes matched it, on one short line cut between characters', () => {
+		const tune = (reason: IModelRouterDecisionTarget['reason'], action: IModelRouterDecisionTarget['action'], matches?: IModelRouterDecisionTarget['matches'], text = 'fix the\n\tflaky test') => describeDecisionForTuning({ model: 'model-router:daily', action, reason, route: 'quick', ...(matches ? { matches } : {}), text }, 'daily.model-router.yaml');
+		assert.deepStrictEqual({
+			matched: tune('freshPick', 'picked', [{ route: 'quick', percent: 80 }, { route: 'bug-fix', percent: 12 }]),
+			matchedAlone: tune('newWork', 'moved'),
+			usedFirst: tune('noClearFit', 'usedFirst', [{ route: 'bug-fix', percent: 35 }, { route: 'quick', percent: 30 }]),
+			stayedUnclear: tune('noRouteWon', 'stayed'),
+			// The route the chat stayed on can be the one the message matches best on its own, and the request says which it was.
+			continues: tune('carriedOn', 'stayed', [{ route: 'quick', percent: 90 }, { route: 'write', percent: 10 }]),
+			wentBack: tune('wentBack', 'moved'),
+			movedUp: tune('movedUp', 'moved', [{ route: 'bug-fix', percent: 96 }]),
+			cannotUse: tune('routeUnavailable', 'stayed'),
+			tooLong: tune('chatTooLong', 'stayed'),
+			noText: tune('freshPick', 'picked', undefined, ' '),
+			long: quoteDecisionMessage(`${'a '.repeat(149)}bc and more`),
+			// An emoji takes two code units, and the cut would fall between them.
+			emoji: quoteDecisionMessage(`${'a'.repeat(299)}\u{1F600} and more`),
+		}, {
+			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. On its own, the message matched: quick 80%, bug-fix 12%.',
+			matchedAlone: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route.',
+			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. On its own, the message matched: bug-fix 35%, quick 30%.',
+			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
+			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
+			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
+			movedUp: 'In daily.model-router.yaml, "fix the flaky test" continues earlier work on a low-cost model, and moved up to the quick route because it clearly matched it. On its own, the message matched: bug-fix 96%.',
+			cannotUse: 'In daily.model-router.yaml, "fix the flaky test" matched a route that can\'t be used, so the chat stayed on the quick route.',
+			tooLong: 'In daily.model-router.yaml, "fix the flaky test" matched a route whose model the chat was too long for, so the chat stayed on the quick route, which no route\'s wording decides.',
+			noText: 'In daily.model-router.yaml, a message with no text went to the quick route.',
+			long: `${'a '.repeat(149)}bc…`,
+			emoji: `${'a'.repeat(299)}…`,
+		});
+	});
+
+	test('a router is listed for its file only when this window\'s own agent has it', () => {
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		// A router this window registered with another agent host is read from the same file.
+		const elsewhere = model('model-router:registered', 'Daily Driver', { targetChatSessionType: 'remote-agent-host-copilot', detailsResource: file, modelRouterRoutes: [] });
+		const listed = (...rows: ILanguageModelChatMetadata[]) => isModelRouterListed({ getLanguageModelIds: () => rows.map(row => row.id), lookupLanguageModel: id => rows.find(row => row.id === id) }, file);
+		assert.deepStrictEqual({
+			own: listed(models.get('daily')!),
+			ownAndElsewhere: listed(elsewhere, models.get('daily')!),
+			onlyElsewhere: listed(elsewhere),
+			anotherFile: listed(models.get('broken')!),
+			notARouter: listed(model('claude-opus', 'Opus', { detailsResource: file })),
+		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
+	});
+
+	test('a chat about changing a router starts on the model of its first route, among its own agent\'s models', () => {
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const router = (routes: ILanguageModelChatMetadata['modelRouterRoutes']) => model('model-router:daily-driver', 'Daily Driver', { detailsResource: file, modelRouterRoutes: routes });
+		// Another agent host has a model of the same id, which is not this window's own agent's.
+		const elsewhere = model('claude-opus', 'Opus', { vendor: 'remote', targetChatSessionType: 'remote-agent-host-copilot' });
+		const tuningModel = (...rows: ILanguageModelChatMetadata[]) => {
+			const listed = new Map(rows.map(row => [`${row.vendor}:${row.id}`, row]));
+			return getModelRouterTuningModel({ getLanguageModelIds: () => [...listed.keys()], lookupLanguageModel: id => listed.get(id) }, file);
+		};
+		assert.deepStrictEqual({
+			firstRoute: tuningModel(elsewhere, models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku' }])),
+			// A host that does not say which model a route runs on, and a model that is gone, leave the chat on its default.
+			noModelId: tuningModel(models.get('opus')!, router([{ model: 'Opus' }])),
+			modelGone: tuningModel(models.get('haiku')!, router([{ model: 'Opus', modelId: 'claude-opus' }])),
+			noRouter: tuningModel(models.get('opus')!),
+		}, { firstRoute: `${harnessId}:claude-opus`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {
