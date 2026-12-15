@@ -502,7 +502,7 @@ suite('AgentsBanner graphic', () => {
 		await banner.setAgentEnabled(false);
 		states.push(banner.layout());
 
-		const children = ['agents-window-graphic-container', 'agents-banner-button'];
+		const children = ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'];
 		assert.deepStrictEqual(states, [
 			{ visible: true, display: '', children },
 			{ visible: false, display: 'none', children },
@@ -661,11 +661,48 @@ suite('AgentsBanner graphic', () => {
 			menus: { rightClick: { actions: ['Hide'], autoSelectItem: false }, keyboard: { actions: ['Hide'], autoSelectItem: true } },
 			afterHide: {
 				shown: undefined,
-				children: ['agents-window-graphic-container', 'agents-banner-button'],
+				children: ['agents-window-graphic-container', 'agents-banner-button', 'agents-banner-close'],
 				buttonFocused: true,
 				button: { label: 'Try out the new Agents window', title: 'Try out the new Agents window', classes: 'agents-banner-button', icon: '' },
 				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
 				menus: { rightClick: undefined, keyboard: undefined },
+			},
+		});
+	});
+
+	test('shows a close action only with the banner, which hides the banner, keeps the button and moves focus to it', async () => {
+		const telemetryService = new RecordingTelemetryService();
+		const banner = createBannerWithGraphic(AgentsWindowGraphicVariant.WindowComparison, telemetryService);
+		mainWindow.document.body.append(banner.element);
+		store.add(toDisposable(() => banner.element.remove()));
+		const close = banner.element.querySelector<HTMLElement>('.agents-banner-close')!;
+		const closeLabel = close.querySelector<HTMLElement>('.action-label')!;
+		const shown = [close.style.display];
+		await banner.setVariant(AgentsWindowGraphicVariant.Banner);
+		shown.push(close.style.display);
+		closeLabel.focus();
+		closeLabel.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			shown,
+			label: closeLabel.getAttribute('aria-label'),
+			afterHide: {
+				shown: banner.shownDesign(),
+				close: close.style.display,
+				buttonFocused: mainWindow.document.activeElement === banner.element.querySelector('.agents-banner-button'),
+				button: banner.button().label,
+				events: telemetryService.events,
+			},
+		}, {
+			shown: ['none', ''],
+			label: 'Hide',
+			afterHide: {
+				shown: undefined,
+				close: 'none',
+				buttonFocused: true,
+				button: 'Try out the new Agents window',
+				events: [{ name: 'agentsBanner.clicked', data: { source: 'welcomePage', action: 'hideGraphic' } }],
 			},
 		});
 	});
