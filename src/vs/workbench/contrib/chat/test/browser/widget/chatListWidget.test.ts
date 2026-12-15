@@ -202,9 +202,9 @@ suite('ChatListWidget', () => {
 				}));
 				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
 			} else if (persistent === 'submenu') {
-				// Like Continue on Web in the Share menu, which shows as a dropdown with Copy.
+				// Like Continue on Web in the Share menu, which shows as a dropdown with Continue on Mobile.
 				const submenu = new MenuId('test.persistentFooterSubmenu');
-				for (const id of ['test.persistentFooterCopy', 'test.persistentFooterAction']) {
+				for (const id of ['test.persistentFooterAction', 'test.persistentFooterOther']) {
 					store.add(registerAction2(class extends Action2 {
 						constructor() {
 							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
