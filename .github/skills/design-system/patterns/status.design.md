@@ -20,6 +20,20 @@ The tables show proposed mappings, not current product behavior. The `status.*` 
 
 Icon names refer to the product's [Codicons](../../../../src/vs/base/common/codicons.ts). Use the linked product components and status resolvers for implementation. Colors describe semantic roles; themes supply their values.
 
+### Proposed status colors
+
+These are recommended defaults for the proposed `status.*` tokens in the Light 2026 and Dark 2026 themes. They are not registered theme colors yet.
+
+| Token | Light | Dark |
+| --- | --- | --- |
+| `status.information` | `#0969DA` | `#4493F8` |
+| `status.warning` | `#C15A03` | `#F1C21B` |
+| `status.error` | `#DA1E28` | `#FA4D56` |
+| `status.success` | `#198038` | `#42BE65` |
+| `status.neutral` | `#59636E` | `#9198A1` |
+
+Each value has at least 3:1 contrast against the editor and sidebar backgrounds of its theme, the minimum for meaningful icons. Check selected and hovered rows and high contrast themes before adopting them.
+
 | Status | Icon | Color | Label |
 | --- | --- | --- | --- |
 | Not started | `circle-small-filled` | Neutral · Muted (`status.neutral`) | Not started |
