@@ -1168,7 +1168,7 @@
 }
 
 @container ap-td (max-width: 1200px) {
-	.action-platform-tasks.ap-td .ap-td-btn:not(.icon) span {
+	.action-platform-tasks.ap-td .ap-td-btn:not(.icon) span:not(.codicon) {
 		display: none;
 	}
 
@@ -1178,7 +1178,7 @@
 		justify-content: center;
 	}
 
-	.action-platform-tasks.ap-td .ap-td-lane-head .ap-td-btn:not(.icon) span {
+	.action-platform-tasks.ap-td .ap-td-lane-head .ap-td-btn:not(.icon) span:not(.codicon) {
 		display: inline;
 	}
 
@@ -1187,7 +1187,7 @@
 		padding: 0 10px;
 	}
 
-	.action-platform-tasks.ap-td .ap-td-live-actions .ap-td-toggle span {
+	.action-platform-tasks.ap-td .ap-td-live-actions .ap-td-toggle span:not(.codicon) {
 		display: none;
 	}
 }
