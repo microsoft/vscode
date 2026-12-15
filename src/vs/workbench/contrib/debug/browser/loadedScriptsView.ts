@@ -329,7 +329,11 @@ class SessionTreeItem extends BaseTreeItem {
 		const match = SessionTreeItem.URL_REGEXP.exec(path);
 		if (match && match.length === 3) {
 			url = match[1];
-			path = decodeURI(match[2]);
+			try {
+				path = decodeURI(match[2]);
+			} catch {
+				path = match[2];
+			}
 		} else {
 			if (URI_SCHEMA_PATTERN.test(path)) {
 				path = this._labelService.getUriLabel(URI.parse(path));
@@ -340,7 +344,12 @@ class SessionTreeItem extends BaseTreeItem {
 				// return early if we can resolve a relative path label from the root folder
 				folder = this.rootProvider ? this.rootProvider.getWorkspaceFolder(resource) : null;
 				if (folder) {
-					path = relativePath(folder.uri, resource) ?? path;
+					const folderPath = folder.uri.path;
+					const resourceFolderPath = resource.path.substring(0, folderPath.length);
+					const folderUri = folderPath.toLowerCase() === resourceFolderPath.toLowerCase()
+						? folder.uri.with({ path: resourceFolderPath })
+						: folder.uri;
+					path = relativePath(folderUri, resource) ?? path;
 					const hasMultipleRoots = this.rootProvider.getWorkspace().folders.length > 1;
 					if (hasMultipleRoots) {
 						path = posix.sep + path;
