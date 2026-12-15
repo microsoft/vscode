@@ -1172,7 +1172,7 @@
 		display: none;
 	}
 
-	.action-platform-tasks.ap-td .ap-td-btn:not(.icon) {
+	.action-platform-tasks.ap-td .ap-td-btn:not(.icon):not(.compact) {
 		width: 32px;
 		padding: 0;
 		justify-content: center;

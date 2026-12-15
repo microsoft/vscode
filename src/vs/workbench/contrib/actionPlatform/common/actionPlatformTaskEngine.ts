@@ -140,6 +140,7 @@ export interface IEngineCli {
 	appRef(task: ITask, appId: string): string;
 	run(cwd: string, argv: readonly string[], timeoutMs: number): Promise<{ readonly code: number; readonly output: string }>;
 	pullRequestMerged(task: ITask, appId: string, number: number): Promise<boolean>;
+	profile?(cwd: string): Promise<string | undefined>;
 }
 
 export interface IEnginePlatform {
@@ -325,10 +326,12 @@ export class TaskEngine {
 		await this.record(taskId, appId, failedStage, { status: 'failed', error: { kind: err.kind, message: err.message } });
 		await this.setLane(taskId, appId, current => ({ ...current, attempt: current.attempt + 1 }));
 		const delivery = DELIVERY_NEXT.get(failedStage);
+		const profile = delivery ? await this.ports.cli.profile?.(this.lane(taskId, appId).worktreePath ?? '.') : undefined;
+		const profileHint = profile ? ` This organization uses the CLI profile ${profile}: pass the global option --profile ${profile} before the command (action-platform --profile ${profile} <command>) or export AP_PROFILE=${profile}.` : '';
 
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
 		await this.agentStage(taskId, appId, delivery
-			? `The ${failedStage} stage of the delivery failed with this error:\n\n${err.message}\n\nComplete this step yourself now. This delivery lifts the rule against pushing, releasing, deploying and merging: you are authorized to run the action-platform CLI or the platform MCP tools with dry_run=false. Read \`action-platform <command> --help\` when an option is rejected (for releases the option --app goes right after the word releases). Do not ask for confirmation and do not stop at the first error: fix the cause, run the step, and verify it worked. Finish with exactly one line: \`STAGE_DONE <the release version such as v1.2.3-rc.1, or a short result>\` when the step is complete, or \`STAGE_FAILED <reason>\`.`
+			? `The ${failedStage} stage of the delivery failed with this error:\n\n${err.message}\n\nComplete this step yourself now. This delivery lifts the rule against pushing, releasing, deploying and merging: you are authorized to run the action-platform CLI or the platform MCP tools with dry_run=false. Read \`action-platform <command> --help\` when an option is rejected (for releases the option --app goes right after the word releases).${profileHint} Do not ask for confirmation and do not stop at the first error: fix the cause, run the step, and verify it worked. Finish with exactly one line: \`STAGE_DONE <the release version such as v1.2.3-rc.1, or a short result>\` when the step is complete, or \`STAGE_FAILED <reason>\`.`
 			: `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed.`, token);
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
 

@@ -93,6 +93,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 	readonly onDidChangePause = this._onDidChangePause.event;
 	readonly onDidChangeLane: Event<ILaneChange>;
 
+	private cliProfilePromise: Promise<string | undefined> | undefined;
 	private readonly running = this._register(new DisposableMap<string, CancellationTokenSource>());
 	private readonly mergeAfterFix = new Map<string, number>();
 	private readonly runIds = new Map<string, string>();
@@ -178,8 +179,10 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			cli: {
 				appRef: (task, appId) => this.registryId(task, appId),
+				profile: cwd => this.cliProfile(cwd),
 				run: async (cwd, argv, timeoutMs) => {
-					const result = await this.platform.runCommand({ cwd, argv: [...argv], timeoutMs });
+					const profile = await this.cliProfile(cwd);
+					const result = await this.platform.runCommand({ cwd, argv: profile && argv[0] === 'action-platform' ? [argv[0], '--profile', profile, ...argv.slice(1)] : [...argv], timeoutMs });
 
 					return { code: result.code ?? 1, output: result.output };
 				},
@@ -218,6 +221,40 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			routeCandidates: () => routeCandidates(this.detection.current?.clis ?? []),
 			event: (taskId, appId, kind, text) => this.log(taskId, { at: Date.now(), appId, kind, text }),
 		};
+	}
+
+	private cliProfile(cwd: string): Promise<string | undefined> {
+		const pending = this.cliProfilePromise ??= this.detectCliProfile(cwd);
+
+		return pending.then(profile => {
+			if (!profile) {
+				this.cliProfilePromise = undefined;
+			}
+
+			return profile;
+		});
+	}
+
+	private async detectCliProfile(cwd: string): Promise<string | undefined> {
+		const session = await this.platform.session();
+		const host = session ? new URL(session.server).host : undefined;
+
+		if (!host) {
+			return undefined;
+		}
+
+		const candidates = [undefined, ...host.split('.').slice(-2, -1), ...host.split('.').slice(0, 1)];
+
+		for (const candidate of candidates) {
+			const argv = candidate ? ['action-platform', '--profile', candidate, 'whoami'] : ['action-platform', 'whoami'];
+			const result = await this.platform.runCommand({ cwd, argv, timeoutMs: 30_000 }).catch(() => undefined);
+
+			if (result?.code === 0 && result.output.includes(host)) {
+				return candidate;
+			}
+		}
+
+		return undefined;
 	}
 
 	private registryId(task: ITask, appId: string): string {
