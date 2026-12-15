@@ -65,19 +65,29 @@
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
 }
 
+.chat-feedback-survey-footer {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	min-height: 22px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80) var(--vscode-spacing-size40) var(--vscode-spacing-size160);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+}
+
+.chat-feedback-survey-progress {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+}
+
 .chat-feedback-survey-actions {
 	display: flex;
+	margin-inline-start: auto;
+	min-width: 0;
 }
 
 .chat-feedback-survey-actions > .monaco-button {
 	width: auto;
 	overflow-wrap: anywhere;
-}
-
-.chat-feedback-survey-progress {
-	padding: 0 var(--vscode-spacing-size80) var(--vscode-spacing-size80);
-	color: var(--vscode-descriptionForeground);
-	font-size: var(--vscode-fontSize-label2);
 }
 
 /*

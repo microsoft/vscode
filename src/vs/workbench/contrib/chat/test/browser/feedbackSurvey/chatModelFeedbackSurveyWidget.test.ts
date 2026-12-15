@@ -142,21 +142,23 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 		assert.deepStrictEqual(alignment, [true, true]);
 	});
 
-	test('keeps Submit at the leading edge without stretching as the survey widens', () => {
+	test('keeps a fitted Submit on the step row at the trailing edge as the survey widens', () => {
 		const { container } = createWidget({ stepIndex: 1 });
 		const field = container.querySelector<HTMLElement>('.chat-feedback-survey-body .monaco-inputbox')!;
-		const submit = container.querySelector<HTMLElement>('.chat-feedback-survey-actions .monaco-button')!;
+		const progress = container.querySelector<HTMLElement>('.chat-feedback-survey-footer .chat-feedback-survey-progress')!;
+		const submit = container.querySelector<HTMLElement>('.chat-feedback-survey-footer .chat-feedback-survey-actions .monaco-button')!;
 		const [narrow, wide] = [240, 800].map(width => {
 			container.style.width = `${width}px`;
-			return { field: field.getBoundingClientRect(), submit: submit.getBoundingClientRect() };
+			return { field: field.getBoundingClientRect(), progress: progress.getBoundingClientRect(), submit: submit.getBoundingClientRect() };
 		});
 
 		assert.ok(wide.field.width > narrow.field.width);
 		assert.deepStrictEqual({
-			alignsWithField: [narrow, wide].every(rects => rects.submit.left === rects.field.left),
+			sharesStepRow: [narrow, wide].every(rects => Math.abs((rects.submit.top + rects.submit.bottom - rects.progress.top - rects.progress.bottom) / 2) < 0.5),
+			alignsWithFieldEnd: [narrow, wide].every(rects => rects.submit.right === rects.field.right),
 			narrowerThanField: narrow.submit.width < narrow.field.width,
 			keepsWidth: wide.submit.width === narrow.submit.width,
-		}, { alignsWithField: true, narrowerThanField: true, keepsWidth: true });
+		}, { sharesStepRow: true, alignsWithFieldEnd: true, narrowerThanField: true, keepsWidth: true });
 	});
 
 	test('moves the active option with the arrow keys and answers on Enter', () => {

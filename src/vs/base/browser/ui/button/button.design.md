@@ -39,12 +39,6 @@ Runs actions through labeled, icon-only, descriptive, or split buttons.
 - Use `disabled` for the initial construction state and change `enabled` on an existing button.
 - For working source examples, see the [Button fixtures](../../../../workbench/test/browser/componentFixtures/baseUI.fixture.ts).
 
-### Width and alignment
-
-In inline forms, size a standalone action to its label and standard padding. Align it with the leading edge of the fields so it stays easy to find as the form widens. The fields can fill the available space without the button doing the same.
-
-Let the containing layout set the width without changing shared Button defaults. Use full width only when the surface intentionally calls for an edge-to-edge action. Check narrow panes with long localized labels.
-
 ## Accessibility
 
 - Enter and Space activate an enabled button.
