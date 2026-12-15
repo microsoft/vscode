@@ -316,7 +316,7 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
 			floatingCompact: {
-				height: 'calc(100% + 0px)',
+				height: '100%',
 				contentDimension: { width: 298.4, height: 198.4 },
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
