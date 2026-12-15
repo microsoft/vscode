@@ -11,6 +11,7 @@ import type { CodeWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { equalSets } from '../../../../base/common/collections.js';
+import { Iterable } from '../../../../base/common/iterator.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { IBrowserViewKeyDownEvent } from '../../../../platform/browserView/common/browserView.js';
@@ -73,12 +74,7 @@ export class WebContentsViewHost extends Disposable {
 	 * screenshot tool hides the page behind its placeholder without showing that.
 	 */
 	private get _showsPaused(): boolean {
-		for (const type of this._overlayTypes) {
-			if (type !== BrowserOverlayType.ScreenshotTool) {
-				return true;
-			}
-		}
-		return false;
+		return Iterable.some(this._overlayTypes, type => type !== BrowserOverlayType.ScreenshotTool);
 	}
 
 	constructor(
