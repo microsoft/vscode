@@ -350,6 +350,20 @@ suite('Automations modal table', () => {
 		}, { firstScope: ['Alpha manual'], secondScope: ['Bravo daily'], openedRuns: [other.resource.toString()], accessibleSelected: true, accessibleOther: false, globalMarkAllRead: null, historyRemoved: true, focusRestored: true });
 	});
 
+	test('session history names a run of a removed automation the same way in rows and Accessible View', async () => {
+		const { container, automations, historyServices, widget } = setup();
+		const session = createTestSession('Chat renamed by the agent', { resourceId: 'local/removed', status: SessionStatus.Completed }).session;
+		historyServices.sessions.sessions = [session];
+		automations.runs.set([{ id: 'removed-run', automationId: 'removed', sessionResource: session.resource, status: 'completed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z' }], undefined);
+		container.querySelector<HTMLElement>('.management-modal-nav-item[data-id="runs"]')!.click();
+		await timeout(0);
+		const accessible = widget.getAccessibilityContent().split('\n');
+		assert.deepStrictEqual({
+			rows: [...container.querySelectorAll('.automations-modal-runs-page .session-title')].map(element => element.textContent),
+			accessibleRun: accessible.filter(line => line.includes('Completed.')).map(line => line.split('. ')[0]),
+		}, { rows: ['Unknown'], accessibleRun: ['Unknown'] });
+	});
+
 	test('selected history reveals pages reactively and resets when switching or reopening details', () => {
 		const { container, automations, historyServices, click, widget } = setup();
 		const sessions = Array.from({ length: 31 }, (_, index) => createTestSession(`Alpha ${index}`, {
