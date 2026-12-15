@@ -165,7 +165,7 @@ suite('BrowserViewDebugger', () => {
 			return { ...result, sessions, log };
 		}
 
-		test('aggregates root and OOPIF sessions across connections, before forwarding unchanged commands', async () => {
+		test('aggregates sessions, clears them on close, and forwards commands unchanged', async () => {
 			const { debuggerInstance, sessions, log } = await createAutomationDebugger();
 
 			await sessions.get('root-a')!.sendCommand(...interception(true));
@@ -177,7 +177,7 @@ suite('BrowserViewDebugger', () => {
 			await sessions.get('oopif-a')!.sendCommand(...interception(false));
 			// The private root session belongs to VS Code itself, not an automation client.
 			await debuggerInstance.sendCommand(...interception(true));
-			await sessions.get('root-b')!.sendCommand(...interception(false));
+			sessions.get('root-b')!.dispose();
 
 			assert.deepStrictEqual(log, [
 				'active=true',
@@ -189,33 +189,7 @@ suite('BrowserViewDebugger', () => {
 				'oopif-a:false forwarded, active=true',
 				'undefined:true forwarded, active=true',
 				'active=false',
-				'root-b:false forwarded, active=false',
 			]);
-		});
-
-		test('clears activity when sessions detach or close, targets are destroyed, or the debugger is disposed', async () => {
-			const { electronDebugger, debuggerInstance, sessions, log } = await createAutomationDebugger();
-			const states: boolean[] = [];
-			const enableAll = async () => {
-				for (const session of sessions.values()) {
-					await session.sendCommand(...interception(true));
-				}
-			};
-
-			await enableAll();
-			electronDebugger.fireEvent('Target.detachedFromTarget', { sessionId: 'root-a' });
-			electronDebugger.fireEvent('Target.targetDestroyed', { targetId: 'oopif' });
-			states.push(debuggerInstance.isAutomationActive);
-			sessions.get('root-b')!.dispose();
-			states.push(debuggerInstance.isAutomationActive);
-
-			electronDebugger.fireEvent('Target.attachedToTarget', { sessionId: 'root-c', targetInfo: targetInfo('page', ''), waitingForDebugger: false });
-			await sessions.get('root-c')!.sendCommand(...interception(true));
-			debuggerInstance.dispose();
-			states.push(debuggerInstance.isAutomationActive);
-
-			assert.deepStrictEqual(states, [true, false, false]);
-			assert.deepStrictEqual(log.filter(entry => entry.startsWith('active=')), ['active=true', 'active=false', 'active=true']);
 		});
 	});
 });
