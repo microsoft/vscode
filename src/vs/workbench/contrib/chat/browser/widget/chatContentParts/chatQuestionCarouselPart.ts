@@ -18,6 +18,7 @@ import { hasKey } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultInputBoxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js';
@@ -33,7 +34,7 @@ import { ChatTreeItem } from '../../chat.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { HoverPosition } from '../../../../../../base/browser/ui/hover/hoverWidget.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IContextKey, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { AccessibilityVerbositySettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
@@ -47,7 +48,7 @@ import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
 import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
-import { CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
+import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
 import { ChatQuestionAnswerEditor } from './chatQuestionAnswerEditor.js';
 import './media/chatQuestionCarousel.css';
@@ -165,6 +166,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _questionContainer: HTMLElement | undefined;
 	private _headerActionsContainer: HTMLElement | undefined;
+	private _requestNavigation: HTMLElement | undefined;
 	private _closeButtonContainer: HTMLElement | undefined;
 	private _footerRow: HTMLElement | undefined;
 	private _stepIndicator: HTMLElement | undefined;
@@ -202,8 +204,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	 * that should be disposed when transitioning to summary view.
 	 */
 	private readonly _interactiveUIStore: MutableDisposable<DisposableStore> = this._register(new MutableDisposable());
-	private readonly _inChatQuestionCarouselContextKey: IContextKey<boolean>;
-	private readonly _chatQuestionCarouselHasTerminalContextKey: IContextKey<boolean>;
+	private readonly _contextKeyService: IContextKeyService;
+	private readonly _instantiationService: IInstantiationService;
 	private readonly _markdownRenderer: ChatContentMarkdownRenderer;
 	private _validationMessageElement: HTMLElement | undefined;
 	private _currentValidationError: string | undefined;
@@ -213,10 +215,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		public readonly carousel: IChatQuestionCarousel,
 		private readonly _context: IChatContentPartRenderContext | undefined,
 		private readonly _options: IChatQuestionCarouselOptions,
-		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
-		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -226,23 +228,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	) {
 		super();
 
-		this._markdownRenderer = this._instantiationService.createInstance(ChatContentMarkdownRenderer);
 		this.domNode = dom.$(`.chat-question-carousel-container.${CHAT_CARD_LARGE_CLASS}`);
+		this._contextKeyService = this._register(contextKeyService.createScoped(this.domNode));
+		this._instantiationService = this._register(instantiationService.createChild(new ServiceCollection([IContextKeyService, this._contextKeyService])));
+		this._markdownRenderer = this._instantiationService.createInstance(ChatContentMarkdownRenderer);
 		this.domNode.style.setProperty('--chat-question-carousel-max-height', `min(${MAX_CAROUSEL_HEIGHT}px, ${MAX_CAROUSEL_VIEWPORT_RATIO * 100}vh)`);
 		this.domNode.classList.toggle('chat-question-carousel-conversation', carousel.answerPresentation === 'conversation');
 		this.domNode.id = generateUuid();
-		this._inChatQuestionCarouselContextKey = ChatContextKeys.inChatQuestionCarousel.bindTo(this._contextKeyService);
-		this._chatQuestionCarouselHasTerminalContextKey = ChatContextKeys.chatQuestionCarouselHasTerminal.bindTo(this._contextKeyService);
-		const focusTracker = this._register(dom.trackFocus(this.domNode));
-		this._register(focusTracker.onDidFocus(() => {
-			this._inChatQuestionCarouselContextKey.set(true);
-			this._chatQuestionCarouselHasTerminalContextKey.set(!!this.carousel.terminalId);
-		}));
-		this._register(focusTracker.onDidBlur(() => {
-			this._inChatQuestionCarouselContextKey.set(false);
-			this._chatQuestionCarouselHasTerminalContextKey.reset();
-		}));
-		this._register({ dispose: () => { this._inChatQuestionCarouselContextKey.reset(); this._chatQuestionCarouselHasTerminalContextKey.reset(); } });
+		ChatContextKeys.inChatQuestionCarousel.bindTo(this._contextKeyService).set(true);
+		ChatContextKeys.chatQuestionCarouselHasTerminal.bindTo(this._contextKeyService).set(!!carousel.terminalId);
 
 		const session = this.sessionResource;
 		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
@@ -693,7 +687,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		title.textContent = acknowledgement.message;
 		titleRow.appendChild(title);
 
-		const actions = dom.$('.chat-question-header-actions');
+		const actions = this._headerActionsContainer = dom.$(`.chat-question-header-actions.${CHAT_CARD_HEADER_ACTIONS_CLASS}`);
+		if (this._requestNavigation) {
+			actions.appendChild(this._requestNavigation);
+		}
 		const closeButton = createChatCardIconButton(acknowledgementStore, actions, this._hoverService, {
 			icon: Codicon.closeSmall,
 			ariaLabel: acknowledgement.dismissLabel,
@@ -921,6 +918,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return dom.isAncestorOfActiveElement(this.domNode);
 	}
 
+	setRequestNavigation(navigation: HTMLElement | undefined): void {
+		this._requestNavigation = navigation;
+		if (navigation) {
+			this._headerActionsContainer?.prepend(navigation);
+		}
+	}
+
 	public navigateToPreviousQuestion(): boolean {
 		if (this._currentIndex <= 0) {
 			return false;
@@ -1024,6 +1028,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		if (this._headerActionsContainer) {
 			dom.clearNode(this._headerActionsContainer);
+			if (this._requestNavigation) {
+				this._headerActionsContainer.appendChild(this._requestNavigation);
+			}
 			if (this._focusTerminalButtonContainer) {
 				this._headerActionsContainer.appendChild(this._focusTerminalButtonContainer);
 			}

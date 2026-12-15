@@ -13,7 +13,7 @@ import { Action } from '../../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { Lazy } from '../../../../../../../base/common/lazy.js';
-import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
@@ -69,6 +69,7 @@ import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/c
 import { IChatToolInvocation } from '../../../../common/chatService/chatService.js';
 import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
+import { ChatToolInvocationPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolInvocationPart.js';
 import { Target } from '../../../../common/promptSyntax/promptTypes.js';
 import '../../../../../../browser/media/style.css';
 import '../../../../browser/widget/media/chat.css';
@@ -385,6 +386,80 @@ suite('ChatInputPart', () => {
 			});
 		});
 	}
+
+	test('independent access forms and a tool confirmation share one navigable input card', () => {
+		const root = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
+		store.add(toDisposable(() => root.remove()));
+		const container = dom.append(root, dom.$('.interactive-input-part'));
+		const requests = dom.append(container, dom.$('.chat-question-carousel-widget-container.chat-tool-confirmation-carousel-container'));
+		const editor = dom.append(container, dom.$('textarea'));
+		const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
+			options: {},
+			instantiationService: workbenchInstantiationService(undefined, store),
+			_widget: { viewModel: { model: { sessionResource: LocalChatSessionUri.forSession('pending') } } },
+			_chatQuestionCarouselWidgets: store.add(new DisposableMap()),
+			_questionCarouselResponseIds: new Map(),
+			_questionCarouselSessionResources: new Map(),
+			_requestCarousels: store.add(new DisposableMap()),
+			_onDidChangeActiveConfirmationSubagent: store.add(new Emitter<string | undefined>()),
+			requestCarouselContainer: requests,
+			focus: () => editor.focus(),
+		});
+		const submitted: string[] = [];
+		const ask = (id: string) => input.renderQuestionCarousel(new ChatQuestionCarouselData([{
+			id: 'access', type: 'singleSelect', title: 'Allow access', allowFreeformInput: false,
+			options: [{ id: 'allow', label: 'Allow', value: 'allow' }],
+		}], true, id), undefined, {
+			shouldAutoFocus: false,
+			onSubmit: answers => {
+				submitted.push(`${id}:${answers ? 'answered' : 'skipped'}`);
+				input.clearQuestionCarousel(undefined, id);
+			},
+		});
+		const first = ask('first');
+		ask('second');
+		ask('third');
+		const duplicate = ask('first');
+		const tool = new ChatToolInvocation(
+			{ invocationMessage: 'Fetch', confirmationMessages: { title: 'Fetch URL?', message: 'Allow fetching?' } },
+			{ id: 'fetch', displayName: 'Fetch', modelDescription: 'Fetch', source: ToolDataSource.Internal },
+			'fetch', undefined, {},
+		);
+		input.addToolToConfirmationCarousel(tool, () => upcastPartial<ChatToolInvocationPart>({ domNode: dom.$('div'), dispose() { } }));
+
+		const page = () => ({
+			cards: requests.querySelectorAll('.chat-card-large').length,
+			step: requests.querySelector('.chat-tool-carousel-step-indicator')?.textContent,
+			active: input.questionCarousel?.carousel.resolveId ?? input.activeToolConfirmation?.toolCallId,
+		});
+		const initial = page();
+		const next = requests.querySelector<HTMLElement>('[aria-label="Next Request"]')!;
+		next.focus();
+		next.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+		const second = page();
+		input.clearQuestionCarousel(undefined, 'first');
+		const afterRemoval = { ...page(), focused: mainWindow.document.activeElement === next };
+		requests.querySelector<HTMLElement>('.chat-question-list-item')!.click();
+		const afterAnswer = page();
+		next.click();
+		const confirmation = page();
+		input.clearToolConfirmationCarousel();
+		const remaining = { ...page(), navigationHidden: requests.querySelector<HTMLElement>('.chat-request-navigation')?.offsetHeight === 0 };
+		input.clearQuestionCarousel();
+		assert.deepStrictEqual({
+			reused: duplicate === first, initial, second, afterRemoval, afterAnswer, confirmation, remaining,
+			submitted, pending: tool.state.get().type, empty: !requests.childElementCount, inputFocused: editor === mainWindow.document.activeElement,
+		}, {
+			reused: true,
+			initial: { cards: 1, step: '1/4', active: 'first' },
+			second: { cards: 1, step: '2/4', active: 'second' },
+			afterRemoval: { cards: 1, step: '1/3', active: 'second', focused: true },
+			afterAnswer: { cards: 1, step: '1/2', active: 'third' },
+			confirmation: { cards: 1, step: '2/2', active: 'fetch' },
+			remaining: { cards: 1, step: '1/1', active: 'third', navigationHidden: true },
+			submitted: ['second:answered'], pending: IChatToolInvocation.StateKind.WaitingForConfirmation, empty: true, inputFocused: true,
+		});
+	});
 
 	test('a suppressed input rejects requests routed by other renderers without resolving them', () => {
 		const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), { options: { renderInputRequests: false } });
