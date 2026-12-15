@@ -148,9 +148,10 @@ import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
 import { readCopilotUserMessages } from './copilotUserMessages.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
-import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
+import { readCopilotCompletionReferences } from './copilotCompletionReferenceHistory.js';
+import { readCopilotSessionEventPages, readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotSessionSync } from './copilotSessionSync.js';
-import { mapSessionEvents } from './mapSessionEvents.js';
+import { findCopilotFirstTurnPrompt, getCopilotUserMessageText, mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
 import { COMPUTER_USE_PLUGIN_NAME, COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
@@ -7989,6 +7990,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return this._changeAgent(chatUri, agent, context);
 		},
 		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => this._getChatMessages(chat, context),
+		getFirstTurnText: (chat: URI, context: AgentChatOperationContext): Promise<string | undefined> => this._getFirstTurnText(chat, context),
 	};
 
 	getTurnDiagnosticSnapshot(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot {
@@ -10744,9 +10746,58 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return entry.getMessages();
 	}
 
+	private async _getFirstTurnText(chat: URI, operationContext: AgentChatOperationContext): Promise<string | undefined> {
+		if (this._isShuttingDown) {
+			return undefined;
+		}
+		if (resolveSubagentChatParent(operationContext)) {
+			return (await this._getChatMessages(chat, operationContext))[0]?.message.text;
+		}
+		const context = this._resolveChatContext(chat, operationContext);
+		const { sdkSessionId } = context;
+		if (context.target || !sdkSessionId || this._provisionalSessions.get(context.provisionalKey)?.sdkSessionId === sdkSessionId) {
+			return (await this._getChatMessages(chat, operationContext))[0]?.message.text;
+		}
+		const cached = this._persistedChatHistory.get(context.chatKey);
+		if (cached?.identity === this._persistedChatHistoryIdentity(context, sdkSessionId)) {
+			return (await cached.result).turns[0]?.message.text;
+		}
+
+		const lease = await this._getOrCreateSessionLifetime(context.lifetimeId)?.acquire();
+		if (!lease) {
+			throw new CancellationError();
+		}
+		try {
+			// The persisted-events RPC reads historical originals, not the runtime's replay head.
+			const event = await this._withChatStorageClient(context.chatKey, client => findCopilotFirstTurnPrompt(readCopilotSessionEventPages(cursor =>
+				client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 50, direction: 'forward' }), CancellationToken.None)), true);
+			if (event === undefined) {
+				return undefined;
+			}
+			if (event !== 'reconstruct') {
+				const reference = await this._sessionDataService.tryOpenDatabase(context.resource);
+				try {
+					const saved = await readCopilotCompletionReferences(reference?.object);
+					return getCopilotUserMessageText(event, saved.get(event.id)?.text);
+				} finally {
+					reference?.dispose();
+				}
+			}
+		} catch (error) {
+			this._logService.info(`[Copilot:${context.ownerSessionId}] Could not read the first turn from the persisted journal; reconstructing the chat instead: ${getErrorMessage(error)}`);
+		} finally {
+			lease.dispose();
+		}
+		return (await this._readPersistedChatHistory(context, sdkSessionId)).turns[0]?.message.text;
+	}
+
+	private _persistedChatHistoryIdentity(context: IResolvedCopilotChatContext, sdkSessionId: string): string {
+		return JSON.stringify([sdkSessionId, context.ownerSession.toString(), context.resource.toString(), context.ownerRef.getSubagentChatUriFormat()]);
+	}
+
 	/** Reads an isolated chat's journal without acquiring execution credentials or starting its extensions. */
 	private _readPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
-		const identity = JSON.stringify([sdkSessionId, context.ownerSession.toString(), context.resource.toString(), context.ownerRef.getSubagentChatUriFormat()]);
+		const identity = this._persistedChatHistoryIdentity(context, sdkSessionId);
 		const existing = this._persistedChatHistory.get(context.chatKey);
 		if (existing?.identity === identity) {
 			return existing.result;

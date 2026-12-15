@@ -2005,8 +2005,11 @@ export class AgentService extends Disposable implements IAgentService {
 			return;
 		}
 		const chat = URI.parse(await this._readDefaultChat(session));
-		const turns = await agent.chats.getMessages(chat, this._chatContext(session, chat, await this._resolveDefaultChatStorageResource(session, chat)));
-		const prompt = turns[0]?.message.text.trim();
+		const context = this._chatContext(session, chat, await this._resolveDefaultChatStorageResource(session, chat));
+		const firstTurnText = agent.chats.getFirstTurnText
+			? await agent.chats.getFirstTurnText(chat, context)
+			: (await agent.chats.getMessages(chat, context))[0]?.message.text;
+		const prompt = firstTurnText?.trim();
 		if (prompt) {
 			await this._sideEffects.generateExternalSessionTitle(session.toString(), prompt);
 		}

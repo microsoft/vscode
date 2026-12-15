@@ -19851,6 +19851,40 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('external title uses provider first-turn text without loading messages, even when it is blank', async () => {
+			const now = Date.now();
+			const copilotApiService = new TestCopilotApiService();
+			const svc = createExternalSessionService(undefined, undefined, copilotApiService);
+			const agent = disposables.add(new TimedExternalAgent('copilot'));
+			const named = agent.addSession('named-from-first-turn', now);
+			const blank = agent.addSession('blank-first-turn', now - 1);
+			const reads: string[] = [];
+			const chats = getChatSurface(agent);
+			chats.getFirstTurnText = async chat => {
+				reads.push(chat.toString());
+				return chat.toString() === buildDefaultChatUri(named) ? '  Review changes  ' : '  ';
+			};
+			chats.getMessages = async () => assert.fail('Title generation must not read the full transcript');
+			registerTestAgentProvider(svc, agent);
+			await svc.authenticate({
+				resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource,
+				scopes: GITHUB_COPILOT_PROTECTED_RESOURCE.scopes_supported,
+				token: 'gh-token',
+			});
+			await (svc as unknown as { _registerDiscoveredChats(provider: IAgent, chats: readonly IAgentDiscoveredChat[]): Promise<boolean> })._registerDiscoveredChats(agent, [
+				discoveredChat(named, true, now),
+				discoveredChat(blank, true, now - 1),
+			]);
+			svc.markStartupComplete();
+			await svc.whenDeferredWorkSettled();
+
+			assert.deepStrictEqual({
+				reads,
+				titles: copilotApiService.utilityCalls.length,
+				usedFirstTurn: copilotApiService.utilityCalls[0]?.request.messages.some(message => message.content.includes('Review changes')),
+			}, { reads: [buildDefaultChatUri(named), buildDefaultChatUri(blank)], titles: 1, usedFirstTurn: true });
+		});
+
 		test('external activity during reconciliation queues one trailing pass', async () => {
 			const svc = createExternalSessionService();
 			const agent = disposables.add(new MockAgent('copilot'));
