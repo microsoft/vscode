@@ -5020,6 +5020,64 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('restores a session on its host when it may have recorded the deferred archive without confirming it, also after a reload', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const { provider, options, sessionId } = await createStoppedDevContainerProvider(['unconfirmed'], storageService);
+		const id = sessionId('unconfirmed');
+		await provider.archiveSession(id);
+		// The host has the session loaded, but does not confirm the archive.
+		connection.setSessionState('unconfirmed', 'copilotcli', {
+			provider: 'copilotcli', title: 'unconfirmed', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+		});
+		provider.setConnection(connection);
+		await timeout(10 * 1000);
+		const afterTimeout = archiveStates(provider);
+		await storageService.flush();
+		provider.dispose();
+
+		const reloaded = createProvider(disposables, connection, { ...options, noConnection: true });
+		// Restore starts the container to unarchive on the host, which fails here.
+		await assert.rejects(reloaded.unarchiveSession(id), /unexpected/);
+		const afterFailedRestore = archiveStates(reloaded);
+		connection.echoDispatchedActions = true;
+		reloaded.setConnection(connection);
+		await timeout(0);
+		await reloaded.unarchiveSession(id);
+
+		assert.deepStrictEqual({ afterTimeout, afterFailedRestore, afterRestore: archiveStates(reloaded), toggles: archiveToggles() }, {
+			afterTimeout: { unconfirmed: 'archived=true pending=true' },
+			afterFailedRestore: { unconfirmed: 'archived=true pending=true' },
+			afterRestore: { unconfirmed: 'archived=false pending=false' },
+			toggles: ['unconfirmed true', 'unconfirmed true', 'unconfirmed false'],
+		});
+	}));
+
+	test('shows a session marked done while its Dev Container was stopped as done when the summary cache left it out', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const { provider, options, sessionId } = await createStoppedDevContainerProvider(['uncached'], storageService);
+		await provider.archiveSession(sessionId('uncached'));
+		await storageService.flush();
+		provider.dispose();
+		// The summary cache keeps only the most recently modified sessions.
+		for (const key of storageService.keys(StorageScope.APPLICATION, StorageTarget.USER)) {
+			storageService.remove(key, StorageScope.APPLICATION);
+		}
+
+		const reloaded = createProvider(disposables, connection, { ...options, noConnection: true });
+		const listed: string[] = [];
+		disposables.add(reloaded.onDidChangeSessions(event => listed.push(...event.added.map(s => `archived=${s.isArchived.get()} pending=${s.archivePending?.get() ?? false}`))));
+		const afterReload = archiveStates(reloaded);
+		connection.echoDispatchedActions = true;
+		reloaded.setConnection(connection);
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterReload, listed, afterContainerRuns: archiveStates(reloaded) }, {
+			afterReload: {},
+			listed: ['archived=true pending=true'],
+			afterContainerRuns: { uncached: 'archived=true pending=false' },
+		});
+	});
+
 	test('keeps a session marked done while its Dev Container was stopped pending until the host confirms it, and retries after a rejection when the container runs again', async () => {
 		const { provider, sessionId } = await createStoppedDevContainerProvider(['retried']);
 		await provider.archiveSession(sessionId('retried'));
