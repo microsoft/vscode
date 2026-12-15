@@ -64,6 +64,149 @@ class TestExtHostExtensionService extends AbstractExtHostExtensionService {
 	}
 }
 
+suite('ExtHostExtensionService - extension path index', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const healthy = extension('healthy');
+	const missing = extension('missing');
+	const delta = (toAdd: IExtensionDescription[] = [], toRemove: ExtensionIdentifier[] = []) => ({
+		versionId: 2, toAdd, toRemove, myToAdd: toAdd.map(ext => ext.identifier), myToRemove: toRemove, addActivationEvents: {}
+	});
+
+	function extension(name: string, extensionLocation = URI.file(`/extensions/${name}`)): IExtensionDescription {
+		return { ...nullExtensionDescription, identifier: new ExtensionIdentifier(`publisher.${name}`), extensionLocation, main: 'main.js' };
+	}
+
+	function createService(extensions: IExtensionDescription[], fsRealpath?: IHostUtils['fsRealpath']) {
+		const rpcProtocol = AnyCallRPCProtocol();
+		const hostUtils: IHostUtils = { _serviceBrand: undefined, pid: undefined, exit: () => { }, fsRealpath };
+		const warnings: string[] = [];
+		const service = store.add(new class extends TestExtHostExtensionService {
+			protected override async _beforeAlmostReadyToRunExtensions(): Promise<void> {
+				// Node's startup installs the require interceptor, which first builds this index.
+				await this.getExtensionPathIndex();
+			}
+		}(
+			store.add(new TestInstantiationService()), hostUtils, rpcProtocol,
+			new class extends mock<IExtHostWorkspace>() {
+				override readonly onDidChangeWorkspace = Event.None;
+				override get workspace() { return undefined; }
+				override waitForInitializeCall() { return Promise.resolve(true); }
+			},
+			new class extends mock<IExtHostConfiguration>() {
+				override getConfigProvider() { return new Promise<never>(() => { }); }
+			},
+			new class extends NullLogService {
+				override warn(message: string) { warnings.push(message); }
+			},
+			new class extends mock<IExtHostInitDataService>() {
+				override readonly extensions = { versionId: 1, allExtensions: extensions, myExtensions: extensions.map(ext => ext.identifier), activationEvents: {} };
+				override readonly remote = { isRemote: false, authority: undefined, connectionData: null };
+				override readonly autoStart = false;
+			},
+			{
+				_serviceBrand: undefined, whenReady: Promise.resolve(), workspaceValue: () => undefined,
+				globalValue: () => URI.file('/globalStorage'), onWillDeactivateAll: () => { },
+			},
+			new class extends mock<IExtHostTunnelService>() { },
+			new class extends mock<IExtHostTerminalService>() { },
+			new class extends mock<IExtHostLocalizationService>() { },
+			new class extends mock<IExtHostManagedSockets>() { },
+			new class extends mock<IExtHostLanguageModels>() {
+				override createLanguageModelAccessInformation() {
+					return { onDidChange: Event.None, canSendRequest: () => undefined };
+				}
+			},
+			new ExtHostExtensionLocks(rpcProtocol, hostUtils),
+		));
+		return { service, warnings };
+	}
+
+	test('missing directory does not block startup or healthy extension activation', async () => {
+		const { service, warnings } = createService([missing, healthy], async path => {
+			if (path === missing.extensionLocation.fsPath) {
+				throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+			}
+			return path;
+		});
+		const index = await service.getExtensionPathIndex();
+		await service.initialize();
+		await service.$startExtensionHost(delta());
+		let activated = false;
+		service.extensionModule = { activate: () => { activated = true; } };
+		await service.$activate(healthy.identifier, { startup: false, extensionId: healthy.identifier, activationEvent: 'test' });
+		assert.deepStrictEqual({
+			healthy: index.findSubstr(URI.joinPath(healthy.extensionLocation, 'main.js'))?.identifier.value,
+			missing: index.findSubstr(missing.extensionLocation),
+			activated: activated && service.isActivated(healthy.identifier),
+			warned: warnings.some(message => message.includes(missing.identifier.value)),
+		}, { healthy: healthy.identifier.value, missing: undefined, activated: true, warned: true });
+	});
+
+	test('delta skips missing directories and retries rejected realpaths', async () => {
+		let exists = false;
+		let attempts = 0;
+		const { service } = createService([healthy], async path => {
+			if (path === missing.extensionLocation.fsPath) {
+				attempts++;
+				if (!exists) {
+					throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+				}
+			}
+			return path;
+		});
+		const index = await service.getExtensionPathIndex();
+		await service.$deltaExtensions(delta([missing]));
+		assert.deepStrictEqual([
+			index.findSubstr(healthy.extensionLocation)?.identifier.value,
+			index.findSubstr(missing.extensionLocation),
+		], [healthy.identifier.value, undefined]);
+		exists = true;
+		await service.$deltaExtensions(delta([], [healthy.identifier]));
+		assert.deepStrictEqual({
+			sameIndex: index === await service.getExtensionPathIndex(),
+			healthy: index.findSubstr(healthy.extensionLocation),
+			missing: index.findSubstr(missing.extensionLocation)?.identifier.value,
+			attempts,
+		}, { sameIndex: true, healthy: undefined, missing: missing.identifier.value, attempts: 2 });
+	});
+
+	test('preserves resolved symlinks, successful caching and non-file URIs', async () => {
+		const remote = extension('remote', URI.parse('vscode-remote://host/extensions/remote'));
+		const resolved = URI.file('/resolved/healthy');
+		const calls: string[] = [];
+		const { service } = createService([healthy, remote], async path => { calls.push(path); return resolved.fsPath; });
+		const index = await service.getExtensionPathIndex();
+		await service.$deltaExtensions(delta());
+		assert.deepStrictEqual({
+			resolved: index.findSubstr(URI.joinPath(resolved, 'main.js'))?.identifier.value,
+			original: index.findSubstr(healthy.extensionLocation),
+			remote: index.findSubstr(URI.joinPath(remote.extensionLocation, 'main.js'))?.identifier.value,
+			calls,
+		}, { resolved: healthy.identifier.value, original: undefined, remote: remote.identifier.value, calls: [healthy.extensionLocation.fsPath] });
+	});
+
+	test('unexpected realpath errors reject the index', async () => {
+		const error = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+		const { service, warnings } = createService([healthy], async () => { throw error; });
+		await assert.rejects(service.getExtensionPathIndex(), err => err === error);
+		assert.deepStrictEqual(warnings, []);
+	});
+
+	test('unexpected realpath errors leave the existing index intact on delta', async () => {
+		const error = Object.assign(new Error('I/O error'), { code: 'EIO' });
+		const { service } = createService([healthy], async path => {
+			if (path === missing.extensionLocation.fsPath) {
+				throw error;
+			}
+			return path;
+		});
+		const index = await service.getExtensionPathIndex();
+		await assert.rejects(service.$deltaExtensions(delta([missing], [healthy.identifier])), err => err === error);
+		assert.strictEqual(index.findSubstr(healthy.extensionLocation)?.identifier.value, healthy.identifier.value);
+	});
+});
+
 suite('ExtHostExtensionService - extension locks on termination', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
