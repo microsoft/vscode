@@ -206,6 +206,10 @@ const schema: IJSONSchema = {
 						type: 'string',
 						description: nls.localize('schema.iconPath', 'When using a SVG or PNG: The path to the image. The path is relative to the icon set file.')
 					},
+					iconMaskPath: {
+						type: 'string',
+						description: nls.localize('schema.iconMaskPath', 'The path to an image whose alpha channel is drawn over iconPath in the current text color. The path is relative to the icon set file. Can also be used without iconPath for a foreground-colored icon. When usesCurrentColor is enabled, iconPath is used as the full icon mask instead.')
+					},
 					fontCharacter: {
 						type: 'string',
 						description: nls.localize('schema.fontCharacter', 'When using a glyph font: The character in the font to use.')
@@ -229,6 +233,10 @@ const schema: IJSONSchema = {
 					}
 				}
 			}
+		},
+		usesCurrentColor: {
+			type: 'boolean',
+			description: nls.localize('schema.usesCurrentColor', 'Whether image icons use their alpha channel as a mask filled with the current text color. When enabled, only the shape of an image icon is used, so any colors defined in the icon (including light and high contrast variants) are ignored.')
 		},
 		folderExpanded: {
 			$ref: '#/definitions/folderExpanded'

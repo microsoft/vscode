@@ -73,6 +73,65 @@ suite('ShellIntegrationAddon', () => {
 			mock.verify();
 		});
 
+		test('should keep a verified cwd trusted only while untrusted reports repeat it', async () => {
+			const states: { cwd: string; isTrusted: boolean; hasVerifiedCwd: boolean | undefined }[] = [];
+			for (const sequence of [
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/foo;\x07',
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/bar\x07',
+				'\x1b]7;file:///bar\x07',
+				'\x1b]633;P;Cwd=/bar;\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted, hasVerifiedCwd: cwdDetection.hasVerifiedCwd });
+			}
+			deepStrictEqual(states, [
+				{ cwd: '/foo', isTrusted: false, hasVerifiedCwd: false },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: true, hasVerifiedCwd: true },
+			]);
+		});
+
+		test('should keep a verified Windows drive cwd trusted when an untrusted report spells it differently', async () => {
+			const states: { cwd: string; isTrusted: boolean }[] = [];
+			for (const sequence of [
+				'\x1b]633;P;Cwd=C:\\\\x;\x07',
+				// oh-my-posh's OSC 7 in PowerShell and Git Bash
+				'\x1b]7;file://host/C:\\x\x07',
+				'\x1b]7;file://host/C:/x\x07',
+				'\x1b]7;file:///c:/x\x07',
+				'\x1b]7;file:///D:/x\x07',
+				'\x1b]7;file:///C:/x\x07',
+				// A POSIX path is never compared as a drive path
+				'\x1b]633;P;Cwd=/C:/x;\x07',
+				'\x1b]9;9;C:\\x\x07',
+				// oh-my-posh's OSC 7 in a UNC folder names another path, so it doesn't keep the cwd trusted
+				'\x1b]633;P;Cwd=\\\\\\\\srv\\\\share\\\\x;\x07',
+				'\x1b]7;file://host/\\\\srv\\share\\x\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted });
+			}
+			deepStrictEqual(states, [
+				{ cwd: 'C:\\x', isTrusted: true },
+				{ cwd: '/C:\\x', isTrusted: true },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: '/c:/x', isTrusted: true },
+				{ cwd: '/D:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: 'C:\\x', isTrusted: false },
+				{ cwd: '\\\\srv\\share\\x', isTrusted: true },
+				{ cwd: '/\\\\srv\\share\\x', isTrusted: false },
+			]);
+		});
+
 		test('detect ITerm sequence: `OSC 1337 ; CurrentDir=<Cwd> ST`', async () => {
 			type TestCase = [title: string, input: string, expected: string];
 			const cases: TestCase[] = [

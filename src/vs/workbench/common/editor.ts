@@ -83,15 +83,6 @@ export interface IEditorDescriptor<T extends IEditorPane> {
 }
 
 /**
- * Declares that an editor hosts the full-width group header (rendered by the
- * editor group below the tab bar, using the group's configured header menus).
- */
-export interface IEditorHeaderActions {
-	/** Editor-scoped instantiation service so the header toolbars' `when` clauses see the editor's context. */
-	readonly instantiationService: IInstantiationService;
-}
-
-/**
  * The editor pane is the container for workbench editors.
  */
 export interface IEditorPane extends IComposite {
@@ -161,6 +152,25 @@ export interface IEditorPane extends IComposite {
 	readonly onDidChangeSizeConstraints: Event<{ width: number; height: number } | undefined>;
 
 	/**
+	 * The size the editor's content prefers, for a host that fits the editor
+	 * to its content, such as a modal editor (see `IModalEditorOptions.fitToContent`).
+	 * `undefined` when the editor has no preference.
+	 */
+	readonly preferredContentSize?: { readonly width: number; readonly height: number };
+
+	/**
+	 * An event to notify whenever {@link preferredContentSize} changes.
+	 */
+	readonly onDidChangePreferredContentSize?: Event<void>;
+
+	/**
+	 * Whether the editor renders its own title. A group that holds only
+	 * this editor then does not show its title area, and editors opened
+	 * from it go to the main part of its window rather than beside it.
+	 */
+	readonly providesTitle?: boolean;
+
+	/**
 	 * The context key service for this editor. Should be overridden by
 	 * editors that have their own ScopedContextKeyService
 	 */
@@ -185,14 +195,8 @@ export interface IEditorPane extends IComposite {
 	 */
 	getViewState(): object | undefined;
 
-	/**
-	 * An optional method to declare that this editor hosts the full-width group
-	 * header (rendered by the editor group below the tab bar using the group's
-	 * configured header menus), providing the editor-scoped instantiation service
-	 * so the header actions' `when` clauses evaluate in the editor's context.
-	 * Return `undefined` for no header (the default).
-	 */
-	getHeaderActions?(): IEditorHeaderActions | undefined;
+	/** An optional instantiation service scoped to the editor pane. */
+	readonly scopedInstantiationService?: IInstantiationService;
 
 	/**
 	 * An optional method to return the current selection in
@@ -506,7 +510,17 @@ export interface IUntitledTextResourceEditorInput extends IBaseTextResourceEdito
 	 * - they will not ask for a file path when saving but use the associated path
 	 */
 	readonly resource: URI | undefined;
+
+	/**
+	 * Where the untitled editor is created from. Only used for telemetry.
+	 */
+	readonly untitledOrigin?: UntitledTextEditorOrigin;
 }
+
+/**
+ * Where a new untitled text editor is created from. Only used for telemetry.
+ */
+export type UntitledTextEditorOrigin = 'newFileCommand' | 'tabBarDoubleClick' | 'emptyGroupDoubleClick' | 'newTabButton' | 'extensionApi' | 'chat';
 
 /**
  * A resource side by side editor input shows 2 editors side by side but
@@ -584,6 +598,14 @@ export interface IResourceMultiDiffEditorInput extends IBaseUntypedEditorInput {
 	 * Whether the editor should be serialized and stored for subsequent sessions.
 	 */
 	readonly isTransient?: boolean;
+
+	/**
+	 * Whether the editor offers a list of the changed files alongside the diffs.
+	 * Defaults to `true`. When `false`, the editor has no file list: it is not
+	 * shown, cannot be toggled or focused, and the diffs keep the order of their
+	 * source. Use it for editors whose host shows the changed files in another way.
+	 */
+	readonly showFileList?: boolean;
 }
 
 export interface IMultiDiffEditorResource extends IResourceDiffEditorInput {
@@ -880,7 +902,38 @@ export const enum EditorInputCapabilities {
 	 * part. This is honored unless the user has explicitly opted
 	 * out of modal editors via `workbench.editor.useModal: 'off'`.
 	 */
-	RequiresModal = 1 << 11
+	RequiresModal = 1 << 11,
+
+	/**
+	 * Signals that the editor is exempt from the opened editors
+	 * limit (`workbench.editor.limit`): it never counts towards the
+	 * limit and is never auto-closed to satisfy it.
+	 */
+	ExcludeFromEditorLimit = 1 << 12,
+
+	/**
+	 * Signals that the editor cannot be closed through standard user
+	 * initiated close actions, such as the tab close button, middle
+	 * click, or close commands. Callers with an explicit lifecycle
+	 * requirement can force the editor to close.
+	 */
+	CannotClose = 1 << 13,
+
+	/**
+	 * Signals that the editor renders its own title, as its pane does
+	 * (`IEditorPane.providesTitle`), such as a view shown as an editor.
+	 * A group that holds it, other than in the main part of its window,
+	 * hands editors opened in it without a group of their own to that
+	 * main part, also while another editor is active in the group.
+	 */
+	ProvidesTitle = 1 << 14,
+
+	/**
+	 * Signals that the editor is backed by the text model for its resource
+	 * (e.g. a text-based custom editor) rather than owning a separate
+	 * document model.
+	 */
+	UsesTextModel = 1 << 15
 }
 
 export type IUntypedEditorInput = IResourceEditorInput | ITextResourceEditorInput | IUntitledTextResourceEditorInput | IResourceDiffEditorInput | IResourceMultiDiffEditorInput | IResourceSideBySideEditorInput | IResourceMergeEditorInput;
@@ -957,6 +1010,19 @@ export function isDiffEditorInput(editor: unknown): editor is IDiffEditorInput {
 	const candidate = editor as IDiffEditorInput | undefined;
 
 	return isEditorInput(candidate?.modified) && isEditorInput(candidate?.original);
+}
+
+export interface IEditorInputWithDiffResources extends EditorInput {
+	readonly diffResources: {
+		readonly original: URI;
+		readonly modified: URI;
+	};
+}
+
+export function isEditorInputWithDiffResources(editor: unknown): editor is IEditorInputWithDiffResources {
+	const candidate = editor as IEditorInputWithDiffResources | undefined;
+
+	return URI.isUri(candidate?.diffResources?.original) && URI.isUri(candidate.diffResources.modified);
 }
 
 export interface IUntypedFileEditorInput extends ITextResourceEditorInput {
@@ -1158,7 +1224,14 @@ export enum EditorCloseContext {
 	 * The editor closed because another editor turned into preview
 	 * and this used to be the preview editor before.
 	 */
-	UNPIN
+	UNPIN,
+
+	/**
+	 * The editor closed because a working set that switches the editors of one
+	 * context for the ones of another was applied, for example on a folder location
+	 * switch. It was switched out and not closed by the user.
+	 */
+	SWITCH
 }
 
 export interface IEditorCloseEvent extends IEditorIdentifier {
@@ -1270,6 +1343,7 @@ interface IEditorPartConfiguration {
 	scrollToSwitchTabs?: boolean;
 	highlightModifiedTabs?: boolean;
 	tabActionLocation?: 'left' | 'right';
+	tabActionReserveSpace?: boolean;
 	tabActionCloseVisibility?: boolean;
 	tabActionUnpinVisibility?: boolean;
 	showTabIndex?: boolean;
@@ -1305,6 +1379,7 @@ interface IEditorPartConfiguration {
 	dragToOpenWindow?: boolean;
 	centeredLayoutFixedWidth?: boolean;
 	doubleClickTabToToggleEditorGroupSizes?: 'maximize' | 'expand' | 'off';
+	autoExpandMinimizedGroups?: boolean;
 	editorActionsLocation?: 'default' | 'titleBar' | 'hidden';
 	limit?: IEditorPartLimitConfiguration;
 	decorations?: IEditorPartDecorationsConfiguration;
@@ -1312,6 +1387,7 @@ interface IEditorPartConfiguration {
 
 export interface IEditorPartOptions extends DeepRequiredNonNullable<IEditorPartConfiguration> {
 	hasIcons: boolean;
+	showBreadcrumbs?: boolean;
 }
 
 export interface IEditorPartOptionsChangeEvent {

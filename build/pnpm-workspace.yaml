@@ -1,0 +1,36 @@
+packages:
+  - rspack
+  - vite
+pnpmfile: .pnpmfile.mjs
+nodeLinker: isolated
+strictPeerDependencies: false
+autoInstallPeers: false
+dedupePeerDependents: false
+fetchTimeout: 180000
+engineStrict: false
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - '@vscode/*'
+strictDepBuilds: true
+# See sideEffectsCache in the root pnpm-workspace.yaml. build builds for the Node.js that runs pnpm
+# (the pnpmfile sets npm_config_target to its version), so the key keeps pnpm's Node.js major and
+# leaves out npm_config_target and npm_config_ms_build_id: a Node.js patch release doesn't need new builds.
+sideEffectsCache:
+  key:
+    env:
+      - npm_config_runtime
+      - npm_config_disturl
+      - npm_config_build_from_source
+      - npm_config_force_process_config
+      - npm_config_arch
+verifyDepsBeforeRun: false
+# See pmOnFail in the root pnpm-workspace.yaml
+pmOnFail: download
+skills:
+  dirs: []
+allowBuilds:
+  '@vscode/vsce-sign@2.1.1': true
+  esbuild@0.27.2: true
+  fsevents@2.3.3: true
+overrides:
+  yauzl: ^3.3.1

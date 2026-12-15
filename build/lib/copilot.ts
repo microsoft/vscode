@@ -8,8 +8,7 @@ import * as path from 'path';
 import { ensureNpmPackage, type EnsureNpmPackageOptions } from './npmPackage.ts';
 
 /**
- * The platforms that @github/copilot ships platform-specific packages for.
- * These are the `@github/copilot-{platform}` optional dependency packages.
+ * The platforms that Copilot ships platform-specific packages for.
  */
 export const copilotPlatforms = [
 	'darwin-arm64', 'darwin-x64',
@@ -17,6 +16,41 @@ export const copilotPlatforms = [
 	'linuxmusl-arm64', 'linuxmusl-x64',
 	'win32-arm64', 'win32-x64',
 ];
+
+/**
+ * Product values that {@link renderCopilotShimLauncher} writes into `resources/win32/bin/copilot.sh`.
+ */
+export interface CopilotShimLauncherOptions {
+	readonly commit: string;
+	readonly quality: string;
+	readonly applicationName: string;
+	readonly dataFolderName: string;
+	readonly serverDataFolderName: string;
+}
+
+/**
+ * Renders the POSIX `copilot` launcher that Windows builds ship next to `copilot.exe` in `bin/copilot-shim`, so that
+ * WSL, Git Bash, and Cygwin shells that use the Windows PATH get a `copilot` command, like `bin/code` next to `code.cmd`.
+ */
+export function renderCopilotShimLauncher(template: string, options: CopilotShimLauncherOptions): string {
+	return template
+		.replace(/@@COMMIT@@/g, () => options.commit)
+		.replace(/@@QUALITY@@/g, () => options.quality)
+		.replace(/@@APPNAME@@/g, () => options.applicationName)
+		.replace(/@@DATAFOLDER@@/g, () => options.dataFolderName)
+		.replace(/@@SERVERDATAFOLDER@@/g, () => options.serverDataFolderName);
+}
+
+export function getCopilotRuntimeVersion(nodeModulesRoot = 'node_modules'): string {
+	const packageJsonPath = path.join(nodeModulesRoot, '@microsoft', 'copilot-sdk', 'package.json');
+	const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as { readonly copilotCliVersion?: string };
+	const runtimeVersion = packageJson.copilotCliVersion;
+	if (typeof runtimeVersion !== 'string' || !runtimeVersion) {
+		throw new Error(`@microsoft/copilot-sdk is missing copilotCliVersion in ${packageJsonPath}.`);
+	}
+
+	return runtimeVersion;
+}
 
 /**
  * Converts VS Code build platform/arch to the values that Node.js reports
@@ -31,10 +65,7 @@ function toNodePlatformArch(platform: string, arch: string): { nodePlatform: str
 	let nodePlatform = platform === 'alpine' ? 'linux' : platform;
 	let nodeArch = arch;
 
-	if (arch === 'armhf') {
-		// VS Code build uses 'armhf'; Node reports process.arch === 'arm'
-		nodeArch = 'arm';
-	} else if (arch === 'alpine') {
+	if (arch === 'alpine') {
 		// Legacy: { platform: 'linux', arch: 'alpine' } means alpine-x64
 		nodePlatform = 'linux';
 		nodeArch = 'x64';
@@ -63,8 +94,6 @@ const copilotTgrepPlatforms = [
 	'win32-arm64', 'win32-x64',
 ];
 
-const mxcArchitectures = ['x64', 'arm64'];
-
 function toCopilotTgrepPlatformArch(platform: string, arch: string): string {
 	if (platform === 'alpine') {
 		return `linuxmusl-${arch}`;
@@ -90,46 +119,25 @@ function toCopilotPackagePlatformArch(platform: string, arch: string): string {
 }
 
 const copilotOptionalNativePayloadDirs = [
+	'builtin',
+	'builtin-skills',
 	'clipboard',
 	'foundry-local-sdk',
-	'mxc-bin',
 	'pvrecorder',
 	'webview',
 ];
 
-function getCopilotOptionalNativePayloadFiles(platform: string): string[] {
-	const files = [
-		'prebuilds/*/computer.node',
-		'prebuilds/*/computer-use-mcp',
-		'prebuilds/*/computer-use-mcp.exe',
-		'prebuilds/*/Copilot Computer Use.app/**',
-		'prebuilds/*/CopilotComputerUse.exe',
-		'prebuilds/*/keytar.node',
-	];
-
-	if (platform !== 'win32') {
-		files.push('prebuilds/*/cli-native.node');
-	}
-
-	return files;
-}
-
-/**
- * Returns a glob filter that strips @microsoft/mxc-sdk `bin/<arch>` payload for
- * architectures other than the build target. `@microsoft/mxc-sdk` ships a full
- * set of sandbox binaries for every architecture under `bin/<arch>/`; only the
- * build target's architecture is needed. Architectures that mxc-sdk does not
- * ship (e.g. armhf) strip every `bin/<arch>` directory.
- */
-export function getMxcExcludeFilter(arch: string): string[] {
-	const target = mxcArchitectures.includes(arch) ? arch : undefined;
-	const nonTargetArchitectures = mxcArchitectures.filter(a => a !== target);
-
-	return [
-		'**',
-		...nonTargetArchitectures.map(a => `!**/node_modules/@microsoft/mxc-sdk/bin/${a}/**`),
-	];
-}
+const copilotOptionalNativePayloadFiles = [
+	// Computer Use ships under plugins/computer-use/** in current
+	// @microsoft/copilot-sdk platform packages. Do not productize it.
+	'plugins/computer-use/**',
+	'prebuilds/*/computer.node',
+	'prebuilds/*/keytar.node',
+	// macOS voice media-pause helper (MediaRemote adapter). Optional and
+	// nested under prebuilds; keep it out of the product so universal
+	// merge does not need to special-case the framework binary tree.
+	'prebuilds/*/mediaremote-adapter/**',
+];
 
 /**
  * Returns a glob filter that strips @vscode/ripgrep-universal bin directories
@@ -157,55 +165,47 @@ export function getCopilotTgrepExcludeFilter(platform: string, arch: string): st
 }
 
 /**
- * Returns a glob filter that strips @github/copilot platform packages
+ * Returns a glob filter that strips Copilot platform packages
  * for architectures other than the build target.
  *
  * Alpine uses the linuxmusl-* packages. Other platform package names follow
  * Node's `${process.platform}-${process.arch}` naming. If Copilot does not
- * ship the computed platform package (for example linux-arm for armhf builds),
- * this strips every known @github/copilot-* platform package.
+ * ship the computed platform package, this strips every known
+ * `@github/copilot-*` platform package.
  */
 export function getCopilotExcludeFilter(platform: string, arch: string): string[] {
 	const targetPlatformArch = toCopilotPackagePlatformArch(platform, arch);
 	const nonTargetPlatforms = copilotPlatforms.filter(p => p !== targetPlatformArch);
 
-	// Strip wrong-architecture @github/copilot-{platform} packages.
-	const excludes = nonTargetPlatforms.map(p => `!**/node_modules/@github/copilot-${p}/**`);
-
 	return [
 		'**',
-		...excludes,
-		'!**/node_modules/@github/copilot-*/copilot',
-		'!**/node_modules/@github/copilot-*/copilot.exe',
+		...copilotPlatforms.map(p => `!**/node_modules/@github/copilot-${p}/**`),
+		...nonTargetPlatforms.map(p => `!**/node_modules/@microsoft/copilot-sdk-${p}/**`),
 	];
 }
 
 /**
- * Returns the public @github/copilot package files that must survive
- * app/remote packaging for the target platform.
+ * Returns the SDK-owned runtime files that must survive app/remote packaging
+ * for the target platform.
  *
- * .moduleignore strips all @github/copilot-* platform packages globally.
- * Re-add the selected runtime package so Agent Host can launch its index.js
- * entrypoint and load runtime prebuilds. Keep the standalone SEA executable
- * and optional native payload trees out of the product build.
+ * .moduleignore strips all platform packages globally. Re-add the selected SDK
+ * package while keeping optional native payloads out of the product build.
  */
 export function getCopilotRuntimePrebuildFiles(platform: string, arch: string, nodeModulesRoot = 'node_modules'): string[] {
 	const copilotPackagePlatformArch = toCopilotPackagePlatformArch(platform, arch);
-	const copilotPlatformPackageDir = path.posix.join(nodeModulesRoot, '@github', `copilot-${copilotPackagePlatformArch}`);
+	const copilotSdkPackageDir = path.posix.join(nodeModulesRoot, '@microsoft', `copilot-sdk-${copilotPackagePlatformArch}`);
 
 	return [
-		path.posix.join(copilotPlatformPackageDir, '**'),
-		`!${path.posix.join(copilotPlatformPackageDir, 'copilot')}`,
-		`!${path.posix.join(copilotPlatformPackageDir, 'copilot.exe')}`,
-		...copilotOptionalNativePayloadDirs.map(dir => `!${path.posix.join(copilotPlatformPackageDir, dir, '**')}`),
-		...getCopilotOptionalNativePayloadFiles(platform).map(file => `!${path.posix.join(copilotPlatformPackageDir, file)}`),
+		path.posix.join(copilotSdkPackageDir, '**'),
+		...copilotOptionalNativePayloadDirs.map(dir => `!${path.posix.join(copilotSdkPackageDir, dir, '**')}`),
+		...copilotOptionalNativePayloadFiles.map(file => `!${path.posix.join(copilotSdkPackageDir, file)}`),
 	];
 }
 
 /**
- * Ensures the selected @github/copilot-{platform} package is present before
- * packaging. npm only installs the host-compatible optional dependency, but
- * VS Code packaging can cross-build targets such as darwin-x64 on arm64 hosts.
+ * Ensures the selected SDK platform package is present before packaging. npm
+ * only installs host-compatible optional dependencies, but VS Code packaging
+ * can cross-build targets such as darwin-x64 on arm64 hosts.
  */
 export function ensureCopilotPlatformPackage(platform: string, arch: string, nodeModulesRoot = 'node_modules', options: EnsureNpmPackageOptions = {}): void {
 	const copilotPackagePlatformArch = toCopilotPackagePlatformArch(platform, arch);
@@ -213,122 +213,17 @@ export function ensureCopilotPlatformPackage(platform: string, arch: string, nod
 		return;
 	}
 
-	const packageName = `@github/copilot-${copilotPackagePlatformArch}`;
+	const packageName = `@microsoft/copilot-sdk-${copilotPackagePlatformArch}`;
 	ensureNpmPackage(packageName, nodeModulesRoot, options);
-}
 
-/**
- * Materializes target-platform Copilot CLI SDK files directly inside the built-in copilot extension.
- *
- * This is used when copilot is shipped as a built-in extension so startup does
- * not need to create the shim at runtime. The Copilot VSIX is built once on the
- * Linux x64 host, so product packaging also restores target-platform SDK
- * natives from the selected @github/copilot-{platform} package.
- *
- * Note: `node-pty` is no longer shimmed. The copilot CLI SDK resolves
- * `node-pty` from the embedder (VS Code) via `hostRequire` and falls back to
- * its bundled copy only if that fails.
- *
- * Failures throw to fail the build because built-in packaging must guarantee
- * this artifact is present.
- */
-export function prepareBuiltInCopilotRipgrepShim(platform: string, arch: string, builtInCopilotExtensionDir: string, appNodeModulesDir: string): void {
-	const { nodePlatform, nodeArch } = toNodePlatformArch(platform, arch);
-	const platformArch = `${nodePlatform}-${nodeArch}`;
-	const copilotPackagePlatformArch = toCopilotPackagePlatformArch(platform, arch);
-	const tgrepPlatformArch = toCopilotTgrepPlatformArch(platform, arch);
-
-	const extensionNodeModules = path.join(builtInCopilotExtensionDir, 'node_modules');
-	const copilotBase = path.join(extensionNodeModules, '@github', 'copilot');
-	const copilotSdkBase = path.join(copilotBase, 'sdk');
-	if (!fs.existsSync(copilotSdkBase)) {
-		throw new Error(`[prepareBuiltInCopilotRipgrepShim] Copilot SDK directory not found at ${copilotSdkBase}`);
-	}
-	materializeBuiltInCopilotSdkPlatformFiles(copilotPackagePlatformArch, tgrepPlatformArch, copilotBase, appNodeModulesDir);
-	pruneNonTargetCopilotSdkPrebuilds(copilotPackagePlatformArch, path.join(copilotSdkBase, 'prebuilds'), copilotPlatforms);
-	pruneNonTargetCopilotSdkPrebuilds(tgrepPlatformArch, path.join(copilotSdkBase, path.join('tgrep', 'bin')), copilotTgrepPlatforms);
-	pruneNonTargetCopilotSdkPrebuilds(tgrepPlatformArch, path.join(copilotBase, path.join('tgrep', 'bin')), copilotTgrepPlatforms);
-
-	const ripgrepSource = path.join(appNodeModulesDir, '@vscode', 'ripgrep-universal', 'bin', platformArch);
-	if (!fs.existsSync(ripgrepSource)) {
-		const binDir = path.join(appNodeModulesDir, '@vscode', 'ripgrep-universal', 'bin');
-		let diagnostics: string;
-		try {
-			diagnostics = fs.existsSync(binDir)
-				? `Available bin entries: ${JSON.stringify(fs.readdirSync(binDir))}`
-				: `bin directory does not exist at ${binDir}`;
-		} catch (err) {
-			diagnostics = `Failed to enumerate bin directory: ${err}`;
-		}
-		throw new Error(`[prepareBuiltInCopilotRipgrepShim] ripgrep source not found at ${ripgrepSource} (build platform=${platform}, arch=${arch}, computed platformArch=${platformArch}). ${diagnostics}`);
-	}
-
-	const ripgrepDest = path.join(copilotSdkBase, 'ripgrep', 'bin', platformArch);
-	const shimMarkerPath = path.join(copilotBase, 'shims.txt');
-
-	try {
-		fs.mkdirSync(ripgrepDest, { recursive: true });
-		fs.cpSync(ripgrepSource, ripgrepDest, { recursive: true });
-
-		fs.writeFileSync(shimMarkerPath, 'Shims created successfully');
-		console.log(`[prepareBuiltInCopilotRipgrepShim] Materialized ripgrep shim for ${platformArch} in ${builtInCopilotExtensionDir}`);
-	} catch (err) {
-		throw new Error(`[prepareBuiltInCopilotRipgrepShim] Failed to materialize ripgrep shim for ${platformArch}: ${err}`);
-	}
-}
-
-function materializeBuiltInCopilotSdkPlatformFiles(copilotPackagePlatformArch: string, tgrepPlatformArch: string, copilotBase: string, appNodeModulesDir: string): void {
-	if (!copilotPlatforms.includes(copilotPackagePlatformArch)) {
-		return;
-	}
-
-	const platformPackageDir = path.join(appNodeModulesDir, '@github', `copilot-${copilotPackagePlatformArch}`);
-	if (!fs.existsSync(platformPackageDir)) {
-		throw new Error(`[prepareBuiltInCopilotRipgrepShim] Copilot platform package not found at ${platformPackageDir}`);
-	}
-
-	copyRequiredDirectory(
-		path.join(platformPackageDir, 'prebuilds', copilotPackagePlatformArch),
-		path.join(copilotBase, 'sdk', 'prebuilds', copilotPackagePlatformArch),
-		`Copilot SDK native prebuilds for ${copilotPackagePlatformArch}`
-	);
-
-	if (!copilotTgrepPlatforms.includes(tgrepPlatformArch)) {
-		return;
-	}
-
-	const tgrepSource = path.join(platformPackageDir, 'tgrep', 'bin', tgrepPlatformArch);
-	copyRequiredDirectory(
-		tgrepSource,
-		path.join(copilotBase, 'tgrep', 'bin', tgrepPlatformArch),
-		`Copilot tgrep for ${tgrepPlatformArch}`
-	);
-	copyRequiredDirectory(
-		tgrepSource,
-		path.join(copilotBase, 'sdk', 'tgrep', 'bin', tgrepPlatformArch),
-		`Copilot SDK tgrep for ${tgrepPlatformArch}`
-	);
-}
-
-function copyRequiredDirectory(source: string, target: string, description: string): void {
-	if (!fs.existsSync(source)) {
-		throw new Error(`[prepareBuiltInCopilotRipgrepShim] ${description} not found at ${source}`);
-	}
-
-	fs.rmSync(target, { recursive: true, force: true });
-	fs.mkdirSync(path.dirname(target), { recursive: true });
-	fs.cpSync(source, target, { recursive: true });
-}
-
-function pruneNonTargetCopilotSdkPrebuilds(targetPlatformArch: string, prebuildsDir: string, platformArchs: string[]): void {
-	if (!fs.existsSync(prebuildsDir)) {
-		return;
-	}
-
-	for (const platformArch of platformArchs) {
-		if (platformArch === targetPlatformArch) {
-			continue;
-		}
-		fs.rmSync(path.join(prebuildsDir, platformArch), { recursive: true, force: true });
+	const packageDir = path.join(nodeModulesRoot, '@microsoft', `copilot-sdk-${copilotPackagePlatformArch}`);
+	const requiredFiles = [
+		'copilot-sdk/index.js',
+		path.join('prebuilds', copilotPackagePlatformArch, platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime'),
+		path.join('prebuilds', copilotPackagePlatformArch, 'runtime.node'),
+	];
+	const missingFiles = requiredFiles.filter(file => !fs.existsSync(path.join(packageDir, file)));
+	if (missingFiles.length > 0) {
+		throw new Error(`[ensureCopilotPlatformPackage] ${packageName} is missing SDK runtime files: ${missingFiles.join(', ')}.`);
 	}
 }

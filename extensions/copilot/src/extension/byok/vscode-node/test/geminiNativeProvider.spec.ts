@@ -16,45 +16,36 @@ import type { TelemetryDestination, TelemetryEventMeasurements, TelemetryEventPr
 import { TestLogService } from '../../../../platform/testing/common/testLogService';
 import type { IBYOKStorageService } from '../byokStorageService';
 
-const mockHandleAPIKeyUpdate = vi.fn();
-
 vi.mock('@google/genai', () => {
 	class MockGoogleGenAI {
-		public static createdWithApiKeys: string[] = [];
 		public static streamChunks: any[] = [];
+		public static generateContentParams: unknown[] = [];
 		public static listModelsResult: AsyncIterable<any> = (async function* () { })();
 
-		public readonly apiKey: string;
 		public readonly models: {
 			list: () => Promise<AsyncIterable<any>>;
 			generateContentStream: (params: unknown) => Promise<AsyncIterable<any>>;
 		};
 
-		constructor(opts: { apiKey: string }) {
-			this.apiKey = opts.apiKey;
-			MockGoogleGenAI.createdWithApiKeys.push(opts.apiKey);
+		constructor() {
 			this.models = {
 				list: async () => MockGoogleGenAI.listModelsResult,
-				generateContentStream: async () => (async function* () {
-					for (const c of MockGoogleGenAI.streamChunks) {
-						yield c;
-					}
-				})()
+				generateContentStream: async params => {
+					MockGoogleGenAI.generateContentParams.push(params);
+					return (async function* () {
+						for (const c of MockGoogleGenAI.streamChunks) {
+							yield c;
+						}
+					})();
+				}
 			};
 		}
 	}
 
 	return {
 		GoogleGenAI: MockGoogleGenAI,
+		ThinkingLevel: { LOW: 'LOW', HIGH: 'HIGH' },
 		Type: { OBJECT: 'object' },
-	};
-});
-
-vi.mock('../../common/byokProvider', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('../../common/byokProvider')>();
-	return {
-		...actual,
-		handleAPIKeyUpdate: mockHandleAPIKeyUpdate,
 	};
 });
 
@@ -245,6 +236,73 @@ describe('GeminiNativeBYOKLMProvider', () => {
 		expect(responseSuccessEvent?.measurements?.turn).toBe(3);
 	}, 30_000);
 
+	it('advertises and forwards supported reasoning effort levels', async () => {
+		const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
+		const genai = await import('@google/genai');
+		const MockGoogleGenAI = genai.GoogleGenAI as unknown as {
+			generateContentParams: Array<{ config?: { thinkingConfig?: { thinkingLevel?: string } } }>;
+			listModelsResult: AsyncIterable<{ name: string }>;
+			streamChunks: any[];
+		};
+		MockGoogleGenAI.generateContentParams.length = 0;
+		MockGoogleGenAI.listModelsResult = (async function* () {
+			yield { name: 'gemini-reasoning' };
+		})();
+		MockGoogleGenAI.streamChunks.length = 0;
+		MockGoogleGenAI.streamChunks.push({
+			candidates: [{ content: { parts: [{ text: 'Hello from Gemini' }] } }],
+			usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 7, totalTokenCount: 18 }
+		});
+
+		const provider = new GeminiNativeBYOKLMProvider(
+			{
+				'gemini-reasoning': {
+					name: 'Gemini Reasoning',
+					maxInputTokens: 1000,
+					maxOutputTokens: 1000,
+					toolCalling: true,
+					vision: true,
+					supportsReasoningEffort: ['low', 'high'],
+					defaultReasoningEffort: 'high',
+				}
+			},
+			createStorageService(),
+			new TestLogService(),
+			createRequestLogger(),
+			new NullTelemetryService(),
+			new NoopOTelService(resolveOTelConfig({ env: {}, extensionVersion: '1.0.0', sessionId: 'test' })),
+		);
+		const tokenSource = new vscode.CancellationTokenSource();
+		try {
+			const [model] = await provider.provideLanguageModelChatInformation(
+				{ silent: false, configuration: { apiKey: 'k_test' } },
+				tokenSource.token
+			);
+			await provider.provideLanguageModelChatResponse(
+				model,
+				[new vscode.LanguageModelChatMessage(vscode.LanguageModelChatMessageRole.User, 'hello')],
+				{ requestInitiator: 'test', tools: [], toolMode: vscode.LanguageModelChatToolMode.Auto, modelConfiguration: { reasoningEffort: 'high' } } as any,
+				new TestProgress(),
+				tokenSource.token
+			);
+
+			const reasoningEffortSchema = model.configurationSchema?.properties?.reasoningEffort;
+			expect({
+				reasoningEffortLevels: reasoningEffortSchema?.enum,
+				reasoningEffortLabels: reasoningEffortSchema?.enumItemLabels,
+				defaultReasoningEffort: reasoningEffortSchema?.default,
+				thinkingLevel: MockGoogleGenAI.generateContentParams[0]?.config?.thinkingConfig?.thinkingLevel,
+			}).toEqual({
+				reasoningEffortLevels: ['low', 'high'],
+				reasoningEffortLabels: ['Low', 'High'],
+				defaultReasoningEffort: 'high',
+				thinkingLevel: 'HIGH',
+			});
+		} finally {
+			tokenSource.dispose();
+		}
+	});
+
 	it.skip('throws a clear error when no API key is configured (no silent return)', async () => {
 		const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
 		const storage = createStorageService({ getAPIKey: vi.fn().mockResolvedValue(undefined) });
@@ -274,164 +332,4 @@ describe('GeminiNativeBYOKLMProvider', () => {
 		)).rejects.toThrow(/No API key configured/i);
 	});
 
-	// it.skip('initializes the Gemini client on API key update and can stream a response', async () => {
-	// 	const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
-	// 	const genai = await import('@google/genai');
-	// 	const MockGoogleGenAI = genai.GoogleGenAI as unknown as { createdWithApiKeys: string[]; streamChunks: any[] };
-	// 	MockGoogleGenAI.createdWithApiKeys.length = 0;
-	// 	MockGoogleGenAI.streamChunks.length = 0;
-	// 	MockGoogleGenAI.streamChunks.push({
-	// 		candidates: [{
-	// 			content: { parts: [{ text: 'Hello from Gemini' }] }
-	// 		}]
-	// 	});
-
-	// 	mockHandleAPIKeyUpdate.mockResolvedValue({ apiKey: 'k_test', deleted: false, cancelled: false });
-
-	// 	const storage = createStorageService({ getAPIKey: vi.fn().mockResolvedValue('k_test') });
-	// 	const provider = new GeminiNativeBYOKLMProvider(undefined, storage, new TestLogService(), createRequestLogger());
-
-	// 	await provider.updateAPIKey();
-	// 	expect(MockGoogleGenAI.createdWithApiKeys).toEqual(['k_test']);
-
-	// 	const model: vscode.LanguageModelChatInformation = {
-	// 		id: 'gemini-2.0-flash',
-	// 		name: 'Gemini 2.0 Flash',
-	// 		family: 'Gemini',
-	// 		version: '1.0.0',
-	// 		maxInputTokens: 1000,
-	// 		maxOutputTokens: 1000,
-	// 		capabilities: { toolCalling: false, imageInput: false }
-	// 	};
-	// 	const messages: vscode.LanguageModelChatMessage[] = [
-	// 		new vscode.LanguageModelChatMessage(vscode.LanguageModelChatMessageRole.User, 'hello')
-	// 	];
-
-	// 	const tokenSource = new vscode.CancellationTokenSource();
-	// 	const progress = new TestProgress();
-	// 	await provider.provideLanguageModelChatResponse(
-	// 		model,
-	// 		messages,
-	// 		{ requestInitiator: 'test', tools: [], toolMode: vscode.LanguageModelChatToolMode.Auto },
-	// 		progress,
-	// 		tokenSource.token
-	// 	);
-
-	// 	expect(progress.items.some(p => p instanceof vscode.LanguageModelTextPart && p.value.includes('Hello from Gemini'))).toBe(true);
-	// });
-
-	// it.skip('clears the client when API key is deleted via update flow', async () => {
-	// 	const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
-	// 	const genai = await import('@google/genai');
-	// 	const MockGoogleGenAI = genai.GoogleGenAI as unknown as { createdWithApiKeys: string[]; streamChunks: any[] };
-	// 	MockGoogleGenAI.createdWithApiKeys.length = 0;
-	// 	MockGoogleGenAI.streamChunks.length = 0;
-
-	// 	const storage = createStorageService({ getAPIKey: vi.fn().mockResolvedValue(undefined) });
-	// 	const provider = new GeminiNativeBYOKLMProvider(undefined, storage, new TestLogService(), createRequestLogger());
-
-	// 	// First set a key
-	// 	mockHandleAPIKeyUpdate.mockResolvedValueOnce({ apiKey: 'k_initial', deleted: false, cancelled: false });
-	// 	await provider.updateAPIKey();
-	// 	expect(MockGoogleGenAI.createdWithApiKeys).toEqual(['k_initial']);
-
-	// 	// Then delete it
-	// 	mockHandleAPIKeyUpdate.mockResolvedValueOnce({ apiKey: undefined, deleted: true, cancelled: false });
-	// 	await provider.updateAPIKey();
-
-	// 	const model: vscode.LanguageModelChatInformation = {
-	// 		id: 'gemini-2.0-flash',
-	// 		name: 'Gemini 2.0 Flash',
-	// 		family: 'Gemini',
-	// 		version: '1.0.0',
-	// 		maxInputTokens: 1000,
-	// 		maxOutputTokens: 1000,
-	// 		capabilities: { toolCalling: false, imageInput: false }
-	// 	};
-	// 	const messages: vscode.LanguageModelChatMessage[] = [
-	// 		new vscode.LanguageModelChatMessage(vscode.LanguageModelChatMessageRole.User, 'hello')
-	// 	];
-
-	// 	const tokenSource = new vscode.CancellationTokenSource();
-	// 	const progress = new TestProgress();
-	// 	await expect(provider.provideLanguageModelChatResponse(
-	// 		model,
-	// 		messages,
-	// 		{ requestInitiator: 'test', tools: [], toolMode: vscode.LanguageModelChatToolMode.Auto },
-	// 		progress,
-	// 		tokenSource.token
-	// 	)).rejects.toThrow(/No API key configured/i);
-	// });
-
-	it.skip('prompts for a new API key when listing models fails with an invalid key', async () => {
-		const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
-		const genai = await import('@google/genai');
-		const MockGoogleGenAI = genai.GoogleGenAI as unknown as { listModelsResult: AsyncIterable<any> };
-		// Simulate the models.list() call throwing an invalid API key error when iterated
-		MockGoogleGenAI.listModelsResult = (async function* () {
-			throw new Error('ApiError: {"error":{"message":"API key not valid. Please pass a valid API key.","details":[{"reason":"API_KEY_INVALID"}]}}');
-		})();
-
-		const storage = createStorageService({
-			getAPIKey: vi.fn().mockResolvedValue('bad_key'),
-		});
-
-		mockHandleAPIKeyUpdate.mockResolvedValue({ apiKey: undefined, deleted: false, cancelled: true });
-
-		const provider = new GeminiNativeBYOKLMProvider(undefined, storage, new TestLogService(), createRequestLogger(), new NullTelemetryService(), new NoopOTelService(resolveOTelConfig({ env: {}, extensionVersion: '1.0.0', sessionId: 'test' })));
-		const tokenSource = new vscode.CancellationTokenSource();
-		const models = await provider.provideLanguageModelChatInformation({ silent: false }, tokenSource.token);
-
-		// When the key is invalid, we should re-prompt for a new one
-		// and handle the failure gracefully by returning an empty list.
-		expect(models).toEqual([]);
-		expect(mockHandleAPIKeyUpdate).toHaveBeenCalled();
-	});
-
-	it.skip('retries listing models after re-prompting with a valid API key', async () => {
-		const { GeminiNativeBYOKLMProvider } = await import('../geminiNativeProvider');
-		const genai = await import('@google/genai');
-		const MockGoogleGenAI = genai.GoogleGenAI as unknown as { listModelsResult: AsyncIterable<any> };
-
-		let iterationCount = 0;
-		let hasThrown = false;
-		const modelId = 'test-model';
-
-		MockGoogleGenAI.listModelsResult = {
-			async *[Symbol.asyncIterator]() {
-				iterationCount++;
-				if (!hasThrown) {
-					hasThrown = true;
-					throw new Error('ApiError: {"error":{"message":"API key not valid. Please pass a valid API key.","details":[{"reason":"API_KEY_INVALID"}]}}');
-				}
-				yield { name: modelId };
-			}
-		};
-
-		const storage = createStorageService({
-			getAPIKey: vi.fn().mockResolvedValue('bad_key'),
-		});
-
-		mockHandleAPIKeyUpdate.mockResolvedValue({ apiKey: 'k_new', deleted: false, cancelled: false });
-
-		const knownModels = {
-			[modelId]: {
-				name: 'Test Model',
-				maxInputTokens: 1000,
-				maxOutputTokens: 1000,
-				toolCalling: false,
-				vision: false
-			}
-		};
-
-		const provider = new GeminiNativeBYOKLMProvider(knownModels, storage, new TestLogService(), createRequestLogger(), new NullTelemetryService(), new NoopOTelService(resolveOTelConfig({ env: {}, extensionVersion: '1.0.0', sessionId: 'test' })));
-		const tokenSource = new vscode.CancellationTokenSource();
-		const models = await provider.provideLanguageModelChatInformation({ silent: false }, tokenSource.token);
-
-		// First attempt should fail with invalid key, then after re-prompting
-		// we should retry listing models and succeed with the new key.
-		expect(models.map(m => m.id)).toEqual([modelId]);
-		expect(iterationCount).toBe(2);
-		expect(mockHandleAPIKeyUpdate).toHaveBeenCalled();
-	});
 });

@@ -225,7 +225,7 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 				deletedCells.forEach(cell => {
 					this._handleToViewCellMapping.delete(cell.handle);
 					// dispose the cell to release ref to the cell text document
-					cell.dispose();
+					this._localStore.delete(cell);
 				});
 
 				diff[2].forEach(cell => {
@@ -606,8 +606,12 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 		return index;
 	}
 
+	/**
+	 * Whether the given cell belongs to this view model. Cell handles are only unique within a notebook,
+	 * so a cell of another view model can share a handle with a cell of this one.
+	 */
 	hasCell(cell: ICellViewModel) {
-		return this._handleToViewCellMapping.has(cell.handle);
+		return this._handleToViewCellMapping.get(cell.handle) === cell;
 	}
 
 	getVersionId() {

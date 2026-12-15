@@ -291,6 +291,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 	private didLayout = false;
 
+	readonly onWillChangeViewMaximized: Event<boolean>;
 	readonly onDidChangeViewMaximized: Event<boolean>;
 	/**
 	 * Create a new {@link Grid}. A grid must *always* have a view
@@ -317,6 +318,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 		this.onDidChange = this.gridview.onDidChange;
 		this.onDidScroll = this.gridview.onDidScroll;
+		this.onWillChangeViewMaximized = this.gridview.onWillChangeViewMaximized;
 		this.onDidChangeViewMaximized = this.gridview.onDidChangeViewMaximized;
 	}
 
@@ -538,9 +540,9 @@ export class Grid<T extends IView = IView> extends Disposable {
 	 * Resize a {@link IView view}.
 	 *
 	 * @param view The {@link IView view} to resize.
-	 * @param size The size the view should be.
+	 * @param size The size the view should be. A dimension left out keeps its size.
 	 */
-	resizeView(view: T, size: IViewSize): void {
+	resizeView(view: T, size: Partial<IViewSize>): void {
 		const location = this.getViewLocation(view);
 		return this.gridview.resizeView(location, size);
 	}
@@ -629,8 +631,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 	}
 
 	/**
-	 * Distribute the size among all {@link IView views} within the entire
-	 * grid or within a single {@link SplitView}.
+	 * Distribute the size among all {@link IView views} within the entire grid.
 	 */
 	distributeViewSizes(): void {
 		this.gridview.distributeViewSizes();
@@ -650,10 +651,15 @@ export class Grid<T extends IView = IView> extends Disposable {
 	 * Set the visibility state of a {@link IView view}.
 	 *
 	 * @param view The {@link IView view}.
+	 * @param sizing Whether to redistribute the containing {@link SplitView} after revealing the view.
 	 */
-	setViewVisible(view: T, visible: boolean): void {
+	setViewVisible(view: T, visible: boolean, sizing?: DistributeSizing): void {
 		const location = this.getViewLocation(view);
 		this.gridview.setViewVisible(location, visible);
+		if (visible && sizing?.type === 'distribute') {
+			const parentLocation = location.length > 0 ? tail(location)[0] : undefined;
+			this.gridview.distributeViewSizes(parentLocation);
+		}
 	}
 
 	/**

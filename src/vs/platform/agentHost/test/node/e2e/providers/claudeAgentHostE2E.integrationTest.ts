@@ -59,8 +59,26 @@ const CLAUDE_CONFIG: IAgentHostE2EProviderConfig = {
 	provider: 'claude',
 	scheme: 'claude',
 	shellToolName: 'Bash',
+	fileOperationStrategy: 'fileTools',
 	subagentToolNames: ['Task', 'Agent'],
 	exitPlanModeToolName: 'ExitPlanMode',
+	streamingFileCreateToolName: 'Write',
+	modelSwitchTarget: 'claude-opus-5',
+	modelSwitchReturnTarget: 'claude-opus-5.5',
+	// Claude advertises ids as `@provider=<transport>:<model>`; `copilot` is the
+	// Copilot-proxy transport, not the `copilotcli` agent. Deliberately not Claude's
+	// default model, so the child's request model proves the selection was applied.
+	createSessionModelTarget: '@provider=copilot:claude-opus-5',
+	createSessionModelWireTarget: 'claude-opus-5',
+	interactiveInputPrompt: 'Use AskUserQuestion exactly once to ask "Which fruit?" with options "Apple" and "Banana". After the answer, reply with only the selected fruit.',
+	cancelledInputPrompt: 'Use AskUserQuestion exactly once to ask "Continue?" with options "Yes" and "No". If the request is cancelled, reply exactly "cancelled".',
+	multiSelectInputPrompt: 'Use AskUserQuestion exactly once to ask "Which colors?" with options "Red" and "Blue" and multiSelect true. After the answer, name the selected colors.',
+	supportsWorkspacelessE2E: true,
+	supportsRuntimeSlashCommandsE2E: true,
+	supportsPausedTurnCancellationE2E: true,
+	supportsTruncateE2E: true,
+	supportsAttachmentsE2E: true,
+	supportsWorktreeIncludeFilesE2E: true,
 	enabled: !!CLAUDE_SDK_ROOT,
 	claudeSdkRoot: CLAUDE_SDK_ROOT,
 	// Worktree isolation is now shared across agents via the host-owned
@@ -71,18 +89,17 @@ const CLAUDE_CONFIG: IAgentHostE2EProviderConfig = {
 	// isolation via the resolved working directory alone.
 	supportsHostTerminalTool: false,
 	supportsSubagents: true,
-	// Claude rebuilds a reopened subagent transcript from the SDK's on-disk
-	// `subagents/agent-*.jsonl`, not reliably visible on Windows (see PR #325284).
-	subagentReplayUnstableOnWindows: true,
+	supportsSideChats: true,
+	supportsSideChatsE2E: true,
+	fileDeleteReplayUnstableOnWindows: true,
 	// Plan mode is wired (`ExitPlanMode` interactive tool exists) but the
 	// shared test's Copilot-flavoured prompt doesn't reliably drive Claude
 	// to invoke it. TODO: rework the prompt for Claude conventions.
-	supportsPlanMode: false,
 	supportsMultipleChats: true,
+	supportsInitialTitle: true,
 	supportsChatFork: true,
-	// The Claude SDK currently receives the AHP turn id as upToMessageId and
-	// rejects it as invalid when the fork is exercised against a real transcript.
-	supportsChatForkE2E: false,
+	supportsChatForkE2E: true,
+	supportsChatForkSourceWorkingDirectoriesE2E: true,
 };
 
 defineAgentHostE2ETests(CLAUDE_CONFIG);

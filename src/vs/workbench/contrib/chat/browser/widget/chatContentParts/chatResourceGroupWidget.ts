@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
-import { disposableTimeout } from '../../../../../../base/common/async.js';
+import { runWhenNearViewport } from '../../../../../../base/browser/nearViewport.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../../base/common/map.js';
+import { extname as pathExtname } from '../../../../../../base/common/path.js';
 import { basename, extname, joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -18,7 +20,7 @@ import { Action2, MenuId, registerAction2 } from '../../../../../../platform/act
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
-import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, IFileService } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
@@ -26,7 +28,9 @@ import { IProgressService, ProgressLocation } from '../../../../../../platform/p
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES, getAttachableImageExtension } from '../../../common/model/chatModel.js';
-import { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, isImageVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { IChatImageRevealOrigin } from '../../attachments/chatImageReveal.js';
+import { IChatImageBase64Data } from '../../attachments/chatAttachmentWidgets.js';
 import { ChatAttachmentsContentPart } from './chatAttachmentsContentPart.js';
 import { IChatCollapsibleIODataPart } from './chatToolInputOutputContentPart.js';
 
@@ -35,16 +39,10 @@ export interface IChatToolOutputResourceToolbarContext {
 }
 
 /**
- * Delay in milliseconds before decoding base64 image data.
- * This avoids expensive decode operations during scrolling.
- */
-const IMAGE_DECODE_DELAY_MS = 100;
-
-/**
  * A reusable widget for rendering a group of resource data parts (files, images)
- * with attachment pills and a toolbar with save actions.
+ * with image previews, attachment pills, and shared save actions.
  *
- * Used by ChatToolOutputContentSubPart and ChatMcpAppSubPart (for download resources).
+ * Inline image results bypass deferred attachment thumbnails while retaining the shared resource actions.
  */
 export class ChatResourceGroupWidget extends Disposable {
 	public readonly domNode: HTMLElement;
@@ -53,6 +51,7 @@ export class ChatResourceGroupWidget extends Disposable {
 
 	constructor(
 		parts: IChatCollapsibleIODataPart[],
+		private readonly _options: { showImageInHover?: boolean; imagePresentation?: 'thumbnail' | 'inline'; imageReveal?: IChatImageRevealOrigin; imageDimensions?: ResourceMap<dom.IDimension> } | undefined,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
 		@IFileService private readonly _fileService: IFileService,
@@ -68,50 +67,57 @@ export class ChatResourceGroupWidget extends Disposable {
 		this._fillInResourceGroup(parts, el.items, el.actions);
 	}
 
-	private async _fillInResourceGroup(parts: IChatCollapsibleIODataPart[], itemsContainer: HTMLElement, actionsContainer: HTMLElement) {
-		// First pass: create entries immediately, using file placeholders for base64 images
+	private _fillInResourceGroup(parts: IChatCollapsibleIODataPart[], itemsContainer: HTMLElement, actionsContainer: HTMLElement) {
+		// Only ordinary attachment thumbnails use the deferred file-placeholder path.
 		const entries: IChatRequestVariableEntry[] = [];
+		const imageBase64Data = new Map<string, IChatImageBase64Data>();
 		const deferredImageParts: { index: number; part: IChatCollapsibleIODataPart; mimeType: string }[] = [];
 
 		for (let i = 0; i < parts.length; i++) {
 			const part = parts[i];
+			const name = part.name ?? basename(part.uri);
 			const imageMimeType = getResourceImageMimeType(part);
 			if (imageMimeType) {
-				if (part.base64Value) {
-					// Defer base64 decode - use file placeholder for now
-					entries.push({ kind: 'file', id: generateUuid(), name: basename(part.uri), fullName: part.uri.path, value: part.uri });
-					deferredImageParts.push({ index: i, part, mimeType: imageMimeType });
-				} else if (part.value) {
-					entries.push({ kind: 'image', id: generateUuid(), name: basename(part.uri), value: part.value, mimeType: imageMimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] });
-				} else {
-					const value = await this._fileService.readFile(part.uri).then(f => f.value.buffer, () => undefined);
-					if (!value) {
-						entries.push({ kind: 'file', id: generateUuid(), name: basename(part.uri), fullName: part.uri.path, value: part.uri });
-					} else {
-						entries.push({ kind: 'image', id: generateUuid(), name: basename(part.uri), value, mimeType: imageMimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] });
+				if (this._options?.imagePresentation === 'inline') {
+					const id = generateUuid();
+					if (part.base64Value !== undefined) {
+						imageBase64Data.set(id, { data: part.base64Value, mimeType: imageMimeType });
 					}
+					const value = part.base64Value === undefined ? part.value : undefined;
+					entries.push({ kind: 'image', id, name, value: value ?? part.uri, mimeType: imageMimeType, isURL: !value && part.base64Value === undefined, references: [{ kind: 'reference', reference: part.uri }] });
+				} else if (!part.base64Value && part.value) {
+					entries.push({ kind: 'image', id: generateUuid(), name, value: part.value, mimeType: imageMimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] });
+				} else {
+					// The bytes are decoded or read once the group is visible - use a file placeholder for now
+					entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
+					deferredImageParts.push({ index: i, part, mimeType: imageMimeType });
 				}
 			} else {
-				entries.push({ kind: 'file', id: generateUuid(), name: basename(part.uri), fullName: part.uri.path, value: part.uri });
+				entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
 			}
 		}
 
-		if (this._store.isDisposed) {
-			return;
-		}
-
-		// Render attachments immediately with placeholders
 		const attachments = this._register(this._instantiationService.createInstance(
 			ChatAttachmentsContentPart,
 			{
 				variables: entries,
+				// Tool output files and images, which no session-aware attachment widget renders.
+				sessionResource: undefined,
 				limit: 5,
 				contentReferences: undefined,
-				domNode: undefined
+				domNode: undefined,
+				showImageInHover: this._options?.showImageInHover,
+				imagePresentation: this._options?.imagePresentation,
+				imageReveal: this._options?.imageReveal,
+				imageDimensions: this._options?.imageDimensions,
+				imageBase64Data,
 			}
 		));
 
 		attachments.contextMenuHandler = (attachment, event) => {
+			if (isImageVariableEntry(attachment)) {
+				return;
+			}
 			const index = entries.indexOf(attachment);
 			const part = parts[index];
 			if (part) {
@@ -137,22 +143,49 @@ export class ChatResourceGroupWidget extends Disposable {
 		}));
 		toolbar.context = { parts } satisfies IChatToolOutputResourceToolbarContext;
 
-		// Second pass: decode base64 images asynchronously and update in place
+		// Second pass: load the deferred images that are rendered and update in place. That waits until
+		// the group is near the visible area, so that a group that is collapsed away or far off does not
+		// load its images, and leaves out the images beyond the limit until they are shown.
 		if (deferredImageParts.length > 0) {
-			this._register(disposableTimeout(() => {
-				for (const { index, part, mimeType } of deferredImageParts) {
+			const loaded = new Set<number>();
+			let nearViewport = false;
+			const loadRenderedImages = async () => {
+				if (!nearViewport) {
+					return;
+				}
+				const rendered = new Set(attachments.getRenderedAttachments());
+				const pending = deferredImageParts.filter(({ index }) => !loaded.has(index) && rendered.has(entries[index]));
+				if (!pending.length) {
+					return;
+				}
+				// Claimed before the first read, so that showing more meanwhile does not load them again
+				for (const { index } of pending) {
+					loaded.add(index);
+				}
+				for (const { index, part, mimeType } of pending) {
+					let value: Uint8Array | undefined;
 					try {
-						const value = decodeBase64(part.base64Value!).buffer;
-						entries[index] = { kind: 'image', id: generateUuid(), name: basename(part.uri), value, mimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] };
+						value = part.base64Value ? decodeBase64(part.base64Value).buffer : (await this._fileService.readFile(part.uri)).value.buffer;
 					} catch {
-						// Keep the file placeholder on decode failure
+						// Keep the file placeholder when the image cannot be decoded or read
+					}
+					if (this._store.isDisposed) {
+						return;
+					}
+					if (value) {
+						entries[index] = { kind: 'image', id: generateUuid(), name: part.name ?? basename(part.uri), value, mimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] };
 					}
 				}
 
 				// Update attachments in place
 				attachments.updateVariables(entries);
 				this._onDidChangeHeight.fire();
-			}, IMAGE_DECODE_DELAY_MS));
+			};
+			this._register(runWhenNearViewport(this.domNode, () => {
+				nearViewport = true;
+				void loadRenderedImages();
+			}));
+			this._register(attachments.onDidShowAll(loadRenderedImages));
 		}
 	}
 }
@@ -194,8 +227,7 @@ class SaveResourcesAction extends Action2 {
 		const labelService = accessor.get(ILabelService);
 		const defaultFilepath = await fileDialog.defaultFilePath();
 
-		const savePart = async (part: IChatCollapsibleIODataPart, isFolder: boolean, uri: URI) => {
-			const target = isFolder ? joinPath(uri, basename(part.uri)) : uri;
+		const savePart = async (part: IChatCollapsibleIODataPart, target: URI) => {
 			try {
 				if (part.kind === 'data') {
 					await fileService.copy(part.uri, target, true);
@@ -230,11 +262,11 @@ class SaveResourcesAction extends Action2 {
 
 		if (context.parts.length === 1) {
 			const part = context.parts[0];
-			const uri = await fileDialog.pickFileToSave(joinPath(defaultFilepath, basename(part.uri)));
+			const uri = await fileDialog.pickFileToSave(joinPath(defaultFilepath, part.name ?? basename(part.uri)));
 			if (!uri) {
 				return;
 			}
-			await withProgress(uri, [() => savePart(part, false, uri)]);
+			await withProgress(uri, [() => savePart(part, uri)]);
 		} else {
 			const uris = await fileDialog.showOpenDialog({
 				title: localize('chat.saveResources.title', "Pick folder to save resources"),
@@ -248,7 +280,26 @@ class SaveResourcesAction extends Action2 {
 				return;
 			}
 
-			await withProgress(uris[0], context.parts.map(part => () => savePart(part, true, uris[0])));
+			const folder = uris[0];
+			const caseSensitive = fileService.hasCapability(folder, FileSystemProviderCapabilities.PathCaseSensitive);
+			const nameKey = (name: string) => caseSensitive ? name : name.toLowerCase();
+			const reservedNames = new Set(context.parts.map(part => nameKey(part.name ?? basename(part.uri))));
+			const usedNames = new Set<string>();
+			const saves = context.parts.map(part => {
+				const name = part.name ?? basename(part.uri);
+				let targetName = name;
+				if (usedNames.has(nameKey(targetName))) {
+					const extension = pathExtname(name);
+					const stem = name.slice(0, name.length - extension.length);
+					let suffix = 2;
+					do {
+						targetName = `${stem}-${suffix++}${extension}`;
+					} while (reservedNames.has(nameKey(targetName)) || usedNames.has(nameKey(targetName)));
+				}
+				usedNames.add(nameKey(targetName));
+				return () => savePart(part, joinPath(folder, targetName));
+			});
+			await withProgress(folder, saves);
 		}
 	}
 }

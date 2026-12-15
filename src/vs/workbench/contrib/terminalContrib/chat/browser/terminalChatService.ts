@@ -8,7 +8,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable }
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { IAhpTerminalCommandSource, IChatTerminalToolProgressPart, ITerminalChatService, ITerminalInstance, ITerminalService } from '../../../terminal/browser/terminal.js';
+import { IAhpTerminalCommandSource, IChatTerminalOutputSource, IChatTerminalToolProgressPart, ITerminalChatService, ITerminalInstance, ITerminalService } from '../../../terminal/browser/terminal.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IChatService } from '../../../chat/common/chatService/chatService.js';
@@ -36,6 +36,7 @@ export class TerminalChatService extends Disposable implements ITerminalChatServ
 	private readonly _terminalInstancesByExecutionId = new Map<string, ITerminalInstance>();
 	private readonly _terminalInstanceListenersByExecutionId = this._register(new DisposableMap<string, IDisposable>());
 	private readonly _ahpCommandSources = new Map<string, { source: IAhpTerminalCommandSource; promisedTerminal: Promise<ITerminalInstance> }>();
+	private readonly _outputSources = new Map<string, IChatTerminalOutputSource>();
 
 	private readonly _onDidContinueInBackground = this._register(new Emitter<string>());
 	readonly onDidContinueInBackground: Event<string> = this._onDidContinueInBackground.event;
@@ -234,6 +235,22 @@ export class TerminalChatService extends Disposable implements ITerminalChatServ
 		return this._chatSessionResourceByTerminalInstance.get(instance);
 	}
 
+	registerOutputSource(terminalToolSessionId: string, source: IChatTerminalOutputSource): IDisposable {
+		this._outputSources.set(terminalToolSessionId, source);
+		for (const part of this._activeProgressParts) {
+			part.didRegisterOutputSource(terminalToolSessionId);
+		}
+		return toDisposable(() => {
+			if (this._outputSources.get(terminalToolSessionId) === source) {
+				this._outputSources.delete(terminalToolSessionId);
+			}
+		});
+	}
+
+	getOutputSource(terminalToolSessionId: string | undefined): IChatTerminalOutputSource | undefined {
+		return terminalToolSessionId ? this._outputSources.get(terminalToolSessionId) : undefined;
+	}
+
 	isBackgroundTerminal(terminalToolSessionId?: string): boolean {
 		if (!terminalToolSessionId) {
 			return false;
@@ -401,6 +418,11 @@ export class TerminalChatService extends Disposable implements ITerminalChatServ
 
 	continueInBackground(terminalToolSessionId: string): void {
 		this._onDidContinueInBackground.fire(terminalToolSessionId);
+		for (const part of this._activeProgressParts) {
+			if (part.terminalToolSessionId === terminalToolSessionId) {
+				part.markContinuedInBackground();
+			}
+		}
 	}
 
 	registerAhpCommandSource(terminalToolSessionId: string, source: IAhpTerminalCommandSource, promisedTerminal: Promise<ITerminalInstance>): IDisposable {
