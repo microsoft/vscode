@@ -282,8 +282,19 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 				// object (e.g. the bare string 'integer' instead of `{ "type": "integer" }`). Skip those so
 				// one bad contribution does not throw and abort schema generation for every debugger.
 				if (isObject(property)) {
+					if (property.enum && name !== 'type' && name !== 'request') {
+						// Variables such as ${input:foo} are substituted at launch, so also accept them in place of an enum value #255906
+						const { enum: values, enumDescriptions, markdownEnumDescriptions, anyOf, ...rest } = property;
+						properties[name] = {
+							...rest,
+							anyOf: [
+								{ enum: values, enumDescriptions, markdownEnumDescriptions, ...(anyOf ? { anyOf } : {}) },
+								{ type: 'string', pattern: '\\$\\{[^}]+\\}' }
+							]
+						};
+					}
 					// Use schema allOf property to get independent error reporting #21113
-					ConfigurationResolverUtils.applyDeprecatedVariableMessage(property);
+					ConfigurationResolverUtils.applyDeprecatedVariableMessage(properties[name]);
 				} else {
 					malformedPropertyNames.push(name);
 				}
