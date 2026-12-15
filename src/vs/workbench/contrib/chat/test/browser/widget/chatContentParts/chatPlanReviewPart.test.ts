@@ -1341,6 +1341,7 @@ suite('ChatPlanReviewPart', () => {
 	suite('Suggested decision (Next Action Prediction)', () => {
 		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
+			const focus: [number, boolean][] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
 					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
@@ -1350,10 +1351,10 @@ suite('ChatPlanReviewPart', () => {
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
 					noteWords() { },
-					focusAnswer() { },
+					focusAnswer: (index, focused) => focus.push([index, focused !== false]),
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
-			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+			return { interactions, focus, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
@@ -1419,6 +1420,20 @@ suite('ChatPlanReviewPart', () => {
 			widget.domNode.style.width = '240px';
 			await new Promise(resolve => mainWindow.requestAnimationFrame(() => setTimeout(resolve, 0)));
 			assert.ok(textarea.offsetHeight > wide && textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box, ${wide}px wide`);
+		});
+
+		test('the feedback box tells its review the words the user types, and its surface while it has focus', () => {
+			const s = suggesting(undefined);
+			const review = createReviewDataWithPlan();
+			const typed: string[] = [];
+			review.onDidChangeDraftFeedback = text => typed.push(text);
+			createWidget(review, undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new FocusEvent('focus'));
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			textarea.dispatchEvent(new FocusEvent('blur'));
+			assert.deepStrictEqual([typed, s.focus], [['Split step two'], [[0, true], [0, false]]]);
 		});
 
 		test('a different review cannot show or insert the suggested decision and feedback', () => {

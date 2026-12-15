@@ -260,6 +260,16 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([kept, focused()], [1, undefined]);
 	});
 
+	test('answer surfaces: a plan review\'s feedback box has focus as its review\'s one question', () => {
+		const session = URI.parse('agent-host-copilot:/plan-focus');
+		const { service } = suggestionHarness(session);
+		const claim = store.add(service.claimAnswerSurface(session, 'planDecision', 'r1'));
+		claim.focusAnswer(0);
+		const focused = service.getFocusedAnswer(session);
+		claim.focusAnswer(0, false);
+		assert.deepStrictEqual([focused, service.getFocusedAnswer(session)], [{ requestId: 'r1', question: 0 }, undefined]);
+	});
+
 	test('answer surfaces: a suggestion the runtime withdraws after the surface showed it stays there until it is submitted, and goes with the answer', async () => {
 		const session = URI.parse('agent-host-copilot:/s9');
 		const { service, submissions, provide, provider, escape, answerBox: bindBox } = suggestionHarness(session);

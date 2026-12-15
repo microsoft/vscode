@@ -113,7 +113,7 @@ export interface IChatInputSuggestionService {
 	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 	/** Whether a question or plan review of the session is open for an answer. */
 	hasAnswerSurface(session: URI): boolean;
-	/** The carousel question whose answer box has focus in the session, as its surface tells. */
+	/** The carousel question or plan review whose answer box has focus in the session, as its surface tells. */
 	getFocusedAnswer(session: URI): { readonly requestId: string; readonly question: number } | undefined;
 	readonly onDidChangeFocusedAnswer: Event<URI>;
 }

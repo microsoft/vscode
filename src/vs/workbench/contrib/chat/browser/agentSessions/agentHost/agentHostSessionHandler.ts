@@ -85,6 +85,7 @@ import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getC
 import { resolveAgentHostSessionTrustFolders } from '../../../../../../platform/agentHost/common/agentHostWorkspaceTrust.js';
 import { CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
+import { isChatInputRequestWithPlanReview } from '../../../../../../platform/agentHost/common/agentHostPlanReview.js';
 import { readAgentPlanReview, type IAgentPlanReview } from '../../../../../../platform/agentHost/common/meta/agentPlanReview.js';
 import { readShellAuthentication, type IShellAuthenticationPrompt } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import type { IComputerUseActivationCard } from '../../../../../../platform/agentHost/common/computerUse.js';
@@ -204,7 +205,6 @@ import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
-import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -5900,10 +5900,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/**
-	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
-	 * Prediction. Returns the ids of the questions whose draft the host holds.
+	 * Shares the answers the user types in a carousel or a plan review's feedback box with the host as drafts, while the host
+	 * serves the chat's Next Action Prediction. Returns the ids of the questions whose draft the host holds.
 	 */
-	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
+	private _syncAnswerDrafts(listen: (onText: ((questionId: string, text: string) => void) | undefined) => void, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
 		const requestId = part$.get().request.id;
 		const sent = new Map<string, string>();
 		const pending = new Map<string, string>();
@@ -5923,13 +5923,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			pending.clear();
 		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
 		store.add(this._flushOnRequest(opts.sessionResource, () => scheduler.flush()));
-		carousel.onDidChangeAnswerText = (questionId, text) => {
+		listen((questionId, text) => {
 			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
 				pending.set(questionId, text);
 				scheduler.schedule();
 			}
-		};
-		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
+		});
+		store.add(toDisposable(() => listen(undefined)));
 		return () => [...sent].filter(([, text]) => !!text).map(([questionId]) => questionId);
 	}
 
@@ -5973,7 +5973,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
-		const draftedQuestions = this._syncAnswerDrafts(carousel, part$, store, opts);
+		const draftedQuestions = this._syncAnswerDrafts(onText => carousel.onDidChangeAnswerText = onText, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;
@@ -6117,6 +6117,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	): void {
 		const inputReq = part$.get().request;
 		const review = createInputRequestPlanReview(inputReq, planReview.review, this._config.connection.resourceUris, this._config.connectionAuthority);
+		const feedbackQuestionId = isChatInputRequestWithPlanReview(inputReq) ? inputReq.planReview?.answerQuestionId : undefined;
+		if (feedbackQuestionId !== undefined) {
+			this._syncAnswerDrafts(onText => review.onDidChangeDraftFeedback = onText && (text => onText(feedbackQuestionId, text)), part$, store, opts);
+		}
 		opts.sink([review]);
 
 		let inputCompleted = false;

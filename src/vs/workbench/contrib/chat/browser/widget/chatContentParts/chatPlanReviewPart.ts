@@ -404,7 +404,11 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		this.updateFeedbackPlaceholder();
 
 		// The width may have changed since the box was last sized, and with it how its placeholder wraps.
-		this._register(dom.addDisposableListener(textarea, dom.EventType.FOCUS, () => this.resizeFeedbackTextarea()));
+		this._register(dom.addDisposableListener(textarea, dom.EventType.FOCUS, () => {
+			this.resizeFeedbackTextarea();
+			this._answerClaim.value?.focusAnswer(0);
+		}));
+		this._register(dom.addDisposableListener(textarea, dom.EventType.BLUR, () => this._answerClaim.value?.focusAnswer(0, false)));
 		this._register(dom.addDisposableListener(textarea, dom.EventType.INPUT, () => {
 			this.resizeFeedbackTextarea();
 			// Auto-resize fires _onDidChangeHeight which can shift sibling
@@ -412,6 +416,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			this._messageScrollable.scanDomNode();
 			if (this.review instanceof ChatPlanReviewData) {
 				this.review.draftFeedback = textarea.value;
+				this.review.onDidChangeDraftFeedback?.(textarea.value);
 			}
 			this._answerClaim.value?.noteWords(textarea.value);
 			if (this.review.planUri) {
