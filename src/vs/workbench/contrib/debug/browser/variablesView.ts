@@ -61,6 +61,10 @@ interface IVariablesContext {
 	variable: DebugProtocol.Variable;
 }
 
+export function getScopesToAutoExpand(scopes: readonly IScope[]): IScope[] {
+	return scopes.slice(0, 3).filter(scope => !scope.expensive);
+}
+
 export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 
 	private updateTreeScheduler: RunOnceScheduler;
@@ -107,7 +111,7 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			await this.tree.setInput(stackFrame, viewState);
 
 			// Automatically expand up to the first three scopes, unless they're expensive
-			const scopes = (await stackFrame.getScopes()).slice(0, 3);
+			const scopes = getScopesToAutoExpand(await stackFrame.getScopes());
 			for (const scope of scopes) {
 				// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
 				// If that happened, don't try to reveal anything, it will be straightened out on the next update
