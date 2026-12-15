@@ -25,7 +25,7 @@ import { IView } from '../../../../common/views.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
 import { EDIT_EXPRESSION_COMMAND_ID } from '../../browser/debugCommands.js';
-import { openContextMenuForVariableTreeElement, SET_VARIABLE_ID, VariablesRenderer, VariablesView } from '../../browser/variablesView.js';
+import { getScopesToAutoExpand, openContextMenuForVariableTreeElement, SET_VARIABLE_ID, VariablesRenderer, VariablesView } from '../../browser/variablesView.js';
 import { IDebugService, IExpression, IScope, IViewModel } from '../../common/debug.js';
 import { canSetVariableValue } from '../../common/debugContext.js';
 import { Expression, Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
@@ -202,5 +202,25 @@ suite('Debug - Variable Debug View', () => {
 		instantiationService.invokeFunction(accessor => command.handler(accessor));
 
 		assert.deepStrictEqual(selected, [{ expression: child, settingWatch: true }]);
+	});
+
+	test('auto-expands non-expensive scopes among the first three', () => {
+		const session = new MockSession();
+		const thread = new Thread(session, 'mockthread', 1);
+		const range = {
+			startLineNumber: 1,
+			startColumn: 1,
+			endLineNumber: 1,
+			endColumn: 1
+		};
+		const frame = new StackFrame(thread, 1, null!, 'app.js', 'normal', range, 0, true);
+		const scopes = [
+			new Scope(frame, 1, 'Local', 1, false),
+			new Scope(frame, 2, 'Closure', 2, false),
+			new Scope(frame, 3, 'Global', 3, true),
+			new Scope(frame, 4, 'Module', 4, false)
+		];
+
+		assert.deepStrictEqual(getScopesToAutoExpand(scopes), [scopes[0], scopes[1]]);
 	});
 });
