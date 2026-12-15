@@ -24484,6 +24484,50 @@ suite('CopilotAgent', () => {
 			}
 		}
 
+		for (const fail of [false, true]) {
+			test(`remaps the forked database while the runtime starts and settles only after the remap when the start ${fail ? 'fails' : 'succeeds'}`, async () => {
+				const agent = createTestAgent(disposables, { sessionDataService: disposables.add(new TestSessionDataService()), copilotClient: new TestCopilotClient([]) });
+				const source = AgentSession.uri('copilotcli', 'overlap-source');
+				const target = AgentSession.uri('copilotcli', 'overlap-target');
+				setDefaultSessionStub(agent, AgentSession.id(source), makeSourceStub(URI.file('/source-workspace'), sourceTurn));
+				stubForkSeams(agent, 'overlap-sdk');
+				const events: string[] = [];
+				const remapReleased = new DeferredPromise<void>();
+				const initialized = new DeferredPromise<void>();
+				const internals = agent as unknown as { _createAgentSession: (...args: unknown[]) => CopilotAgentSession };
+				const createAgentSession = internals._createAgentSession;
+				internals._createAgentSession = (...args) => Object.assign(createAgentSession(...args), {
+					async remapTurnIds(): Promise<void> {
+						events.push('remap started');
+						await remapReleased.p;
+						events.push('remap finished');
+					},
+					async initializeSession(): Promise<void> {
+						events.push('runtime started');
+						initialized.complete();
+						if (fail) {
+							throw new Error('Runtime failed to start');
+						}
+					},
+				});
+				afterTest(() => disposeAgent(agent));
+				await agent.authenticate('https://api.github.com', 'token');
+
+				const outcome = provisionSession(agent, { session: target }, {
+					fork: { source: defaultChatUri(source), turnId: sourceTurn.id, turnIdMapping: new Map([[sourceTurn.id, 'remapped-turn']]) },
+				}).then(() => 'created', (error: Error) => error.message).finally(() => events.push('settled'));
+				await initialized.p;
+				await timeout(0);
+				events.push('remap released');
+				remapReleased.complete();
+
+				assert.deepStrictEqual({ outcome: await outcome, events }, {
+					outcome: fail ? 'Runtime failed to start' : 'created',
+					events: ['remap started', 'runtime started', 'remap released', 'remap finished', 'settled'],
+				});
+			});
+		}
+
 		test('a fork copies the source database into the storage scope of the chat it creates', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });

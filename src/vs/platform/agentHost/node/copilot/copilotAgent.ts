@@ -11065,17 +11065,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 
 			let agentSession: CopilotAgentSession | undefined;
+			let remapped: Promise<void> | undefined;
 			try {
 				forkTiming?.startStage('runtimeInitialization');
 				agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
 				const initializingSession = agentSession;
+				// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
+				remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
+				remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
 				await this._initializeAndRegisterSession(initializingSession, () => {
 					this._throwIfClientReplaced(client, initializingSession);
 					this._registerLiveChat(chat, initializingSession, activeClient);
 				}, async () => {
-					if (fork?.turnIdMapping) {
+					if (remapped) {
 						forkTiming?.startStage('remapTurnIds');
-						await initializingSession.remapTurnIds(fork.turnIdMapping);
+						await remapped;
 					}
 					forkTiming?.startStage('runtimeRegistration');
 				});
@@ -11093,6 +11097,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				};
 				this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? ' (forked)' : ''}`);
 			} catch (error) {
+				// The creation queue is released next, so the copied database is no longer written to after this.
+				await remapped?.catch(() => { /* The creation's own error is reported. */ });
 				agentSession?.dispose();
 				throw error;
 			}
