@@ -30,7 +30,7 @@ const clearPromptInputTimeoutMs = 200;
  * How long to wait for SIGINT sent to an idle prompt to start a new prompt before sending the
  * command anyway.
  */
-const newPromptAfterSigIntTimeoutMs = 1000;
+const newPromptAfterSigIntTimeoutMs = 500;
 
 function isTerminalLaunchError(value: unknown): value is ITerminalLaunchError {
 	return typeof value === 'object' && value !== null && 'message' in value;
@@ -212,12 +212,13 @@ export class RichExecuteStrategy extends Disposable implements ITerminalExecuteS
 
 			// For sync mode, track idle-on-prompt as a race candidate so that
 			// commands complete when the terminal returns to a prompt. Only start
-			// tracking now, so that the prompt SIGINT started above is not taken
-			// for the command finishing. For async mode this is unnecessary — the
-			// OutputMonitor handles idle detection and the strategy result is not
-			// awaited.
+			// tracking once the command line is sent, so that a prompt started
+			// before, e.g. by SIGINT above or by `runCommand` reclaiming the prompt,
+			// is not taken for the command finishing. For async mode this is
+			// unnecessary — the OutputMonitor handles idle detection and the
+			// strategy result is not awaited.
 			const idleOnPrompt = this._isSyncMode
-				? trackIdleOnPrompt(this._instance, idlePollInterval, store, idlePollInterval, this._logService, { disableFallbacks: true }).then(() => {
+				? Event.toPromise(this._instance.onDidExecuteText, store).then(() => trackIdleOnPrompt(this._instance, idlePollInterval, store, idlePollInterval, this._logService, { disableFallbacks: true })).then(() => {
 					this._log('onDone via idle prompt');
 				})
 				: undefined;
