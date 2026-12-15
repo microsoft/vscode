@@ -9274,19 +9274,21 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return true;
 	}
 
-	protected _setSessionArchivedLocally(sessionId: string, isArchived: boolean): boolean {
+	/**
+	 * Sets a session's archived state without dispatching it. `archivePending` marks an archive that the host has not
+	 * recorded yet, see {@link ISession.archivePending}.
+	 */
+	protected _setSessionArchivedLocally(sessionId: string, isArchived: boolean, archivePending = false): boolean {
 		const rawId = this._sessionKeyFromChatId(sessionId);
 		const cached = rawId ? this._sessionCache.get(rawId) : undefined;
 		if (!cached || !rawId) {
 			return false;
 		}
 		// An explicit state replaces a pending archive's, which settles without changing it.
-		const endsPendingArchive = this._pendingSessionArchives.delete(rawId);
+		this._pendingSessionArchives.delete(rawId);
 		transaction(tx => {
 			cached.isArchived.set(isArchived, tx);
-			if (endsPendingArchive) {
-				cached.archivePending.set(false, tx);
-			}
+			cached.archivePending.set(isArchived && archivePending, tx);
 		});
 		this._fireSessionArchiveChange(sessionId, cached);
 		return true;

@@ -41,7 +41,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
-import { IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { BrowserRemoteProxyEnabledSettingId } from '../../../../browserView/common/browserView.js';
@@ -338,6 +338,13 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	/** Storage key used for persisting {@link _sessionCache} snapshots. */
 	private readonly _storageKey: string;
 	/**
+	 * Sessions marked done while their Dev Container was stopped, which its host records the next time the container runs,
+	 * see {@link _deferDevContainerSessionArchive}. Persisted under {@link _deferredDevContainerArchivesStorageKey}.
+	 */
+	private readonly _deferredDevContainerArchives = new Set<string>();
+	/** Sessions of {@link _deferredDevContainerArchives} queued to be recorded on the host. */
+	private readonly _recordingDeferredDevContainerArchives = new Set<string>();
+	/**
 	 * When `true`, the provider has been marked unreachable and sessions are
 	 * hidden from {@link getSessions}, even though {@link _sessionCache} and
 	 * persistent storage are retained. Cleared when a new connection is wired
@@ -508,6 +515,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}];
 
 		this._enableSessionCachePersistence(this._storageKey, config.sessionCacheKey ? [] : CACHED_SESSIONS_STORAGE_PREFIXES_LEGACY.map(prefix => `${prefix}${this._connectionAuthority}`));
+		if (this._devContainerLifecycle) {
+			this._loadDeferredDevContainerArchives();
+		}
 		this.updateResourceLabelHomes();
 		this._register(this._remoteAgentHostService.onDidChangeDisplayName(address => {
 			if (address === normalizeRemoteAgentHostAddress(this.remoteAddress)) {
@@ -554,7 +564,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (devContainerLifecycle) {
 			// Serialize through teardown so optimistic sibling flags cannot stop a host awaiting confirmation.
 			return this._devContainerArchiveLimiter.queue(async () => {
-				if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, true)) {
+				if (!this.connection && (await this._trySetMissingDevContainerSessionArchived(sessionId, true) || this._deferDevContainerSessionArchive(sessionId))) {
 					return;
 				}
 				await this._ensureDevContainerConnection();
@@ -581,7 +591,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			return;
 		}
 		if (this._devContainerLifecycle) {
-			if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
+			if (this._cancelDeferredDevContainerArchive(sessionId)
+				|| !this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
 				return;
 			}
 			await this._setDetachedWorktreeArchived(sessionId, false);
@@ -749,6 +760,105 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		return this._setSessionArchivedLocally(sessionId, archived);
 	}
 
+	private get _deferredDevContainerArchivesStorageKey(): string {
+		return `${this._storageKey}.deferredArchives`;
+	}
+
+	/**
+	 * Marks a session done while its Dev Container is stopped, without starting the container: the session shows as done
+	 * with its archive pending, and its host records it the next time the container runs, see
+	 * {@link _recordDeferredDevContainerArchives}. Sessions with a managed worktree keep starting the container, which
+	 * archives their worktree only after it stopped.
+	 */
+	private _deferDevContainerSessionArchive(sessionId: string): boolean {
+		const rawId = this._sessionKeyFromChatId(sessionId);
+		// A connection established while the configuration was checked records the archive right away.
+		if (this.connection || !rawId || this._getDetachedWorktreeHandle(sessionId) || !this._setSessionArchivedLocally(sessionId, true, true)) {
+			return false;
+		}
+		this._logService.info(`[${this.id}] Dev Container not running; recording the archive of '${sessionId}' when it runs again.`);
+		this._deferredDevContainerArchives.add(rawId);
+		this._storeDeferredDevContainerArchives();
+		return true;
+	}
+
+	/** Restores a session whose deferred archive its host has not recorded yet, which leaves the host unchanged. */
+	private _cancelDeferredDevContainerArchive(sessionId: string): boolean {
+		const rawId = this._sessionKeyFromChatId(sessionId);
+		if (!rawId || !this._deferredDevContainerArchives.delete(rawId)) {
+			return false;
+		}
+		this._storeDeferredDevContainerArchives();
+		this._setSessionArchivedLocally(sessionId, false);
+		return true;
+	}
+
+	/** Records the deferred archives of the sessions that a listing of the running container's host has. */
+	private _recordDeferredDevContainerArchives(listed: ReadonlySet<string>): void {
+		let removed = false;
+		for (const rawId of [...this._deferredDevContainerArchives]) {
+			const sessionId = listed.has(rawId) ? this._sessionCache.get(rawId)?.sessionId : undefined;
+			if (!sessionId) {
+				// The host no longer has the session.
+				this._deferredDevContainerArchives.delete(rawId);
+				removed = true;
+				continue;
+			}
+			if (this._recordingDeferredDevContainerArchives.has(rawId)) {
+				continue;
+			}
+			this._recordingDeferredDevContainerArchives.add(rawId);
+			// Queued like Mark as Done and Restore, so either can't interleave with it, and Restore can cancel it.
+			void this._sessionArchiveSequencer.queue(sessionId, () => this._devContainerArchiveLimiter.queue(() => this._recordDeferredDevContainerArchive(rawId, sessionId)))
+				.catch(error => this._logService.warn(`[${this.id}] Failed to record the archive of '${sessionId}' made while the Dev Container was stopped; retrying when it runs again.`, error))
+				.finally(() => this._recordingDeferredDevContainerArchives.delete(rawId));
+		}
+		if (removed) {
+			this._storeDeferredDevContainerArchives();
+		}
+	}
+
+	private async _recordDeferredDevContainerArchive(rawId: string, sessionId: string): Promise<void> {
+		// Restore may have cancelled it, or the container may have stopped again.
+		if (!this._deferredDevContainerArchives.has(rawId) || !this.connection) {
+			return;
+		}
+		try {
+			await this._setDevContainerSessionArchived(sessionId, true);
+		} catch (error) {
+			// Shown as done again until the next attempt.
+			if (this._deferredDevContainerArchives.has(rawId)) {
+				this._setSessionArchivedLocally(sessionId, true, true);
+			}
+			throw error;
+		}
+	}
+
+	private _loadDeferredDevContainerArchives(): void {
+		const stored = this._storageService.getObject<readonly unknown[]>(this._deferredDevContainerArchivesStorageKey, StorageScope.APPLICATION);
+		if (!Array.isArray(stored)) {
+			return;
+		}
+		for (const rawId of stored) {
+			if (typeof rawId !== 'string') {
+				continue;
+			}
+			this._deferredDevContainerArchives.add(rawId);
+			const sessionId = this._sessionCache.get(rawId)?.sessionId;
+			if (sessionId) {
+				this._setSessionArchivedLocally(sessionId, true, true);
+			}
+		}
+	}
+
+	private _storeDeferredDevContainerArchives(): void {
+		if (this._deferredDevContainerArchives.size > 0) {
+			this._storageService.store(this._deferredDevContainerArchivesStorageKey, JSON.stringify([...this._deferredDevContainerArchives]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		} else {
+			this._storageService.remove(this._deferredDevContainerArchivesStorageKey, StorageScope.APPLICATION);
+		}
+	}
+
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
 		const connection = this.connection;
 		const backendUri = this._getBackendSessionUri(sessionId);
@@ -805,6 +915,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			if (timedOut) {
 				this._setSessionArchivedLocally(sessionId, !archived);
 				throw timeoutError();
+			}
+			// The host now has the archive state, also one deferred while the container was stopped.
+			const rawId = this._sessionKeyFromChatId(sessionId);
+			if (rawId && this._deferredDevContainerArchives.delete(rawId)) {
+				this._storeDeferredDevContainerArchives();
 			}
 		} finally {
 			snapshot.cancel();
@@ -961,6 +1076,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}
 	}
 
+	protected override _resolveArchivedState(rawId: string, isArchived: boolean): boolean {
+		// The host still reports a session as open until it records its deferred archive.
+		return this._deferredDevContainerArchives.has(rawId) || super._resolveArchivedState(rawId, isArchived);
+	}
+
 	protected override _onBackendSessionRemoved(rawId: string): void {
 		const handle = readAgentDevContainerWorktreeMetadata(this._getSessionMetadataByKey(rawId))?.handle;
 		if (handle) {
@@ -971,6 +1091,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	protected override _onHostReconciledSessions(rawIds: ReadonlySet<string>): void {
 		this._listedConnection = this.connection;
+		this._recordDeferredDevContainerArchives(rawIds);
 		if (this._adoptionAwaitsListing) {
 			this._adoptionAwaitsListing = false;
 			// Callers of `adoptSession` retry on a change of sessions; one fires after this hook only when the listing changed any session.
@@ -1492,6 +1613,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._pendingSessions.clear();
 		const forgotten = coalesce([...this._sessionCache.keys()].map(rawId => this._removeCachedSession(rawId)));
 		this._storageService.remove(this._storageKey, StorageScope.APPLICATION);
+		this._deferredDevContainerArchives.clear();
+		this._storageService.remove(this._deferredDevContainerArchivesStorageKey, StorageScope.APPLICATION);
 		if (pending.length > 0 || forgotten.length > 0) {
 			this._onDidChangeSessions.fire({ added: [], removed: [...pending, ...forgotten], changed: [] });
 		}

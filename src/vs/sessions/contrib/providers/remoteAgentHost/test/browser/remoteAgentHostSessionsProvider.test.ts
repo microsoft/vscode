@@ -4944,26 +4944,101 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	/** A provider whose Dev Container has a configuration, which is stopped after listing the given sessions. */
+	async function createStoppedDevContainerProvider(sessions: readonly string[], storageService: IStorageService = disposables.add(new InMemoryStorageService()), config = '.devcontainer/devcontainer.json') {
+		const fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		await fileService.writeFile(URI.file(`/project/${config}`), VSBuffer.fromString('{}'));
+		const options = {
+			storageService, fileService, devContainerSourceWorkspace: URI.file('/project'),
+			devContainerLifecycle: {
+				connect: async () => assert.fail('unexpected connect'),
+				stop: async () => assert.fail('unexpected stop'),
+				remove: async () => assert.fail('unexpected remove'),
+			},
+		};
+		for (const session of sessions) {
+			connection.addSession(createSession(session, { summary: session, status: ProtocolSessionStatus.Idle }));
+		}
+		const provider = createProvider(disposables, connection, options);
+		await timeout(0);
+		provider.clearConnection();
+		const sessionId = (title: string) => provider.getSessions().find(s => s.title.get() === title)!.sessionId;
+		return { provider, options, sessionId };
+	}
+
+	function archiveStates(provider: RemoteAgentHostSessionsProvider): Record<string, string> {
+		return Object.fromEntries(provider.getSessions().map(s => [s.title.get(), `archived=${s.isArchived.get()} pending=${s.archivePending?.get() ?? false}`]));
+	}
+
+	function archiveToggles(): string[] {
+		return connection.dispatchedActions.flatMap(entry => entry.action.type === ActionType.SessionIsArchivedChanged ? [`${AgentSession.id(URI.parse(entry.channel))} ${entry.action.isArchived}`] : []);
+	}
+
 	for (const config of ['.devcontainer/devcontainer.json', '.devcontainer.json']) {
-		test(`does not archive locally when ${config} exists but the Dev Container cannot start`, async () => {
-			const fileService = disposables.add(new FileService(new NullLogService()));
-			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
-			await fileService.writeFile(URI.file(`/project/${config}`), VSBuffer.fromString('{}'));
-			const provider = createProvider(disposables, connection, {
-				fileService, devContainerSourceWorkspace: URI.file('/project'),
-				devContainerLifecycle: {
-					connect: async () => { throw new Error('Docker unavailable'); },
-					stop: async () => assert.fail('unexpected stop'),
-					remove: async () => assert.fail('unexpected remove'),
-				},
+		test(`marks a session done without starting its stopped Dev Container (${config}), and records it on the host once the container runs, also after a reload`, async () => {
+			const storageService = disposables.add(new InMemoryStorageService());
+			const { provider, options, sessionId } = await createStoppedDevContainerProvider(['done', 'open'], storageService, config);
+			await provider.archiveSession(sessionId('done'));
+			const afterDone = archiveStates(provider);
+			await storageService.flush();
+			provider.dispose();
+
+			const reloaded = createProvider(disposables, connection, { ...options, noConnection: true });
+			const afterReload = archiveStates(reloaded);
+			connection.echoDispatchedActions = true;
+			reloaded.setConnection(connection);
+			await timeout(0);
+			const afterContainerRuns = archiveStates(reloaded);
+			await storageService.flush();
+			reloaded.dispose();
+			const afterSecondReload = archiveStates(createProvider(disposables, connection, { ...options, noConnection: true }));
+
+			assert.deepStrictEqual({ afterDone, afterReload, afterContainerRuns, afterSecondReload, toggles: archiveToggles() }, {
+				afterDone: { done: 'archived=true pending=true', open: 'archived=false pending=false' },
+				afterReload: { done: 'archived=true pending=true', open: 'archived=false pending=false' },
+				afterContainerRuns: { done: 'archived=true pending=false', open: 'archived=false pending=false' },
+				afterSecondReload: { done: 'archived=true pending=false', open: 'archived=false pending=false' },
+				toggles: ['done true'],
 			});
-			fireSessionAdded(connection, 'offline');
-			provider.clearConnection();
-			const session = provider.getSessions()[0];
-			await assert.rejects(provider.archiveSession(session.sessionId), /Docker unavailable/);
-			assert.strictEqual(session.isArchived.get(), false);
 		});
 	}
+
+	test('restores a session marked done while its Dev Container was stopped without starting it or changing its host', async () => {
+		const { provider, sessionId } = await createStoppedDevContainerProvider(['restored']);
+		await provider.archiveSession(sessionId('restored'));
+		await provider.unarchiveSession(sessionId('restored'));
+		const afterRestore = archiveStates(provider);
+		connection.echoDispatchedActions = true;
+		provider.setConnection(connection);
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterRestore, afterContainerRuns: archiveStates(provider), toggles: archiveToggles() }, {
+			afterRestore: { restored: 'archived=false pending=false' },
+			afterContainerRuns: { restored: 'archived=false pending=false' },
+			toggles: [],
+		});
+	});
+
+	test('keeps a session marked done while its Dev Container was stopped when the host rejects recording it, and retries when the container runs again', async () => {
+		const { provider, sessionId } = await createStoppedDevContainerProvider(['retried']);
+		await provider.archiveSession(sessionId('retried'));
+		connection.echoDispatchedActions = true;
+		connection.dispatchedActionRejectionReason = 'busy';
+		provider.setConnection(connection);
+		await timeout(0);
+		const afterRejection = archiveStates(provider);
+		connection.dispatchedActionRejectionReason = undefined;
+		provider.clearConnection();
+		provider.setConnection(connection);
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterRejection, afterRetry: archiveStates(provider), toggles: archiveToggles() }, {
+			afterRejection: { retried: 'archived=true pending=true' },
+			afterRetry: { retried: 'archived=true pending=false' },
+			toggles: ['retried true', 'retried true'],
+		});
+	});
 
 	test('does not mistake an inaccessible Dev Container configuration for a missing one', async () => {
 		const provider = createProvider(disposables, connection, {
