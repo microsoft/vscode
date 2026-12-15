@@ -14,6 +14,7 @@ import { Checkbox, TriStateCheckbox } from '../../../../base/browser/ui/toggle/t
 import { IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { Orientation } from '../../../../base/browser/ui/splitview/splitview.js';
+import { AbstractTreePart } from '../../../../base/browser/ui/tree/abstractTree.js';
 import { ICompressedTreeElement, ICompressedTreeNode } from '../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
 import { ICompressibleTreeRenderer } from '../../../../base/browser/ui/tree/objectTree.js';
 import { ITreeContextMenuEvent, ITreeNode } from '../../../../base/browser/ui/tree/tree.js';
@@ -36,6 +37,7 @@ import { getActionBarActions, getContextMenuActions } from '../../../../platform
 import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { InputFocusedContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { TextEditorSelectionRevealType } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -116,17 +118,32 @@ function getModeKindForBreakpoint(breakpoint: IBreakpoint) {
 }
 
 async function removeBreakpointElements(debugService: IDebugService, elements: readonly (BreakpointTreeElement | null | undefined)[]): Promise<void> {
+	const breakpointIds = new Set<string>();
+	const otherElements: BreakpointTreeElement[] = [];
+
 	for (const element of elements) {
 		if (element instanceof Breakpoint) {
-			await debugService.removeBreakpoints(element.getId());
-		} else if (element instanceof FunctionBreakpoint) {
+			breakpointIds.add(element.getId());
+		} else if (element instanceof BreakpointsFolderItem) {
+			for (const breakpoint of element.breakpoints) {
+				breakpointIds.add(breakpoint.getId());
+			}
+		} else if (element) {
+			otherElements.push(element);
+		}
+	}
+
+	if (breakpointIds.size > 0) {
+		await debugService.removeBreakpoints([...breakpointIds]);
+	}
+
+	for (const element of otherElements) {
+		if (element instanceof FunctionBreakpoint) {
 			await debugService.removeFunctionBreakpoints(element.getId());
 		} else if (element instanceof DataBreakpoint) {
 			await debugService.removeDataBreakpoints(element.getId());
 		} else if (element instanceof InstructionBreakpoint) {
 			await debugService.removeInstructionBreakpoints(element.instructionReference, element.offset);
-		} else if (element instanceof BreakpointsFolderItem) {
-			await debugService.removeBreakpoints(element.breakpoints.map(bp => bp.getId()));
 		}
 	}
 }
@@ -2183,7 +2200,7 @@ registerAction2(class extends Action2 {
 			icon: Codicon.removeClose,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				when: ContextKeyExpr.and(CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_BREAKPOINT_INPUT_FOCUSED.toNegated()),
+				when: ContextKeyExpr.and(CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_BREAKPOINT_INPUT_FOCUSED.toNegated(), InputFocusedContext.toNegated()),
 				primary: KeyCode.Delete,
 				mac: { primary: KeyMod.CtrlCmd | KeyCode.Backspace }
 			},
@@ -2204,7 +2221,8 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, breakpoint?: BreakpointTreeElement): Promise<void> {
 		const list = accessor.get(IListService).lastFocusedList;
 		const tree = list instanceof WorkbenchCompressibleObjectTree ? list : undefined;
-		breakpoint ??= tree?.getFocus()[0];
+		const focus = tree?.getFocusedPart() === AbstractTreePart.StickyScroll ? tree.getStickyScrollFocus() : tree?.getFocus() ?? [];
+		breakpoint ??= focus[0];
 		const selection = tree?.getSelection() ?? [];
 		await removeBreakpointElements(accessor.get(IDebugService), breakpoint && selection.includes(breakpoint) ? selection : [breakpoint]);
 	}
