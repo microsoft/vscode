@@ -367,7 +367,7 @@ interface ITaskCompletion {
 const AssistedApprovalRepositoryContextSource = 'vscode.repository';
 
 type PendingPermissionResponse =
-	| { readonly kind: 'decision'; readonly result: PermissionRequestResult; readonly source?: PermissionDecisionSource; readonly userFeedback?: string; readonly selectedOptionId?: string }
+	| { readonly kind: 'decision'; readonly result: PermissionRequestResult; readonly source?: PermissionDecisionSource; readonly userFeedback?: string; readonly selectedOptionId?: string; readonly confirmed?: ToolCallConfirmationReason }
 	| { readonly kind: 'grant-sandbox-path'; readonly context: IAgentPermissionResponseContext };
 
 /** What a pending permission request records about itself until it is answered. */
@@ -385,8 +385,8 @@ interface IPendingPermissionMetadata {
 	 * ready, as that would replace the confirmation with a running row the user can no longer approve.
 	 */
 	confirmationPublished?: true;
-	/** The ready of a tool that started while its confirmation was published, for when the request ends without approval. */
-	heldToolReady?: () => void;
+	/** Publishes the ready of a tool that started while its confirmation was published, once the request is answered. */
+	heldToolReady?: (confirmed: ToolCallConfirmationReason) => void;
 }
 
 function isCopilotSdkAuthRejection(error: { readonly errorType: string; readonly statusCode?: number }): boolean {
@@ -10464,10 +10464,7 @@ export class CopilotAgentSession extends Disposable {
 				? request.toolName
 				: undefined;
 			const isShellRequest = request.kind === 'shell' || customShellToolName !== undefined;
-			// The permission request can precede the tool start, so fall back to the name its streamed input carried.
-			const trackedToolName = this._activeToolCalls.get(toolCallId)?.toolName
-				?? this._provisionalFusionToolStarts.get(toolCallId)?.data.toolName
-				?? this._streamingToolCalls.get(toolCallId)?.toolName;
+			const trackedToolName = this._activeToolCalls.get(toolCallId)?.toolName ?? this._provisionalFusionToolStarts.get(toolCallId)?.data.toolName;
 			const shellToolName = request.kind === 'shell'
 				? trackedToolName
 				: customShellToolName;
@@ -10660,9 +10657,14 @@ export class CopilotAgentSession extends Disposable {
 
 			const result = await pendingPermission;
 			const heldReady = permissionMetadata.heldToolReady;
-			// An approval makes the call ready; otherwise a call that started meanwhile needs its ready so its completion can settle it.
-			if (heldReady && !this._store.isDisposed && !abortToken.isCancellationRequested && result.kind === 'decision' && result.result.kind !== 'approve-once') {
-				heldReady();
+			// A call that started meanwhile still needs its ready: after an approval it refines the running row the
+			// approval left (or runs one the approval could not reach), and otherwise it lets the failed completion settle it.
+			if (heldReady && !this._store.isDisposed && !abortToken.isCancellationRequested) {
+				const approved = result.kind === 'grant-sandbox-path' || result.result.kind === 'approve-once';
+				const confirmedByUser = result.kind === 'grant-sandbox-path' || result.source === undefined || result.source === 'human_response';
+				heldReady(!approved
+					? ToolCallConfirmationReason.NotNeeded
+					: (result.kind === 'decision' ? result.confirmed : undefined) ?? (confirmedByUser ? ToolCallConfirmationReason.UserAction : ToolCallConfirmationReason.NotNeeded));
 			}
 			if (result.kind === 'grant-sandbox-path') {
 				return await this._sandbox.grantPathForPendingRequest(toolCallId, sandboxRequestId, sandboxPathGrant, result.context, abortToken);
@@ -11421,7 +11423,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		// The runtime reads a denial without a source as the user's.
 		const denial = source === undefined || source === 'human_response' ? USER_DENIED_PERMISSION_RESULT : AUTOMATIC_PERMISSION_DENIAL_RESULT;
-		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
+		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId, ...(approved && context?.confirmed ? { confirmed: context.confirmed } : {}) } as const;
 		if (this._pendingPermissions.respond(requestId, result)) {
 			if (approved && metadata?.samplingServerIdentity && context?.selectedOptionId === ALLOW_SAMPLING_ALWAYS_OPTION_ID) {
 				const servers = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSamplingAllowedServersConfigKey) ?? [];
@@ -13157,7 +13159,7 @@ export class CopilotAgentSession extends Disposable {
 				tracked.pendingImageReady = ready;
 			} else if (pendingPermission?.confirmationPublished) {
 				this._logService.trace(`[Copilot:${sessionId}] Holding the ready of a tool that started while its permission confirmation is pending: ${e.data.toolCallId}`);
-				pendingPermission.heldToolReady = () => this._emitAction(ready, parentToolCallId);
+				pendingPermission.heldToolReady = confirmed => this._emitAction({ ...ready, confirmed }, parentToolCallId);
 			} else {
 				this._emitAction(ready, parentToolCallId);
 			}

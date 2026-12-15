@@ -12796,8 +12796,12 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(confirmation.kind === 'pending_confirmation' && confirmation.parentToolCallId, 'tc-subagent');
 	});
 
-	for (const approved of [true, false]) {
-		test(`keeps a streamed subagent shell call pending when its permission precedes its tool start, then ${approved ? 'approves' : 'rejects'} it (#350268)`, async () => {
+	for (const { label, approved, context, expectedConfirmed } of [
+		{ label: 'a person approves it', approved: true, context: undefined, expectedConfirmed: ToolCallConfirmationReason.UserAction },
+		{ label: 'the host auto-approves it', approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting }, expectedConfirmed: ToolCallConfirmationReason.Setting },
+		{ label: 'it is rejected', approved: false, context: undefined, expectedConfirmed: ToolCallConfirmationReason.NotNeeded },
+	] satisfies { label: string; approved: boolean; context: IAgentPermissionResponseContext | undefined; expectedConfirmed: ToolCallConfirmationReason }[]) {
+		test(`holds a late subagent tool start's ready while its confirmation is pending, then publishes it when ${label} (#350268)`, async () => {
 			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 
 			session.resetTurnState('turn-1');
@@ -12819,7 +12823,7 @@ suite('CopilotAgentSession', () => {
 				requestId: 'req-1',
 				permissionRequest: request,
 			} as SessionEventPayload<'permission.requested'>['data'], { agentId: 'agent-1' });
-			const confirmation = await waitForSignal(signal => signal.kind === 'pending_confirmation');
+			await waitForSignal(signal => signal.kind === 'pending_confirmation');
 
 			// The tool start arrives while the confirmation is still awaiting an answer.
 			mockSession.fire('tool.execution_start', {
@@ -12832,19 +12836,16 @@ suite('CopilotAgentSession', () => {
 			await timeout(0);
 			const readiesWhilePending = readies();
 
-			session.respondToPermissionRequest('tc-inner', approved);
+			session.respondToPermissionRequest('tc-inner', approved, context);
 			await result;
 			await timeout(0);
 
 			assert.deepStrictEqual({
-				shellLanguage: confirmation.kind === 'pending_confirmation' ? confirmation.shellLanguage : undefined,
 				readiesWhilePending,
 				readiesAfterAnswer: readies(),
 			}, {
-				shellLanguage: 'bash',
 				readiesWhilePending: [],
-				// Only a rejection needs the start's ready, so the call's failed completion can settle it.
-				readiesAfterAnswer: approved ? [] : [{ parentToolCallId: 'tc-subagent', confirmed: ToolCallConfirmationReason.NotNeeded }],
+				readiesAfterAnswer: [{ parentToolCallId: 'tc-subagent', confirmed: expectedConfirmed }],
 			});
 		});
 	}

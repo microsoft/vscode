@@ -36689,7 +36689,7 @@ suite('AgentService (node dispatcher)', () => {
 				stateMeta: toolCall?.kind === ResponsePartKind.ToolCall ? toolCall.toolCall._meta : undefined,
 				leakedToEnvelopes: JSON.stringify(envelopes).includes('Private note'),
 			}, {
-				responses: [['tc-1', true, { decisionSource: 'human_response', userFeedback: 'Private note', selectedOptionId: undefined, origin: { clientId: 'client-1', clientSeq: 2 } }]],
+				responses: [['tc-1', true, { decisionSource: 'human_response', userFeedback: 'Private note', selectedOptionId: undefined, confirmed: ToolCallConfirmationReason.UserAction, origin: { clientId: 'client-1', clientSeq: 2 } }]],
 				stateMeta: { toolKind: 'terminal', 'agentHost.permissionDecisionSource': 'human_response' },
 				leakedToEnvelopes: false,
 			});
