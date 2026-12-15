@@ -7,7 +7,7 @@ import assert from 'assert';
 import { timeout } from '../../../../common/async.js';
 import { runWithFakedTimers } from '../../../../test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../test/common/utils.js';
-import { InMemoryStorageDatabase, IUpdateRequest, Storage, StorageValue } from '../../common/storage.js';
+import { InMemoryStorageDatabase, IUpdateRequest, Storage } from '../../common/storage.js';
 
 suite('Storage', () => {
 
@@ -50,7 +50,7 @@ suite('Storage', () => {
 		return { storage, database };
 	}
 
-	test('setImmediately writes the values in one update immediately, and the next flush does not write them again', () => runWithFakedTimers({}, async () => {
+	test('setImmediately writes the value immediately, and the next flush does not write it again', () => runWithFakedTimers({}, async () => {
 		const { storage, database } = await createStorage();
 
 		// Pending changes. The next flush writes them, 100ms from now.
@@ -60,7 +60,9 @@ suite('Storage', () => {
 		const changed: string[] = [];
 		disposables.add(storage.onDidChangeStorage(e => changed.push(e.key)));
 
-		await storage.setImmediately(new Map<string, StorageValue>([['a', 'new'], ['b', undefined], ['c', 3]]));
+		await storage.setImmediately('a', 'new');
+		await storage.setImmediately('b', undefined);
+		await storage.setImmediately('c', 3);
 		const read = ['a', 'b', 'c'].map(key => storage.get(key));
 		await timeout(1000);
 
@@ -68,7 +70,9 @@ suite('Storage', () => {
 			changed: ['a', 'b', 'c'],
 			read: ['new', undefined, '3'],
 			updates: [
-				{ at: 0, insert: { a: 'new', c: '3' }, delete: ['b'], notifyImmediately: true },
+				{ at: 0, insert: { a: 'new' }, delete: [], notifyImmediately: true },
+				{ at: 0, insert: {}, delete: ['b'], notifyImmediately: true },
+				{ at: 0, insert: { c: '3' }, delete: [], notifyImmediately: true },
 				{ at: 100, insert: { other: 'pending' }, delete: [], notifyImmediately: false },
 			]
 		});
@@ -79,7 +83,7 @@ suite('Storage', () => {
 
 		void storage.set('a', 'pending');
 		const flushed = storage.whenFlushed();
-		await storage.setImmediately(new Map([['a', 'new']]));
+		await storage.setImmediately('a', 'new');
 		await flushed;
 
 		assert.deepStrictEqual(database.updates.map(update => update.insert), [{ a: 'new' }]);
@@ -90,7 +94,7 @@ suite('Storage', () => {
 
 		void storage.set('a', 'pending');
 		database.fails = true;
-		const error = await storage.setImmediately(new Map([['a', 'new']])).then(() => undefined, error => error.message);
+		const error = await storage.setImmediately('a', 'new').then(() => undefined, error => error.message);
 		database.fails = false;
 		await timeout(1000);
 
@@ -106,7 +110,7 @@ suite('Storage', () => {
 
 		await storage.close();
 		void storage.set('ignored', 'value');
-		await storage.setImmediately(new Map([['key', 'value']]));
+		await storage.setImmediately('key', 'value');
 
 		assert.deepStrictEqual({ read: [storage.get('ignored'), storage.get('key')], written: Object.fromEntries(await database.getItems()) }, {
 			read: [undefined, 'value'],

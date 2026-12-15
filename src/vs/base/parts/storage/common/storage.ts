@@ -110,20 +110,19 @@ export interface IStorage extends IDisposable {
 	whenFlushed(): Promise<void>;
 
 	/**
-	 * Sets the given values like `set`: a value of `undefined` or `null`
-	 * deletes its key. The difference is that the values are written to
-	 * the database immediately, in one update, and not with the next
-	 * flush. Other users of the database are notified immediately.
+	 * Sets the value like `set`: a value of `undefined` or `null` deletes
+	 * the key. The difference is that the value is written to the
+	 * database immediately, and not with the next flush. Other users of
+	 * the database are notified immediately.
 	 *
 	 * Unlike `set`, this is not ignored after `close()`: it works as long
 	 * as the database can still write.
 	 *
 	 * @returns a `Promise` that resolves when the database has written
-	 * the values. It rejects if the database could not write them. In
-	 * that case, this storage keeps the values, but they are not written
-	 * later.
+	 * the value. It rejects if the database could not write it. In that
+	 * case, this storage keeps the value, but it is not written later.
 	 */
-	setImmediately(items: ReadonlyMap<string, StorageValue>): Promise<void>;
+	setImmediately(key: string, value: StorageValue): Promise<void>;
 
 	optimize(): Promise<void>;
 
@@ -384,41 +383,33 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
-	async setImmediately(items: ReadonlyMap<string, StorageValue>): Promise<void> {
-		const insert = new Map<string, string>();
-		const toDelete = new Set<string>();
-		const changedKeys: string[] = [];
-		for (const [key, value] of items) {
-			if (isUndefinedOrNull(value)) {
-				if (this.cache.delete(key)) {
-					changedKeys.push(key);
-				}
-				toDelete.add(key);
-			} else {
-				const valueStr = toStorageString(value);
-				if (this.cache.get(key) !== valueStr) {
-					this.cache.set(key, valueStr);
-					changedKeys.push(key);
-				}
-				insert.set(key, valueStr);
-			}
+	async setImmediately(key: string, value: StorageValue): Promise<void> {
+		const valueStr = isUndefinedOrNull(value) ? undefined : toStorageString(value);
 
-			// The key is written below. An older pending change for the key
-			// must not be written after that with the next flush.
-			this.pendingInserts.delete(key);
-			this.pendingDeletes.delete(key);
+		// Update in cache
+		let changed: boolean;
+		if (valueStr === undefined) {
+			changed = this.cache.delete(key);
+		} else {
+			changed = this.cache.get(key) !== valueStr;
+			this.cache.set(key, valueStr);
 		}
 
-		// Events, after all values are set
-		for (const key of changedKeys) {
+		// The key is written below. An older pending change for the key
+		// must not be written after that with the next flush.
+		this.pendingInserts.delete(key);
+		this.pendingDeletes.delete(key);
+
+		// Event
+		if (changed) {
 			this._onDidChangeStorage.fire({ key, external: false });
 		}
 
-		return this.database.updateItems({
-			insert: insert.size > 0 ? insert : undefined,
-			delete: toDelete.size > 0 ? toDelete : undefined,
-			notifyImmediately: true
-		});
+		if (valueStr === undefined) {
+			return this.database.updateItems({ delete: new Set([key]), notifyImmediately: true });
+		}
+
+		return this.database.updateItems({ insert: new Map([[key, valueStr]]), notifyImmediately: true });
 	}
 
 	private async flushPending(): Promise<void> {

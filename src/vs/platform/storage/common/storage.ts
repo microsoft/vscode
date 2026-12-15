@@ -707,23 +707,27 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 			throw new Error(`Cannot store '${key}' because there is no storage for its scope`);
 		}
 
-		// The key and its target are written in one update. The key targets
-		// are read from the storage, and not from `getKeyTargets`: after the
-		// storage was closed, `store` still adds targets there for keys that
-		// it does not store.
-		const items = new Map<string, StorageValue>([[key, value]]);
+		// The key targets are read from the storage, and not from
+		// `getKeyTargets`: after the storage was closed, `store` still adds
+		// targets there for keys that it does not store.
 		const keyTargets = loadKeyTargets(storage);
-		if (setKeyTarget(keyTargets, key, isUndefinedOrNull(value) ? undefined : target)) {
-			items.set(TARGET_KEY, JSON.stringify(keyTargets));
-		}
+		const didChangeKeyTargets = setKeyTarget(keyTargets, key, isUndefinedOrNull(value) ? undefined : target);
 
 		// Update our datastructures but send events only after
-		let written: Promise<void> = Promise.resolve();
+		const written: Promise<void>[] = [];
 		this.withPausedEmitters(() => {
-			written = storage.setImmediately(items);
+
+			// Store actual value. It is sent before its target, so that another
+			// window does not list a new key before it can read the value.
+			written.push(storage.setImmediately(key, value));
+
+			// Update key-target map
+			if (didChangeKeyTargets) {
+				written.push(storage.setImmediately(TARGET_KEY, JSON.stringify(keyTargets)));
+			}
 		});
 
-		return written;
+		await Promise.all(written);
 	}
 
 	async log(): Promise<void> {
