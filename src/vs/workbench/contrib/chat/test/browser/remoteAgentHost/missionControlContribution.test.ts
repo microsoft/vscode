@@ -1054,9 +1054,9 @@ suite('Mission Control sharing service', () => {
 		}));
 	}
 
-	test('explains that a rejection for an account without a GitHub Copilot plan requires Copilot', () => runWithFakedTimers({}, async () => {
+	test('explains that a rejection requires GitHub Copilot only for an account that can sign up for it', () => runWithFakedTimers({}, async () => {
 		const failures: { reason: GitHubEnvironmentSharingFailureReason; message: string }[] = [];
-		for (const entitlement of [ChatEntitlement.Available, ChatEntitlement.Unavailable, ChatEntitlement.Pro]) {
+		for (const entitlement of [ChatEntitlement.Available, ChatEntitlement.Unavailable, ChatEntitlement.Unresolved, ChatEntitlement.Pro]) {
 			const { sharing } = fixture({
 				entitlement,
 				configure: async options => { if (options) { throw Object.assign(new Error('Forbidden'), { status: 403, code: 'forbidden' }); } },
@@ -1064,7 +1064,7 @@ suite('Mission Control sharing service', () => {
 			await sharing.setEnabled(true).catch(error => failures.push({ reason: error.reason, message: error.message }));
 		}
 		const copilotRequired = { reason: 'copilotRequired', message: 'Sharing this computer as a GitHub environment requires GitHub Copilot. Set up Copilot or use a Dev Tunnel.' };
-		assert.deepStrictEqual(failures.map(failure => failure.reason === 'connection' ? { reason: failure.reason } : failure), [copilotRequired, copilotRequired, { reason: 'connection' }]);
+		assert.deepStrictEqual(failures.map(failure => failure.reason === 'connection' ? { reason: failure.reason } : failure), [copilotRequired, { reason: 'connection' }, { reason: 'connection' }, { reason: 'connection' }]);
 	}));
 
 	test('explains how to recover from an Agent Host account mismatch without retrying', () => runWithFakedTimers({}, async () => {

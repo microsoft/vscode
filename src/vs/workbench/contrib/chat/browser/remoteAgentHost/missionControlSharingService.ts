@@ -502,8 +502,8 @@ export class MissionControlSharingService extends Disposable implements IMission
 				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.policyDisabled', "Your organization does not allow sharing this computer as a GitHub environment."), 'policyDisabled', { cause: error, diagnostic });
 			}
 			const { errorCategory } = getConnectionTelemetryError(diagnostic);
-			const entitlement = this._entitlement.entitlement;
-			if (errorCategory === 'authorization' && (entitlement === ChatEntitlement.Available || entitlement === ChatEntitlement.Unavailable)) {
+			// Only an account that can sign up for Copilot Free is known to have no plan. Unavailable is also the fallback for plans the client does not recognize.
+			if (errorCategory === 'authorization' && this._entitlement.entitlement === ChatEntitlement.Available) {
 				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.copilotRequired', "Sharing this computer as a GitHub environment requires GitHub Copilot. Set up Copilot or use a Dev Tunnel."), 'copilotRequired', { cause: error, diagnostic });
 			}
 			let message: string;
