@@ -606,7 +606,11 @@ export const IViewDescriptorService = createDecorator<IViewDescriptorService>('v
 
 export enum ViewVisibilityState {
 	Default = 0,
-	Expand = 1
+	Expand = 1,
+	/**
+	 * Keep the visibility the views had in their previous container (ignoring `when` clauses) and expand them.
+	 */
+	Preserve = 2
 }
 
 export interface IViewDescriptorService {
@@ -646,6 +650,44 @@ export interface IViewDescriptorService {
 	moveViewToLocation(view: IViewDescriptor, location: ViewContainerLocation, reason?: string): void;
 
 	reset(): void;
+
+	// Locations
+
+	/**
+	 * Fires when this window changes where view containers and views are and stores it, such as when the user moves one or resets their
+	 * locations (see {@link getViewLocationCustomizations}). Not when the window gets other locations, from another window or with
+	 * {@link setWindowViewLocationCustomizations}.
+	 */
+	readonly onDidChangeViewLocationCustomizations: Event<void>;
+
+	/**
+	 * Returns where the user moved view containers and views, as stored, also those that are not registered in this window, such as
+	 * those of extensions that are not installed.
+	 */
+	getViewLocationCustomizations(): IViewLocationCustomizations;
+
+	/**
+	 * Gives the window its own locations of view containers and views, which it keeps for its workspace, and moves them there, so that
+	 * moving one changes neither the other windows of the profile nor the profile. With `undefined`, the window shares those of the
+	 * profile again. Whether the badges of a view container show stays shared with the profile.
+	 */
+	setWindowViewLocationCustomizations(customizations: IViewLocationCustomizations | undefined): void;
+
+	/**
+	 * Whether a view container is one that windows create for views that the user moves into a part of their own. Such a view container
+	 * exists only while the view locations have its location; for other view containers, no location means their default part.
+	 */
+	isGeneratedViewContainer(id: string): boolean;
+}
+
+/**
+ * Where the user moved view containers and views: the part of each view container that is not in its default part, also of each view
+ * container that the window created for views that were moved into a part of their own, and the view container of each view that is not
+ * in its default view container, by their identifiers.
+ */
+export interface IViewLocationCustomizations {
+	readonly viewContainerLocations: { readonly [viewContainerId: string]: ViewContainerLocation };
+	readonly viewLocations: { readonly [viewId: string]: string };
 }
 
 // Custom views

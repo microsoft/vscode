@@ -1409,6 +1409,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		moveSessionTools: () => { },
 		clearSessionTools: () => { },
 		acquireSessionTools: () => ({ object: constObservable([]), dispose() { } }),
+		whenStartupToolsRegistered: () => Promise.resolve(),
 	};
 	instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 	instantiationService.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
@@ -1485,7 +1486,7 @@ function createContribution(disposables: DisposableStore, opts?: { backendSessio
 	}
 	if (opts?.nextActionPrediction) {
 		instantiationService.stubInstance(AgentHostNextActionPrediction, { bind: () => Disposable.None, isServed: () => false, attributionFor: () => undefined, dispose: () => { }, ...opts.nextActionPrediction });
-		agentHostService.subscribeCustomChannel = () => { throw new Error('Next Action Prediction is stubbed'); };
+		agentHostService.subscribeConnectionChannel = () => { throw new Error('Next Action Prediction is stubbed'); };
 	}
 
 	const listController = createSessionListController(disposables, instantiationService, agentHostService, 'agent-host-copilot', 'copilot', undefined, opts?.useSessionTitleForDefaultChat);
@@ -4444,6 +4445,34 @@ suite('AgentHostChatContribution', () => {
 				sentSummaryMatches: true,
 				sentOutputLength: largeOutput.length,
 			});
+		}));
+
+		test('a requested suggestion goes to the host after the text the user just typed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const asked: (string | undefined)[][] = [];
+			// A runtime from before it dropped `outcome` still sends it with the suggestion.
+			const outcomes = [{ outcome: 'produced' as const, suggestionId: 's' }, { reason: 'declined' }];
+			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
+				nextActionPrediction: {
+					suggest: () => {
+						asked.push(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatDraftChanged ? [action.draft?.text] : []));
+						return Promise.resolve(outcomes[asked.length - 1]);
+					},
+					showRequested: () => true,
+				},
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/requested-suggestion' });
+			const { inputModel } = createDraftInputModel({ attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined, inputText: '', selections: [], contrib: {} });
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, inputModel, getRequests: () => [upcastPartial<IChatRequestModel>({ id: 'req-1' })], startEditingSession: () => { }, onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
+			const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire(chatTurnComplete(turnId!, 1000));
+			await turnPromise;
+			agentHostService.dispatchedActions.length = 0;
+			inputModel.setState({ inputText: 'run the' });
+			const produced = await sessionHandler.requestInputSuggestion(sessionResource);
+			const abstained = await sessionHandler.requestInputSuggestion(sessionResource);
+			assert.deepStrictEqual({ produced, abstained, asked }, { produced: true, abstained: false, asked: [['run the'], ['run the']] });
 		}));
 
 		test('restores paused location and distinct debug variables in synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -24204,7 +24233,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(bound, ['/shipped']);
 		});
 
-		test('a send or a queued message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
+		test('a send, a queued message or a steering message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
 				nextActionPrediction: { attributionFor: (_resource, text) => text === 'Run the tests' ? { id: 'taken' } : undefined },
 			});
@@ -24230,13 +24259,13 @@ suite('AgentHostChatContribution', () => {
 			const chatModel = createPendingChatModel(resource, pending);
 			chatService.setSession(resource, chatModel.model);
 			agentHostService.dispatchedActions.length = 0;
-			for (const [id, text] of [['taken', 'Run the tests'], ['typed', 'Run them all']]) {
-				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind: ChatRequestQueueKind.Queued, sendOptions: {} });
+			for (const [id, text, kind] of [['taken', 'Run the tests', ChatRequestQueueKind.Queued], ['typed', 'Run them all', ChatRequestQueueKind.Queued], ['steered', 'Run the tests', ChatRequestQueueKind.Steering]] as const) {
+				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind, sendOptions: {} });
 			}
 			chatModel.firePendingRequestsChanged();
 			assert.deepStrictEqual({ sent, queued: metas() }, {
 				sent: [[ActionType.ChatTurnStarted, 'taken']],
-				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined]],
+				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined], [ActionType.ChatPendingMessageSet, 'taken']],
 			});
 		});
 

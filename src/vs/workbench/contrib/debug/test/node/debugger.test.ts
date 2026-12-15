@@ -224,4 +224,31 @@ suite('Debug - Debugger', () => {
 		assert.ok(warningMessage);
 		assert.match(warningMessage, /^Ignoring malformed debug configuration schema properties for type 'mock': malformed$/);
 	});
+
+	test('getSchemaAttributes accepts variables in enum properties', () => {
+		const enumContribution: IDebuggerContribution = {
+			...debuggerContribution,
+			configurationAttributes: {
+				launch: {
+					properties: {
+						console: { type: 'string', description: 'Console', enum: ['a', 'b'], enumDescriptions: ['A', 'B'], anyOf: [{ minLength: 2 }] }
+					}
+				}
+			}
+		};
+		const enumDebugger = new Debugger(adapterManager, enumContribution, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, undefined!, undefined!, new NullLogService());
+
+		const attributes = enumDebugger.getSchemaAttributes({ common: { properties: {} } });
+
+		const consoleSchema = attributes![0].properties!['console'];
+		assert.deepStrictEqual({ type: consoleSchema.type, enum: consoleSchema.enum, anyOf: consoleSchema.anyOf }, {
+			type: 'string',
+			enum: undefined,
+			anyOf: [
+				{ enum: ['a', 'b'], enumDescriptions: ['A', 'B'], markdownEnumDescriptions: undefined, anyOf: [{ minLength: 2 }] },
+				{ type: 'string', pattern: '\\$\\{[^}]+\\}' }
+			]
+		});
+		assert.deepStrictEqual(attributes![0].properties!['type'].enum, ['mock']);
+	});
 });

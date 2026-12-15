@@ -4312,6 +4312,19 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('mirrors the local proxy to a remote extension host on connect only when its server uses the host proxy', async () => {
+		const mirroredProxy = async (useHostProxy: boolean) => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const configurationService = new TestConfigurationService({ 'http.proxy': 'http://127.0.0.1:8888' });
+			const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+host', transport, { useHostProxy: () => useHostProxy }, new NullLogService(), createPermissionService(), configurationService, NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+			await connectClient(client, transport);
+			return findRootConfigValue(transport.sentMessages, 'http.proxy');
+		};
+
+		assert.deepStrictEqual({ useHostProxy: await mirroredProxy(true), remoteProxy: await mirroredProxy(false) }, { useHostProxy: 'http://127.0.0.1:8888', remoteProxy: '' });
+	});
+
 	test('forwards the repo-info telemetry debug switch on connect and change', async () => {
 		const configurationService = new TestConfigurationService({ [DISABLE_REPO_INFO_TELEMETRY_SETTING_ID]: true });
 		const { client, transport } = createClient(disposables.add(new TestProtocolTransport()), createPermissionService(), undefined, new NullLogService(), configurationService);
@@ -4917,7 +4930,7 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+	test('a connection channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
 		const connections: TestProtocolTransport[] = [];
 		const trust = createWorkspaceTrustServices();
 		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
@@ -4940,7 +4953,7 @@ suite('AgentHostProtocolClient', () => {
 			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
 		await client.connect();
 		const received: unknown[] = [];
-		const subscription = client.subscribeCustomChannel('x-test:/c');
+		const subscription = client.subscribeConnectionChannel('x-test:/c');
 		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
 		disposables.add(subscription.onDidAction(action => received.push(action.type)));
 		const others: string[] = [];
@@ -4956,7 +4969,7 @@ suite('AgentHostProtocolClient', () => {
 		const reconnected = Event.toPromise(client.onDidReconnect);
 		connections[0].fireClose();
 		// A subscription made while the client reconnects subscribes once.
-		disposables.add(client.subscribeCustomChannel('x-test:/d'));
+		disposables.add(client.subscribeConnectionChannel('x-test:/d'));
 		await reconnected;
 		await timeout(0);
 		// A relay client re-authenticates on the same connection, after the host closed its channels.
@@ -9971,6 +9984,17 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireWireMessage({ jsonrpc: '2.0', id: retry.id, result: { flowControl } });
 				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
 				assert.deepStrictEqual({ params: retry.params, snapshot: await pending }, { params: offer, snapshot });
+			});
+
+			test('does not send a subscribe released while waiting for a reconnect', async () => {
+				const { client, transports } = await fixture();
+				const { transport, request } = await beginRecovery(client, transports);
+				const chat = URI.parse('ahp-chat://tenant/released');
+				client.getSubscription(StateComponents.Chat, chat, 'test').dispose();
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				assert.deepStrictEqual({ subscribed: findRequest(transport, 'subscribe') !== undefined, unsubscribed: findNotification(transport, 'unsubscribe')?.params }, { subscribed: false, unsubscribed: { channel: chat.toString() } });
 			});
 		});
 

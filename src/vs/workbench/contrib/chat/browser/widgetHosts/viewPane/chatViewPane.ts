@@ -45,12 +45,13 @@ import { editorBackground } from '../../../../../../platform/theme/common/colorR
 import { ChatViewTitleControl } from './chatViewTitleControl.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { isDark } from '../../../../../../platform/theme/common/theme.js';
+import { SIDE_BAR_FOREGROUND } from '../../../../../common/theme.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IViewPaneOptions, ViewPane } from '../../../../../browser/parts/views/viewPane.js';
 import { Memento } from '../../../../../common/memento.js';
-import { SIDE_BAR_FOREGROUND } from '../../../../../common/theme.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../common/views.js';
 import { ILifecycleService, StartupKind } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../../common/widget/chatLayoutService.js';
 import { IChatViewTitleActionContext } from '../../../common/actions/chatActions.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -234,6 +235,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		@IAccountPolicyGateService private readonly accountPolicyGateService: IAccountPolicyGateService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IAgentHostUntitledProvisionalSessionService private readonly provisionalSessionService: IAgentHostUntitledProvisionalSessionService,
+		@IChatLayoutService private readonly chatLayoutService: IChatLayoutService,
 	) {
 		super(options, keybindingService2, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.element.classList.add('chat-viewpane-container');
@@ -446,6 +448,11 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this.viewPaneContainer = parent;
 		this.viewPaneContainer.classList.add('chat-viewpane');
 		this.updateViewPaneClasses(false);
+
+		// Align the title and sessions controls with the chat content width
+		this._register(autorun(reader => {
+			parent.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.chatLayoutService.maxContentWidth.read(reader)));
+		}));
 
 		// Controls wrapper — sessions + chat live inside here
 		const controlsWrapper = append(parent, $('.voice-agent-controls-wrapper'));
@@ -1296,7 +1303,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 				dndChat: chatControlsContainer,
 			},
 			{
-				listForeground: SIDE_BAR_FOREGROUND,
+				listForeground: locationBasedColors.foreground && this.themeService.getColorTheme().getColor(locationBasedColors.foreground) ? locationBasedColors.foreground : SIDE_BAR_FOREGROUND,
 				listBackground: locationBasedColors.background,
 				listShadow: locationBasedColors.listOverrideStyles.treeStickyScrollShadow,
 				overlayBackground: locationBasedColors.overlayBackground,

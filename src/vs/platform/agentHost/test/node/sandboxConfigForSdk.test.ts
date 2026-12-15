@@ -426,6 +426,30 @@ suite('buildSandboxConfigForSdk', () => {
 			});
 		});
 
+		test('preserves managed Windows, POSIX and relative paths in the SDK payload on Windows', () => {
+			const paths = {
+				readwritePaths: ['C:\\fixture', '/fixture'],
+				readonlyPaths: ['./reference'],
+				deniedPaths: ['/private', 'C:/private', 'C:\\private'],
+			};
+			const result = buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, paths), undefined, { enabled: true, ...paths });
+			assert.deepStrictEqual(result, expectedSandboxConfig(paths));
+		});
+
+		test('keeps managed denials verbatim while normalizing local grants and comparing Windows separators', () => {
+			const paths = {
+				deniedPaths: ['C:/local', 'C:\\private', 'C:/private'],
+				readonlyPaths: ['C:\\private', 'C:/read'],
+				readwritePaths: ['C:\\read', 'C:/work'],
+			};
+			const result = buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, paths), ['C:/private', 'C:/generated'], { enabled: true, deniedPaths: ['C:/private'] });
+			assert.deepStrictEqual(result?.userPolicy?.filesystem, {
+				deniedPaths: ['C:\\local', 'C:/private'],
+				readonlyPaths: ['C:\\read', 'C:\\generated'],
+				readwritePaths: ['C:\\work'],
+			});
+		});
+
 		test('ignores legacy per-OS paths without fallback or merging', () => {
 			const cfg: ISandboxConfigValue = {
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,

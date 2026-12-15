@@ -206,9 +206,9 @@ export function buildSandboxConfigForSdk(
 		userPolicy: {
 			...(denied.size || readonly.size || readwrite.size ? {
 				filesystem: {
-					...(denied.size ? { deniedPaths: [...denied] } : {}),
-					...(readonly.size ? { readonlyPaths: [...readonly] } : {}),
-					...(readwrite.size ? { readwritePaths: [...readwrite] } : {}),
+					...(denied.size ? { deniedPaths: toSdkPaths(denied, managedPolicy?.deniedPaths, os) } : {}),
+					...(readonly.size ? { readonlyPaths: toSdkPaths(readonly, managedPolicy?.readonlyPaths, os) } : {}),
+					...(readwrite.size ? { readwritePaths: toSdkPaths(readwrite, managedPolicy?.readwritePaths, os) } : {}),
 				},
 			} : {}),
 			...(typeof allowNetwork === 'boolean' || allowLocalNetwork !== undefined || allowedHosts?.length || blockedHosts?.length ? {
@@ -460,6 +460,15 @@ function resolveUserPaths(
 		}
 	}
 	return { denied, readonly, readwrite };
+}
+
+/** The runtime checks managed paths verbatim, even when multiple spellings share one Windows comparison key. */
+function toSdkPaths(paths: ReadonlySet<string>, managedPaths: readonly string[] | undefined, os: OperatingSystem): string[] {
+	if (os !== OperatingSystem.Windows || !managedPaths?.length) {
+		return [...paths];
+	}
+	const managedByPath = Map.groupBy(new Set(managedPaths), path => normalizeSandboxFileSystemPath(path, os));
+	return [...paths].flatMap(path => managedByPath.get(path) ?? path);
 }
 
 function partitionAttachedPaths(

@@ -38,6 +38,16 @@ class TestToolBar extends ToolBar {
 	}
 }
 
+/** Renders an action of its own instead of the one it was created for, like the kernel picker of notebooks. */
+class OtherActionViewItem extends FixedWidthActionViewItem {
+
+	constructor(action: IAction) {
+		const rendered = new Action(`rendered.${action.id}`, action.label);
+		super(rendered, 22);
+		this._register(rendered);
+	}
+}
+
 const contextMenuProvider: IContextMenuProvider = {
 	showContextMenu: () => { }
 };
@@ -579,6 +589,36 @@ suite('ToolBar', () => {
 			visibleActions: ['visible.a', 'visible.b'],
 			overflow: false,
 		});
+	});
+
+	test('restores actions in order when a view item renders another action than it was created for', () => {
+		let availableWidth = 200;
+		const toolbar = store.add(new TestToolBar(container, contextMenuProvider, {
+			responsiveBehavior: {
+				enabled: true,
+				kind: 'all',
+				actionMinWidth: 22,
+				reserveMinWidth: false,
+				getAvailableWidth: () => availableWidth,
+			},
+			actionViewItemProvider: action => action.id === 'picker' ? new OtherActionViewItem(action) : new FixedWidthActionViewItem(action, 22),
+		}));
+		toolbar.setActions(['picker', 'a', 'b', 'c', 'd'].map(id => store.add(new Action(id, id.toUpperCase()))));
+
+		const shown = () => Array.from({ length: toolbar.getItemsLength() }, (_, index) => toolbar.getItemAction(index)?.id);
+		const results = [shown()];
+		availableWidth = 4 * 26;
+		toolbar.relayout();
+		results.push(shown());
+		availableWidth = 200;
+		toolbar.relayout();
+		results.push(shown());
+
+		assert.deepStrictEqual(results, [
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+			['rendered.picker', 'a', 'b', ToggleMenuAction.ID],
+			['rendered.picker', 'a', 'b', 'c', 'd'],
+		]);
 	});
 
 	test('can keep compact actions visible instead of overflowing', () => {

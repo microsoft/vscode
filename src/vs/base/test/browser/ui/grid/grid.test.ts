@@ -584,6 +584,41 @@ suite('Grid', function () {
 		});
 	});
 
+	test('relayout before exiting maximized view restores previous sizes', function () {
+		const view1 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
+		const grid = store.add(new Grid(view1, { proportionalLayout: true }));
+		container.appendChild(grid.element);
+
+		grid.layout(800, 600);
+
+		const view2 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
+		grid.addView(view2, Sizing.Distribute, view1, Direction.Right);
+		grid.resizeView(view1, { width: 600, height: 600 });
+
+		// Mimic the workbench centering the grid while a view is maximized
+		const events: string[] = [];
+		store.add(grid.onWillChangeViewMaximized(maximized => {
+			events.push(`will ${maximized}`);
+			if (!maximized) {
+				grid.layout(800, 600);
+			}
+		}));
+		store.add(grid.onDidChangeViewMaximized(maximized => {
+			events.push(`did ${maximized}`);
+			if (maximized) {
+				grid.layout(500, 600);
+			}
+		}));
+
+		grid.maximizeView(view1);
+		grid.exitMaximizedView();
+
+		assert.deepStrictEqual({ events, sizes: [view1.size, view2.size] }, {
+			events: ['will true', 'did true', 'will false', 'did false'],
+			sizes: [[600, 600], [200, 600]],
+		});
+	});
+
 	test('changing orientation restores maximized visibility before replacing nodes', function () {
 		const view1 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
 		const grid = store.add(new Grid(view1));
