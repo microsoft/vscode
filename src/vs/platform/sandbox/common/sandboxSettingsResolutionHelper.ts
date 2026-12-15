@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { AgentSandboxEnabledSettingValue, AgentSandboxEnabledValue, IAgentSandboxUserConfiguredPaths, isAgentSandboxEnabledValue } from './settings.js';
+import { OperatingSystem } from '../../../base/common/platform.js';
+import { AgentSandboxEnabledSettingValue, AgentSandboxEnabledValue, IAgentSandboxUserConfiguredPaths, isAgentSandboxEnabledValue, normalizeSandboxFileSystemPath } from './settings.js';
 
 type SandboxFileSystemPaths = Readonly<{
 	readwritePaths?: readonly string[];
@@ -73,11 +74,13 @@ export class SandboxSettingsResolutionHelper {
 	static resolveFileSystemPaths(
 		local: SandboxFileSystemPaths | undefined,
 		managed: SandboxFileSystemPaths | undefined,
+		os?: OperatingSystem,
 	): IAgentSandboxUserConfiguredPaths {
+		const localPaths = (paths: readonly string[] | undefined) => os === undefined ? paths ?? [] : (paths ?? []).map(path => normalizeSandboxFileSystemPath(path, os));
 		return {
-			readwritePaths: [...new Set(managed?.readwritePaths ?? local?.readwritePaths ?? [])],
-			readonlyPaths: [...new Set(managed?.readonlyPaths ?? local?.readonlyPaths ?? [])],
-			deniedPaths: [...new Set([...(local?.deniedPaths ?? []), ...(managed?.deniedPaths ?? [])])],
+			readwritePaths: [...new Set(managed?.readwritePaths ?? localPaths(local?.readwritePaths))],
+			readonlyPaths: [...new Set(managed?.readonlyPaths ?? localPaths(local?.readonlyPaths))],
+			deniedPaths: [...new Set([...localPaths(local?.deniedPaths), ...(managed?.deniedPaths ?? [])])],
 		};
 	}
 }

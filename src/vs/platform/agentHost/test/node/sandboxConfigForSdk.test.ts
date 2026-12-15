@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { dirname, join } from '../../../../base/common/path.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
 import { isEqualOrParent } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -18,6 +19,7 @@ import { MessageAttachmentKind, type MessageAttachment } from '../../common/stat
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey, sandboxConfigSchema, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxUserConfiguredPaths } from '../../../sandbox/common/settings.js';
+import { SandboxSettingsResolutionHelper } from '../../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { buildSandboxConfigForSdk, resolveAttachedPathGrants, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
 import { getApplicationSandboxReadRoots } from '../../node/applicationSandboxPaths.js';
 
@@ -105,7 +107,7 @@ suite('VS Code sandbox read roots', () => {
 
 /** Builds the host-side sandbox bag with Copilot user-configured paths. */
 function sandbox(
-	_platform: NodeJS.Platform,
+	platform: NodeJS.Platform,
 	enabled: AgentSandboxEnabledValue | undefined,
 	fs?: IAgentSandboxUserConfiguredPaths,
 	hosts?: { allowedHosts?: readonly string[]; blockedHosts?: readonly string[] },
@@ -119,7 +121,7 @@ function sandbox(
 		cfg[AgentHostSandboxKey.Enabled] = enabled;
 	}
 	if (fs) {
-		cfg[AgentHostSandboxKey.UserConfiguredPaths] = fs;
+		cfg[AgentHostSandboxKey.UserConfiguredPaths] = SandboxSettingsResolutionHelper.resolveFileSystemPaths(fs, undefined, platform === 'win32' ? OperatingSystem.Windows : undefined);
 	}
 	if (hosts?.allowedHosts !== undefined) {
 		cfg[AgentHostSandboxKey.AllowedNetworkDomains] = [...hosts.allowedHosts];

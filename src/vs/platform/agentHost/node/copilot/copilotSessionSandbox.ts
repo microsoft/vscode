@@ -34,6 +34,7 @@ import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { getApplicationSandboxReadRoots } from '../applicationSandboxPaths.js';
 import { getChatSandboxBaseConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
+import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
 import { ISessionSandboxPathService } from '../sessionSandboxPathService.js';
 import { getWorkspaceSandboxScopeId, IWorkspaceSandboxPathService } from '../workspaceSandboxPathService.js';
 import type { ActionOrigin } from '../../common/state/sessionActions.js';
@@ -199,6 +200,7 @@ export class CopilotSessionSandbox extends Disposable {
 	private _configUpdateDeferred = false;
 	private _workspacePathsLoadFailed = false;
 	private _disabledForSession = false;
+	private _resumedSandboxStateUnknown = false;
 	private _launchSession: CopilotSession | undefined;
 	private _extensionHome: URI | undefined;
 	private _pendingSelection: 'on' | 'off' | 'default' | undefined;
@@ -510,14 +512,22 @@ export class CopilotSessionSandbox extends Disposable {
 		if (this.isCustomTerminalToolEnabled()) {
 			return this._options.shellManager ? this._options.shellManager.getOrCreateSandboxEngine().isEnabled() : false;
 		}
-		return this._computeConfig() !== undefined;
+		return !this._resumedSandboxStateUnknown && this._computeConfig() !== undefined;
 	}
 
 	/** Host tools outside the SDK sandbox must honor both pending enablement and the last confirmed state. */
 	requiresContainment(): boolean {
 		const target = this._target();
-		return this._configurationService.getChatSandboxEnabled(target) === true
+		return this._requiresRuntimeContainment(target)
 			|| getSessionSandboxConfig(this._configurationService, target, this._options.platform).enabled === AgentSandboxEnabledValue.On;
+	}
+
+	getBrowserNetworkRestrictions(target: IAgentChatConfigurationTarget, clientToolName: string) {
+		return getCopilotBrowserSandboxNetworkRestrictions(this._configurationService, target, clientToolName, this._requiresRuntimeContainment(target));
+	}
+
+	private _requiresRuntimeContainment(target: IAgentChatConfigurationTarget): boolean {
+		return this._resumedSandboxStateUnknown || this._configurationService.getChatSandboxEnabled(target) === true;
 	}
 
 	private _target(): IAgentChatConfigurationTarget {
@@ -704,6 +714,7 @@ export class CopilotSessionSandbox extends Disposable {
 				throw new Error(result.kind === 'text' && result.text.trim() ? result.text : localize('copilot.sandbox.changeRejected', "Copilot SDK did not confirm the sandbox change for this session."));
 			}
 			this._disabledForSession = !enabled;
+			this._resumedSandboxStateUnknown = false;
 			this._appliedConfig = undefined;
 			this._configurationService.setChatSandboxEnabled(target, enabled);
 			await measureAgentProviderOperation(recorder, 'sandboxDiagnostics', () => this.updateDiagnostics(enabled ? base : { enabled: false }));
@@ -726,11 +737,15 @@ export class CopilotSessionSandbox extends Disposable {
 					return;
 				}
 				if (!result.applied) {
-					this._configurationService.reportChatSandboxConflict(target, result.message);
+					if (isResume) {
+						this._resumedSandboxStateUnknown = true;
+					}
+					this._configurationService.reportChatSandboxConflict(target, result.message, isResume);
 					return;
 				}
 			}
 			this._appliedConfig = serialized;
+			this._resumedSandboxStateUnknown = false;
 			this._disabledForSession = false;
 			this._configurationService.setChatSandboxEnabled(target, sandboxConfig.enabled);
 			if (isResume && requestedSelection === undefined && sandboxConfig.enabled

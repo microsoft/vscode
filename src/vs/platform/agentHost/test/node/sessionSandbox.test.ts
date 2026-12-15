@@ -470,7 +470,7 @@ suite('Session sandbox configuration', () => {
 			readonlyPaths: [],
 			deniedPaths: ['/shared-denied', '/managed-denied'],
 		});
-		const read = () => sessions.map(session => buildSandboxConfigForSdk('linux', getSessionSandboxConfig(configuration, { session: session, chat: buildDefaultChatUri(session) }))?.userPolicy?.filesystem);
+		const read = () => sessions.map(session => buildSandboxConfigForSdk('linux', getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux'))?.userPolicy?.filesystem);
 		const resolved = read();
 		configuration.setSessionSandboxPolicy(owner, { enabled: true });
 		assert.deepStrictEqual({
@@ -492,6 +492,25 @@ suite('Session sandbox configuration', () => {
 				readonlyPaths: ['/local-read'],
 				deniedPaths: ['/local-denied', '/shared-denied'],
 			},
+		});
+	});
+
+	test('preserves managed path spelling on Windows without losing local denials or granting denied paths', () => {
+		const { configuration, create } = setupSession();
+		const session = create('windows', { sandboxEnabled: 'on' });
+		configuration.updateRootConfig({ sandbox: { [AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/private', 'C:/local'] } } });
+		const policy = {
+			enabled: true,
+			readwritePaths: ['/workspaces/project', 'C:/shared', 'C:/local'],
+			readonlyPaths: ['/Users/shared', 'C:/read'],
+			deniedPaths: ['/private', 'C:/secret'],
+		};
+		configuration.setSessionSandboxPolicy(session, policy);
+		const effective = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'win32');
+		assert.deepStrictEqual(buildSandboxConfigForSdk('win32', effective, ['C:/extra'], policy)?.userPolicy?.filesystem, {
+			deniedPaths: ['\\private', 'C:\\local', '/private', 'C:/secret'],
+			readonlyPaths: ['/Users/shared', 'C:/read'],
+			readwritePaths: ['/workspaces/project', 'C:/shared'],
 		});
 	});
 
@@ -603,11 +622,10 @@ suite('Session sandbox configuration', () => {
 			parse({ error: { ...error, id: 1 } }),
 			parse({ error: { ...error, message: 1 } }),
 			parse({ error: { ...error, clientId: 'client', clientSeq: 1 } }),
-			parse({ error: { clientId: 'client', clientSeq: 1, message: 'Rejected' } }),
 		], [
 			{ enabled: undefined, error },
 			{ enabled: false, error },
-			undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+			undefined, undefined, undefined, undefined, undefined, undefined,
 		]);
 	});
 
@@ -655,6 +673,21 @@ suite('Session sandbox configuration', () => {
 			],
 			values: { sandboxEnabled: 'on', mode: 'interactive' },
 			state: { enabled: true, rejectedSelection: true, error: { clientId: 'client', clientSeq: 1, message: 'SDK rejected update' } },
+		});
+	});
+
+	test('reports a rejected picker change to its client without inventing a rollback after a resume conflict', () => {
+		const { manager, configuration, create } = setupSession();
+		const session = create('unconfirmed-picker', { sandboxEnabled: 'off' });
+		const target = { session, chat: buildDefaultChatUri(session) };
+		configuration.setChatSandboxEnabled(target, false);
+		configuration.reportChatSandboxConflict(target, 'Resume conflict', true);
+		const origin = { clientId: 'picker', clientSeq: 2 };
+		manager.dispatchClientAction(session, { type: ActionType.SessionConfigChanged, config: { sandboxEnabled: 'on' } }, origin);
+		configuration.rejectChatSandboxChange(target, configuration.getChatConfigValues(target), origin, 'Change rejected');
+
+		assert.deepStrictEqual(readChatSandboxState(manager.getSessionState(session), target.chat), {
+			enabled: undefined, rejectedSelection: true, error: { ...origin, message: 'Change rejected' },
 		});
 	});
 
@@ -1479,7 +1512,7 @@ suite('Session sandbox configuration', () => {
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/private'] },
 			}
 		});
-		const effective = getSessionSandboxConfig(configuration, { session: owner, chat: buildDefaultChatUri(owner) });
+		const effective = getSessionSandboxConfig(configuration, { session: owner, chat: buildDefaultChatUri(owner) }, 'linux');
 		const sdk = buildSandboxConfigForSdk('linux', effective);
 		assert.deepStrictEqual({
 			host: effective?.enabled,

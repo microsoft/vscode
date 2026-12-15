@@ -51,9 +51,9 @@ export function getSessionSandboxConfig(configuration: IAgentConfigurationServic
 		...getSessionSandboxOverrides(configuration, target),
 	};
 	const policy = configuration.getSessionSandboxPolicy(target.session);
+	const os = platform === 'win32' ? OperatingSystem.Windows : platform === 'darwin' ? OperatingSystem.Macintosh : OperatingSystem.Linux;
 	const sessionPaths = configuration.getSessionSandboxPaths(target.session);
 	if (workspacePaths || sessionPaths) {
-		const os = platform === 'win32' ? OperatingSystem.Windows : platform === 'darwin' ? OperatingSystem.Macintosh : OperatingSystem.Linux;
 		for (const paths of [workspacePaths, sessionPaths]) {
 			if (paths) {
 				sandbox[AgentHostSandboxKey.UserConfiguredPaths] = resolveSessionSandboxPaths(sandbox[AgentHostSandboxKey.UserConfiguredPaths], paths, os);
@@ -80,18 +80,13 @@ export function getSessionSandboxConfig(configuration: IAgentConfigurationServic
 		|| policy?.readonlyPaths !== undefined || policy?.deniedPaths !== undefined) {
 		sandbox[AgentHostSandboxKey.UserConfiguredPaths] = SandboxSettingsResolutionHelper.resolveFileSystemPaths(
 			sandbox[AgentHostSandboxKey.UserConfiguredPaths],
-			policy && {
-				readwritePaths: policy.readwritePaths ? [...policy.readwritePaths] : undefined,
-				readonlyPaths: policy.readonlyPaths ? [...policy.readonlyPaths] : undefined,
-				deniedPaths: policy.deniedPaths ? [...policy.deniedPaths] : undefined,
-			},
+			policy, os,
 		);
 	}
 	const fileSystemKey = platform === 'win32' ? AgentHostSandboxKey.WindowsFileSystem
 		: platform === 'darwin' ? AgentHostSandboxKey.MacFileSystem : AgentHostSandboxKey.LinuxFileSystem;
 	const fileSystem = sandbox[fileSystemKey];
 	if (fileSystem) {
-		const os = platform === 'win32' ? OperatingSystem.Windows : platform === 'darwin' ? OperatingSystem.Macintosh : OperatingSystem.Linux;
 		const normalized = { ...fileSystem };
 		for (const key of ['allowRead', 'allowWrite', 'denyRead', 'denyWrite'] as const) {
 			if (fileSystem[key]) {
