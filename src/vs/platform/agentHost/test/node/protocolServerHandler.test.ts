@@ -55,7 +55,7 @@ import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType, I
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { NullTelemetryService, TelemetryTrustedValue } from '../../../telemetry/common/telemetryUtils.js';
-import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
+import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
@@ -6767,7 +6767,7 @@ suite('ProtocolServerHandler', () => {
 	suite('scoped relay credentials', () => {
 		const resource = 'https://api.github.com';
 
-		async function fixture(extension?: IProtocolServerExtension, resolveRelayCredentials?: IProtocolServerConfig['resolveRelayCredentials'], withHostCredential = true, relayModelSources?: boolean) {
+		async function fixture(extension?: IProtocolServerExtension, resolveRelayCredentials?: IProtocolServerConfig['resolveRelayCredentials'], withHostCredential = true, relayModelSources?: boolean, scopedTelemetry: ITelemetryService = NullTelemetryService) {
 			const authentication = disposables.add(new AgentHostAuthenticationService(new NullLogService()));
 			const providerTokens: string[] = [];
 			const handledTokens: string[] = [];
@@ -6795,7 +6795,7 @@ suite('ProtocolServerHandler', () => {
 			const relay = disposables.add(new MockProtocolServer());
 			const scopedHandler = disposables.add(new ProtocolServerHandler(
 				agentService, stateManager, relay, { scopedRelayCredentials: true, allowExtensionMethods: false, extension, resolveRelayCredentials, relayModelSources },
-				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+				disposables.add(new AgentHostFileSystemProvider()), logService, scopedTelemetry,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
 			const connect = (clientId: string, passive = false, owner = '123', expiry?: Event<void>, reconnectSubscriptions?: readonly string[]) => {
@@ -6828,6 +6828,44 @@ suite('ProtocolServerHandler', () => {
 			};
 			return { authentication, provider, providerTokens, handledTokens, changedTokens, authentications, scopedHandler, connect, authenticate };
 		}
+
+		test('replays cached secondary assignment context after scoped relay authentication', async () => {
+			agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:scoped');
+			const f = await fixture(undefined, undefined, true, undefined, agentHostTelemetryService);
+			const secondaryNotifications = (transport: MockProtocolTransport) => transport.sent.flatMap(message => {
+				const notification = message as { method?: string; params?: unknown };
+				return !isJsonRpcResponse(message) && notification.method === SecondaryAssignmentContextChangedNotification
+					? [notification.params]
+					: [];
+			});
+
+			const active = f.connect('scoped-active');
+			const passive = f.connect('scoped-passive', true);
+			const beforeAuth = {
+				activeInitMeta: (findResponse(active.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+				passiveInitMeta: (findResponse(passive.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+				activeNotifications: secondaryNotifications(active),
+				passiveNotifications: secondaryNotifications(passive),
+			};
+
+			await f.authenticate(active, 'scoped-token');
+			await f.authenticate(passive, 'scoped-token');
+
+			assert.deepStrictEqual({
+				beforeAuth,
+				activeNotifications: secondaryNotifications(active),
+				passiveNotifications: secondaryNotifications(passive),
+			}, {
+				beforeAuth: {
+					activeInitMeta: undefined,
+					passiveInitMeta: undefined,
+					activeNotifications: [],
+					passiveNotifications: [],
+				},
+				activeNotifications: [{ assignmentContext: 'secondary:scoped' }],
+				passiveNotifications: [{ assignmentContext: 'secondary:scoped' }],
+			});
+		});
 
 		test('same-owner lanes retain separate client credentials without changing desktop providers, storage or replay', async () => {
 			const f = await fixture();
@@ -12731,6 +12769,104 @@ suite('ProtocolServerHandler', () => {
 			unauthNotifications: [],
 			unauthLateInitMeta: undefined,
 		});
+	});
+
+	test('replays cached secondary assignment context to relay clients after identity authentication, including passive and re-authenticated clients', async () => {
+		const secondaryNotifications = (transport: MockProtocolTransport) => transport.sent.flatMap(message => {
+			const notification = message as { method?: string; params?: unknown };
+			return !isJsonRpcResponse(message) && notification.method === SecondaryAssignmentContextChangedNotification
+				? [notification.params]
+				: [];
+		});
+
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:cached');
+
+		// Pre-authenticated relay receives _meta on initialize and live broadcasts.
+		const preAuthRelay = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'pre-auth-relay', false));
+		preAuthRelay.relayAuthenticated = true;
+		server.simulateConnection(preAuthRelay);
+		preAuthRelay.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'pre-auth-relay' }));
+
+		// Active relay starts unauthenticated, omits _meta on initialize, then receives cached value after authenticate.
+		const activeRelay = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'active-relay', false));
+		activeRelay.relayAuthenticated = false;
+		activeRelay.relayAuthenticate = async params => {
+			activeRelay.relayAuthenticated = true;
+			return params;
+		};
+		server.simulateConnection(activeRelay);
+		activeRelay.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'active-relay' }));
+		const activeInitMeta = (findResponse(activeRelay.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey];
+		const activeBeforeAuth = secondaryNotifications(activeRelay);
+		const activeAuthed = waitForResponse(activeRelay, 2);
+		activeRelay.simulateMessage(request(2, 'authenticate', { resource: activeRelay.relayAuthenticationResource, token: 'tok' }));
+		await activeAuthed;
+
+		// Passive relay starts unauthenticated, then receives cached value after authenticate.
+		const passiveRelay = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'passive-relay', true));
+		passiveRelay.relayAuthenticated = false;
+		passiveRelay.relayAuthenticate = async params => {
+			passiveRelay.relayAuthenticated = true;
+			return params;
+		};
+		server.simulateConnection(passiveRelay);
+		passiveRelay.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'passive-relay' }));
+		const passiveInitMeta = (findResponse(passiveRelay.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey];
+		const passiveAuthed = waitForResponse(passiveRelay, 2);
+		passiveRelay.simulateMessage(request(2, 'authenticate', { resource: passiveRelay.relayAuthenticationResource, token: 'tok' }));
+		await passiveAuthed;
+
+		// Token expiry followed by an update while expired, then re-authentication replays the latest value.
+		activeRelay.relayAuthenticated = false;
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:after-expiry');
+		const activeAfterExpiryBeforeReauth = secondaryNotifications(activeRelay);
+		const activeReauthed = waitForResponse(activeRelay, 3);
+		activeRelay.simulateMessage(request(3, 'authenticate', { resource: activeRelay.relayAuthenticationResource, token: 'tok-2' }));
+		await activeReauthed;
+
+		assert.deepStrictEqual({
+			preAuthInitMeta: (findResponse(preAuthRelay.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+			preAuthNotifications: secondaryNotifications(preAuthRelay),
+			activeInitMeta,
+			activeBeforeAuth,
+			activeAfterExpiryBeforeReauth,
+			activeNotifications: secondaryNotifications(activeRelay),
+			passiveInitMeta,
+			passiveNotifications: secondaryNotifications(passiveRelay),
+		}, {
+			preAuthInitMeta: 'secondary:cached',
+			preAuthNotifications: [{ assignmentContext: 'secondary:after-expiry' }],
+			activeInitMeta: undefined,
+			activeBeforeAuth: [],
+			activeAfterExpiryBeforeReauth: [{ assignmentContext: 'secondary:cached' }],
+			activeNotifications: [
+				{ assignmentContext: 'secondary:cached' },
+				{ assignmentContext: 'secondary:after-expiry' },
+			],
+			passiveInitMeta: undefined,
+			passiveNotifications: [
+				{ assignmentContext: 'secondary:cached' },
+				{ assignmentContext: 'secondary:after-expiry' },
+			],
+		});
+	});
+
+	test('refreshes secondary assignment context in async initialize _meta when updated while snapshots load', async () => {
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:1');
+		const barrier = agentService.subscribeBarrier = new DeferredPromise<void>();
+		const transport = disposables.add(new MockProtocolTransport());
+		server.simulateConnection(transport);
+		const initialized = waitForResponse(transport, 1);
+		transport.simulateMessage(request(1, 'initialize', {
+			clientId: 'async-secondary',
+			protocolVersions: [PROTOCOL_VERSION],
+			initialSubscriptions: [ROOT_STATE_URI, buildAnnotationsUri(sessionUri)],
+		}));
+
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:2');
+		barrier.complete();
+		const initResponse = await initialized as { readonly result: InitializeResult };
+		assert.strictEqual(initResponse.result._meta?.[AgentHostSecondaryAssignmentContextMetaKey], 'secondary:2');
 	});
 
 	test('reports client topology and attributes actions to the initiating connection', () => {

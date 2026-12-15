@@ -324,6 +324,12 @@ export interface IAgentHostProtocolClientOptions {
 	 * host folder). Evaluated via {@link IWorkspaceTrustManagementService.getUriTrustInfo}.
 	 */
 	readonly workspaceTrustCandidates?: IAgentHostWorkspaceTrustCandidates;
+	/**
+	 * Whether this connection may register the host's CAPI `secondary.assignmentcontext`
+	 * onto the workbench's telemetry service. Defaults to `false` (fail-closed) so
+	 * untrusted WebSocket/extension AHP hosts cannot inject a `TelemetryTrustedValue`.
+	 */
+	readonly acceptSecondaryAssignmentContext?: boolean;
 	/** Releases resources owned by the logical protocol client after its final disposal. */
 	readonly onDispose?: () => void;
 }
@@ -608,6 +614,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _clientProxy: IAgentHostProtocolClientOptions['clientProxy'];
 	private readonly _useHostProxy: IAgentHostProtocolClientOptions['useHostProxy'];
 	private readonly _clientForwarding: IAgentHostProtocolClientOptions['clientForwarding'];
+	private readonly _acceptSecondaryAssignmentContext: boolean;
+	private _lastSecondaryAssignmentContext: string | undefined;
 	/** Connections the host opened to the client's agents, which end with the transport they were opened on. */
 	private readonly _forwardedConnections = new Map<number, { readonly connection: IClientForwardingConnection; readonly store: DisposableStore }>();
 	/** Changes when the forwarded connections close with their transport, so ones still opening are dropped. */
@@ -724,6 +732,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._register(this._clientProxy.onDidChange(() => this._notifyClientProxyChanged()));
 		}
 		this._clientForwarding = options?.clientForwarding;
+		this._acceptSecondaryAssignmentContext = options?.acceptSecondaryAssignmentContext === true;
 		this._register(toDisposable(() => this._closeForwardedConnections()));
 		this._onDispose = options?.onDispose;
 
@@ -1057,7 +1066,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				clientInfo: this._clientInfo,
 				_meta: this._clientMeta(),
 				initialSubscriptions: [ROOT_STATE_URI],
-			}, { bypassInitializeQueue: true }));
+			}, {
+				bypassInitializeQueue: true,
+				acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+			}));
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
 			this._canSendHandshakeConfig = true;
 			const workspaceTrustReady = this._applyInitializeResult(result);
@@ -1360,12 +1372,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const restoreAuthentication = freshInitialize || !!this._resolveInitialAuthentication || !!this._resolveAdvertisedAuthentication || this._authentication.size > 0 || this._authenticationRestorePending;
 			if (!freshInitialize) {
 				this._authenticationHandshake = result;
-				// Status notifications are not replayed, so take the status and secondary assignment context the reconnect result reports.
+				// Status notifications are not replayed, so take the status the reconnect result reports.
 				transaction(tx => {
 					this._gitHubEnvironment.set(getAgentHostGitHubEnvironmentStatus(result), tx);
 					this._devTunnel.set(getAgentHostDevTunnelStatus(result), tx);
 				});
-				this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(result));
 			}
 			this._applyReconnectResult(result, freshInitialize, restoreAuthentication);
 			if (result.type === ReconnectResultType.Snapshot && resumeChat && !result.snapshots.some(s => s.resource === resumeChat.toString())) {
@@ -1505,6 +1516,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 							windowSnapshots.set(item.channel, snapshot);
 						}
 					}
+					this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value));
 				},
 			});
 			for (const channel of windowed) {
@@ -1544,7 +1556,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			clientInfo: this._clientInfo,
 			_meta: this._clientMeta(),
 			initialSubscriptions: subscriptions.filter(channel => !this._usesPagedChatHistory(URI.parse(channel))),
-		}, { bypassReconnectGate: true });
+		}, {
+			bypassReconnectGate: true,
+			acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+		});
 		this._windowedStateChannels.clear();
 		this._applyInitializeResult(initializeResult, false);
 		return {
@@ -1863,9 +1878,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _applySecondaryAssignmentContext(assignmentContext: string | undefined): void {
-		if (!assignmentContext) {
+		if (!this._acceptSecondaryAssignmentContext || !assignmentContext || assignmentContext === this._lastSecondaryAssignmentContext) {
 			return;
 		}
+		this._lastSecondaryAssignmentContext = assignmentContext;
 		this._telemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, assignmentContext);
 	}
 
@@ -1876,7 +1892,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._gitHubEnvironment.set(getAgentHostGitHubEnvironmentStatus(result), tx);
 			this._devTunnel.set(getAgentHostDevTunnelStatus(result), tx);
 		});
-		this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(result));
 		this._startRelayKeepAlive(result._meta);
 		this._serverSeq = result.serverSeq;
 		if (result.defaultDirectory) {
@@ -3996,6 +4011,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			return;
 		}
 		if (notification.method === SecondaryAssignmentContextChangedNotification) {
+			if (!this._acceptSecondaryAssignmentContext) {
+				return;
+			}
 			const assignmentContext = readSecondaryAssignmentContextChangedParams(notification.params);
 			if (assignmentContext) {
 				this._applySecondaryAssignmentContext(assignmentContext);

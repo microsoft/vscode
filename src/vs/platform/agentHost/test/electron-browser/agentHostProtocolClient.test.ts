@@ -6898,7 +6898,7 @@ suite('AgentHostProtocolClient', () => {
 		 * client plus a `transports` array recording each transport handed
 		 * out, so tests can drive handshake/reconnect interactions.
 		 */
-		function createFactoryClient(permissionService = createPermissionService(), clientInfo?: Implementation, telemetryService: ITelemetryService = NullTelemetryService, reconnectPolicy?: IRemoteAgentHostReconnectPolicy, loadEstimator?: { hasHighLoad(): boolean }, prepareReconnect?: () => Promise<void>, authentication?: Pick<IAgentHostProtocolClientOptions, 'prepareAuthentication' | 'resolveInitialAuthentication' | 'resolveAdvertisedAuthentication' | 'sealAuthenticationToken'>, power?: { onDidSuspend: Event<void>; onDidResume: Event<void> }, connectionKind?: AgentHostClientConnectionKind, assignmentService: IAssignmentService = nullAssignmentService): { client: AgentHostProtocolClient; transports: TestClientProtocolTransport[]; configurationService: TestConfigurationService } {
+		function createFactoryClient(permissionService = createPermissionService(), clientInfo?: Implementation, telemetryService: ITelemetryService = NullTelemetryService, reconnectPolicy?: IRemoteAgentHostReconnectPolicy, loadEstimator?: { hasHighLoad(): boolean }, prepareReconnect?: () => Promise<void>, authentication?: Pick<IAgentHostProtocolClientOptions, 'prepareAuthentication' | 'resolveInitialAuthentication' | 'resolveAdvertisedAuthentication' | 'sealAuthenticationToken'>, power?: { onDidSuspend: Event<void>; onDidResume: Event<void> }, connectionKind?: AgentHostClientConnectionKind, assignmentService: IAssignmentService = nullAssignmentService, acceptSecondaryAssignmentContext?: boolean): { client: AgentHostProtocolClient; transports: TestClientProtocolTransport[]; configurationService: TestConfigurationService } {
 			const transports: TestClientProtocolTransport[] = [];
 			const factory = () => {
 				const t = disposables.add(new TestClientProtocolTransport(connectionKind));
@@ -6909,7 +6909,7 @@ suite('AgentHostProtocolClient', () => {
 			const workspaceTrust = createWorkspaceTrustServices();
 			const configurationService = new TestConfigurationService();
 			const client = disposables.add(new AgentHostProtocolClient(
-				'test.example:1234', factory, clientInfo !== undefined || reconnectPolicy !== undefined || loadEstimator !== undefined || prepareReconnect !== undefined || authentication !== undefined || power !== undefined ? { clientInfo, reconnectPolicy, loadEstimator, prepareReconnect, ...authentication, ...power } : undefined, new NullLogService(), permissionService, configurationService, telemetryService, workspaceTrustEnablementService, workspaceTrust.management, workspaceTrust.request,
+				'test.example:1234', factory, clientInfo !== undefined || reconnectPolicy !== undefined || loadEstimator !== undefined || prepareReconnect !== undefined || authentication !== undefined || power !== undefined || acceptSecondaryAssignmentContext !== undefined ? { clientInfo, reconnectPolicy, loadEstimator, prepareReconnect, acceptSecondaryAssignmentContext, ...authentication, ...power } : undefined, new NullLogService(), permissionService, configurationService, telemetryService, workspaceTrustEnablementService, workspaceTrust.management, workspaceTrust.request,
 				assignmentService,
 			));
 			return { client, transports, configurationService };
@@ -10216,19 +10216,58 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
-		test('registers validated secondary assignment context from initialize, notifications, and reconnect', async () => {
-			const telemetry = new TestClientIdentityTelemetryService();
-			const { client, transports } = createFactoryClient(createPermissionService(), undefined, telemetry, immediateReconnectPolicy);
+		test('registers validated secondary assignment context only when opted in, across initialize, notifications, and reconnect', async () => {
+			// Default (fail-closed) ignores handshake metadata and live notifications so untrusted hosts cannot write TelemetryTrustedValue.
+			const untrustedTelemetry = new TestClientIdentityTelemetryService();
+			const untrusted = createFactoryClient(createPermissionService(), undefined, untrustedTelemetry, immediateReconnectPolicy);
+			await completeHandshake(untrusted.transports[0], untrusted.client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 'spoof:1' });
+			untrusted.transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'spoof:2' } });
 
-			await completeHandshake(transports[0], client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:1;flight:a' });
+			// Opted-in first-party client validates initialize, live notifications, and reconnect, preserving wire order.
+			const telemetry = new TestClientIdentityTelemetryService();
+			const { client, transports } = createFactoryClient(createPermissionService(), undefined, telemetry, immediateReconnectPolicy, undefined, undefined, undefined, undefined, undefined, nullAssignmentService, true);
+
+			// Deliver initialize response (v1) and a live notification (v2) synchronously before microtask continuation: v1 must not overwrite v2.
+			const connectPromise = client.connect();
+			transports[0].connectDeferred.complete();
+			const init = await waitForRequest(transports[0], 'initialize');
+			transports[0].fireMessage({
+				jsonrpc: '2.0',
+				id: init.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 5, snapshots: [], _meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:1;flight:a' } },
+			});
 			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'secondary:2' } });
-			// Invalid payloads are ignored without registering a trusted telemetry property.
+			await connectPromise;
+
+			// Malformed and non-string/non-object payloads are ignored without throwing or registering a trusted property.
 			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: '' } });
 			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'bad value with spaces' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 42 } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: null });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: {} });
 
+			// Reconnect with invalid _meta is ignored.
 			transports[0].fireClose();
 			await waitForReconnecting(client);
-			const replacement = await waitForTransport(transports, 1);
+			const badReconnectTransport = await waitForTransport(transports, 1);
+			badReconnectTransport.connectDeferred.complete();
+			const badReconnect = await waitForRequest(badReconnectTransport, 'reconnect');
+			badReconnectTransport.fireMessage({
+				jsonrpc: '2.0',
+				id: badReconnect.id,
+				result: {
+					type: ReconnectResultType.Replay,
+					actions: [],
+					missing: [],
+					_meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'not valid' },
+				},
+			});
+			await waitForConnectedWithin(client);
+
+			// Reconnect with valid _meta applies it synchronously.
+			badReconnectTransport.fireClose();
+			await waitForReconnecting(client);
+			const replacement = await waitForTransport(transports, 2);
 			replacement.connectDeferred.complete();
 			const reconnect = await waitForRequest(replacement, 'reconnect');
 			replacement.fireMessage({
@@ -10243,15 +10282,17 @@ suite('AgentHostProtocolClient', () => {
 			});
 			await waitForConnectedWithin(client);
 
-			// Malformed _meta on initialize is also ignored.
+			// Malformed _meta on initialize (including non-string) is ignored.
 			const invalidTelemetry = new TestClientIdentityTelemetryService();
-			const invalid = createFactoryClient(createPermissionService(), undefined, invalidTelemetry, immediateReconnectPolicy);
-			await completeHandshake(invalid.transports[0], invalid.client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 'not valid' });
+			const invalid = createFactoryClient(createPermissionService(), undefined, invalidTelemetry, immediateReconnectPolicy, undefined, undefined, undefined, undefined, undefined, nullAssignmentService, true);
+			await completeHandshake(invalid.transports[0], invalid.client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 123 });
 
 			assert.deepStrictEqual({
+				untrustedExperimentProperties: untrustedTelemetry.experimentProperties,
 				experimentProperties: telemetry.experimentProperties,
 				invalidExperimentProperties: invalidTelemetry.experimentProperties,
 			}, {
+				untrustedExperimentProperties: [],
 				experimentProperties: [
 					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:1;flight:a' },
 					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:2' },

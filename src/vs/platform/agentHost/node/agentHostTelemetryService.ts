@@ -384,7 +384,10 @@ export function updateAgentHostTelemetryLevelFromConfig(telemetryService: ITelem
 }
 
 export function isAgentHostTelemetryService(telemetryService: ITelemetryService): telemetryService is IAgentHostTelemetryService {
-	return typeof (telemetryService as IAgentHostTelemetryService).updateTelemetryLevel === 'function';
+	const candidate = telemetryService as Partial<IAgentHostTelemetryService>;
+	return typeof candidate.updateTelemetryLevel === 'function'
+		&& typeof candidate.getExperimentProperty === 'function'
+		&& typeof candidate.onDidChangeExperimentProperty === 'function';
 }
 
 async function resolveCopilotExtensionVersion(environmentService: INativeEnvironmentService, fileService: IFileService, logService: ILogService): Promise<string | undefined> {

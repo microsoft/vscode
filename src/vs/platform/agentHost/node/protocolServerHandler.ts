@@ -20,7 +20,7 @@ import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationE
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey, supportsAgentHostClientForwarding } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification, readAgentHostClientAssignmentContext, readClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
-import { AgentHostSecondaryAssignmentContextMetaKey, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification, withAgentHostSecondaryAssignmentContext, type ISecondaryAssignmentContextChangedParams } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, getAgentHostSecondaryAssignmentContextMeta, readValidSecondaryAssignmentContext, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification, type ISecondaryAssignmentContextChangedParams } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, clientGitConfigResultValidator, ClientGitCredentialExtensionMethod, clientGitCredentialResultValidator, ClientGpgKeysExtensionMethod, clientGpgKeysResultValidator, DescribeClientForwardingExtensionMethod, describeClientForwardingResultValidator, OpenClientForwardingExtensionMethod } from '../common/clientForwardingProtocol.js';
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -937,7 +937,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				if (name !== SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY) {
 					return;
 				}
-				const valid = withAgentHostSecondaryAssignmentContext(value)[AgentHostSecondaryAssignmentContextMetaKey];
+				const valid = readValidSecondaryAssignmentContext(value);
 				if (valid) {
 					this._broadcastSecondaryAssignmentContext(valid);
 				}
@@ -1223,11 +1223,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return { ...this._getGitHubEnvironmentMeta(transport), ...this._getDevTunnelMeta(transport) };
 	}
 
+	private _servesSecondaryAssignmentContext(transport: IProtocolTransport): boolean {
+		return transport.relayAuthentication?.authenticated !== false;
+	}
+
+	private _getValidSecondaryAssignmentContext(): string | undefined {
+		if (!isAgentHostTelemetryService(this._telemetryService)) {
+			return undefined;
+		}
+		return readValidSecondaryAssignmentContext(this._telemetryService.getExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY));
+	}
+
 	private _getSecondaryAssignmentContextMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostSecondaryAssignmentContextMetaKey> {
-		if (transport.relayAuthentication?.authenticated === false || !isAgentHostTelemetryService(this._telemetryService)) {
+		if (!this._servesSecondaryAssignmentContext(transport)) {
 			return {};
 		}
-		return withAgentHostSecondaryAssignmentContext(this._telemetryService.getExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY));
+		return getAgentHostSecondaryAssignmentContextMeta(this._getValidSecondaryAssignmentContext());
 	}
 
 	private _getUpgradeMeta(): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostUpgradeMethodCapabilityMetaKey | typeof AgentHostBuildMetaKey> {
@@ -3145,6 +3156,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				await this._agentService.authenticate(opened, undefined, _client.clientId);
 				return {};
 			}
+			const wasUnauthenticated = _client.transport.relayAuthentication?.authenticated === false;
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
 					throw new ProtocolError(AhpErrorCodes.PermissionDenied, readOnlyConnectionMessage);
@@ -3162,6 +3174,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						this._logService.error('[ProtocolServer] Failed to discover connection-scoped models', error);
 					}
 				});
+				this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 				return {};
 			}
 			const authentication = _client.transport.relayAuthenticate ? await _client.transport.relayAuthenticate(params) : params;
@@ -3172,6 +3185,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (_client.transport.relayPassive) {
 				await this._config.extension?.initialize();
 				checkAuthorization();
+				this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 				return {};
 			}
 			const result = await this._agentService.authenticate(authentication, undefined, _client.clientId);
@@ -3183,6 +3197,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			await this._config.extension?.initialize();
 			checkAuthorization();
+			this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 			return {};
 		},
 		createTerminal: async (client, params) => {
@@ -6073,12 +6088,29 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _broadcastSecondaryAssignmentContext(assignmentContext: string): void {
+	private _sendSecondaryAssignmentContext(client: IConnectedClient, assignmentContext: string): void {
 		const params: ISecondaryAssignmentContextChangedParams = { assignmentContext };
+		client.channels.send({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params });
+	}
+
+	private _replaySecondaryAssignmentContextAfterAuthenticate(client: IConnectedClient, wasUnauthenticated: boolean, authenticatedResource: string): void {
+		if (client.disposables.isDisposed || !this._servesSecondaryAssignmentContext(client.transport)) {
+			return;
+		}
+		if (!wasUnauthenticated && client.transport.relayAuthentication?.resource !== authenticatedResource) {
+			return;
+		}
+		const assignmentContext = this._getValidSecondaryAssignmentContext();
+		if (assignmentContext) {
+			this._sendSecondaryAssignmentContext(client, assignmentContext);
+		}
+	}
+
+	private _broadcastSecondaryAssignmentContext(assignmentContext: string): void {
 		for (const record of this._clients.values()) {
 			const client = this._getActiveClientFromRecord(record);
-			if (client && client.transport.relayAuthentication?.authenticated !== false) {
-				client.channels.send({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params });
+			if (client && this._servesSecondaryAssignmentContext(client.transport)) {
+				this._sendSecondaryAssignmentContext(client, assignmentContext);
 			}
 		}
 	}

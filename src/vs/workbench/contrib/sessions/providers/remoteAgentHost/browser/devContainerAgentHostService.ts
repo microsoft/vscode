@@ -212,7 +212,7 @@ class DevContainerConnectionFactory extends Disposable implements IRemoteAgentHo
 				AgentHostProtocolClient,
 				entry.connection.address,
 				connection.transportFactory,
-				{ clientInfo: agentsWindowAgentHostClientInfo, reconnectPolicy: getEntryTypeConfig(RemoteAgentHostEntryType.DevContainer).reconnect, clientCertificates: connection.clientCertificates, clientProxy: connection.clientProxy, clientForwarding: connection.clientForwarding },
+				{ clientInfo: agentsWindowAgentHostClientInfo, reconnectPolicy: getEntryTypeConfig(RemoteAgentHostEntryType.DevContainer).reconnect, clientCertificates: connection.clientCertificates, clientProxy: connection.clientProxy, clientForwarding: connection.clientForwarding, acceptSecondaryAssignmentContext: true },
 			);
 			staged.initialConnection = undefined;
 			staged.sandboxSupported = connection.sandboxSupported;

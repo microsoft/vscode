@@ -5,7 +5,6 @@
 
 import { vObj, vString } from '../../../../../base/common/validation.js';
 import { isValidAssignmentContext } from '../../../../telemetry/common/assignmentContext.js';
-import type { InitializeResult, ReconnectResult } from '../../state/protocol/common/commands.js';
 
 /**
  * Common telemetry property under which CAPI's secondary experiment assignment
@@ -35,17 +34,24 @@ export interface ISecondaryAssignmentContextChangedParams {
 const secondaryAssignmentContextChangedParamsValidator = vObj({ assignmentContext: vString() });
 
 /** Validates a non-empty secondary assignment context (`name:value` entries separated by `;`). */
-function readValidSecondaryAssignmentContext(value: unknown): string | undefined {
+export function readValidSecondaryAssignmentContext(value: unknown): string | undefined {
 	return typeof value === 'string' && isValidAssignmentContext(value) ? value : undefined;
 }
 
-export function withAgentHostSecondaryAssignmentContext(assignmentContext: string | undefined): { readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string } {
+export function getAgentHostSecondaryAssignmentContextMeta(assignmentContext: string | undefined): { readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string } {
 	const valid = readValidSecondaryAssignmentContext(assignmentContext);
 	return valid !== undefined ? { [AgentHostSecondaryAssignmentContextMetaKey]: valid } : {};
 }
 
-export function readAgentHostSecondaryAssignmentContext(result: Pick<InitializeResult, '_meta'> | (ReconnectResult & { readonly _meta?: Record<string, unknown> }) | undefined): string | undefined {
-	return readValidSecondaryAssignmentContext(result?._meta?.[AgentHostSecondaryAssignmentContextMetaKey]);
+export function readAgentHostSecondaryAssignmentContext(result: unknown): string | undefined {
+	if (!result || typeof result !== 'object') {
+		return undefined;
+	}
+	const meta = (result as { readonly _meta?: unknown })._meta;
+	if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+		return undefined;
+	}
+	return readValidSecondaryAssignmentContext((meta as Readonly<Record<string, unknown>>)[AgentHostSecondaryAssignmentContextMetaKey]);
 }
 
 export function readSecondaryAssignmentContextChangedParams(params: unknown): string | undefined {

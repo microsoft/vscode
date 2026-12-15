@@ -174,6 +174,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 				getUris: () => workspaceContextService.getWorkspace().folders.map(folder => folder.uri),
 				onDidChange: workspaceContextService.onDidChangeWorkspaceFolders,
 			},
+			acceptSecondaryAssignmentContext: true,
 		}));
 		// Resources this client hands out (e.g. debug-log artifacts) are stamped with the
 		// address-derived authority, so register it for reads. The ambient `local` authority
