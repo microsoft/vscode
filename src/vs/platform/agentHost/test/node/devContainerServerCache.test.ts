@@ -20,19 +20,20 @@ suite('Dev Container server cache', () => {
 		assert.deepStrictEqual([
 			getDevContainerServerCachePath('.vscode-server-insiders', { os: 'linux', arch: 'arm64' }),
 			getDevContainerServerCachePath('.vscode-server', { os: 'alpine', arch: 'x64' }),
-			getDevContainerServerCachePath('.vscode-server-oss', { os: 'linux', arch: 'armhf' }),
+			getDevContainerServerCachePath('.vscode-server-oss', { os: 'linux', arch: 'x64' }),
 			getDevContainerCliCachePath('.vscode-server-insiders', { os: 'linux', arch: 'arm64' }),
 			getDevContainerCliCachePath('.vscode-server', { os: 'alpine', arch: 'x64' }),
 		], [
 			'/vscode/vscode-server-insiders/cli/servers/linux-arm64',
 			'/vscode/vscode-server/cli/servers/alpine-x64',
-			'/vscode/vscode-server-oss/cli/servers/linux-armhf',
+			'/vscode/vscode-server-oss/cli/servers/linux-x64',
 			'/vscode/vscode-server-insiders/cli/bin/linux-arm64',
 			'/vscode/vscode-server/cli/bin/alpine-x64',
 		]);
 	});
 
 	test('rejects unsafe path and ownership arguments', () => {
+		assert.throws(() => getDevContainerServerCachePath('.vscode-server-oss', { os: 'linux', arch: 'armhf' }));
 		assert.throws(() => getDevContainerServerCachePath('../other', { os: 'linux', arch: 'x64' }));
 		assert.throws(() => getDevContainerServerCachePath('..', { os: 'linux', arch: 'x64' }));
 		assert.throws(() => getDevContainerServerCachePath('.vscode-server', { os: 'linux', arch: 'x64;false' }));

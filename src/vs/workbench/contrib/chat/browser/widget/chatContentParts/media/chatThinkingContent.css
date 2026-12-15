@@ -903,17 +903,17 @@
 	}
 
 	/* Directional fade indicators via mask-image on the scrollable viewport */
-	&.chat-thinking-fade-top > .monaco-scrollable-element {
+	&.chat-thinking-fade-top > .monaco-scrollable-element:not(:focus-within) {
 		mask-image: linear-gradient(to bottom, transparent 0px, black 20px);
 		-webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 20px);
 	}
 
-	&.chat-thinking-fade-bottom > .monaco-scrollable-element {
+	&.chat-thinking-fade-bottom > .monaco-scrollable-element:not(:focus-within) {
 		mask-image: linear-gradient(to top, transparent 0px, black 20px);
 		-webkit-mask-image: linear-gradient(to top, transparent 0px, black 20px);
 	}
 
-	&.chat-thinking-fade-top.chat-thinking-fade-bottom > .monaco-scrollable-element {
+	&.chat-thinking-fade-top.chat-thinking-fade-bottom > .monaco-scrollable-element:not(:focus-within) {
 		mask-image: linear-gradient(to bottom, transparent 0px, black 20px, black calc(100% - 20px), transparent 100%);
 		-webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 20px, black calc(100% - 20px), transparent 100%);
 	}
