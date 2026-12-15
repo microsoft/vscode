@@ -10273,21 +10273,29 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 	}
 
-	/**
-	 * What a move does with the worktrees of its source (Block 5, {@link planWorktreeMove}); refuses a chat's own
-	 * additional worktree that a chat staying in the source also uses (D2). Synchronous, from what was read before
-	 * validating and the source's chats in memory, so a move runs it again right before committing.
-	 */
+	/** Rechecks worktree use from the live catalog before committing a move. */
 	private _planMoveWorktrees(sourceKey: string, chat: string, moved: readonly string[], subtreeFolders: readonly string[], worktrees: ISessionWorktreeRecords, targetPrimary: string | undefined, sessionMove: boolean, targetHasOlderBuildCopy: boolean): IWorktreeMoveDecisions {
 		const inheritedFolders = this._sessionFoldersOfChatWithoutOwn(sourceKey);
+		const remainingFolders: (readonly string[])[] = [];
+		const archivedFolders: string[] = [];
+		for (const candidate of this._stateManager.getSessionState(sourceKey)?.chats ?? []) {
+			if (moved.includes(candidate.resource) || candidate.origin?.kind === ChatOriginKind.Tool) {
+				continue;
+			}
+			const folders = candidate.workingDirectories ?? inheritedFolders;
+			if (isSessionChatArchived(candidate)) {
+				archivedFolders.push(...folders);
+			} else {
+				remainingFolders.push(folders);
+			}
+		}
 		const plan = planWorktreeMove({
 			kind: sessionMove ? 'session' : 'chat',
 			chat,
 			moved,
 			chatFolders: subtreeFolders,
-			remainingFolders: (this._stateManager.getSessionState(sourceKey)?.chats ?? [])
-				.filter(candidate => !moved.includes(candidate.resource) && candidate.origin?.kind !== ChatOriginKind.Tool)
-				.map(candidate => candidate.workingDirectories ?? inheritedFolders),
+			remainingFolders,
+			archivedFolders,
 			source: worktrees,
 			targetPrimary,
 			targetHasOlderBuildCopy,
@@ -16614,6 +16622,7 @@ export class AgentService extends Disposable implements IAgentService {
 						chatProvider?.clearCanvasContinuity?.(imported.session, chatResource);
 					}
 					this._stateManager.dispatchServerAction(sessionKey, { type: ActionType.SessionChatUpdated, chat, changes: { status: withSessionStatusFlag(current, flag, value) } });
+					this._chatMovability.updateWorktreeUsers(sessionKey);
 				}
 			}
 			if (edit.draft !== undefined) {

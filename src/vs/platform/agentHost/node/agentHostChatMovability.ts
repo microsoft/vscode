@@ -13,7 +13,7 @@ import type { ISessionStateChange, ISessionStateSnapshot } from '../common/agent
 import { getWorkingDirectoryKey } from '../common/agentHostWorkingDirectories.js';
 import { readSessionMovable, withSessionMovable } from '../common/meta/agentHostSessionMoveMeta.js';
 import { ActionType, type StateAction } from '../common/state/sessionActions.js';
-import { ChatOriginKind, isSessionStatusArchived, readSessionWorkspaceless, type ChatSummary, type URI as ProtocolURI } from '../common/state/sessionState.js';
+import { ChatOriginKind, isSessionChatArchived, isSessionStatusArchived, readSessionWorkspaceless, type ChatSummary, type URI as ProtocolURI } from '../common/state/sessionState.js';
 import type { IAgentConfigurationService } from './agentConfigurationService.js';
 import { inheritedChatFolders } from './agentChatContext.js';
 import type { AgentHostStateManager } from './agentHostStateManager.js';
@@ -196,8 +196,7 @@ export class AgentHostChatMovability extends Disposable {
 				this.updateSession(envelope.channel);
 			} else if (action.type === ActionType.SessionChatAdded || action.type === ActionType.SessionChatRemoved) {
 				this._registrationPass = undefined;
-				// A chat joining or leaving a scratch folder's users changes whether the chats sharing it may move (Q11).
-				if (this._hasScratchFolder(envelope.channel)) {
+				if (this._hasScratchFolder(envelope.channel) || this._hasAdditionalWorktrees(envelope.channel)) {
 					this._updateSessionChats(envelope.channel);
 				}
 				this._schedule(undefined, envelope.channel);
@@ -206,11 +205,15 @@ export class AgentHostChatMovability extends Disposable {
 				this._updateSessionChats(envelope.channel);
 			} else if (action.type === ActionType.SessionChatUpdated && action.changes.workingDirectories !== undefined) {
 				this._registrationPass = undefined;
-				// A chat starting or ceasing to use a scratch folder changes whether the chats sharing it may move (Q11).
-				if (this._hasScratchFolder(envelope.channel)) {
+				if (this._hasScratchFolder(envelope.channel) || this._hasAdditionalWorktrees(envelope.channel)) {
 					this._updateSessionChats(envelope.channel);
 				} else {
 					this.update(action.chat);
+				}
+			} else if (action.type === ActionType.ChatIsArchivedChanged) {
+				const owner = this._stateManager.getChatOwner(envelope.channel);
+				if (owner !== undefined) {
+					this.updateWorktreeUsers(owner);
 				}
 			} else if (action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatTruncated || action.type === ActionType.ChatTurnsLoaded) {
 				this._registrationPass = undefined;
@@ -313,7 +316,7 @@ export class AgentHostChatMovability extends Disposable {
 			sessionArchived: context.archived,
 			workspaceless: folders.length === 0 || this._sharesScratchFolder(currentContext, subtree, folders),
 			converting: context.quarantined || [...subtree].some(candidate => this._sources.conversions.isPending(candidate)),
-			// Worktrees are shared by moves (Block 5): only a chat's own one that a staying chat also uses keeps it (D2).
+			// Only an unarchived chat staying in the moved chat's own worktree blocks the move (D2).
 			// Asked for another owner, this checks that owner's list, so it may miss D2; `planWorktreeMove` refuses it.
 			worktreeFolder: this._worktreeUsers(context, currentContext).sharedOwnOf(subtree, folders) !== undefined,
 			legacyCatalog: context.legacyCatalog,
@@ -413,17 +416,20 @@ export class AgentHostChatMovability extends Disposable {
 			if (context.scratchFolderUsers) {
 				addScratchFolderUser(context.scratchFolderUsers, context, chat, summary.workingDirectories ?? ownFolders(this._stateManager, context), this._stateManager);
 			}
-			if (context.worktreeUsers && summary.origin?.kind !== ChatOriginKind.Tool) {
-				context.worktreeUsers.addChat(chat, summary.workingDirectories ?? context.folders);
+			if (context.worktreeUsers) {
+				this._addWorktreeUser(context.worktreeUsers, context, summary);
 			}
 		}
 		return current.pass;
 	}
 
-	/**
-	 * The chats of `chats`' session (not tool chats) using each additional worktree `context`'s session records for a
-	 * chat; none, without building anything, when it records none for a chat. Cached on the context for its own chats.
-	 */
+	private _addWorktreeUser(users: AdditionalWorktreeUsers, context: ISourceSessionContext, chat: ChatSummary): void {
+		if (chat.origin?.kind !== ChatOriginKind.Tool && !isSessionChatArchived(chat)) {
+			users.addChat(chat.resource, chat.workingDirectories ?? context.folders);
+		}
+	}
+
+	/** Unarchived users of each chat's additional worktree, indexed once per session pass. */
 	private _worktreeUsers(context: ISourceSessionContext, chats: ISourceSessionContext): AdditionalWorktreeUsers {
 		if (!context.additionalWorktrees.some(worktree => worktree.chat !== undefined)) {
 			return EMPTY_WORKTREE_USERS;
@@ -431,9 +437,7 @@ export class AgentHostChatMovability extends Disposable {
 		const build = () => {
 			const users = new AdditionalWorktreeUsers(context.additionalWorktrees);
 			for (const candidate of chats.summaries.values()) {
-				if (candidate.origin?.kind !== ChatOriginKind.Tool) {
-					users.addChat(candidate.resource, candidate.workingDirectories ?? context.folders);
-				}
+				this._addWorktreeUser(users, context, candidate);
 			}
 			return users;
 		};
@@ -493,6 +497,18 @@ export class AgentHostChatMovability extends Disposable {
 	private _hasScratchFolder(session: ProtocolURI): boolean {
 		return readSessionWorkspaceless(this._stateManager.getSessionState(session)?._meta)
 			|| (this._stateManager.getSessionSummary(session)?.workingDirectories ?? []).some(folder => this._stateManager.isScratchFolder(folder));
+	}
+
+	private _hasAdditionalWorktrees(session: ProtocolURI): boolean {
+		return this._sources.sessionState.peek(URI.parse(session))?.values.has(ADDITIONAL_WORKTREES_METADATA_KEY) === true;
+	}
+
+	/** Archiving or restoring a chat can change whether another chat may move its worktree. */
+	updateWorktreeUsers(session: ProtocolURI): void {
+		this._registrationPass = undefined;
+		if (this._hasAdditionalWorktrees(session)) {
+			this._updateSessionChats(session);
+		}
 	}
 
 	/** Publishes whether `session` can move under another session; written only when it changes. */

@@ -379,6 +379,34 @@ suite('AgentHostChatMovability', () => {
 		}, { primary: shared, sessionLevel: shared, ownShared: flipped, own: shared });
 	});
 
+	async function setupArchivedWorktreePeer() {
+		const { stateManager, sources, peer, flip } = await setupStrict();
+		const worktree = URI.file('/repo.worktrees/peer').toString();
+		const review = buildChatUri(session, 'review');
+		stateManager.dispatchServerAction(session, { type: ActionType.SessionChatUpdated, chat: peer, changes: { workingDirectories: [worktree] } });
+		sources.values.set(ADDITIONAL_WORKTREES_METADATA_KEY, JSON.stringify([{ handle: generateUuid(), workingDirectory: worktree, repositoryRoot: folder, chat: peer }]));
+		stateManager.registerRestoredChatSummary(session, review, { storageResource: review, archived: true, workingDirectories: [`${worktree}/src`] });
+		stateManager.dispatchServerAction(session, { type: ActionType.SessionReady });
+		return { stateManager, review, worktree, flip };
+	}
+
+	test('restoring an archived worktree peer allows the owner to move until the peer is unarchived', async () => {
+		const { stateManager, review, flip } = await setupArchivedWorktreePeer();
+		assert.deepStrictEqual(await flip(
+			() => stateManager.dispatchServerAction(review, { type: ActionType.ChatIsArchivedChanged, isArchived: false }),
+			() => stateManager.dispatchServerAction(review, { type: ActionType.ChatIsArchivedChanged, isArchived: true }),
+		), flipped);
+	});
+
+	test('joining and leaving a worktree updates its owner even when an archived peer stays', async () => {
+		const { stateManager, worktree, flip } = await setupArchivedWorktreePeer();
+		const sibling = buildChatUri(session, 'sibling');
+		assert.deepStrictEqual(await flip(
+			() => addStartedChat(stateManager, session, sibling, creationTimeChatStorageResource(session, sibling, buildDefaultChatUri(session)), { workingDirectories: [worktree] }),
+			() => stateManager.removeChat(session, sibling),
+		), flipped);
+	});
+
 	test('a recompute of every chat is linear in the number of chats, with or without additional worktrees recorded for a chat (perf, Block 5)', async () => {
 		const pass = async (chats: number, ownWorktree: boolean) => {
 			const store = new DisposableStore();

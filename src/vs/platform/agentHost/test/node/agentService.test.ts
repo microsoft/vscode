@@ -39823,6 +39823,46 @@ suite('AgentService (node dispatcher)', () => {
 					});
 				});
 
+				for (const kind of ['newSession', 'session'] as const) {
+					test(`moving a chat to ${kind} shares its own worktree with an archived sibling that can be restored`, async () => {
+						const { service, source, target, peer, foldersOf, archive } = await setupFolders();
+						const review = URI.parse(buildChatUri(source, 'review'));
+						await createStartedChat(service, source, review, { title: 'Review', workingDirectories: [other] });
+						const store = getTestSessionStateStore(service);
+						const handle = generateUuid();
+						const repositoryRoot = URI.file('/main');
+						setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
+							readDetachedWorktreeForRemoval: async candidate => candidate === handle ? { worktree: other, repositoryRoot, branchName: 'agents/other' } : undefined,
+						}));
+						await writeSessionAdditionalWorktrees(store, source, [{ handle, workingDirectory: other.toString(), repositoryRoot: repositoryRoot.toString(), chat: peer.toString() }]);
+						await archive(review, source);
+
+						const destination = await service.moveChat(source, peer, kind === 'newSession' ? { kind } : { kind, session: target, after: undefined });
+						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
+						const database = getTestAgentHostDatabase(service);
+						const detached = foldersOf(source);
+						const keptForReview = await database.isWorktreeInUse(other.toString(), destination.toString());
+						service.dispatchAction(review.toString(), { type: ActionType.ChatIsArchivedChanged, isArchived: false }, 'client', 2);
+						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
+
+						assert.deepStrictEqual({
+							owner: getStateManager(service).getChatOwner(peer.toString()),
+							coOwners: (await database.readWorktreeCoOwners(other.toString())).map(row => row.session).sort(),
+							sourceHandles: (await readSessionAdditionalWorktrees(store, source)).map(entry => entry.handle),
+							keptForReview,
+							detached,
+							restored: foldersOf(source),
+						}, {
+							owner: destination.toString(),
+							coOwners: [source.toString(), destination.toString()].sort(),
+							sourceHandles: [handle],
+							keptForReview: true,
+							detached: [primary.toString()],
+							restored: [primary.toString(), other.toString()],
+						});
+					});
+				}
+
 				test('a transferred worktree joins the target\'s list as it is when the move commits: one another chat created meanwhile stays listed (M3, Block 5)', async () => {
 					const { service, source, target, peer } = await setupFolders();
 					const store = getTestSessionStateStore(service);
