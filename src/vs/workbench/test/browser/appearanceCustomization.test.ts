@@ -380,6 +380,12 @@ suite('AppearanceCustomization', () => {
 		press(field, 'ArrowRight', 39);
 		press(field, 'ArrowDown', 40);
 		hue.focus();
+		const dial = hue.querySelector<HTMLElement>('.slider')!;
+		const top = () => parseFloat(dial.style.top);
+		const initialTop = top();
+		press(hue, 'ArrowDown', 40);
+		const lowerTop = top();
+		const lowerHue = hue.getAttribute('aria-valuenow');
 		press(hue, 'ArrowUp', 38);
 		assert.deepStrictEqual({
 			tabStops: [field.tabIndex, hue.tabIndex],
@@ -387,10 +393,12 @@ suite('AppearanceCustomization', () => {
 			changed: patches.length,
 			saturation: field.getAttribute('aria-valuenow'),
 			brightness: field.getAttribute('aria-valuetext'),
-			hue: hue.getAttribute('aria-valuenow'),
+			hue: [lowerHue, hue.getAttribute('aria-valuenow')],
+			dial: [lowerTop > initialTop, top() < lowerTop],
 		}, {
 			tabStops: [0, 0], hidden: false, changed: 2,
-			saturation: '1', brightness: '1% saturation, 49% brightness', hue: '1',
+			saturation: '1', brightness: '1% saturation, 49% brightness', hue: ['1', '0'],
+			dial: [true, true],
 		});
 	});
 

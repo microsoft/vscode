@@ -1014,7 +1014,7 @@ suite('ChatModel', () => {
 	});
 
 	test('merges untimed thinking chunks with changing ids without inferring durations', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'first', value: ['First'] });
@@ -1030,7 +1030,7 @@ suite('ChatModel', () => {
 	});
 
 	test('leaves reasoning untimed when response completes without a rendered row', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const text = 'hello';
@@ -1044,7 +1044,7 @@ suite('ChatModel', () => {
 	});
 
 	test('keeps the recorded timing of restored reasoning instead of timing the replay', () => {
-		const clock = sinon.useFakeTimers({ now: 9000 });
+		const clock = sinon.useFakeTimers({ now: 9000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'recorded', value: 'Recorded reasoning', reasoningStartedAt: 1000, reasoningDurationMs: 4200 }, false, true);
@@ -1062,7 +1062,7 @@ suite('ChatModel', () => {
 	});
 
 	test('reasoning without recorded timing stays untimed after reconnect and live output', () => {
-		const clock = sinon.useFakeTimers({ now: 900_000 });
+		const clock = sinon.useFakeTimers({ now: 900_000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const request = model.addRequest({ text: 'Question', parts: [] }, { variables: [] }, 0);
@@ -1091,7 +1091,7 @@ suite('ChatModel', () => {
 	});
 
 	test('applies timing-only reasoning updates without replaying text or measuring a remote clock', () => {
-		const clock = sinon.useFakeTimers({ now: 900_000 });
+		const clock = sinon.useFakeTimers({ now: 900_000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'reasoning', value: 'First', reasoningStartedAt: 1000 });
@@ -1156,7 +1156,7 @@ suite('ChatModel', () => {
 	});
 
 	test('leaves tool calls replayed from history untimed', async () => {
-		const clock = sinon.useFakeTimers({ now: 9000 });
+		const clock = sinon.useFakeTimers({ now: 9000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		const rebuilt = new ChatToolInvocation({ invocationMessage: 'Reading a.ts' }, { id: 'read_file', displayName: 'Read file', modelDescription: 'Read file', source: ToolDataSource.Internal }, 'rebuilt', undefined, {});
@@ -2755,7 +2755,7 @@ suite('ChatResponseModel', () => {
 		});
 
 		test('preserves the waiting interval when the first pending tool changes with the same title', () => {
-			const clock = sinon.useFakeTimers({ now: 1000 });
+			const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 			const response = createResponse();
 			const first = createTool('first', 'Approve');
 			const second = createTool('second', 'Approve');
@@ -2966,7 +2966,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('timestamp and confirmationAdjustedTimestamp', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const start = Date.now();
@@ -3012,7 +3012,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('isIncomplete stays true during tool confirmations', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 
@@ -3074,7 +3074,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('reopen excludes time spent failed from cumulative elapsed generation time', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const text = 'hello';
