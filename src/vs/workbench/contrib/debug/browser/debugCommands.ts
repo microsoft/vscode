@@ -801,11 +801,6 @@ registerAction2(class extends Action2 {
 				primary: KeyMod.CtrlCmd | KeyCode.F5,
 				mac: { primary: KeyMod.WinCtrl | KeyCode.F5 },
 				when: CONTEXT_DEBUGGERS_AVAILABLE
-			},
-			menu: {
-				id: MenuId.ViewContainerTitle,
-				when: DEBUG_LAUNCHER_VISIBLE,
-				order: 5
 			}
 		});
 	}
