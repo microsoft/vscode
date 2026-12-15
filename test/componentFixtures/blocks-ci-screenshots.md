@@ -208,10 +208,10 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/26bd37fd1cb0136ebdac12510bfb1d865014fcb786a6ecc4210eb104fa70b04d)
 
 #### sessions/sessionsList/SessionsList_LightweightNewButton/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/d495dbe3e4b8500c79b2e452da0f9eede791c2e8f017173287852a512782f6dd)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/9f67b697cded317ba1f7d6de99ed05cfc069e0db86cdbad30f8ec1e802bd5559)
 
 #### sessions/sessionsList/SessionsList_LightweightNewButtonWithKeybindingBackground/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/f5d96de51bda242517b39c4ccbe0463f90781977880ad6fe1349551ca940572f)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/9372b64fda0c8263cac61c24cd56c5ed8591f5db3287683dc48292a738f9e513)
 
 #### sessions/sessionsList/SessionsList_NarrowHoverToolbar/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c48b6d52df48347f297b2d285bd522546f6c6c184e237d3d5342ff946fa31169)

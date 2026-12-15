@@ -3138,6 +3138,9 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row { background-color: ${stickyScrollBackground}; }`);
 		}
 
+		// Keep hovered sticky rows opaque by inheriting the sticky container background, overriding the list's per-instance hover color, which can be translucent and reveal the rows underneath. The hover color is layered on top in tree.css.
+		content.push(`.monaco-list${suffix}:not(.drop-target):not(.dragging) .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row.monaco-list-row:hover { background-color: inherit; }`);
+
 		// Sticky Scroll Border
 		if (styles.treeStickyScrollBorder) {
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container { border-bottom: 1px solid ${styles.treeStickyScrollBorder}; }`);
