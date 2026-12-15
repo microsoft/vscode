@@ -69,15 +69,18 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 suite('isReadmeStartupEditor', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('honors readme only as the effective global setting', () => {
+	test('honors readme only when it does not come from workspace or folder settings', () => {
 		assert.deepStrictEqual([
 			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }),
 			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', defaultValue: 'welcomePage' }),
+			// shared profile value wins over an ignored profile-local value
+			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', userValue: 'none', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'readme', policyValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }),
 			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
-		], [true, true, true, false, false, false, false]);
+		], [true, true, true, true, true, false, false, false, false]);
 	});
 });

@@ -295,10 +295,12 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
 }
 
 /**
- * 'readme' is only honored when it is the effective global (policy, user, shared profile or default) value:
- * a workspace must not be able to auto-open its README preview, which could load remote content to track the user.
+ * 'readme' is only honored when it does not come from workspace or folder settings: a workspace must not be able
+ * to auto-open its README preview, which could load remote content to track the user.
  */
 export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>): boolean {
-	const globalValue = startupEditor.policyValue ?? startupEditor.userValue ?? startupEditor.applicationValue ?? startupEditor.defaultValue;
-	return startupEditor.value === 'readme' && globalValue === 'readme';
+	// Policy and memory values take precedence over workspace and folder values
+	const isFromWorkspace = startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
+		&& (startupEditor.workspaceValue !== undefined || startupEditor.workspaceFolderValue !== undefined);
+	return startupEditor.value === 'readme' && !isFromWorkspace;
 }
