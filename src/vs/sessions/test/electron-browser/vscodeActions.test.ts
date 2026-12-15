@@ -14,7 +14,7 @@ import { constObservable } from '../../../base/common/observable.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
+import { getChatSessionToOpenInEditor, getLastFocusedOtherWindow, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
@@ -79,6 +79,22 @@ suite('VS Code Actions', () => {
 			agentsWindowNotListed: true,
 			otherWindowOpen: false,
 			onlyOtherWindowListed: false,
+		});
+	});
+
+	test('switches to the most recently focused other window', () => {
+		const agentsWindow = { ...createWindow(1), lastFocusTime: 300 };
+		const windowA = { ...createWindow(2), lastFocusTime: 100 };
+		const windowB = { ...createWindow(3), lastFocusTime: 200 };
+
+		assert.deepStrictEqual({
+			usedBLast: getLastFocusedOtherWindow([windowA, agentsWindow, windowB], agentsWindow.id)?.id,
+			unknownFocusTimes: getLastFocusedOtherWindow([agentsWindow, createWindow(2), createWindow(3)], agentsWindow.id)?.id,
+			onlyCurrentWindow: getLastFocusedOtherWindow([agentsWindow], agentsWindow.id),
+		}, {
+			usedBLast: windowB.id,
+			unknownFocusTimes: 2,
+			onlyCurrentWindow: undefined,
 		});
 	});
 

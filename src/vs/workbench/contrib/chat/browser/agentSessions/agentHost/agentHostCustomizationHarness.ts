@@ -272,6 +272,10 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 
 	readonly enablementScopes: readonly CustomizationEnablementScope[] = ['global', 'workspace'];
 	private readonly _loader: CustomizationInventoryLoader<IAgentPluginInstallation>;
+	/** The enablement changes that the host is still applying, by plugin ID. */
+	private readonly _pendingEnablement = observableValue<ReadonlyMap<string, PendingPluginEnablement>>(this, new Map());
+	/** How many enablement requests of each plugin haven't completed yet. */
+	private readonly _pendingRequests = new Map<string, number>();
 	readonly plugins: IObservable<ICustomizationInventory<ICustomizationPlugin>>;
 
 	constructor(
@@ -290,7 +294,12 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 		const contents = observeHostPluginContents(this, _sessionResource, agentHostCustomizationService);
 		this.plugins = derived(this, reader => {
 			const pluginContents = contents.read(reader);
-			return toPluginInventory(this._loader.inventory.read(reader), installation => installation.resource && pluginContents.get(installation.resource));
+			const pending = this._pendingEnablement.read(reader);
+			const inventory = this._loader.inventory.read(reader);
+			return toPluginInventory(
+				pending.size ? { ...inventory, items: inventory.items.map(installation => withPendingEnablement(installation, pending.get(getPluginId(installation)))) } : inventory,
+				installation => installation.resource && pluginContents.get(installation.resource),
+			);
 		});
 	}
 
@@ -322,8 +331,29 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 		if (installation.managedDesiredEnabled !== undefined) {
 			throw new Error(localize('agentHost.plugin.managed', "This plugin is managed by your organization."));
 		}
-		await this._management.setPluginInstallationEnabled(this._sessionResource, installation, enabled, scope === 'workspace' ? 'repository' : 'global');
-		await this._loader.refresh();
+		// The host saves the change right away, but the chat only applies it once its plugins reload, which takes
+		// a few seconds. Inventories listed in between report the chat's previous activation, so show the requested
+		// enablement until the change is applied.
+		const requested: PendingPluginEnablement = scope === 'workspace' ? { repositoryEnabled: enabled } : enabled === null ? {} : { enabled };
+		// Keeps a change of the other level of the same plugin that the host is still applying.
+		this._pendingEnablement.set(new Map([...this._pendingEnablement.get(), [pluginId, { ...this._pendingEnablement.get().get(pluginId), ...requested }]]), undefined);
+		this._pendingRequests.set(pluginId, (this._pendingRequests.get(pluginId) ?? 0) + 1);
+		try {
+			await this._management.setPluginInstallationEnabled(this._sessionResource, installation, enabled, scope === 'workspace' ? 'repository' : 'global');
+		} finally {
+			// Also when the change failed, for example in another chat, the host may have applied it to this chat.
+			await this._loader.refresh();
+			// The host may complete the changes of a plugin in any order, so keep showing them until all have completed.
+			const remainingRequests = this._pendingRequests.get(pluginId)! - 1;
+			if (remainingRequests > 0) {
+				this._pendingRequests.set(pluginId, remainingRequests);
+			} else {
+				this._pendingRequests.delete(pluginId);
+				const remaining = new Map(this._pendingEnablement.get());
+				remaining.delete(pluginId);
+				this._pendingEnablement.set(remaining, undefined);
+			}
+		}
 	}
 
 	// TODO@aeschli Remove once the host publishes hook events and automations (microsoft/agent-host-protocol#753).
@@ -354,6 +384,21 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 /** The runtime's plugin spec, which identifies an installation in enablement and removal requests. */
 function getPluginId(installation: IAgentPluginUninstallRequest): string {
 	return installation.directSourceId ?? (installation.marketplace ? `${installation.name}@${installation.marketplace}` : installation.name);
+}
+
+/** The enablement levels that were requested for a plugin and that the host is still applying. */
+type PendingPluginEnablement = Pick<IAgentPluginInstallation, 'enabled' | 'repositoryEnabled'>;
+
+/** `installation` as it is once the host has applied `pending` to the chat. */
+function withPendingEnablement(installation: IAgentPluginInstallation, pending: PendingPluginEnablement | undefined): IAgentPluginInstallation {
+	if (!pending) {
+		return installation;
+	}
+	const requested: IAgentPluginInstallation = { ...installation, ...pending };
+	// Before the chat's session is ready, the runtime reports no activation, and the plugin stays pending.
+	return installation.effectiveEnabled === undefined
+		? requested
+		: { ...requested, effectiveEnabled: requested.repositoryEnabled ?? requested.enabled ?? false };
 }
 
 /** The GitHub repository the runtime verified an installed plugin's source comes from. */

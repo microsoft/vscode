@@ -76,7 +76,6 @@ import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '.
 import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundService.js';
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
 import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
 import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
@@ -2295,14 +2294,14 @@ suite('Sessions - Chat View', () => {
 	test('shows the external session banner only in the primary chat group', () => {
 		const session = Object.create(null) as ISession;
 		const bannerSessions: Array<ISession | undefined> = [];
-		const maximumWidths: number[] = [];
+		const maximumWidths: Array<number | undefined> = [];
 		let layouts = 0;
 		const view = Object.assign(Object.create(ChatView.prototype), {
 			_isPrimaryObs: observableValue(disposables, true),
 			_isSplit: false,
 			_currentSessionObs: observableValue<ISession | undefined>(disposables, session),
 			_externalSessionBanner: { setSession: (value: ISession | undefined) => bannerSessions.push(value) },
-			_widget: { setMaximumWidth: (value: number) => maximumWidths.push(value) },
+			_widget: { setMaximumWidth: (value: number | undefined) => maximumWidths.push(value) },
 			_layoutChatWidget: () => layouts++,
 		}) as ChatView;
 
@@ -2312,7 +2311,7 @@ suite('Sessions - Chat View', () => {
 
 		assert.deepStrictEqual({ bannerSessions, maximumWidths, layouts }, {
 			bannerSessions: [undefined, session],
-			maximumWidths: [Number.POSITIVE_INFINITY, AGENTS_CENTERED_CONTENT_MAX_WIDTH],
+			maximumWidths: [Number.POSITIVE_INFINITY, undefined],
 			layouts: 2,
 		});
 	});

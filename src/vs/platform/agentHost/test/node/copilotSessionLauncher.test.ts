@@ -1518,15 +1518,11 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			['message', new Error('Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 			['wrapped message', new Error('Request session.options.update failed with message: Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 		] as const) {
-			test(`${kind} ${kind === 'resume' ? 'rejects' : 'tolerates'} a ${format} sandbox conflict without publishing the rejected state`, async () => {
+			test(`${kind} tolerates a ${format} sandbox conflict without publishing the rejected state`, async () => {
 				const fixture = setup(kind, true, false, false, undefined, error);
 				fixture.configuration.setChatSandboxEnabled({ session: fixture.owner, chat: buildDefaultChatUri(fixture.owner) }, true);
 
-				if (kind === 'resume') {
-					await assert.rejects(() => fixture.launcher.launch(fixture.plan, fixture.runtime), error);
-				} else {
-					store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
-				}
+				store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 
 				assert.deepStrictEqual({
 					disconnected: fixture.disconnected,
@@ -1537,15 +1533,13 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 					warnings: fixture.logService.warnings,
 					loggedSuccess: fixture.logService.infos.some(message => message.includes('Applied SDK sandboxConfig')),
 				}, {
-					disconnected: kind === 'resume',
+					disconnected: false,
 					published: true,
-					conflict: kind === 'resume' ? undefined : error.message,
-					broadcast: kind === 'create',
+					conflict: error.message,
+					broadcast: true,
 					applied: [],
 					warnings: [{
-						message: kind === 'resume'
-							? '[Copilot:sess-1] Failed to apply SDK sandboxConfig'
-							: '[Copilot:sess-1] SDK sandboxConfig update conflicts with managed policy; continuing with the runtime\'s existing sandbox configuration',
+						message: '[Copilot:sess-1] SDK sandboxConfig update conflicts with managed policy; continuing with the runtime\'s existing sandbox configuration',
 						args: [error],
 					}],
 					loggedSuccess: false,

@@ -359,6 +359,12 @@ suite('TabbedModelPicker', () => {
 		return element;
 	}
 
+	function comparisonBounds(popup: HTMLElement) {
+		const { x, y, width, height } = element(popup, '.chat-model-picker-widget').getBoundingClientRect();
+		const toggle = element(popup, '[data-id="comparison"]').getBoundingClientRect();
+		return { x, y, width, height, toggleX: toggle.x, toggleY: toggle.y };
+	}
+
 	function openDetails(popup: HTMLElement, name: string): void {
 		element(popup, `[role="button"][aria-label^="${name} Details"]`).click();
 	}
@@ -565,13 +571,15 @@ suite('TabbedModelPicker', () => {
 			status: footerStatus(),
 		}, { visible: true, selected: 1, selections: [], checked: 1, count: null, buttons: ['Done', 'Configure Judge'], status: '1 selected' });
 		button('Configure Judge').click();
+		const [back, done] = footerButtons().map(button => button.getBoundingClientRect());
 		assert.deepStrictEqual({
 			heading: popup.querySelector('.action-list-header-text')?.textContent,
 			addProvider: !!popup.querySelector('[data-id="addProvider"]'),
 			buttons: buttons(),
+			buttonsFit: back.right <= done.left || back.bottom <= done.top,
 			radios: offered('menuitemradio'),
 			checkboxes: popup.querySelectorAll('[role="menuitemcheckbox"], .chat-model-picker-comparison-checkbox').length,
-		}, { heading: 'Optional review.', addProvider: false, buttons: ['Configure Attempts', 'Done', 'Configure Synthesis (disabled)'], radios: 3, checkboxes: 0 });
+		}, { heading: 'Optional review.', addProvider: false, buttons: ['Configure Attempts', 'Done', 'Configure Synthesis (disabled)'], buttonsFit: true, radios: 3, checkboxes: 0 });
 		element(popup, '.chat-model-picker-model').click();
 		const judgeWithChoice = buttons();
 		button('Configure Synthesis').click();
@@ -820,24 +828,30 @@ suite('TabbedModelPicker', () => {
 	});
 
 	for (const anchorTop of ['50.5px', '400.5px', undefined]) {
-		test(`comparison preserves the normal list viewport and stays anchored after reopening (${anchorTop ?? 'bottom'})`, () => {
+		test(`comparison keeps the popup and toggle in place and stays anchored after reopening (${anchorTop ?? 'bottom'})`, () => {
 			const state = observableValue<IModelPickerComparisonState | undefined>('comparison', undefined);
 			const summary = observableValue<string | undefined>('summary', undefined);
+			const showPickerHint = observableValue('showPickerHint', anchorTop === undefined);
 			const comparison: IModelPickerComparison = {
-				available: constObservable(true), summary, state, label: 'Compare Models',
-				start: () => state.set({
-					title: 'Attempts', description: 'Select two or more models to run one prompt in parallel and compare their responses side by side.',
-					summary: '', selectedModelIds: [], multiple: true, maxSelections: 10,
-					canGoBack: false, canGoNext: false, canFinish: true,
-				}, undefined),
+				available: constObservable(true), summary, state, showPickerHint, label: 'Compare Models',
+				start: () => {
+					showPickerHint.set(false, undefined);
+					state.set({
+						title: 'Attempts', description: 'Select two or more models to run one prompt in parallel and compare their responses side by side.',
+						summary: '', selectedModelIds: [], multiple: true, maxSelections: 10,
+						canGoBack: false, canGoNext: false, canFinish: true,
+					}, undefined);
+				},
 				cancel: () => state.set(undefined, undefined), reset: () => state.set(undefined, undefined),
 				select: () => { }, setCount: () => { }, back: () => { }, next: () => { },
 				finish: () => summary.set('2 Attempts', undefined),
 				getVariants: () => [], addVariant: () => { }, removeVariant: () => { },
 			};
+			const allModels = [...models, ...Array.from({ length: 25 }, (_, index) => model(`Other-${index}`))];
 			const { picker, popup, anchor, context } = createPicker({
-				comparison, realContextView: true, anchorTop,
-				models: [...models, ...Array.from({ length: 25 }, (_, index) => model(`Other-${index}`))],
+				comparison, realContextView: true, anchorTop, showManageModels: true,
+				models: allModels,
+				pinnedModelIds: anchorTop === undefined ? allModels.map(model => model.identifier) : [],
 				comparisonModels: anchorTop === '400.5px'
 					? [...models, ...Array.from({ length: 50 }, (_, index) => model(`Other-${index}`))]
 					: undefined,
@@ -859,47 +873,48 @@ suite('TabbedModelPicker', () => {
 				};
 			};
 			const initialToggle = toggleState();
+			const initial = comparisonBounds(popup);
 			const initialRows = listHeight();
 			const initialModels = listRows(popup);
 			element(popup, '[aria-label="Compare Models"]').click();
 			const activeToggle = toggleState();
-			const bounds = () => element(popup, '.chat-model-picker-widget').getBoundingClientRect();
-			const first = bounds();
+			const comparing = comparisonBounds(popup);
 			const firstRows = listHeight();
-			if (!context.comparisonModels) {
-				assert.deepStrictEqual(listRows(popup), initialModels);
-			}
 			element(popup, '[aria-label="Compare Models"]').click();
 			assert.deepStrictEqual({
-				rows: listRows(popup), height: listHeight(),
+				comparing, restored: comparisonBounds(popup),
+				rows: listRows(popup).slice(0, initialModels.length),
 				initialToggle, activeToggle, inactiveToggle: toggleState(),
 			}, {
-				rows: initialModels, height: initialRows,
+				comparing: initial, restored: initial,
+				rows: initialModels,
 				initialToggle: { compare: true, pressed: 'false', background: 'rgba(0, 0, 0, 0)', border: 'rgba(0, 0, 0, 0)', width: 28, height: 28 },
 				activeToggle: { compare: true, pressed: 'true', background: 'rgb(10, 20, 30)', border: 'rgb(40, 50, 60)', width: 28, height: 28 },
 				inactiveToggle: { compare: true, pressed: 'false', background: 'rgba(0, 0, 0, 0)', border: 'rgba(0, 0, 0, 0)', width: 28, height: 28 },
 			});
+			element(popup, '[data-id="search"]').click();
+			const searching = comparisonBounds(popup);
 			element(popup, '[aria-label="Compare Models"]').click();
+			const comparingSearch = comparisonBounds(popup);
 			element(popup, '.model-picker-comparison-done').click();
 			anchor.style.width = '38px';
 			picker.show(anchor, context);
-			const reopened = bounds();
+			const reopened = element(popup, '.chat-model-picker-widget').getBoundingClientRect();
 			// The view lines up with the anchor at the device pixels its edges are painted at, so compare painted edges
 			const dpr = dom.getWindow(popup).devicePixelRatio;
 			const painted = (value: number) => Math.round(value * dpr);
 			const isBesideAnchor = (rect: DOMRect) => painted(rect.bottom) <= painted(anchor.getBoundingClientRect().top) || painted(rect.top) >= painted(anchor.getBoundingClientRect().bottom);
 			const isAligned = (rect: DOMRect) => painted(rect.left) === painted(anchor.getBoundingClientRect().left);
 			assert.deepStrictEqual({
-				initiallyBesideAnchor: isBesideAnchor(first),
-				initiallyAligned: isAligned(first),
-				sameListViewport: firstRows === initialRows,
+				listFits: firstRows > 0 && firstRows < initialRows,
 				withinViewportCap: firstRows <= Math.floor(dom.getWindow(popup).innerHeight * 0.6),
-				stableHeight: reopened.height === first.height,
+				searching, comparingSearch,
+				reopened: comparisonBounds(popup),
 				stableRows: listHeight() === firstRows,
 				aligned: isAligned(reopened),
 				besideAnchor: isBesideAnchor(reopened),
 				fitsWindow: reopened.top >= 0 && reopened.bottom <= dom.getWindow(popup).innerHeight,
-			}, { initiallyBesideAnchor: true, initiallyAligned: true, sameListViewport: true, withinViewportCap: true, stableHeight: true, stableRows: true, aligned: true, besideAnchor: true, fitsWindow: true });
+			}, { listFits: true, withinViewportCap: true, searching: initial, comparingSearch: initial, reopened: initial, stableRows: true, aligned: true, besideAnchor: true, fitsWindow: true });
 		});
 	}
 
@@ -929,6 +944,7 @@ suite('TabbedModelPicker', () => {
 		anchor.parentElement!.style.setProperty('--vscode-fontSize-label1', '13px');
 		anchor.style.left = 'calc(100% - 500px)';
 		picker.show(anchor, context);
+		const initial = comparisonBounds(popup);
 		element(popup, '[aria-label="Compare Models"]').click();
 		const bounds = element(popup, '.chat-model-picker-widget').getBoundingClientRect();
 		const trigger = anchor.getBoundingClientRect();
@@ -937,10 +953,11 @@ suite('TabbedModelPicker', () => {
 		const dpr = dom.getWindow(popup).devicePixelRatio;
 		const painted = (value: number) => Math.round(value * dpr);
 		assert.deepStrictEqual({
+			comparing: comparisonBounds(popup),
 			aligned: painted(bounds.left) === painted(trigger.left),
 			above: painted(bounds.bottom) <= painted(trigger.top),
 			fits: bounds.top >= 0,
-		}, { aligned: true, above: true, fits: true });
+		}, { comparing: initial, aligned: true, above: true, fits: true });
 	});
 
 	test('comparison shows every harness tab and selects attempts, judge, and synthesizer across them', () => {
@@ -1040,18 +1057,21 @@ suite('TabbedModelPicker', () => {
 			setCount: () => { }, back: () => { }, next: () => { }, finish: () => { },
 			getVariants: () => [], addVariant: () => { }, removeVariant: () => { },
 		};
-		const { popup } = createPicker({ comparison });
+		const { popup } = createPicker({ comparison, models: [harnessModel('claude', 'First')] });
+		const initial = comparisonBounds(popup);
 		element(popup, '[aria-label="Compare Models"]').click();
 		// Showing the picker again would replace the list, revealing the checked row at the top.
 		const list = element(popup, '.monaco-list');
 		element(popup, '.chat-model-picker-model').click();
 		await timeout(0);
 		assert.deepStrictEqual({
+			bounds: comparisonBounds(popup),
+			hasVisibleRow: list.offsetHeight >= element(popup, '.chat-model-picker-model').offsetHeight,
 			sameList: popup.querySelector('.monaco-list') === list,
 			checked: [...popup.querySelectorAll('.chat-model-picker-comparison-checked .title')].map(title => title.textContent),
 			focused: popup.querySelector('.monaco-list-row.focused .title')?.textContent,
 			status: popup.querySelector('.model-picker-comparison-status')?.textContent,
-		}, { sameList: true, checked: ['First'], focused: 'First', status: '1 selected' });
+		}, { bounds: initial, hasVisibleRow: true, sameList: true, checked: ['First'], focused: 'First', status: '1 selected' });
 	});
 
 	test('a compare-mode row reuses the model Details flyout for reasoning effort without disturbing checkbox selection or the single-model path', async () => {
@@ -2098,6 +2118,7 @@ suite('TabbedModelPicker', () => {
 		const { popup } = createPicker({ models: [...models, createFusionModel()], policyDefault: 'auto', selectedModelId: models[0].identifier });
 		const row = Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(candidate => candidate.querySelector('.title')?.textContent === copilotFusionName)!;
 		const title = element(row, '.title').getBoundingClientRect();
+		const discount = element(row, ':scope > .action-item-badge').getBoundingClientRect();
 		const orgDefault = element(row, '.chat-model-picker-org-default-badge').getBoundingClientRect();
 		const detail = element(row, '.detail').getBoundingClientRect();
 		const readout = element(row, '.action-list-item-toolbar .action-label');
@@ -2105,7 +2126,8 @@ suite('TabbedModelPicker', () => {
 			badges: Array.from(row.querySelectorAll('.action-item-badge'), badge => badge.textContent),
 			detail: row.querySelector('.detail')?.textContent,
 			orgDefaultBeneathName: orgDefault.top >= title.bottom,
-			orgDefaultBeforeDetail: orgDefault.right <= detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			orgDefaultBeforeDetail: orgDefault.right < detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			matchingBadgeGaps: discount.left - title.right === detail.left - orgDefault.right,
 			readout: readout.textContent,
 			readoutFits: readout.scrollWidth <= readout.clientWidth,
 			hover: row.title,
@@ -2114,6 +2136,7 @@ suite('TabbedModelPicker', () => {
 			detail: 'Picks or combines the best models for your task',
 			orgDefaultBeneathName: true,
 			orgDefaultBeforeDetail: true,
+			matchingBadgeGaps: true,
 			readout: 'Standard',
 			readoutFits: true,
 			hover: 'Copilot Fusion selects a single model or orchestrates multiple models to complete your task.\nYour organization sets Copilot Fusion as the default for new chats. You can choose another model for this chat.',

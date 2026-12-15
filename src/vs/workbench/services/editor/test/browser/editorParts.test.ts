@@ -26,7 +26,7 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorGroupViewOptions, IEditorPartsView } from '../../../../browser/parts/editor/editor.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
-import { AuxiliaryEditorPartImpl } from '../../../../browser/parts/editor/auxiliaryEditorPart.js';
+import { AuxiliaryEditorPartImpl, IAuxiliaryEditorPartOpenOptions, withConfiguredWindowMode } from '../../../../browser/parts/editor/auxiliaryEditorPart.js';
 import { PART_GRID_CLASS } from '../../../../browser/parts/editor/partGridClass.js';
 import { EditorGroupLockActionsHiddenContext } from '../../../../common/contextkeys.js';
 import { EditorCloseContext, EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorOpenContext, IEditorSerializer } from '../../../../common/editor.js';
@@ -38,7 +38,7 @@ import { createEditorParts, registerTestEditor, TestEditorParts, TestFileEditorI
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { UntitledTextEditorInput } from '../../../untitled/common/untitledTextEditorInput.js';
 import { IUntitledTextEditorService } from '../../../untitled/common/untitledTextEditorService.js';
-import { IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { AuxiliaryWindowMode, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IHostService } from '../../../host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../layout/browser/layoutService.js';
 import { GroupDirection, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorPart, IEditorWorkingSet, IEditorWorkingSetOptions } from '../../common/editorGroupsService.js';
@@ -819,5 +819,16 @@ suite('Editor Parts', () => {
 		await part.activeGroup.closeAllEditors({ force: true });
 
 		assert.deepStrictEqual({ confirmations, editors: part.activeGroup.editors.length }, { confirmations: 1, editors: 1 });
+	});
+
+	test('a new editor window opens in the mode of workbench.editor.newWindowDimensions, unless it has bounds, a mode or is compact', () => {
+		const configurationService = new TestConfigurationService({ workbench: { editor: { newWindowDimensions: 'maximized' } } });
+		const modeOf = (options?: IAuxiliaryEditorPartOpenOptions) => withConfiguredWindowMode(options, configurationService)?.mode;
+
+		const modes = [modeOf(), modeOf({ bounds: { x: 10, y: 10 } }), modeOf({ mode: AuxiliaryWindowMode.Normal }), modeOf({ compact: true })];
+		configurationService.setUserConfiguration('workbench.editor.newWindowDimensions', 'default');
+		modes.push(modeOf());
+
+		assert.deepStrictEqual(modes, [AuxiliaryWindowMode.Maximized, undefined, AuxiliaryWindowMode.Normal, undefined, undefined]);
 	});
 });
