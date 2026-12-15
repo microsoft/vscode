@@ -59,6 +59,14 @@ export class BrowserViewDebugger extends Disposable {
 	private readonly _onDidDetachFrame = this._register(new Emitter<void>());
 	readonly onDidDetachFrame = this._onDidDetachFrame.event;
 
+	/** Sessions whose client is intercepting file choosers, which Playwright does for the duration of each action. */
+	private readonly _automationSessions = new Set<string>();
+	private readonly _onDidChangeAutomationActive = this._register(new Emitter<void>());
+	readonly onDidChangeAutomationActive = this._onDidChangeAutomationActive.event;
+
+	/** Whether an automation client is currently running an action against this view. */
+	get isAutomationActive(): boolean { return this._automationSessions.size > 0; }
+
 	/** Whether any attached debugger session has paused JavaScript execution. */
 	private _isPaused = false;
 	get isPaused(): boolean { return this._isPaused; }
@@ -161,6 +169,9 @@ export class BrowserViewDebugger extends Disposable {
 	 */
 	sendCommand(method: string, params?: unknown, sessionId?: string): Promise<unknown> {
 		const session = sessionId ? this._sessions.get(sessionId) : undefined;
+		if (session && method === 'Page.setInterceptFileChooserDialog') {
+			this.setAutomationActive(session.sessionId, !!(params as { enabled?: boolean } | undefined)?.enabled);
+		}
 		for (const interceptor of this._interceptors) {
 			const result = interceptor(method, params, session);
 			if (result !== undefined) {
@@ -176,6 +187,18 @@ export class BrowserViewDebugger extends Disposable {
 			return this.evaluateAfterDialogs(method, params, sessionId);
 		}
 		return this.sendCommandRaw(method, params, sessionId);
+	}
+
+	private setAutomationActive(sessionId: string, active: boolean): void {
+		const wasActive = this.isAutomationActive;
+		if (active) {
+			this._automationSessions.add(sessionId);
+		} else {
+			this._automationSessions.delete(sessionId);
+		}
+		if (wasActive !== this.isAutomationActive) {
+			this._onDidChangeAutomationActive.fire();
+		}
 	}
 
 	private updateDialogEvaluationBarrier(dialog: IBrowserViewDialog | undefined): void {
@@ -344,6 +367,7 @@ export class BrowserViewDebugger extends Disposable {
 		this._sessions.set(sessionId, session);
 		const closeListener = session.onClose(() => {
 			closeListener.dispose();
+			this.setAutomationActive(sessionId, false);
 			if (this._sessions.deleteAndLeak(sessionId) !== session) {
 				return;
 			}
@@ -368,6 +392,7 @@ export class BrowserViewDebugger extends Disposable {
 
 	override dispose(): void {
 		this._isDisposed = true;
+		this._automationSessions.clear();
 		this._dialogEvaluationBarrier?.error(new Error('Browser view debugger is disposed'));
 		this.detachElectronDebugger();
 		super.dispose();

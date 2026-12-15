@@ -65,7 +65,7 @@ export class BrowserView extends Disposable {
 	private _lastCommittedEntryIndex = -1;
 
 	readonly debugger: BrowserViewDebugger;
-	readonly frameCapture: BrowserViewFrameCapture;
+	private readonly _frameCapture: BrowserViewFrameCapture;
 	readonly emulator: BrowserViewEmulator;
 	readonly inspector: BrowserViewInspector;
 	readonly dialogs = this._register(new BrowserViewDialogs());
@@ -277,7 +277,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
-		this.frameCapture = this._register(new BrowserViewFrameCapture(this.debugger, () => this._view.getVisible(), this.logService));
+		this._frameCapture = this._register(new BrowserViewFrameCapture(this.debugger, () => this._view.getVisible(), this.logService));
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -866,7 +866,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
-			void this.frameCapture.update();
+			void this._frameCapture.update();
 		}
 	}
 
@@ -904,7 +904,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
-		void this.frameCapture.update();
+		void this._frameCapture.update();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 
@@ -1295,7 +1295,7 @@ export class BrowserView extends Disposable {
 		this.dialogs.settleAll();
 
 		// Dispose debugger. This detaches debug sessions first.
-		this.frameCapture.dispose();
+		this._frameCapture.dispose();
 		this.debugger.dispose();
 
 		// Remove from parent window (guard against already-destroyed window)

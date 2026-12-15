@@ -4,8 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../base/common/async.js';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -93,45 +91,13 @@ suite('PlaywrightTab', () => {
 		})));
 	});
 
-	function createDialogTab(acquire?: ConstructorParameters<typeof PlaywrightTab>[3]) {
+	function createDialogTab() {
 		const configService = new TestConfigurationService();
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, false);
 		const networkFilterService = disposables.add(new AgentNetworkFilterService(configService));
 		const page = new DialogPage('http://127.0.0.1:3000/');
-		return { page, tab: new PlaywrightTab(page, { activeCalls: 0 }, networkFilterService, acquire) };
+		return { page, tab: new PlaywrightTab(page, { activeCalls: 0 }, networkFilterService) };
 	}
-
-	test('holds separate leases through nested successful and failing actions', async () => {
-		const events: string[] = [];
-		let nextLease = 0;
-		const { tab } = createDialogTab(async () => {
-			const id = ++nextLease;
-			events.push(`acquire ${id}`);
-			return toDisposable(() => events.push(`release ${id}`));
-		});
-		await tab.safeRunAgainstPage(async () => {
-			events.push('outer action');
-			await assert.rejects(tab.safeRunAgainstPage(async () => {
-				events.push('inner action');
-				throw new Error('action failed');
-			}), /action failed/);
-			events.push('outer resumed');
-		});
-		assert.deepStrictEqual(events, ['acquire 1', 'outer action', 'acquire 2', 'inner action', 'release 2', 'outer resumed', 'release 1']);
-	});
-
-	test('releases after the underlying action settles, not when a dialog interrupts the caller', async () => {
-		const finishAction = new DeferredPromise<void>();
-		const released = new DeferredPromise<void>();
-		const { page, tab } = createDialogTab(async () => toDisposable(() => { void released.complete(); }));
-		await assert.rejects(tab.safeRunAgainstPage(async () => {
-			page.openDialog('alert');
-			await finishAction.p;
-		}), { name: 'DialogInterruptedError' });
-		assert.strictEqual(released.isSettled, false);
-		await finishAction.complete();
-		await released.p;
-	});
 
 	test('reports a dialog that an action opens after the action itself resolved', async () => {
 		// Like a click whose `onclick` calls `alert()` only once the page processes the input: the dialog opens

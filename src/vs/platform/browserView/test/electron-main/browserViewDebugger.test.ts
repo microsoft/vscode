@@ -15,12 +15,14 @@ import { BrowserViewDialogs } from '../../electron-main/browserViewDialogs.js';
 class TestElectronDebugger extends EventEmitter {
 	private attached = false;
 	evaluate: (() => Promise<unknown>) | undefined;
+	onSend: ((method: string, params: unknown, sessionId: string | undefined) => void) | undefined;
 
 	attach(): void { this.attached = true; }
 	detach(): void { this.attached = false; }
 	isAttached(): boolean { return this.attached; }
 
-	async sendCommand(method: string): Promise<unknown> {
+	async sendCommand(method: string, params?: unknown, sessionId?: string): Promise<unknown> {
+		this.onSend?.(method, params, sessionId);
 		if ((method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn') && this.evaluate) {
 			return this.evaluate();
 		}
@@ -140,5 +142,80 @@ suite('BrowserViewDebugger', () => {
 		debuggerInstance.dispose();
 		await rejected;
 		assert.strictEqual(evaluated, false);
+	});
+
+	suite('automation activity', () => {
+		const interception = (enabled: boolean) => ['Page.setInterceptFileChooserDialog', { enabled }] as const;
+
+		async function createAutomationDebugger() {
+			const result = await createDebugger();
+			const { electronDebugger, debuggerInstance } = result;
+			const sessions = new Map<string, ICDPConnection>();
+			disposables.add(debuggerInstance.onSessionCreated(({ session }) => sessions.set(session.sessionId, session)));
+			electronDebugger.fireEvent('Target.attachedToTarget', { sessionId: 'root-a', targetInfo: targetInfo('page', ''), waitingForDebugger: false });
+			electronDebugger.fireEvent('Target.attachedToTarget', { sessionId: 'root-b', targetInfo: targetInfo('page', ''), waitingForDebugger: false });
+			electronDebugger.fireEvent('Target.attachedToTarget', { sessionId: 'oopif-a', targetInfo: targetInfo('oopif', '', 'iframe'), waitingForDebugger: false }, 'root-a');
+			const log: string[] = [];
+			electronDebugger.onSend = (method, params, sessionId) => {
+				if (method === 'Page.setInterceptFileChooserDialog') {
+					log.push(`${sessionId}:${(params as { enabled: boolean }).enabled} forwarded, active=${debuggerInstance.isAutomationActive}`);
+				}
+			};
+			disposables.add(debuggerInstance.onDidChangeAutomationActive(() => log.push(`active=${debuggerInstance.isAutomationActive}`)));
+			return { ...result, sessions, log };
+		}
+
+		test('aggregates root and OOPIF sessions across connections, before forwarding unchanged commands', async () => {
+			const { debuggerInstance, sessions, log } = await createAutomationDebugger();
+
+			await sessions.get('root-a')!.sendCommand(...interception(true));
+			await sessions.get('oopif-a')!.sendCommand(...interception(true));
+			// A nested action re-enables without a matching disable; Playwright only disables when its last listener goes.
+			await sessions.get('root-a')!.sendCommand(...interception(true));
+			await sessions.get('root-b')!.sendCommand(...interception(true));
+			await sessions.get('root-a')!.sendCommand(...interception(false));
+			await sessions.get('oopif-a')!.sendCommand(...interception(false));
+			// The private root session belongs to VS Code itself, not an automation client.
+			await debuggerInstance.sendCommand(...interception(true));
+			await sessions.get('root-b')!.sendCommand(...interception(false));
+
+			assert.deepStrictEqual(log, [
+				'active=true',
+				'root-a:true forwarded, active=true',
+				'oopif-a:true forwarded, active=true',
+				'root-a:true forwarded, active=true',
+				'root-b:true forwarded, active=true',
+				'root-a:false forwarded, active=true',
+				'oopif-a:false forwarded, active=true',
+				'undefined:true forwarded, active=true',
+				'active=false',
+				'root-b:false forwarded, active=false',
+			]);
+		});
+
+		test('clears activity when sessions detach or close, targets are destroyed, or the debugger is disposed', async () => {
+			const { electronDebugger, debuggerInstance, sessions, log } = await createAutomationDebugger();
+			const states: boolean[] = [];
+			const enableAll = async () => {
+				for (const session of sessions.values()) {
+					await session.sendCommand(...interception(true));
+				}
+			};
+
+			await enableAll();
+			electronDebugger.fireEvent('Target.detachedFromTarget', { sessionId: 'root-a' });
+			electronDebugger.fireEvent('Target.targetDestroyed', { targetId: 'oopif' });
+			states.push(debuggerInstance.isAutomationActive);
+			sessions.get('root-b')!.dispose();
+			states.push(debuggerInstance.isAutomationActive);
+
+			electronDebugger.fireEvent('Target.attachedToTarget', { sessionId: 'root-c', targetInfo: targetInfo('page', ''), waitingForDebugger: false });
+			await sessions.get('root-c')!.sendCommand(...interception(true));
+			debuggerInstance.dispose();
+			states.push(debuggerInstance.isAutomationActive);
+
+			assert.deepStrictEqual(states, [true, false, false]);
+			assert.deepStrictEqual(log.filter(entry => entry.startsWith('active=')), ['active=true', 'active=false', 'active=true']);
+		});
 	});
 });

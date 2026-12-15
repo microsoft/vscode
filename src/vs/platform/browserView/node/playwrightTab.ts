@@ -11,7 +11,6 @@ import { createCancelablePromise, raceCancellablePromises, timeout } from '../..
 import { URI } from '../../../base/common/uri.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { IPlaywrightActionScope } from './playwrightService.js';
-import { IDisposable } from '../../../base/common/lifecycle.js';
 
 type IAiAriaSnapshotOptions = NonNullable<Parameters<playwright.Locator['ariaSnapshot']>[0]> & { _track?: string };
 
@@ -68,7 +67,6 @@ export class PlaywrightTab {
 		private readonly page: playwright.Page,
 		private readonly actionScope: IPlaywrightActionScope,
 		private readonly agentNetworkFilterService: IAgentNetworkFilterService,
-		private readonly acquireFrameCapture?: () => Promise<IDisposable | undefined>,
 	) {
 		page.on('console', event => this._handleConsoleMessage(event))
 			.on('pageerror', error => this._handlePageError(error))
@@ -187,6 +185,7 @@ export class PlaywrightTab {
 		let result: T | void;
 		const dialogOpened = Event.toPromise(this._onDialogStateChanged.event);
 		const actionCompleted = createCancelablePromise(async (token) => {
+
 			// Whenever the page has a `filechooser` handler, the default file chooser is disabled.
 			// We don't want this during normal user interactions, but we do for agentic interactions.
 			// So we add a handler just during the action, and remove it afterwards.
@@ -194,26 +193,13 @@ export class PlaywrightTab {
 			const handleFileChooser = (chooser: playwright.FileChooser) => this._handleFileChooser(chooser);
 			this.page.on('filechooser', handleFileChooser);
 
-			let frameCapture: IDisposable | undefined;
 			try {
 				this.actionScope.activeCalls++;
-				if (this.acquireFrameCapture) {
-					frameCapture = await this.acquireFrameCapture();
-					if (token.isCancellationRequested) {
-						return;
-					}
-					const blockedError = this._getBlockedURLErrorMessage();
-					if (blockedError) {
-						throw new Error(blockedError);
-					}
-				}
 				result = await this.runAndWaitForCompletion((token) => action(this.page, token), token);
 				actionDidComplete = true;
 			} finally {
 				this.page.off('filechooser', handleFileChooser);
 				this.actionScope.activeCalls--;
-				// The dialog race can finish before the underlying Playwright action settles.
-				frameCapture?.dispose();
 			}
 		});
 

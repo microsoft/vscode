@@ -23,8 +23,6 @@ export interface IBrowserViewGroup extends IDisposable {
 	readonly onCDPMessage: Event<CDPResponse | CDPEvent>;
 
 	sendCDPMessage(msg: CDPRequest): Promise<void>;
-	acquireFrameCapture(viewId: string): Promise<string | undefined>;
-	releaseFrameCapture(leaseId: string): Promise<void>;
 }
 
 export interface IBrowserViewGroupFilter {
@@ -85,6 +83,4 @@ export interface IBrowserViewGroupService {
 	 * @param message The CDP request.
 	 */
 	sendCDPMessage(groupId: string, message: CDPRequest): Promise<void>;
-	acquireFrameCapture(groupId: string, viewId: string): Promise<string | undefined>;
-	releaseFrameCapture(groupId: string, leaseId: string): Promise<void>;
 }

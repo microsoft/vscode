@@ -4,34 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Sequencer } from '../../../base/common/async.js';
-import { generateUuid } from '../../../base/common/uuid.js';
+import { Disposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import type { BrowserViewDebugger } from './browserViewDebugger.js';
 
-/** Keeps Viz drawing an undrawn surface only while a hidden view has active automation leases. */
-export class BrowserViewFrameCapture {
-	private readonly leases = new Set<string>();
+/** Keeps Viz drawing a hidden view's surface while automation is active, so its frames aren't throttled. */
+export class BrowserViewFrameCapture extends Disposable {
 	private readonly commands = new Sequencer();
 	private capturing = false;
 	private disposed = false;
 
 	constructor(
-		private readonly debuggerSession: Pick<BrowserViewDebugger, 'sendCommand'>,
+		private readonly debuggerSession: Pick<BrowserViewDebugger, 'sendCommand' | 'isAutomationActive' | 'onDidChangeAutomationActive'>,
 		private readonly isVisible: () => boolean,
 		private readonly logService: ILogService,
-	) { }
-
-	acquire(leaseId: string): Promise<void> {
-		if (!this.disposed) {
-			this.leases.add(leaseId);
-		}
-		return this.update();
-	}
-
-	async release(leaseId: string): Promise<void> {
-		if (this.leases.delete(leaseId) && this.leases.size === 0) {
-			await this.update();
-		}
+	) {
+		super();
+		this._register(debuggerSession.onDidChangeAutomationActive(() => this.update()));
 	}
 
 	update(): Promise<void> {
@@ -40,7 +29,7 @@ export class BrowserViewFrameCapture {
 			if (this.disposed) {
 				return;
 			}
-			const capture = this.leases.size > 0 && !this.isVisible();
+			const capture = this.debuggerSession.isAutomationActive && !this.isVisible();
 			if (capture === this.capturing) {
 				return;
 			}
@@ -60,47 +49,8 @@ export class BrowserViewFrameCapture {
 		});
 	}
 
-	dispose(): void {
+	override dispose(): void {
 		this.disposed = true;
-		this.leases.clear();
-	}
-}
-
-/** Owns one group's leases without interfering with other groups using the same view. */
-export class BrowserViewGroupFrameCapture {
-	private readonly leases = new Map<string, BrowserViewFrameCapture>();
-	private disposed = false;
-
-	async acquire(capture: BrowserViewFrameCapture): Promise<string | undefined> {
-		if (this.disposed) {
-			return undefined;
-		}
-		const id = generateUuid();
-		this.leases.set(id, capture);
-		await capture.acquire(id);
-		return this.leases.has(id) ? id : undefined;
-	}
-
-	async release(id: string): Promise<void> {
-		const capture = this.leases.get(id);
-		if (capture) {
-			this.leases.delete(id);
-			await capture.release(id);
-		}
-	}
-
-	removeView(capture: BrowserViewFrameCapture): void {
-		for (const [id, leasedCapture] of this.leases) {
-			if (leasedCapture === capture) {
-				void this.release(id);
-			}
-		}
-	}
-
-	dispose(): void {
-		this.disposed = true;
-		for (const id of this.leases.keys()) {
-			void this.release(id);
-		}
+		super.dispose();
 	}
 }

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable } from '../../../base/common/lifecycle.js';
 import { DeferredPromise, disposableTimeout, raceTimeout, timeout } from '../../../base/common/async.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
@@ -651,7 +651,7 @@ class PlaywrightSession extends Disposable {
 	private async _resolvePage(page: Page): Promise<string> {
 		page.once('close', () => this._onPageRemoved(page));
 		page.setDefaultTimeout(10000);
-		this._tabs.set(page, new PlaywrightTab(page, this.actionScope, this.agentNetworkFilterService, () => this._acquireFrameCapture(page)));
+		this._tabs.set(page, new PlaywrightTab(page, this.actionScope, this.agentNetworkFilterService));
 
 		const viewId = await this._getPageViewId(page);
 		if (page.isClosed()) {
@@ -659,24 +659,6 @@ class PlaywrightSession extends Disposable {
 		}
 		this._bindPage(viewId, page);
 		return viewId;
-	}
-
-	private async _acquireFrameCapture(page: Page): Promise<IDisposable | undefined> {
-		const viewId = this._pageToViewId.get(page);
-		if (!viewId) {
-			return undefined;
-		}
-		try {
-			const leaseId = await this.group.acquireFrameCapture(viewId);
-			if (leaseId) {
-				return toDisposable(() => {
-					void this.group.releaseFrameCapture(leaseId).catch(error => this.logService.warn('Failed to release browser view frame capture', error));
-				});
-			}
-		} catch (error) {
-			this.logService.warn('Failed to acquire browser view frame capture', error);
-		}
-		return undefined;
 	}
 
 	private _onPageRemoved(page: Page): void {
