@@ -205,9 +205,6 @@ export class DisassemblyView extends EditorPane {
 
 	protected createEditor(parent: HTMLElement): void {
 		this._enableSourceCodeRender = this._configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.showSourceCode;
-		const input = DisassemblyViewInput.instance;
-		input.session = this._debugService.getViewModel().focusedSession;
-		this._register(this._debugService.getViewModel().onDidFocusSession(session => input.session = session));
 		const lineHeight = this.fontInfo.lineHeight;
 		const thisOM = this;
 		const delegate = new class implements ITableVirtualDelegate<IDisassembledInstructionEntry> {
@@ -1006,10 +1003,14 @@ export class DisassemblyViewContribution extends Disposable implements IWorkbenc
 		onDidActiveEditorChangeListener();
 		this._register(editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener));
 
+		const viewModel = debugService.getViewModel();
+		let disassemblySession = viewModel.focusedSession;
+		this._register(viewModel.onDidFocusSession(session => disassemblySession = session));
 		this._register(debugService.onDidEndSession(({ session, restart }) => {
 			if (!restart &&
-				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd) {
-				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput && editor.session === session));
+				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&
+				disassemblySession === session) {
+				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
 			}
 		}));
 	}

@@ -34,14 +34,9 @@ suite('Debug - Disassembly View', () => {
 		const sessionA = upcastPartial<IDebugSession>({ getId: () => 'a' });
 		const sessionB = upcastPartial<IDebugSession>({ getId: () => 'b' });
 		const onDidEndSession = store.add(new Emitter<{ session: IDebugSession; restart: boolean }>());
-		const inputA = store.add(new DisassemblyViewInput());
-		inputA.session = sessionA;
-		const inputB = store.add(new DisassemblyViewInput());
-		inputB.session = sessionB;
-		const editors: IEditorIdentifier[] = [
-			{ groupId: 1, editor: inputA },
-			{ groupId: 2, editor: inputB }
-		];
+		const onDidFocusSession = store.add(new Emitter<IDebugSession | undefined>());
+		const input = store.add(DisassemblyViewInput.instance);
+		const editors: IEditorIdentifier[] = [{ groupId: 1, editor: input }];
 		let closeCalls = 0;
 		let closedEditors: readonly IEditorIdentifier[] = [];
 		const editorService = upcastPartial<IEditorService>({
@@ -55,25 +50,32 @@ suite('Debug - Disassembly View', () => {
 		});
 		const debugService = upcastPartial<IDebugService>({
 			onDidEndSession: onDidEndSession.event,
-			getViewModel: () => upcastPartial<IViewModel>({ focusedSession: sessionB })
+			getViewModel: () => upcastPartial<IViewModel>({
+				focusedSession: sessionB,
+				onDidFocusSession: onDidFocusSession.event
+			})
 		});
 		const contribution = new DisassemblyViewContribution(editorService, debugService, contextKeyService, configurationService);
-		store.add(toDisposable(() => contribution.dispose()));
+		store.add(contribution);
 
-		return { closeCalls: () => closeCalls, closedEditors: () => closedEditors, inputA, inputB, sessionA, sessionB, onDidEndSession };
+		return { closeCalls: () => closeCalls, closedEditors: () => closedEditors, input, sessionA, sessionB, onDidEndSession, onDidFocusSession };
 	}
 
-	test('closes only the disassembly input belonging to the ended session', () => {
-		const { closeCalls, closedEditors, inputA, inputB, sessionA, sessionB, onDidEndSession } = createContribution(true);
+	test('closes the Disassembly View when its focused session ends', () => {
+		const { closeCalls, closedEditors, input, sessionA, sessionB, onDidEndSession, onDidFocusSession } = createContribution(true);
 
+		onDidEndSession.fire({ session: sessionA, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
+
+		onDidFocusSession.fire(sessionA);
 		onDidEndSession.fire({ session: sessionA, restart: true });
 		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
 
-		onDidEndSession.fire({ session: sessionA, restart: false });
-		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: inputA }]]);
-
 		onDidEndSession.fire({ session: sessionB, restart: false });
-		assert.deepStrictEqual([closeCalls(), closedEditors()], [2, [{ groupId: 2, editor: inputB }]]);
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
+
+		onDidEndSession.fire({ session: sessionA, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: input }]]);
 	});
 
 	test('keeps the Disassembly View open when closing on session end is disabled', () => {
