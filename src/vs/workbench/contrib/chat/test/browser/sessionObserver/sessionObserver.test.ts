@@ -359,11 +359,27 @@ suite('chatSessionObserver', () => {
 		const { service, submissions } = suggestionHarness(session);
 		const answer = (id: string, options: string[]) => {
 			service.setSuggestion(session, { id, answer: { questionId: id, selectedOptions: ['Yes'] } });
-			store.add(service.claimAnswerSurface(session, 'answer', id)).submit(['Yes - but only locally'], '', [{ selected: ['Yes - but only locally'], words: '', options }]);
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit(['Yes - but only locally'], '', [{ selected: ['Yes - but only locally'], words: '', options: options.map(label => ({ label })) }]);
 		};
 		answer('exact', ['Yes - but only locally', 'Yes']);
 		answer('described', ['Yes - but only locally', 'No']);
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'described']);
+	});
+
+	test('answer surfaces: a pick goes with the suggestion that names its option by id or value, and a yes-or-no answer with one of yes or no in any case', () => {
+		const session = URI.parse('agent-host-copilotcli:/picks-by-id');
+		const { service, submissions } = suggestionHarness(session);
+		const yesNo = [{ id: 'true', label: 'True', value: 'true' }, { id: 'false', label: 'False', value: 'false' }];
+		const languages = [{ id: 'py', label: 'Python', value: 'py' }, { id: 'go', label: 'Go', value: 'go' }];
+		const answer = (id: string, pick: string, selected: string, options: typeof yesNo) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, selectedOptions: [pick] } });
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit([selected], '', [{ selected: [selected], words: '', options }]);
+		};
+		answer('yes', 'Yes', 'True', yesNo);
+		answer('false', 'FALSE', 'False', yesNo);
+		answer('no', 'No', 'True', yesNo);
+		answer('value', 'go', 'Go', languages);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['yes', 'false', undefined, 'value']);
 	});
 
 	test('answer surfaces: a carousel answer goes with the suggestion while any question starts from the words taken in it', async () => {

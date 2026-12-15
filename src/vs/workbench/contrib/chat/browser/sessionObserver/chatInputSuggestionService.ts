@@ -19,7 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -119,9 +119,9 @@ function sameText(text: string, suggestion: string): boolean {
 }
 
 /** How an answer uses the suggestion: through what the user took or picked, or as exactly its words, untaken. */
-function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): 'accepted' | 'identical' | undefined {
-	type Uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options?: readonly string[]) => boolean;
-	const picks: Uses = (q, picked, _typed, options = picked) => suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l));
+function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): 'accepted' | 'identical' | undefined {
+	type Uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options?: readonly IChatSuggestedOption[]) => boolean;
+	const picks: Uses = (q, picked, _typed, options = picked.map(label => ({ label }))) => suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l));
 	const sameWords: Uses = (q, _picked, typed) => !!q?.freeform?.trim() && sameText(typed, q.freeform);
 	const suggested = e.suggestion.answer;
 	// Taken words count only while an answer starts from them, as a send does from a reply taken in the composer, and a
