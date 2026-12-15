@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { Account, CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -329,9 +329,7 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 
 /** Observes completion without making the SDK callback wait for routing. */
 function observeGitHubTelemetryRouting(agent: CopilotAgent) {
-	const route = spy(agent['_routeGitHubTelemetry']);
-	agent['_routeGitHubTelemetry'] = route;
-	return route;
+	return spy(agent['_sdkTelemetry'], 'route');
 }
 
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
@@ -739,7 +737,7 @@ type CopilotAgentDiscovery = Pick<CopilotClient['rpc']['agents'], 'discover' | '
 type CopilotInstructionDiscovery = Pick<CopilotClient['rpc']['instructions'], 'discover' | 'getDiscoveryPaths'>;
 type CopilotSkillDiscovery = Pick<CopilotClient['rpc']['skills'], 'discover' | 'getDiscoveryPaths'>;
 
-function reportManagedSettings(config: Parameters<CopilotClient['resumeSession']>[1]): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -769,6 +767,8 @@ interface ITestCopilotModelInfo {
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
 		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
+		/** Set by a test that signs in with a Microsoft account. */
+		account?: Pick<CopilotClient['rpc']['account'], 'authenticate'>;
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -996,6 +996,9 @@ class TestCopilotClient implements ITestCopilotClient {
 				list: async () => ({ marketplaces: this.pluginMarketplaces }),
 				add: async params => {
 					this.pluginMarketplaceAddRequests.push(params);
+					if (this.pluginMarketplaceAddError) {
+						throw this.pluginMarketplaceAddError;
+					}
 					return { name: this.pluginMarketplaceAddName };
 				},
 				browse: async params => {
@@ -1045,6 +1048,7 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginInstallations: Awaited<ReturnType<CopilotPlugins['list']>>['plugins'] = [];
 	pluginMarketplaces: Awaited<ReturnType<CopilotPluginMarketplaces['list']>>['marketplaces'] = [];
 	pluginMarketplaceAddName = 'marketplace';
+	pluginMarketplaceAddError: Error | undefined;
 	readonly pluginMarketplaceAddRequests: Parameters<CopilotPluginMarketplaces['add']>[0][] = [];
 	pluginMarketplaceBrowsePlugins: Awaited<ReturnType<CopilotPluginMarketplaces['browse']>>['plugins'] = [];
 	readonly pluginMarketplaceBrowseRequests: Parameters<CopilotPluginMarketplaces['browse']>[0][] = [];
@@ -3160,6 +3164,37 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('names the GitHub credential to sign in to again when single sign-on refuses a marketplace', async () => {
+		const client = new TestCopilotClient([]);
+		const { agent, instantiationService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		// What the runtime reports for a sign-in that an organization's SAML single sign-on has not authorized.
+		const refused = 'Request session.plugins.marketplaces.add failed with message: Failed to fetch git marketplace from the provided URL. Details: Command failed: git fetch --progress origin HEAD\nremote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.\nfatal: unable to access \'https://github.com/octo/plugins/\': The requested URL returned error: 403';
+		const missing = 'Command failed: git clone: remote: Repository not found.\nfatal: repository \'https://github.com/octo/plugins/\' not found';
+		const add = (message: string) => {
+			client.pluginMarketplaceAddError = new Error(message);
+			return agent.addPluginMarketplace(undefined, 'octo/plugins').then(() => 'added', error => ({
+				message: error.message,
+				...(error instanceof ProtocolError ? { code: error.code, data: error.data } : {}),
+			}));
+		};
+
+		const outcomes: Record<string, unknown> = { refused: await add(refused), missing: await add(missing) };
+		const microsoftAccount = stub(accountService.state, 'get').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind: 'ready' }));
+		try {
+			outcomes.refusedForMicrosoftAccount = await add(refused);
+		} finally {
+			microsoftAccount.restore();
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			refused: { message: 'GitHub refused access because your GitHub sign-in isn\'t authorized for the organization\'s single sign-on.', code: AhpErrorCodes.AuthRequired, data: { resources: [agent.getProtectedResources()[0]] } },
+			missing: { message: missing },
+			refusedForMicrosoftAccount: { message: refused },
+		});
+	});
+
 	for (const source of [
 		{ source: 'github', repo: 'owner/repository', ref: 'feature/beta' },
 		{ source: 'git', url: 'https://example.com/marketplace.git', ref: 'release/v1' },
@@ -3909,7 +3944,7 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('reports plugin update availability from the live chat and treats unknown availability as an error', async () => {
+	test('reports plugin update availability from the live chat, including Team assignments', async () => {
 		const session = URI.parse('agent-host-copilotcli:/update-session');
 		const chat = URI.parse('agent-host-copilotcli:/update-session#peer');
 		const liveSession = {
@@ -3922,8 +3957,9 @@ suite('CopilotAgent', () => {
 				{ name: 'failing', marketplace: 'mp', version: '1.0.0' },
 				{ name: 'direct', marketplace: '', version: '1.0.0' },
 				{ name: 'reloaded', marketplace: 'mp', version: '1.0.0' },
-				{ name: 'teamPlugin', marketplace: 'team-mp', version: '1.0.0' },
+				{ name: 'teamPlugin', marketplace: 'team-mp', version: '1.0.0', team: true },
 			],
+			listPluginMarketplaces: async () => [{ name: 'mp' }, { name: 'team-mp', team: true }],
 			checkPluginUpdate: async (name: string) => {
 				switch (name) {
 					case 'current': return { updateAvailable: false, installedVersion: '1.0.0', latestVersion: '1.0.0' };
@@ -3958,6 +3994,7 @@ suite('CopilotAgent', () => {
 			{ name: 'unfetched', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', latestVersion: undefined, error: 'The marketplace catalog has not been fetched yet.' },
 			{ name: 'failing', marketplace: 'mp', updateAvailable: false, installedVersion: '1.0.0', error: 'catalog unavailable' },
 			{ name: 'reloaded', marketplace: 'mp', updateAvailable: false, installedVersion: '2.0.0', latestVersion: '2.0.0' },
+			{ name: 'teamPlugin', marketplace: 'team-mp', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' },
 		];
 		assert.deepStrictEqual({ checks, inactive, requests: client.pluginUpdateRequests }, {
 			checks: expected,
@@ -3971,14 +4008,24 @@ suite('CopilotAgent', () => {
 		const chat = session.with({ fragment: 'peer' });
 		const client = new TestCopilotClient([]);
 		client.pluginMarketplaces = [{ name: 'mp', source: 'GitHub: owner/mp' }];
-		client.pluginInstallations = ['local', 'team'].map(name => ({ name, marketplace: 'mp', enabled: true }));
+		client.pluginInstallations = [
+			{ name: 'local', marketplace: 'mp', enabled: true },
+			{ name: 'team', marketplace: 'team-mp', enabled: true },
+			{ name: 'disabled-team', marketplace: 'mp', enabled: false, team: true },
+		];
 		const agent = createTestAgent(disposables, { copilotClient: client });
 		afterTest(() => disposeAgent(agent));
+		const sessionUpdates: string[] = [];
 		for (const [sessionId, teamPlugin] of [['other', 'local'], ['selected', 'team']]) {
 			const liveSession = {
 				sessionId, resourceUri: sessionId === 'selected' ? chat : session, ownerSessionUri: session,
-				listInstalledPlugins: async () => [{ name: teamPlugin, marketplace: 'mp', team: true }],
+				listInstalledPlugins: async () => [{ name: teamPlugin, marketplace: teamPlugin === 'team' ? 'team-mp' : 'mp', team: true }],
+				listPluginMarketplaces: async () => [{ name: 'team-mp', team: true }, { name: 'mp' }],
 				checkPluginUpdate: async () => ({ updateAvailable: true }),
+				updatePlugin: async (name: string) => {
+					sessionUpdates.push(`${sessionId}:${name}`);
+					return { previousVersion: '1.0.0', newVersion: '2.0.0', changed: true };
+				},
 				reloadPlugins: async () => { },
 			} as unknown as CopilotAgentSession;
 			chatEntriesBySdkId(agent).set(sessionId, { chatSession: liveSession, dispose() { } });
@@ -3986,11 +4033,16 @@ suite('CopilotAgent', () => {
 		chatBackings(agent).set(chat.toString(), { sdkSessionId: 'selected' });
 
 		const checks = await agent.checkPluginUpdates(session, chat);
-		const results = await agent.updatePlugins(['local@mp', 'team@mp'], session, chat);
-		assert.deepStrictEqual({ checks: checks.map(check => check.name), success: results.map(result => result.success), requests: client.pluginUpdateRequests }, {
-			checks: ['local'],
-			success: [true, false],
+		const results = await agent.updatePlugins(['local@mp', 'team@team-mp', 'disabled-team@mp'], session, chat);
+		assert.deepStrictEqual({ checks: checks.map(check => check.name), results, requests: client.pluginUpdateRequests, sessionUpdates }, {
+			checks: ['local', 'team', 'disabled-team'],
+			results: [
+				{ name: 'local', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+				{ name: 'team', marketplace: 'team-mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+				{ name: 'disabled-team', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+			],
 			requests: [{ name: 'local@mp' }],
+			sessionUpdates: ['selected:team@team-mp', 'selected:disabled-team@mp'],
 		});
 	});
 
@@ -4323,19 +4375,19 @@ suite('CopilotAgent', () => {
 		let refreshing = 0;
 		let maxRefreshing = 0;
 		const reloads: string[] = [];
-		// The user inventory includes disabled plugins; Team-provided plugins update through the team.
+		// Team-provided plugins are eligible for explicit session-scoped updates, not this automatic pass.
 		client.pluginInstallations = [
 			{ name: 'feed', marketplace: 'awesome-copilot', enabled: true },
 			{ name: 'current', marketplace: 'auto', enabled: true },
 			{ name: 'stale', marketplace: 'auto', enabled: false },
-			{ name: 'team-stale', marketplace: 'auto', enabled: true, team: true },
+			{ name: 'team-stale', marketplace: 'auto', enabled: false, team: true },
 			{ name: 'manual-stale', marketplace: 'manual', enabled: true },
 			{ name: 'direct', marketplace: '', enabled: true },
 		];
 		client.pluginMarketplaces = [{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true }, { name: 'auto', source: 'GitHub: owner/auto' }, { name: 'manual', source: 'GitHub: owner/manual' }];
 		const liveSession = {
 			sessionId: 'live-auto-update',
-			listInstalledPlugins: async () => client.pluginInstallations,
+			listInstalledPlugins: async () => client.pluginInstallations.filter(plugin => plugin.enabled),
 			listPluginMarketplaces: async () => [
 				{ name: 'awesome-copilot', isDefault: true },
 				{ name: 'auto' },
@@ -7307,21 +7359,29 @@ suite('CopilotAgent', () => {
 	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
-			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = options.service === 'm365'
-				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
-				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			// The runtime can save one service for the Microsoft account, so the account context reaches 'ready'.
+			const identity: Account = { kind: 'entra', host: 'https://login.example', login: 'entra-login', accountId: 'runtime-base', supportsInference: false };
+			const service: Account = options.service === 'm365'
+				? { kind: 'microsoft365Copilot', host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365', supportsInference: true, derivedFrom: identity.accountId }
+				: { kind: 'entraEmu', host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu', supportsInference: true, derivedFrom: identity.accountId };
+			client.rpc.account = {
+				authenticate: {
+					// The flow is named after the kind of account it saves.
+					begin: async request => ({ flowId: request.kind }),
+					advance: async ({ flowId }) => {
+						const account = [identity, service].find(account => account.kind === flowId);
+						return account ? { kind: 'completed', account } : { kind: 'failed', reason: 'unavailable', message: `${flowId} is unavailable` };
+					},
+					cancel: async () => { },
+				},
+			};
+			let active: Account | null = null;
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
-						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
-							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
-							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
-							cancel: async () => { },
-						}),
-						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
-						setActive: async () => { throw new Error('unexpected account switch'); },
+					account: upcastPartial<CopilotSession['rpc']['account']>({
+						getActive: async () => active,
+						setActive: async request => { active = request.accountId === service.accountId ? service : null; },
 					}),
 				}),
 				disconnect: async () => { },
@@ -9198,9 +9258,9 @@ suite('CopilotAgent', () => {
 		}(NullTelemetryService));
 		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, telemetryService }) as TestableCopilotAgent;
 		afterTest(() => disposeAgent(agent));
-		const genericForward = spy(agent['_gitHubTelemetryForwarder'], 'forward');
+		const genericForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forward');
 		disposables.add(toDisposable(() => genericForward.restore()));
-		const compactionForward = spy(agent['_gitHubTelemetryForwarder'], 'forwardCompaction');
+		const compactionForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forwardCompaction');
 		disposables.add(toDisposable(() => compactionForward.restore()));
 		await agent.authenticate('https://api.github.com', 'restricted-token');
 		await telemetryService.restrictedEnabled.p;
@@ -20465,7 +20525,7 @@ suite('CopilotAgent', () => {
 					const allowContinue = new DeferredPromise<void>();
 					let launchAttempt = 0;
 
-					const handleLaunch = async (config: Parameters<CopilotClient['resumeSession']>[1]) => {
+					const handleLaunch = async (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 						const attempt = ++launchAttempt;
 						reportManagedSettings(config);
 						launchTelemetryFlags.push(config?.github?.telemetryEnabled);
@@ -21003,7 +21063,7 @@ suite('CopilotAgent', () => {
 					const sessionDataService = disposables.add(new TestSessionDataService());
 					const client = new StopCountingClient([sdkSession(sessionId, workingDirectory)]);
 					const sdk = new MockCopilotSession(sessionId);
-					let capturedConfig: Parameters<ITestCopilotClient['resumeSession']>[1] | undefined;
+					let capturedConfig: CreateSessionOptions | ResumeSessionOptions | undefined;
 					client.createSession = async config => {
 						capturedConfig = config;
 						return sdk as unknown as CopilotSession;
@@ -24439,6 +24499,50 @@ suite('CopilotAgent', () => {
 					});
 				});
 			}
+		}
+
+		for (const fail of [false, true]) {
+			test(`remaps the forked database while the runtime starts and settles only after the remap when the start ${fail ? 'fails' : 'succeeds'}`, async () => {
+				const agent = createTestAgent(disposables, { sessionDataService: disposables.add(new TestSessionDataService()), copilotClient: new TestCopilotClient([]) });
+				const source = AgentSession.uri('copilotcli', 'overlap-source');
+				const target = AgentSession.uri('copilotcli', 'overlap-target');
+				setDefaultSessionStub(agent, AgentSession.id(source), makeSourceStub(URI.file('/source-workspace'), sourceTurn));
+				stubForkSeams(agent, 'overlap-sdk');
+				const events: string[] = [];
+				const remapReleased = new DeferredPromise<void>();
+				const initialized = new DeferredPromise<void>();
+				const internals = agent as unknown as { _createAgentSession: (...args: unknown[]) => CopilotAgentSession };
+				const createAgentSession = internals._createAgentSession;
+				internals._createAgentSession = (...args) => Object.assign(createAgentSession(...args), {
+					async remapTurnIds(): Promise<void> {
+						events.push('remap started');
+						await remapReleased.p;
+						events.push('remap finished');
+					},
+					async initializeSession(): Promise<void> {
+						events.push('runtime started');
+						initialized.complete();
+						if (fail) {
+							throw new Error('Runtime failed to start');
+						}
+					},
+				});
+				afterTest(() => disposeAgent(agent));
+				await agent.authenticate('https://api.github.com', 'token');
+
+				const outcome = provisionSession(agent, { session: target }, {
+					fork: { source: defaultChatUri(source), turnId: sourceTurn.id, turnIdMapping: new Map([[sourceTurn.id, 'remapped-turn']]) },
+				}).then(() => 'created', (error: Error) => error.message).finally(() => events.push('settled'));
+				await initialized.p;
+				await timeout(0);
+				events.push('remap released');
+				remapReleased.complete();
+
+				assert.deepStrictEqual({ outcome: await outcome, events }, {
+					outcome: fail ? 'Runtime failed to start' : 'created',
+					events: ['remap started', 'runtime started', 'remap released', 'remap finished', 'settled'],
+				});
+			});
 		}
 
 		test('a fork copies the source database into the storage scope of the chat it creates', async () => {

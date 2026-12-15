@@ -822,11 +822,13 @@ suite('AutomationsCardsWidget', () => {
 		return !!button && button.style.display !== 'none';
 	}
 
-	function createHistoryRuns(sessionsManagementService: FakeSessionsManagementService, count: number): IAutomationRun[] {
+	/** Creates runs of distinct automations named `History <index>`, since a history row shows its automation's name. */
+	function createHistoryRuns(automationService: FakeAutomationService, sessionsManagementService: FakeSessionsManagementService, count: number): IAutomationRun[] {
+		automationService.setAutomations([automation(), ...Array.from({ length: count }, (_, index) => automation({ id: `history-automation-${index}`, name: `History ${index}` }))]);
 		return Array.from({ length: count }, (_, index) => {
 			const resource = URI.parse(`vscode-chat-session://test/history-${index}`);
 			sessionsManagementService.addSession(resource, `History ${index}`);
-			return run({ id: `history-${index}`, sessionResource: resource, startedAt: new Date(Date.now() - index * 86_400_000).toISOString() });
+			return run({ id: `history-${index}`, automationId: `history-automation-${index}`, sessionResource: resource, startedAt: new Date(Date.now() - index * 86_400_000).toISOString() });
 		});
 	}
 
@@ -2516,7 +2518,7 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
-	test('event trigger labels remain visible throughout history row hover and focus states', async () => {
+	test('event trigger labels stay visible next to the row actions throughout history row hover and focus states', async () => {
 		const { widget, automationService, configurationService, sessionsManagementService } = setup();
 		configurationService.setUserConfiguration(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Title);
 		sessionsManagementService.setApplication('github/issue_labeled', 'Issue labeled');
@@ -2525,10 +2527,15 @@ suite('AutomationsCardsWidget', () => {
 		await waitForSessionActions();
 		const row = widget.element.querySelector<HTMLElement>('.automations-run-session-list .monaco-list-row')!;
 		const badge = row.querySelector<HTMLElement>('.session-external-application-badge-title')!;
+		const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar')!;
 		const display = () => getWindow(badge).getComputedStyle(badge).display;
 		const atRest = display();
 		row.classList.add('hovered');
 		const hovered = display();
+		// Pointing at the label must not swap out the row's actions, such as Open on GitHub, next to it.
+		badge.dispatchEvent(new MouseEvent('mouseenter'));
+		const labelHovered = { label: display(), actions: getWindow(toolbar).getComputedStyle(toolbar).display };
+		badge.dispatchEvent(new MouseEvent('mouseleave'));
 		row.classList.remove('hovered');
 		row.classList.add('focused');
 		const focused = display();
@@ -2536,12 +2543,14 @@ suite('AutomationsCardsWidget', () => {
 			text: badge.textContent,
 			atRest,
 			hovered,
+			labelHovered,
 			focused,
 			accessible: row.getAttribute('aria-label')?.includes('created in Issue labeled'),
 		}, {
 			text: 'Issue labeled',
 			atRest: 'flex',
 			hovered: 'flex',
+			labelHovered: { label: 'flex', actions: 'block' },
 			focused: 'flex',
 			accessible: true,
 		});
@@ -3130,6 +3139,27 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('history rows show the automation name instead of the session title', () => {
+		const { automationService, widget } = setup();
+		const now = Date.now();
+		automationService.setAutomations([automation({ name: 'Zebra digest' }), automation({ id: 'cloud', name: 'Cloud review' })]);
+		automationService.setRuns([
+			run({ id: 'local', sessionResource: SECOND_SESSION_RESOURCE, startedAt: new Date(now).toISOString() }),
+			run({
+				id: 'cloud-run', automationId: 'cloud', sessionResource: SESSION_RESOURCE,
+				externalResource: URI.parse('https://github.com/owner/private/tasks/cloud'), startedAt: new Date(now - 1000).toISOString(),
+			}),
+		]);
+		const titles = () => [...widget.element.querySelectorAll('.automations-history-group-runs .session-item')].map(row =>
+			row.querySelector('.monaco-highlighted-label')?.textContent ?? row.querySelector('.session-title')?.textContent);
+		const initial = titles();
+		automationService.setAutomations([automation({ name: 'Renamed digest' }), automation({ id: 'cloud', name: 'Cloud review' })]);
+		assert.deepStrictEqual({ initial, renamed: titles() }, {
+			initial: ['Zebra digest', 'Cloud review'],
+			renamed: ['Renamed digest', 'Cloud review'],
+		});
+	});
+
 	test('local session resolution keeps older cloud runs in chronological order', () => {
 		const { automationService, widget } = setup();
 		const now = Date.now();
@@ -3161,8 +3191,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history reveals twenty more entries at a time after resolving and deduplicating sessions', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 33);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 33);
 		automationService.setRuns([
 			run({ id: 'unresolved', sessionResource: URI.parse('vscode-chat-session://test/missing') }),
 			...history,
@@ -3199,8 +3228,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history keeps older active sessions visible and reveals twenty hidden entries around them', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 42);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 42);
 		const activeStatus = observableValue('historyStatus', SessionStatus.InProgress);
 		for (let index = 10; index < 20; index++) {
 			sessionsManagementService.addSession(history[index].sessionResource!, `History ${index}`, activeStatus);
@@ -3224,8 +3252,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination preserves bulk mark-read and resets for a new view', async () => {
 		const { automationService, sessionsManagementService, widget, instantiationService } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 20);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 20);
 		automationService.setRuns([...history, run({ startedAt: new Date(Date.now() - 21 * 86_400_000).toISOString() })]);
 		const hiddenUnread = {
 			rows: widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length,
@@ -3249,8 +3276,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination reveals external rows and preserves focus during catalogue updates', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 10);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 10);
 		const external = run({
 			id: 'external', sessionResource: undefined, startedAt: new Date(Date.now() - 11 * 86_400_000).toISOString(),
 			externalResource: URI.parse('https://github.com/owner/repo/tasks/history'),
@@ -3270,8 +3296,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination reveals newly shown rows above older active runs', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 41);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 41);
 		for (let index = 31; index < history.length; index++) {
 			sessionsManagementService.addSession(history[index].sessionResource!, `History ${index}`, constObservable(SessionStatus.InProgress));
 		}
@@ -3301,8 +3326,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination waits for mark-all-read without deferring focus', async () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 20);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 20);
 		automationService.setRuns([run(), ...history]);
 		const pending = new DeferredPromise<void>();
 		const markRead = stub(sessionsManagementService, 'markAllRead').callsFake(() => pending.p);
@@ -3324,8 +3348,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination keeps hydrated cloud sessions visible while the provider is active', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 11);
+		const history = createHistoryRuns(automationService, sessionsManagementService, 11);
 		const providerStatus = observableValue('providerStatus', SessionStatus.Completed);
 		sessionsManagementService.addSession(history[10].sessionResource!, 'Active cloud conversation', providerStatus);
 		history[10] = { ...history[10], externalResource: URI.parse('https://github.com/owner/repo/tasks/history') };
@@ -3339,14 +3362,13 @@ suite('AutomationsCardsWidget', () => {
 		providerStatus.set(SessionStatus.Completed, undefined);
 		const recent = Array.from({ length: 10 }, (_, index) => `History ${index}`);
 		assert.deepStrictEqual({ initial, running, needsInput, completed: titles() }, {
-			initial: recent, running: [...recent, 'Active cloud conversation'], needsInput: [...recent, 'Active cloud conversation'], completed: recent,
+			initial: recent, running: [...recent, 'History 10'], needsInput: [...recent, 'History 10'], completed: recent,
 		});
 	});
 
 	test('history pagination preserves toolbar focus across the page boundary', async () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 11).map(run => ({ ...run, startedAt: new Date().toISOString() }));
+		const history = createHistoryRuns(automationService, sessionsManagementService, 11).map(run => ({ ...run, startedAt: new Date().toISOString() }));
 		automationService.setRuns(history);
 		await waitForSessionActions();
 		const rows = widget.element.querySelectorAll<HTMLElement>('.automations-run-session-list .monaco-list-row');
@@ -3368,12 +3390,11 @@ suite('AutomationsCardsWidget', () => {
 
 	test('history pagination restores the focused session when an active cloud row splits its list', () => {
 		const { automationService, sessionsManagementService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		const history = createHistoryRuns(sessionsManagementService, 12).map(run => ({ ...run, startedAt: new Date().toISOString() }));
+		const history = createHistoryRuns(automationService, sessionsManagementService, 12).map(run => ({ ...run, startedAt: new Date().toISOString() }));
 		sessionsManagementService.addSession(history[11].sessionResource!, 'Older active session', constObservable(SessionStatus.InProgress));
 		const cloud = { ...history[10], sessionResource: undefined, externalResource: URI.parse('https://github.com/owner/repo/tasks/history') };
 		automationService.setRuns([...history.slice(0, 10), cloud, history[11]]);
-		const olderRow = [...widget.element.querySelectorAll<HTMLElement>('.monaco-list-row')].find(row => row.textContent?.includes('Older active session'))!;
+		const olderRow = [...widget.element.querySelectorAll<HTMLElement>('.monaco-list-row')].find(row => row.querySelector('.monaco-highlighted-label')?.textContent === 'History 11')!;
 		const originalList = olderRow.closest('.automations-run-session-list')!;
 		originalList.querySelector<HTMLElement>('.monaco-list')!.focus();
 		olderRow.click();
@@ -3385,18 +3406,18 @@ suite('AutomationsCardsWidget', () => {
 			originalListConnected: originalList.isConnected,
 			movedToNewList: !!focusedList && focusedList !== originalList,
 			focusedTitle: focusedList?.querySelector('.monaco-list-row.focused .monaco-highlighted-label')?.textContent,
-		}, { originalFocus: 'Older active session', originalListConnected: true, movedToNewList: true, focusedTitle: 'Older active session' });
+		}, { originalFocus: 'History 11', originalListConnected: true, movedToNewList: true, focusedTitle: 'History 11' });
 	});
 
 	test('mixed history interleaves cloud rows and contiguous native lists and merges lists after removal', () => {
 		const { automationService, widget } = setup();
-		automationService.setAutomations([automation(), automation({ id: 'cloud', name: 'Cloud review' })]);
+		automationService.setAutomations([automation(), automation({ id: 'cloud', name: 'Cloud review' }), automation({ id: 'second', name: 'Second daily review' })]);
 		const local = run();
 		const cloud = run({
 			id: 'cloud-run', automationId: 'cloud', sessionResource: undefined,
 			externalResource: URI.parse('https://github.com/owner/private/tasks/cloud'),
 		});
-		const olderLocal = run({ id: 'older-local', sessionResource: SECOND_SESSION_RESOURCE });
+		const olderLocal = run({ id: 'older-local', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE });
 		const oldestCloud = { ...cloud, id: 'oldest-cloud' };
 		const titles = () => [...widget.element.querySelectorAll('.automations-history-group-runs .session-item')].map(row =>
 			row.querySelector('.monaco-highlighted-label')?.textContent ?? row.querySelector('.session-title')?.textContent);
@@ -3415,8 +3436,8 @@ suite('AutomationsCardsWidget', () => {
 
 	test('runs that continue one session show it once without keeping the card starting', () => {
 		const { automationService, widget } = setup();
-		automationService.setAutomations([automation()]);
-		automationService.setRuns([run({ id: 'newest' }), run({ id: 'older' }), run({ id: 'other', sessionResource: SECOND_SESSION_RESOURCE })]);
+		automationService.setAutomations([automation(), automation({ id: 'second', name: 'Second daily review' })]);
+		automationService.setRuns([run({ id: 'newest' }), run({ id: 'older' }), run({ id: 'other', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE })]);
 		assert.deepStrictEqual({
 			titles: [...widget.element.querySelectorAll('.automations-history-group-runs .session-item .monaco-highlighted-label')].map(label => label.textContent),
 			card: widget.element.querySelector('.automations-card')?.getAttribute('aria-label')?.includes('Running'),
@@ -7023,7 +7044,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('omits runs without a resolvable session from run history', () => {
 		const { automationService, widget } = setup();
-		automationService.setAutomations([automation()]);
+		automationService.setAutomations([automation(), automation({ id: 'second', name: 'Second daily review' })]);
 		automationService.setRuns([
 			run({ id: 'run-sessionless', sessionResource: undefined }),
 			run({ id: 'run-stale', sessionResource: URI.parse('vscode-chat-session://test/stale') }),
@@ -7035,7 +7056,7 @@ suite('AutomationsCardsWidget', () => {
 			run(),
 			run({ id: 'run-sessionless', sessionResource: undefined }),
 			run({ id: 'run-stale', sessionResource: URI.parse('vscode-chat-session://test/stale') }),
-			run({ id: 'run-b', sessionResource: SECOND_SESSION_RESOURCE }),
+			run({ id: 'run-b', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE }),
 		]);
 
 		const titles = [...widget.element.querySelectorAll('.automations-run-session-list .monaco-highlighted-label')]

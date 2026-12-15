@@ -583,6 +583,11 @@ export const AgentHostNextActionPredictionEnabledDefault = false;
 export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
 export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
 export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
+export const AgentHostNextActionPredictionSuggestRepliesConfigKey = 'nextActionPredictionSuggestReplies';
+export const AgentHostNextActionPredictionSuggestSteersConfigKey = 'nextActionPredictionSuggestSteers';
+export const AgentHostNextActionPredictionSuggestRedraftsConfigKey = 'nextActionPredictionSuggestRedrafts';
+export const AgentHostNextActionPredictionSuggestAnswersConfigKey = 'nextActionPredictionSuggestAnswers';
+export const AgentHostNextActionPredictionSuggestPlanReviewsConfigKey = 'nextActionPredictionSuggestPlanReviews';
 
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
@@ -1093,6 +1098,36 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
 		default: false,
 	}),
+	[AgentHostNextActionPredictionSuggestRepliesConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestReplies.title', "Next Action Prediction: Suggest Replies"),
+		description: localize('agentHost.config.nextActionPredictionSuggestReplies.description', "Whether Next Action Prediction suggests a reply when the agent hands back on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestSteersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestSteers.title', "Next Action Prediction: Suggest Steers"),
+		description: localize('agentHost.config.nextActionPredictionSuggestSteers.description', "Whether Next Action Prediction suggests steers while the agent works on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestRedraftsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestRedrafts.title', "Next Action Prediction: Suggest Redrafts"),
+		description: localize('agentHost.config.nextActionPredictionSuggestRedrafts.description', "Whether Next Action Prediction suggests a redraft of the reply the user is typing on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestAnswersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestAnswers.title', "Next Action Prediction: Suggest Answers"),
+		description: localize('agentHost.config.nextActionPredictionSuggestAnswers.description', "Whether Next Action Prediction suggests answers to the agent's questions on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestPlanReviewsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestPlanReviews.title', "Next Action Prediction: Suggest Plan Reviews"),
+		description: localize('agentHost.config.nextActionPredictionSuggestPlanReviews.description', "Whether Next Action Prediction suggests a response to the agent's plan on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),
@@ -1108,7 +1143,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostComputerUseEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.computerUseEnabled.title', "Computer Use"),
-		description: localize('agentHost.config.computerUseEnabled.description', "Whether Copilot agent sessions on macOS and Windows offer GitHub's Computer Use plugin to operate desktop applications on the machine running the agent host."),
+		description: localize('agentHost.config.computerUseEnabled.description', "Whether Copilot agent sessions on macOS, Windows, and Linux offer GitHub's Computer Use plugin to operate desktop applications on the machine running the agent host."),
 		default: false,
 	}),
 	[AgentHostBrowserUseEnabledConfigKey]: schemaProperty<boolean>({

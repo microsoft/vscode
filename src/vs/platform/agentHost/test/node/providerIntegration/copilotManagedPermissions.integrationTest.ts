@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { RuntimeConnection, CopilotClient, ToolSet, type CopilotSession, type ManagedSettingsPermissions, type PermissionRequest, type CreateSessionOptions } from '@microsoft/copilot-sdk';
+import { RuntimeConnection, CopilotClient, ToolSet, type CopilotSession, type ManagedSettingsPermissions, type PermissionRequest, type CreateSessionOptions, type ResumeSessionOptions } from '@microsoft/copilot-sdk';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -153,7 +153,7 @@ suite('Agent Host Provider Integration - Copilot managed permissions', function 
 			}
 			const requests: { kind: PermissionRequest['kind']; managedApprovalRequired: boolean }[] = [];
 			const sessionId = `managed-permissions-${restriction.replaceAll(' ', '-')}`;
-			const config: CreateSessionOptions = {
+			const config: CreateSessionOptions & ResumeSessionOptions = {
 				sessionId,
 				workingDirectory: directory,
 				tools: {

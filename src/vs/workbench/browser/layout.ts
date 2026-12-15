@@ -30,8 +30,8 @@ import { EditorGroupLayout, GroupActivationReason, GroupOrientation, GroupsOrder
 import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing, GridBranchNode, GridNode, isGridBranchNode } from '../../base/browser/ui/grid/grid.js';
 import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
+import { ZenModeLineNumbers } from './zenModeLineNumbers.js';
 import { IFileService } from '../../platform/files/common/files.js';
-import { isCodeEditor } from '../../editor/browser/editorBrowser.js';
 import { coalesce } from '../../base/common/arrays.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
 import { INotificationService, NotificationsFilter } from '../../platform/notification/common/notification.js';
@@ -40,7 +40,6 @@ import { ISizeService } from '../../platform/theme/common/sizeService.js';
 import { panelsSpacing } from '../../platform/theme/common/sizeRegistry.js';
 import { isHighContrast } from '../../platform/theme/common/theme.js';
 import { WINDOW_ACTIVE_BORDER, WINDOW_INACTIVE_BORDER } from '../common/theme.js';
-import { LineNumbersType } from '../../editor/common/config/editorOptions.js';
 import { URI } from '../../base/common/uri.js';
 import { IViewDescriptorService, IViewsRegistry, ViewContainerLocation, Extensions as ViewExtensions } from '../common/views.js';
 import { Registry } from '../../platform/registry/common/platform.js';
@@ -364,6 +363,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private hostService!: IHostService;
 	private editorService!: IEditorService;
 	private mainPartEditorService!: IEditorService;
+	private zenModeLineNumbers!: ZenModeLineNumbers;
 	private editorGroupService!: IEditorGroupsService;
 	private paneCompositeService!: IPaneCompositePartService;
 	private titleService!: ITitleService;
@@ -420,6 +420,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.editorService = accessor.get(IEditorService);
 		this.editorGroupService = accessor.get(IEditorGroupsService);
 		this.mainPartEditorService = this.editorService.createScoped(this.editorGroupService.mainPart, this._store);
+		this.zenModeLineNumbers = this._register(new ZenModeLineNumbers(this.mainPartEditorService, this.configurationService));
 		this.paneCompositeService = accessor.get(IPaneCompositePartService);
 		this.viewDescriptorService = accessor.get(IViewDescriptorService);
 		this.titleService = accessor.get(ITitleService);
@@ -564,6 +565,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		// Group changes
 		this._register(this.editorGroupService.mainPart.onDidAddGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 		this._register(this.editorGroupService.mainPart.onDidRemoveGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
+		this._register(this.editorGroupService.mainPart.onWillChangeGroupMaximized(maximized => {
+			if (!maximized) {
+				// Update the centered layout before the hidden groups are restored, so
+				// that they get their previous sizes back at the final editor width
+				this.doCenterMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED), false, false);
+			}
+		}));
 		this._register(this.editorGroupService.mainPart.onDidChangeGroupMaximized(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 
 		// Prevent workbench from scrolling #55456
@@ -1602,22 +1610,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.setZenModeActive(!this.isZenModeActive());
 		this.state.runtime.zenMode.transitionDisposables.clearAndDisposeAll();
 
-		const setLineNumbers = (lineNumbers?: LineNumbersType) => {
-			for (const editor of this.mainPartEditorService.visibleTextEditorControls) {
-
-				// To properly reset line numbers we need to read the configuration for each editor respecting it's uri.
-				if (!lineNumbers && isCodeEditor(editor) && editor.hasModel()) {
-					const model = editor.getModel();
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers', { resource: model.uri, overrideIdentifier: model.getLanguageId() });
-				}
-				if (!lineNumbers) {
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers');
-				}
-
-				editor.updateOptions({ lineNumbers });
-			}
-		};
-
 		// Check if zen mode transitioned to full screen and if now we are out of zen mode
 		// -> we need to go out of full screen (same goes for the centered editor layout)
 		let toggleMainWindowFullScreen = false;
@@ -1652,8 +1644,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (config.hideLineNumbers) {
-				setLineNumbers('off');
-				this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => setLineNumbers('off')));
+				this.zenModeLineNumbers.hide();
+			} else {
+				this.zenModeLineNumbers.restore();
 			}
 
 			if (config.showTabs !== this.editorGroupService.partOptions.showTabs) {
@@ -1704,11 +1697,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					}
 				}
 
-				// Center Layout
+				// Line Numbers
 				if (e.affectsConfiguration(ZenModeSettings.HIDE_LINENUMBERS)) {
-					const lineNumbersType = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_LINENUMBERS) ? 'off' : undefined;
-					setLineNumbers(lineNumbersType);
-					this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => setLineNumbers(lineNumbersType)));
+					if (this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_LINENUMBERS)) {
+						this.zenModeLineNumbers.hide();
+					} else {
+						this.zenModeLineNumbers.restore();
+					}
 				}
 			}));
 		}
@@ -1743,7 +1738,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.notificationService.setFilter(NotificationsFilter.OFF);
 			}
 
-			setLineNumbers();
+			this.zenModeLineNumbers.restore();
 
 			toggleMainWindowFullScreen = zenModeExitInfo.transitionedToFullScreen && this.state.runtime.mainWindowFullscreen;
 		}
@@ -2251,6 +2246,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	centerMainEditorLayout(active: boolean, skipLayout?: boolean): void {
+		this.doCenterMainEditorLayout(active, skipLayout, this.editorGroupService.mainPart.hasMaximizedGroup());
+	}
+
+	private doCenterMainEditorLayout(active: boolean, skipLayout: boolean | undefined, hasMaximizedGroup: boolean): void {
 		this.stateModel.setRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED, active);
 
 		const mainVisibleEditors = coalesce(this.editorGroupService.mainPart.groups.map(group => group.activeEditor));
@@ -2277,7 +2276,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const isCenteredLayoutAutoResizing = this.configurationService.getValue('workbench.editor.centeredLayoutAutoResize');
 		if (
 			isCenteredLayoutAutoResizing &&
-			((hasMoreThanOneColumn && !this.editorGroupService.mainPart.hasMaximizedGroup()) || isEditorComplex)
+			((hasMoreThanOneColumn && !hasMaximizedGroup) || isEditorComplex)
 		) {
 			active = false; // disable centered layout for complex editors or when there is more than one group
 		}

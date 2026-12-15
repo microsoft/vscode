@@ -8,7 +8,7 @@ import sinon from 'sinon';
 import { DeferredPromise, ThrottledDelayer } from '../../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableStore } from '../../../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../../../../base/common/lifecycle.js';
 import { constObservable, derived, observableValue } from '../../../../../../../../base/common/observable.js';
 import { InlineCompletionsController } from '../../../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { InlineCompletionsModel } from '../../../../../../../../editor/contrib/inlineCompletions/browser/model/inlineCompletionsModel.js';
@@ -17,14 +17,20 @@ import { URI } from '../../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { IEditorMouseEvent, MouseTargetType } from '../../../../../../../../editor/browser/editorBrowser.js';
+import { ICodeEditor, IEditorMouseEvent, MouseTargetType } from '../../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../../editor/browser/services/codeEditorService.js';
 import { Position } from '../../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Selection } from '../../../../../../../../editor/common/core/selection.js';
 import { IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
-import { withTestCodeEditor } from '../../../../../../../../editor/test/browser/testCodeEditor.js';
+import { createCodeEditorServices, withTestCodeEditor } from '../../../../../../../../editor/test/browser/testCodeEditor.js';
+import { createTextModel } from '../../../../../../../../editor/test/common/testTextModel.js';
+import { CodeEditorWidget } from '../../../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorContributionCtor, EditorContributionInstantiation } from '../../../../../../../../editor/browser/editorExtensions.js';
+import { PlaceholderTextContribution } from '../../../../../../../../editor/contrib/placeholderText/browser/placeholderTextContribution.js';
+import * as dom from '../../../../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../../../../base/browser/window.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../../../platform/actions/common/actions.js';
 import { agentHostConnectionKinds } from '../../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { toAgentHostUri } from '../../../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -167,7 +173,7 @@ suite('InputEditorDecorations', () => {
 		return new ChatRequestTextPart(new OffsetRange(startColumn - 1, startColumn - 1 + text.length), new Range(1, startColumn, 1, startColumn + text.length), text);
 	}
 
-	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand, ghostText = constObservable(false), editorPlaceholder?: string) {
+	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand, ghostText = constObservable(false), editorPlaceholder?: string, editor?: ICodeEditor) {
 		const ctor = ChatWidget.CONTRIBS.find(contrib => contrib.name === 'InputEditorDecorations');
 		assert.ok(ctor, 'InputEditorDecorations should be registered as a chat widget contribution');
 		const activeEditorChanged = store.add(new Emitter<void>());
@@ -189,7 +195,7 @@ suite('InputEditorDecorations', () => {
 			let selection = new Selection(1, 1, 1, 1);
 			const mouseDown = store.add(new Emitter<IEditorMouseEvent>());
 			const mouseUp = store.add(new Emitter<IEditorMouseEvent>());
-			const domNode = document.createElement('div');
+			const container = document.createElement('div');
 			const inputEditor = upcastPartial<IChatWidget['inputEditor']>({
 				getValue: () => parsedInput.text,
 				getPosition: () => selection.getPosition(),
@@ -199,7 +205,7 @@ suite('InputEditorDecorations', () => {
 				getId: () => 'test-chat-input',
 				getContribution: <T>() => inlineCompletions as unknown as T,
 				getOption: ((id: EditorOption) => id === EditorOption.placeholder ? editorPlaceholder : undefined) as unknown as IChatWidget['inputEditor']['getOption'],
-				getDomNode: () => domNode,
+				getContainerDomNode: () => editor?.getContainerDomNode() ?? container,
 				onDidChangeModelContent: Event.None,
 				onDidChangeConfiguration: Event.None,
 				onMouseDown: mouseDown.event,
@@ -323,15 +329,24 @@ suite('InputEditorDecorations', () => {
 		assert.strictEqual(fixture.decorations.get('chat-session-detail')?.length, 1);
 	});
 
-	test('hides the editor\'s own placeholder, which an agent host chat sets, while ghost text shows in the empty input', () => {
+	test('hides the editor\'s own placeholder, which an agent host chat sets, while ghost text shows in the empty input, focused or not', () => {
+		const container = dom.append(mainWindow.document.body, dom.$('div'));
+		store.add(toDisposable(() => container.remove()));
+		const editor = store.add(createCodeEditorServices(store).createInstance(CodeEditorWidget, container, { placeholder: 'Chat with Copilot', dimension: { width: 400, height: 40 } }, {
+			contributions: [{ id: PlaceholderTextContribution.ID, ctor: PlaceholderTextContribution as EditorContributionCtor, instantiation: EditorContributionInstantiation.Eager }], isSimpleWidget: true,
+		}));
+		editor.setModel(store.add(createTextModel('')));
 		const ghostText = observableValue('ghostText', false);
-		const fixture = createDecorations([], undefined, ghostText, 'Chat with Copilot');
-		const hidden = () => fixture.inputEditor.getDomNode()!.classList.contains('chat-input-ghost-text');
-		const before = hidden();
+		const fixture = createDecorations([], undefined, ghostText, 'Chat with Copilot', editor);
+		const shown = () => mainWindow.getComputedStyle(container.querySelector('.editorPlaceholder')!).visibility !== 'hidden';
+		const before = shown();
 		ghostText.set(true, undefined);
-		const during = hidden();
+		const unfocused = shown();
+		// A click focuses the editor, which sets its element's classes afresh.
+		editor.focus();
+		const focused = [editor.hasTextFocus(), shown()];
 		ghostText.set(false, undefined);
-		assert.deepStrictEqual({ before, during, after: hidden(), decoration: fixture.decorations.get('chat-session-detail') }, { before: false, during: true, after: false, decoration: [] });
+		assert.deepStrictEqual({ before, unfocused, focused, after: shown(), decoration: fixture.decorations.get('chat-session-detail') }, { before: true, unfocused: false, focused: [true, false], after: true, decoration: [] });
 	});
 
 	test('observes a pending decoration update only once during rapid input changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
