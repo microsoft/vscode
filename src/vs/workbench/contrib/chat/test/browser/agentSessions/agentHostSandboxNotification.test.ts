@@ -2374,17 +2374,19 @@ suite('AgentHostSandboxNotification', () => {
 		description: unavailableReason,
 		actions: ['Troubleshooting Guide', 'Disable Sandboxing'],
 	};
-	const requiredUnavailable = {
-		message: 'Sandboxing is required by your organization but isn\'t available on this machine',
-		description: `Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. ${unavailableReason}`,
-		actions: ['Troubleshooting Guide'],
-	};
+	function requiredUnavailable(target: string) {
+		return {
+			message: `Sandboxing is required by your organization but isn't available on ${target}`,
+			description: `Terminal commands can't run until ${target} meets the sandbox requirements or your admin changes the policy. ${unavailableReason}`,
+			actions: ['Troubleshooting Guide'],
+		};
+	}
 
 	for (const scenario of [
 		{ name: 'is not managed', managed: undefined, allowBypass: undefined, failClosed: undefined, expected: mayNotWork },
 		{ name: 'is managed with bypass allowed', managed: true, allowBypass: true, failClosed: undefined, expected: mayNotWork },
 		{ name: 'has an undetermined fail-closed policy', managed: true, allowBypass: false, failClosed: true, expected: mayNotWork },
-		{ name: 'is required by the organization without bypass', managed: true, allowBypass: false, failClosed: undefined, expected: requiredUnavailable },
+		{ name: 'is required by the organization without bypass', managed: true, allowBypass: false, failClosed: undefined, expected: requiredUnavailable('the agent host') },
 	]) {
 		test(`explains unavailable sandboxing when it ${scenario.name}`, () => {
 			const subscription = store.add(new TestSubscription());
@@ -2405,7 +2407,7 @@ suite('AgentHostSandboxNotification', () => {
 		snapshots.push(snapshotWarning(service));
 		subscription.setValue([unavailableReason], true, true);
 		snapshots.push(snapshotWarning(service));
-		assert.deepStrictEqual(snapshots, [[mayNotWork], [requiredUnavailable], [mayNotWork]]);
+		assert.deepStrictEqual(snapshots, [[mayNotWork], [requiredUnavailable('the agent host')], [mayNotWork]]);
 	});
 
 	test('uses local renderer policy to explain required sandboxing on the local desktop host', () => {
@@ -2420,7 +2422,7 @@ suite('AgentHostSandboxNotification', () => {
 		snapshots.push(snapshotWarning(service));
 		managedSandboxAllowsBypass.set(true, undefined);
 		snapshots.push(snapshotWarning(service));
-		assert.deepStrictEqual(snapshots, [[mayNotWork], [isWeb ? mayNotWork : requiredUnavailable], [mayNotWork]]);
+		assert.deepStrictEqual(snapshots, [[mayNotWork], [isWeb ? mayNotWork : requiredUnavailable('this machine')], [mayNotWork]]);
 	});
 
 	test('does not treat the legacy setting policy as an organization requirement', () => {
@@ -2902,6 +2904,40 @@ suite('AgentHostSandboxNotification', () => {
 				.find(action => action.label === label)?.commandId;
 			assert.ok(commandId, `No '${label}' action`);
 			await instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
+		}
+
+		for (const scenario of [
+			{ host: 'named remote', name: 'Repair VM', warning: 'Repair VM', review: 'Repair VM' },
+			{ host: 'unnamed remote', name: undefined, warning: 'the agent host', review: 'ubuntu' },
+			{ host: 'local', name: undefined, warning: 'this machine', review: 'this machine' },
+		]) {
+			(isWeb && scenario.host === 'local' ? test.skip : test)(`identifies the ${scenario.host} host in the managed warning and Repair review`, async () => {
+				if (scenario.host !== 'local') {
+					const connection = upcastPartial<IAgentConnection>({
+						sandboxRequirementsSupported: remoteSupported,
+						checkSandboxRequirements: async () => missingSlirp,
+						verifySandboxRequirements: async () => verification,
+						getSubscriptionUnmanaged: () => undefined,
+					});
+					resolution = { ...resolution!, connectionAuthority: 'ubuntu', connection };
+					instantiationService.stub(IAgentHostConnectionsService, {
+						resolveSessionResource: () => resolution,
+						connections: scenario.name ? [{ authority: 'ubuntu', address: 'ubuntu', name: scenario.name, isAmbient: false, connection }] : [],
+					});
+				}
+				const subscription = store.add(new TestSubscription());
+				subscription.setValue([unavailableReason], true, false);
+				const service = new NotificationService();
+				createNotification(resource, subscription, service);
+				const warning = snapshotWarning(service);
+				await invokeAction(service, 'Repair');
+				const review = snapshotWarning(service)[0].description?.split('\n')[0];
+				assert.deepStrictEqual({ warning, review, commands: sandboxCommands }, {
+					warning: [{ ...requiredUnavailable(scenario.warning), actions: ['Repair', 'Troubleshooting Guide'] }],
+					review: `Install runs this command in a terminal on ${scenario.review}. Enter your password there if asked.`,
+					commands: [],
+				});
+			});
 		}
 
 		for (const kind of agentHostConnectionKinds) {

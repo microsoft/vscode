@@ -741,24 +741,20 @@ export class AgentHostSandboxNotification extends Disposable {
 				});
 			}
 		}
-		const requiredButUnavailable = reasons !== undefined && required;
-		const repairHost = canRepair ? this._connectionsService.resolveSessionResource(this._sessionResource)?.connection : undefined;
+		const requiredWarning = reasons && required ? this._getRequiredSandboxWarning(reasons[0]) : undefined;
+		const repairHost = canRepair && !requiredWarning ? this._connectionsService.resolveSessionResource(this._sessionResource)?.connection : undefined;
 		const repairHostName = repairHost && !this._isLocalCertificateHost(repairHost) ? this._getHostName(repairHost) : undefined;
 		this._notificationService.setNotification({
 			id: this._id,
 			severity: localNetworkMessage ? ChatInputNotificationSeverity.Info : ChatInputNotificationSeverity.Warning,
-			message: localNetworkMessage ?? (requiredButUnavailable
-				? localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine")
-				: canRepair
-					? repairHostName
-						? localize('agentHost.sandboxMissingDependenciesRemote', "Sandboxing isn't set up on {0}", repairHostName)
-						: localize('agentHost.sandboxMissingDependencies', "Sandboxing isn't set up on this machine")
-					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
-			description: requiredButUnavailable
-				? localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reasons[0])
-				: canRepair
-					? localize('agentHost.sandboxRepairDetail', "Terminal commands can't run in the sandbox until this is fixed. Repair checks what's missing and shows you each change before it makes it.")
-					: reasons?.[0],
+			message: localNetworkMessage ?? requiredWarning?.message ?? (canRepair
+				? repairHostName
+					? localize('agentHost.sandboxMissingDependenciesRemote', "Sandboxing isn't set up on {0}", repairHostName)
+					: localize('agentHost.sandboxMissingDependencies', "Sandboxing isn't set up on this machine")
+				: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
+			description: requiredWarning?.description ?? (canRepair
+				? localize('agentHost.sandboxRepairDetail', "Terminal commands can't run in the sandbox until this is fixed. Repair checks what's missing and shows you each change before it makes it.")
+				: reasons?.[0]),
 			actions,
 			dismissible: true,
 			onDismiss: () => {
@@ -768,6 +764,27 @@ export class AgentHostSandboxNotification extends Disposable {
 			autoDismissOnMessage: false,
 			sessionResources: [this._sessionResource],
 		});
+	}
+
+	private _getRequiredSandboxWarning(reason: string) {
+		const host = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
+		if (host && this._isLocalCertificateHost(host)) {
+			return {
+				message: localize('agentHost.sandboxRequiredUnavailable', "Sandboxing is required by your organization but isn't available on this machine"),
+				description: localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reason),
+			};
+		}
+		const info = host && this._getHostInfo(host);
+		if (info && !info.isAmbient && info.name.trim()) {
+			return {
+				message: localize('agentHost.sandboxRequiredUnavailableRemote', "Sandboxing is required by your organization but isn't available on {0}", info.name),
+				description: localize('agentHost.sandboxRequiredUnavailableRemoteDetail', "Terminal commands can't run until {0} meets the sandbox requirements or your admin changes the policy. {1}", info.name, reason),
+			};
+		}
+		return {
+			message: localize('agentHost.sandboxRequiredUnavailableHost', "Sandboxing is required by your organization but isn't available on the agent host"),
+			description: localize('agentHost.sandboxRequiredUnavailableHostDetail', "Terminal commands can't run until the agent host meets the sandbox requirements or your admin changes the policy. {0}", reason),
+		};
 	}
 
 	/**
@@ -951,8 +968,12 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._setRepairPhase({ kind: 'installed', host, isLocal, hostName, restart });
 	}
 
+	private _getHostInfo(host: IAgentConnection) {
+		return this._connectionsService.connections.find(entry => entry.connection === host);
+	}
+
 	private _getHostName(host: IAgentConnection): string | undefined {
-		return this._connectionsService.connections.find(entry => entry.connection === host)?.name
+		return this._getHostInfo(host)?.name
 			?? this._environmentService.remoteAuthority
 			?? this._connectionsService.resolveSessionResource(this._sessionResource)?.connectionAuthority;
 	}
