@@ -47,8 +47,14 @@
 	border-color: var(--vscode-progressBar-background);
 }
 
-.chat-rich-link .codicon {
+/* Outrank the workbench codicon defaults, which set a 16px size and the icon foreground. */
+.monaco-workbench .chat-rich-link .codicon[class*='codicon-'] {
 	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+/* Status icons take the semantic color of their status. */
+.monaco-workbench .chat-rich-link .chat-rich-link-status-icon {
+	color: inherit;
 }
 
 .chat-rich-link .monaco-pixel-spinner {

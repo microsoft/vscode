@@ -7,6 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ChatRichLink } from '../../../../browser/widget/chatContentParts/chatRichLink.js';
+import '../../../../../../browser/media/style.css';
 
 suite('ChatRichLink', () => {
 
@@ -75,6 +76,28 @@ suite('ChatRichLink', () => {
 			warning: { status: 'warning', spinner: true },
 			error: { status: 'error', icon: 'chat-rich-link-status-icon codicon codicon-error-compact' },
 			completed: { status: 'success', icon: 'chat-rich-link-status-icon codicon codicon-pass-filled-compact' },
+		});
+	});
+
+	test('keeps compact icons and semantic status colors inside the workbench', () => {
+		const workbench = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add({ dispose: () => workbench.remove() });
+		workbench.className = 'monaco-workbench';
+		workbench.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+		workbench.style.setProperty('--vscode-icon-foreground', 'rgb(1, 2, 3)');
+		workbench.style.setProperty('--vscode-charts-green', 'rgb(0, 128, 0)');
+		const anchor = workbench.appendChild(mainWindow.document.createElement('a'));
+		const link = store.add(ChatRichLink.mount(anchor, mainWindow.document.createElement('span')));
+		link.update({ kind: 'session', title: 'Session', status: { kind: 'success', label: 'Completed' } });
+
+		const kindIcon = mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-icon')!);
+		const statusIcon = mainWindow.getComputedStyle(anchor.querySelector('.chat-rich-link-status-icon')!);
+		assert.deepStrictEqual({
+			kindIcon: { fontSize: kindIcon.fontSize, color: kindIcon.color },
+			statusIcon: { fontSize: statusIcon.fontSize, color: statusIcon.color },
+		}, {
+			kindIcon: { fontSize: '12px', color: 'rgb(1, 2, 3)' },
+			statusIcon: { fontSize: '12px', color: 'rgb(0, 128, 0)' },
 		});
 	});
 
