@@ -231,7 +231,7 @@ suite('Debug - Debugger', () => {
 			configurationAttributes: {
 				launch: {
 					properties: {
-						console: { type: 'string', description: 'Console', enum: ['a', 'b'], enumDescriptions: ['A', 'B'] }
+						console: { type: 'string', description: 'Console', enum: ['a', 'b'], enumDescriptions: ['A', 'B'], anyOf: [{ minLength: 2 }] }
 					}
 				}
 			}
@@ -245,7 +245,7 @@ suite('Debug - Debugger', () => {
 			type: 'string',
 			enum: undefined,
 			anyOf: [
-				{ enum: ['a', 'b'], enumDescriptions: ['A', 'B'], markdownEnumDescriptions: undefined },
+				{ enum: ['a', 'b'], enumDescriptions: ['A', 'B'], markdownEnumDescriptions: undefined, anyOf: [{ minLength: 2 }] },
 				{ type: 'string', pattern: '\\$\\{[^}]+\\}' }
 			]
 		});
