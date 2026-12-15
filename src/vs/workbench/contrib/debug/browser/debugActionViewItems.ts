@@ -25,6 +25,7 @@ import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
 import { OS } from '../../../../base/common/platform.js';
 import { defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import type { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
@@ -40,7 +41,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 
 	private container!: HTMLElement;
 	private start!: HTMLElement;
-	private readonly startHover = this._register(new MutableDisposable<IDisposable>());
+	private readonly startHover = this._register(new MutableDisposable<IManagedHover>());
 	private configurationContainer!: HTMLElement;
 	private dropdownLabel: HTMLElement | undefined;
 	private dropdown!: ActionWidgetDropdown;
@@ -82,6 +83,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		}));
 	}
 
+	override getActionToRun(event: dom.EventLike & { readonly altKey?: boolean; readonly shiftKey?: boolean }): IAction {
+		return getActionForAltMode(this.action, event);
+	}
+
 	override render(container: HTMLElement): void {
 		this.container = container;
 		container.classList.add('start-debug-action-item');
@@ -115,7 +120,11 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			const alternateTitle = action === this.action && this.action.alt
 				? `${title}\n[${UILabelProvider.modifierLabels[OS].altKey}] ${this.keybindingService.appendKeybinding(this.action.alt.label, this.action.alt.id)}`
 				: title;
-			this.startHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.start, alternateTitle);
+			if (this.startHover.value) {
+				this.startHover.value.update(alternateTitle);
+			} else {
+				this.startHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.start, alternateTitle);
+			}
 			this._setAriaLabel(title);
 		};
 		this.toDispose.push(modifierKey.event(updateStartAction));
