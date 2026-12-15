@@ -2024,7 +2024,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			} else if (part instanceof ChatPlanReviewData) {
 				part.dismiss();
 			} else if (part instanceof ChatQuestionCarouselData) {
-				part.dismiss(undefined);
+				part.dismiss(undefined, { preserveDraftAnswers: true });
 			}
 		}
 

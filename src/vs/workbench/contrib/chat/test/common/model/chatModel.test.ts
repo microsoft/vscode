@@ -39,6 +39,7 @@ import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chat
 import { ChatSessionOperationLog } from '../../../common/model/chatSessionOperationLog.js';
 import { ChatRequestTextPart } from '../../../common/requestParser/chatParserTypes.js';
 import { ChatRequestQueueKind, ChatResponseClearToPreviousToolInvocationReason, ElicitationState, IChatConfirmation, IChatMcpAuthenticationRequired, IChatMcpAuthenticationRequiredServer, IChatPlanReview, IChatQuestionCarousel, IChatService, IChatTask, IChatTerminalToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ResponseModelState, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IToolResult, ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { MockChatService } from '../chatService/mockChatService.js';
@@ -3147,6 +3148,40 @@ suite('ChatResponseModel', () => {
 			isIncomplete: false,
 			state: ResponseModelState.Cancelled,
 			hasElapsedTime: true,
+		});
+	});
+
+	test('cancellation preserves question drafts in history without submitting them', async () => {
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const text = 'ask a question';
+		const request = model.addRequest({ text, parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, text.length, 1, text.length), text)] }, { variables: [] }, 0);
+		const carousel = new ChatQuestionCarouselData([
+			{ id: 'question', type: 'singleSelect', title: 'Which approach?', options: [{ id: 'a', label: 'A', value: 'a' }], allowFreeformInput: true },
+		], true);
+		const draft = { question: { selectedValue: undefined, freeformValue: 'Keep the existing API' } };
+		carousel.draftAnswers = draft;
+		model.acceptResponseProgress(request, carousel);
+
+		model.cancelRequest(request);
+		const restored = testDisposables.add(instantiationService.createInstance(ChatModel,
+			{ value: JSON.parse(JSON.stringify(model.toJSON())) as ISerializableChatData3, serializer: undefined! },
+			{ initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const restoredCarousel = restored.getRequests()[0].response!.response.value.find(part => part.kind === 'questionCarousel');
+
+		assert.deepStrictEqual({
+			data: carousel.toJSON().data,
+			restoredData: restoredCarousel?.kind === 'questionCarousel' ? restoredCarousel.data : undefined,
+			completion: await carousel.completion.p,
+			isUsed: carousel.isUsed,
+			draftAnswers: carousel.draftAnswers,
+			state: request.response!.state,
+		}, {
+			data: draft,
+			restoredData: { question: { freeformValue: 'Keep the existing API' } },
+			completion: { answers: undefined },
+			isUsed: true,
+			draftAnswers: undefined,
+			state: ResponseModelState.Cancelled,
 		});
 	});
 

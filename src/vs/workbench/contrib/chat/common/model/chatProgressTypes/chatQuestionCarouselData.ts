@@ -66,12 +66,14 @@ export class ChatQuestionCarouselData implements IChatQuestionCarousel {
 	/**
 	 * Marks the carousel as dismissed with the given answers and clears draft
 	 * state. Safe to call multiple times — subsequent calls are no-ops.
+	 * Cancellation can preserve drafts for history without submitting them as answers.
 	 */
-	dismiss(answers: IChatQuestionAnswers | undefined): void {
+	dismiss(answers: IChatQuestionAnswers | undefined, options?: { preserveDraftAnswers: boolean }): void {
 		if (this.isUsed) {
 			return;
 		}
-		this.data = maskPasswordAnswers(this.questions, answers) ?? {};
+		const historyAnswers = answers ?? (options?.preserveDraftAnswers ? this.draftAnswers : undefined);
+		this.data = maskPasswordAnswers(this.questions, historyAnswers) ?? {};
 		this.isUsed = true;
 		this.draftAnswers = undefined;
 		this.draftCurrentIndex = undefined;
