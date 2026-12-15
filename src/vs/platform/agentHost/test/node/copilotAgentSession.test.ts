@@ -25941,19 +25941,27 @@ Use the attached image as context.
 
 			encodings.acquire = async () => encodings.lease;
 			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
-			// A tool call whose id is taken, like a subagent's that repeats the root's, doesn't replace its files.
-			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit', agentId: 'agent-1' });
+			// A pre-tool hook that runs again for a tool call doesn't convert its files again.
+			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
 			await runtime.handlePostToolUse({ ...hook, toolCallId: 'tc-edit', toolResult: { resultType: 'success', textResultForLlm: 'File updated.' } });
 			const callsAfterEdit = encodings.calls.splice(0);
 
 			const isCancelled = (preparing: Promise<unknown>) => preparing.then(() => false, error => isCancellationError(error));
 			const complete = (toolCallId: string) => mockSession.fire('tool.execution_complete', { toolCallId, success: false, error: { message: 'Aborted' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const checkpoint = new DeferredPromise<void>();
+			await session.send('Edit the file', undefined, 'turn-checkpoint', undefined, undefined, AgentHostClientType.Unknown, undefined, undefined, false, undefined, undefined, undefined, checkpoint.p);
+			const completingBeforeCheckpoint = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-checkpoint' });
+			await timeout(0);
+			// Like an aborted tool call, which can complete before its pre-tool hook returns, here while it waits for the turn's checkpoint.
+			complete('tc-checkpoint');
+			checkpoint.complete();
+			const cancelledBeforeCheckpoint = await isCancelled(completingBeforeCheckpoint);
 			const waiting = URI.file('/repo/waiting.txt');
 			const discarding = new DeferredPromise<void>();
 			const discard = fileEditCoordinator.runExclusive(waiting, () => discarding.p);
 			const completingBeforeConversion = runtime.handlePreToolUse({ ...hook, toolArgs: { ...toolArgs, path: waiting.fsPath }, toolCallId: 'tc-waiting' });
 			await timeout(0);
-			// Like an aborted tool call, which can complete before its pre-tool hook returns, here while its edit waits for a discard of the file.
+			// Here while its edit waits for a discard of the file.
 			complete('tc-waiting');
 			discarding.complete();
 			await discard;
@@ -25984,6 +25992,7 @@ Use the attached image as context.
 				editingWhileConverted,
 				editingAfterDenial,
 				callsAfterEdit,
+				cancelledBeforeCheckpoint,
 				cancelledBeforeConversion,
 				cancelledAfterCompletion,
 				callsAfterCompletion,
@@ -25996,6 +26005,7 @@ Use the attached image as context.
 				editingWhileConverted: true,
 				editingAfterDenial: false,
 				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
+				cancelledBeforeCheckpoint: true,
 				cancelledBeforeConversion: true,
 				cancelledAfterCompletion: true,
 				callsAfterCompletion: ['acquire /repo/config.txt', 'release'],
@@ -26019,35 +26029,42 @@ Use the attached image as context.
 				const lease = `lease ${++leases}`;
 				return { release: () => { encodings.calls.push(`release ${lease}`); return lease === 'lease 1' ? writtenBack.p : Promise.resolve(); } };
 			};
-			const edit = async (toolCallId: string, newStr: string, options?: { ephemeral: boolean }) => {
+			type Caller = { readonly ephemeral?: boolean; readonly agentId?: string };
+			const fusionOf = (caller: Caller) => caller.ephemeral ? { fusion } : {};
+			const edit = async (toolCallId: string, newStr: string, caller: Caller = {}) => {
 				const toolArgs = { path: file.fsPath, old_str: 'a', new_str: newStr };
-				mockSession.fire('tool.execution_start', { toolCallId, toolName: 'edit', arguments: toolArgs, ...(options ? { fusion } : {}) } as SessionEventPayload<'tool.execution_start'>['data'], options);
-				await capturedRuntime.current!.handlePreToolUse({ sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs, toolCallId });
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: 'edit', arguments: toolArgs, ...fusionOf(caller) } as SessionEventPayload<'tool.execution_start'>['data'], caller);
+				await capturedRuntime.current!.handlePreToolUse({ sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs, toolCallId, agentId: caller.agentId });
 			};
 			// Rejected edits get no post-tool hook.
-			const reject = async (toolCallId: string, options?: { ephemeral: boolean }) => {
-				mockSession.fire('tool.execution_complete', { toolCallId, success: false, error: { message: 'Rejected' }, ...(options ? { fusion } : {}) } as SessionEventPayload<'tool.execution_complete'>['data'], options);
+			const reject = async (toolCallId: string, caller: Caller = {}) => {
+				mockSession.fire('tool.execution_complete', { toolCallId, success: false, error: { message: 'Rejected' }, ...fusionOf(caller) } as SessionEventPayload<'tool.execution_complete'>['data'], caller);
 				await timeout(0);
 			};
 
 			// A provisional Fusion phase's edit, whose completion never reaches the transcript.
 			await edit('tc-provisional', 'b', { ephemeral: true });
 			await edit('tc-edit', 'c');
+			// A subagent's tool call id can repeat another agent's.
+			await capturedRuntime.current!.handlePreToolUse({ sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs: { path: '/repo/other.txt', old_str: 'a', new_str: 'd' }, toolCallId: 'tc-edit', agentId: 'agent-1' });
 			// Like a background subagent's edits, which can still run when the root turn ends.
 			mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
 			await timeout(0);
 			const callsAfterIdle = encodings.calls.splice(0);
+			await reject('tc-edit', { agentId: 'agent-1' });
+			const callsAfterSubagent = encodings.calls.splice(0);
 			await reject('tc-edit');
-			const editingAfterOtherEdit = fileEditCoordinator.isEditing(file);
+			const editingAfterOtherEdits = fileEditCoordinator.isEditing(file);
 			await reject('tc-provisional', { ephemeral: true });
 			const editingWhileWrittenBack = fileEditCoordinator.isEditing(file);
 			writtenBack.complete();
 			await timeout(0);
 
-			assert.deepStrictEqual({ callsAfterIdle, calls: encodings.calls, editingAfterOtherEdit, editingWhileWrittenBack, editingAfter: fileEditCoordinator.isEditing(file) }, {
-				callsAfterIdle: ['acquire /repo/config.txt', 'acquire /repo/config.txt'],
+			assert.deepStrictEqual({ callsAfterIdle, callsAfterSubagent, calls: encodings.calls, editingAfterOtherEdits, editingWhileWrittenBack, editingAfter: fileEditCoordinator.isEditing(file) }, {
+				callsAfterIdle: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'acquire /repo/other.txt'],
+				callsAfterSubagent: ['release lease 3'],
 				calls: ['release lease 2', 'release lease 1'],
-				editingAfterOtherEdit: true,
+				editingAfterOtherEdits: true,
 				editingWhileWrittenBack: true,
 				editingAfter: false,
 			});

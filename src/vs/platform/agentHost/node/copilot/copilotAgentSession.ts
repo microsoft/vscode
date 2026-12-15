@@ -1449,6 +1449,11 @@ interface IToolCallFileEncoding {
 /** The files of an edit tool call as they are converted, `undefined` for a file that needs no conversion. */
 type ToolCallFileEncodings = Promise<IToolCallFileEncoding | undefined>[];
 
+/** The key of an edit tool call's files: the agent that called it, as a subagent's tool call id can repeat another agent's, and the id. */
+function getToolFileEncodingsKey(toolCallId: string | undefined, agentId: string | undefined): string | undefined {
+	return toolCallId === undefined ? undefined : JSON.stringify([agentId ?? null, toolCallId]);
+}
+
 /** How long a rejected permission mode waits for managed settings to resolve before its single retry. */
 const managedSettingsPermissionRetryTimeoutMs = 3000;
 const MAX_PROJECTED_CANVASES = 8;
@@ -2973,8 +2978,8 @@ export class CopilotAgentSession extends Disposable {
 			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path), readFile: resource => this._toolFileEncodings.readFile(resource), decodeTexts: contents => this._toolFileEncodings.decodeTexts(contents) },
 		));
 		this._register(toDisposable(() => {
-			for (const toolCallId of [...this._toolCallFileEncodings.keys()]) {
-				void this._releaseToolFileEncodings(toolCallId);
+			for (const key of [...this._toolCallFileEncodings.keys()]) {
+				void this._releaseToolFileEncodings(key);
 			}
 		}));
 		// The edit tool calls wait for the host's changes of their files (see `_handlePreToolUse`),
@@ -12327,6 +12332,22 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private async _handlePreToolUse(input: PreToolUseHookInput): Promise<PreToolUseHookOutput> {
+		// An edit's files are registered before any wait, so the tool call completing or the chat ending meanwhile keeps them from being converted.
+		const fileEncodingsKey = isEditTool(input.toolName, getToolCommand(input)) ? getToolFileEncodingsKey(input.toolCallId, input.agentId) : undefined;
+		const fileEncodings = this._registerToolFileEncodings(fileEncodingsKey);
+		try {
+			const output = await this._runPreToolUse(input, fileEncodingsKey, fileEncodings);
+			if (output?.permissionDecision === 'deny') {
+				void this._releaseToolFileEncodings(fileEncodingsKey, fileEncodings);
+			}
+			return output;
+		} catch (error) {
+			void this._releaseToolFileEncodings(fileEncodingsKey, fileEncodings);
+			throw error;
+		}
+	}
+
+	private async _runPreToolUse(input: PreToolUseHookInput, fileEncodingsKey: string | undefined, fileEncodings: ToolCallFileEncodings | undefined): Promise<PreToolUseHookOutput> {
 		// No tool runs before the turn-start checkpoint is captured. Subagent tools (with an
 		// `agentId`) skip the wait: the root tool call that spawned them already waited.
 		// Runtime SessionStart/UserPromptSubmit command hooks may still run concurrently with the snapshot.
@@ -12363,12 +12384,14 @@ export class CopilotAgentSession extends Disposable {
 			if (isEditTool(input.toolName, getToolCommand(input))) {
 				const filePaths = this._getEditFilePaths(input.toolArgs);
 				const mode = this._getConfiguredAgentMode();
-				// Registered before waiting, so the tool call completing or the chat ending meanwhile keeps its files from being converted.
-				const fileEncodings = this._registerToolFileEncodings(input.toolCallId);
+				if (fileEncodingsKey !== undefined && fileEncodings && this._toolCallFileEncodings.get(fileEncodingsKey) !== fileEncodings) {
+					// The tool call completed or the chat ended meanwhile, so the tool won't run.
+					throw new CancellationError();
+				}
 				await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
 				// Once tracking waited for the host's changes of the files, so the conversion doesn't run while they do.
 				// A denied edit's tracking ends when the tool call completes, like a failed one's.
-				const denial = fileEncodings && await this._acquireToolFileEncodings(input, filePaths, fileEncodings);
+				const denial = fileEncodingsKey !== undefined && fileEncodings ? await this._acquireToolFileEncodings(input, filePaths, fileEncodingsKey, fileEncodings) : undefined;
 				if (denial) {
 					return denial;
 				}
@@ -12381,7 +12404,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private async _handlePostToolUse(input: PostToolUseHookInput): Promise<PostToolUseHookOutput> {
 		try {
-			await this._releaseToolFileEncodings(input.toolCallId);
+			await this._releaseToolFileEncodings(getToolFileEncodingsKey(input.toolCallId, input.agentId));
 			if (isEditTool(input.toolName, getToolCommand(input))) {
 				const filePaths = this._getEditFilePaths(input.toolArgs);
 				await Promise.all(filePaths.map(p => this._editTracker.completeEdit(p, input.toolArgs)));
@@ -12427,21 +12450,21 @@ export class CopilotAgentSession extends Disposable {
 
 	/** The agent's edit may have failed because the user undid changes it built on, so it's told. */
 	private _handlePostToolUseFailure(input: PostToolUseFailureHookInput): PostToolUseFailureHookOutput | undefined {
-		void this._releaseToolFileEncodings(input.toolCallId);
+		void this._releaseToolFileEncodings(getToolFileEncodingsKey(input.toolCallId, input.agentId));
 		return this._takeDiscardedEditNotes();
 	}
 
 	/**
 	 * Registers an edit tool call, whose files {@link _acquireToolFileEncodings} converts, until
 	 * it completes or the chat ends. Returns `undefined` when its files aren't converted: without
-	 * an id there's no telling when it completes, and a registered id is another tool call's.
+	 * an id there's no telling when it completes, and a registered key is already the tool call's.
 	 */
-	private _registerToolFileEncodings(toolCallId: string | undefined): ToolCallFileEncodings | undefined {
-		if (toolCallId === undefined || this._store.isDisposed || this._toolCallFileEncodings.has(toolCallId)) {
+	private _registerToolFileEncodings(key: string | undefined): ToolCallFileEncodings | undefined {
+		if (key === undefined || this._store.isDisposed || this._toolCallFileEncodings.has(key)) {
 			return undefined;
 		}
 		const files: ToolCallFileEncodings = [];
-		this._toolCallFileEncodings.set(toolCallId, files);
+		this._toolCallFileEncodings.set(key, files);
 		return files;
 	}
 
@@ -12450,8 +12473,8 @@ export class CopilotAgentSession extends Disposable {
 	 * the configured `files.encoding`, as the runtime's tools only read and
 	 * write UTF-8. Returns a denial of the tool when a file can't be converted.
 	 */
-	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[], files: ToolCallFileEncodings): Promise<PreToolUseHookOutput | undefined> {
-		const isReleased = () => this._toolCallFileEncodings.get(input.toolCallId!) !== files;
+	private async _acquireToolFileEncodings(input: PreToolUseHookInput, filePaths: readonly string[], key: string, files: ToolCallFileEncodings): Promise<PreToolUseHookOutput | undefined> {
+		const isReleased = () => this._toolCallFileEncodings.get(key) !== files;
 		if (!isReleased()) {
 			const resources = filePaths.map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
 			files.push(...resources.map(resource => this._acquireToolFileEncoding(resource)));
@@ -12462,7 +12485,7 @@ export class CopilotAgentSession extends Disposable {
 			throw new CancellationError();
 		}
 		if (failed) {
-			await this._releaseToolFileEncodings(input.toolCallId);
+			await this._releaseToolFileEncodings(key, files);
 			const reason = localize('copilot.toolFileEncodingDenied', "The edit did not run: {0}", getErrorMessage(failed.reason));
 			this._logService.warn(`[Copilot:${this.sessionId}] Denied ${input.toolName}: ${reason}`);
 			return { permissionDecision: 'deny', permissionDecisionReason: reason, additionalContext: reason };
@@ -12484,13 +12507,16 @@ export class CopilotAgentSession extends Disposable {
 		return lease && { lease, editing };
 	}
 
-	/** Call when a tool call completed, whatever its outcome. Only the first call for a tool call releases its files. */
-	private async _releaseToolFileEncodings(toolCallId: string | undefined): Promise<void> {
-		const files = toolCallId !== undefined ? this._toolCallFileEncodings.get(toolCallId) : undefined;
-		if (toolCallId === undefined || !files) {
+	/**
+	 * Call when a tool call completed, whatever its outcome, with its key from {@link getToolFileEncodingsKey}.
+	 * Only the first call for a tool call releases its files; with `registered`, only when they are still registered.
+	 */
+	private async _releaseToolFileEncodings(key: string | undefined, registered?: ToolCallFileEncodings): Promise<void> {
+		const files = key !== undefined ? this._toolCallFileEncodings.get(key) : undefined;
+		if (key === undefined || !files || (registered && files !== registered)) {
 			return;
 		}
-		this._toolCallFileEncodings.delete(toolCallId);
+		this._toolCallFileEncodings.delete(key);
 		await Promise.all(files.map(async acquiring => {
 			const file = await acquiring.catch(() => undefined);
 			if (file) {
@@ -13607,7 +13633,7 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onEvent(e => {
 			// Unfiltered, so tool calls of provisional Fusion phases, and denied, rejected and timed out ones, which get no post-tool hook, release their files too.
 			if (e.type === 'tool.execution_complete') {
-				void this._releaseToolFileEncodings(e.data.toolCallId);
+				void this._releaseToolFileEncodings(getToolFileEncodingsKey(e.data.toolCallId, e.agentId));
 			}
 		}));
 		store.add(wrapper.onToolComplete(e => {
