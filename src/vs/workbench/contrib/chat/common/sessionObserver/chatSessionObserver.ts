@@ -137,6 +137,8 @@ export interface IChatSessionAttentionService {
 	getAttention(...resources: (URI | undefined)[]): IChatSessionAttention | undefined;
 	notify(session: URI, notification: IChatSessionNotification): Promise<void>;
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
+	/** Opens the session the way its window shows sessions: with the registered opener, or else in the Chat view or its editor. */
+	openSession(session: URI): Promise<void>;
 	clear(): void;
 }
 

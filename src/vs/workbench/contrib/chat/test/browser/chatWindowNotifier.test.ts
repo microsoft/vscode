@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -16,10 +16,11 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
-import { IChatResponseErrorDetails, IChatService } from '../../common/chatService/chatService.js';
+import { IChatConfirmation, IChatResponseErrorDetails, IChatService, IChatTerminalToolInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
-import { IChatModel, IChatPendingRequest, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
+import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatModel, IChatPendingRequest, IChatProgressResponseContent, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
 import { IChatAgentResult } from '../../common/participants/chatAgents.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../services/host/browser/host.js';
 
@@ -29,6 +30,12 @@ class TestHostService extends mock<IHostService>() {
 	override readonly onDidChangeFullScreen = Event.None;
 	override hasFocus = false;
 	readonly toasts: IToastOptions[] = [];
+	/** When set, toasts stay open until answered with {@link answerToast}. */
+	keepToastsOpen = false;
+	/** When set, a cancelled toast stays open, as one whose dismissal is still on its way. */
+	closeCancelledToastsLate = false;
+	readonly tokens: CancellationToken[] = [];
+	private readonly _openToasts: ((result: IToastResult) => void)[] = [];
 
 	override async hadLastFocus(): Promise<boolean> {
 		return true;
@@ -36,9 +43,37 @@ class TestHostService extends mock<IHostService>() {
 
 	override async focus(_targetWindow: Window, _options?: { mode?: FocusMode }): Promise<void> { }
 
-	override async showToast(options: IToastOptions, _token: CancellationToken): Promise<IToastResult> {
+	override async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {
 		this.toasts.push(options);
-		return { supported: true, clicked: false };
+		this.tokens.push(token);
+		if (!this.keepToastsOpen) {
+			return { supported: true, clicked: false };
+		}
+		const toast = new DeferredPromise<IToastResult>();
+		const listener = token.onCancellationRequested(() => {
+			if (this.closeCancelledToastsLate) {
+				listener.dispose();
+			} else {
+				close({ supported: true, clicked: false });
+			}
+		});
+		const close = (result: IToastResult) => {
+			this._openToasts.splice(this._openToasts.indexOf(close), 1);
+			listener.dispose();
+			toast.complete(result);
+		};
+		this._openToasts.push(close);
+		return toast.p;
+	}
+
+	/** Clicks the action button of the oldest toast that is still open. */
+	answerToast(): void {
+		this._openToasts[0]?.({ supported: true, clicked: true, actionIndex: 0 });
+	}
+
+	/** Closes the oldest toast that is still open without a click. */
+	closeToast(): void {
+		this._openToasts[0]?.({ supported: true, clicked: false });
 	}
 }
 
@@ -65,6 +100,7 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
+	parts: IChatProgressResponseContent[];
 	setPendingRequestCount: (count: number) => void;
 	endLastResponse: (outcome?: { isCanceled?: boolean; errorDetails?: IChatResponseErrorDetails; completionTimestamp?: number | null }) => void;
 } {
@@ -72,12 +108,13 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 	const requestNeedsInput = observableValue<IChatRequestNeedsInputInfo | undefined>(`needs-input-${id}`, undefined);
 	const onDidChangePendingRequests = store.add(new Emitter<void>());
 	let pendingRequests: readonly IChatPendingRequest[] = [];
+	const parts: IChatProgressResponseContent[] = [];
 	const response = new class extends mock<IChatResponseModel>() {
 		override isCanceled = false;
 		override result: IChatAgentResult | undefined = undefined;
 		override completionTimestamp: number | undefined = undefined;
 		override readonly response = new class extends mock<IResponse>() {
-			override readonly value = [];
+			override readonly value = parts;
 		};
 	};
 	const lastRequest = options.hasRequest === false ? undefined : new class extends mock<IChatRequestModel>() {
@@ -106,7 +143,28 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 		response.completionTimestamp = outcome.completionTimestamp === null ? undefined : outcome.completionTimestamp ?? Date.now();
 		requestInProgress.set(false, undefined);
 	};
-	return { model, requestInProgress, requestNeedsInput, setPendingRequestCount, endLastResponse };
+	return { model, requestInProgress, requestNeedsInput, parts, setPendingRequestCount, endLastResponse };
+}
+
+/** A tool invocation waiting for approval that records whether it was approved. */
+function createPendingTool(options: { toolSpecificData?: IChatTerminalToolInvocationData; onDidConfirm?: () => void } = {}): { tool: IChatToolInvocation; isConfirmed: () => boolean; skip: () => void } {
+	let confirmed = false;
+	const skip = () => state.set({ type: IChatToolInvocation.StateKind.Cancelled, reason: ToolConfirmKind.Skipped, parameters: undefined }, undefined);
+	const state = observableValue<IChatToolInvocation.State>('tool-state', {
+		type: IChatToolInvocation.StateKind.WaitingForConfirmation,
+		parameters: undefined,
+		confirm: () => {
+			confirmed = true;
+			skip();
+			options.onDidConfirm?.();
+		},
+	});
+	const tool = new class extends mock<IChatToolInvocation>() {
+		override readonly kind = 'toolInvocation';
+		override readonly state = state;
+		override readonly toolSpecificData = options.toolSpecificData;
+	};
+	return { tool, isConfirmed: () => confirmed, skip };
 }
 
 suite('ChatWindowNotifier', () => {
@@ -132,6 +190,10 @@ suite('ChatWindowNotifier', () => {
 		await timeout(0);
 	}
 
+	/** The sessions that notifications opened, through the opener of the window. */
+	let openedSessions: string[];
+	setup(() => openedSessions = []);
+
 	function createNotifier(model: IChatModel): TestHostService {
 		const chatService = new TestChatService();
 		chatService.chatModels.set([model], undefined);
@@ -144,6 +206,11 @@ suite('ChatWindowNotifier', () => {
 				[ChatConfiguration.NotifyWindowOnResponseReceived]: ChatNotificationMode.Always,
 				[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.Always,
 			}),
+			new class extends mock<IChatSessionAttentionService>() {
+				override async openSession(session: URI): Promise<void> {
+					openedSessions.push(session.toString());
+				}
+			},
 		));
 		return host;
 	}
@@ -240,5 +307,182 @@ suite('ChatWindowNotifier', () => {
 		assert.deepStrictEqual(host.toasts.map(toast => toast.dedupeKey), [
 			'chat-session:test:/needs-input:needsInput',
 		]);
+	});
+
+	test('opens the session instead of allowing when several requests need review', async () => {
+		const { model, requestNeedsInput, parts } = createModel(store, 'several');
+		const host = createNotifier(model);
+		host.keepToastsOpen = true;
+		const first = createPendingTool();
+		const second = createPendingTool();
+
+		parts.push(first.tool, second.tool);
+		requestNeedsInput.set({ title: 'Fix several', detail: 'Read file?' }, undefined);
+		await flushNotifications();
+		host.answerToast();
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			toasts: host.toasts.map(toast => ({ body: toast.body, actions: toast.actions })),
+			confirmed: [first.isConfirmed(), second.isConfirmed()],
+			opened: openedSessions,
+		}, {
+			toasts: [{ body: '2 requests need your review.', actions: ['Open Session'] }],
+			confirmed: [false, false],
+			opened: ['test:/several'],
+		});
+	});
+
+	test('notifies again for what still needs review after allowing one request', async () => {
+		const { model, requestNeedsInput, parts } = createModel(store, 'sibling');
+		const host = createNotifier(model);
+		host.keepToastsOpen = true;
+		const first = createPendingTool();
+		const sibling = createPendingTool();
+
+		parts.push(first.tool);
+		requestNeedsInput.set({ title: 'Fix sibling', detail: 'Read file?' }, undefined);
+		await flushNotifications();
+		// The sibling asks for approval while the first toast is still showing.
+		parts.push(sibling.tool);
+		requestNeedsInput.set({ title: 'Fix sibling', detail: 'Write file?' }, undefined);
+		host.answerToast();
+		await flushNotifications();
+		// Then only something that a click cannot allow remains.
+		parts.push(new class extends mock<IChatConfirmation>() {
+			override readonly kind = 'confirmation';
+			override readonly isUsed = false;
+		});
+		requestNeedsInput.set({ title: 'Fix sibling', detail: 'Sign in?' }, undefined);
+		host.answerToast();
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			toasts: host.toasts.map(toast => ({ body: toast.body, actions: toast.actions })),
+			confirmed: [first.isConfirmed(), sibling.isConfirmed()],
+			opened: openedSessions,
+		}, {
+			toasts: [
+				{ body: 'Read file?', actions: ['Allow'] },
+				{ body: 'Write file?', actions: ['Allow'] },
+				{ body: 'Sign in?', actions: ['Open Session'] },
+			],
+			confirmed: [true, true],
+			opened: [],
+		});
+	});
+
+	test('describes the request that waits once the notification shows', async () => {
+		const { model, requestNeedsInput, parts } = createModel(store, 'changed');
+		const host = createNotifier(model);
+		host.keepToastsOpen = true;
+		const first = createPendingTool();
+		const later = createPendingTool({ onDidConfirm: () => requestNeedsInput.set(undefined, undefined) });
+		const edited = createModel(store, 'edited-before');
+		const editedHost = createNotifier(edited.model);
+
+		parts.push(first.tool);
+		requestNeedsInput.set({ title: 'Fix changed', detail: 'Read file?' }, undefined);
+		// Before the notification shows, the first request is answered in the session and another one comes to wait.
+		first.skip();
+		parts.push(later.tool);
+		requestNeedsInput.set({ title: 'Fix changed', detail: 'Delete file?' }, undefined);
+		// A command the user has edited already is the one that an approval runs.
+		edited.parts.push(createPendingTool({ toolSpecificData: { kind: 'terminal', commandLine: { original: 'ls', forDisplay: 'ls', userEdited: 'ls -la' }, language: 'sh' } }).tool);
+		edited.requestNeedsInput.set({ title: 'Fix edited-before' }, undefined);
+		await flushNotifications();
+		host.answerToast();
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			toasts: [...host.toasts, ...editedHost.toasts].map(toast => ({ body: toast.body, actions: toast.actions })),
+			confirmed: later.isConfirmed(),
+		}, {
+			toasts: [{ body: 'Delete file?', actions: ['Allow'] }, { body: 'ls -la', actions: ['Allow'] }],
+			confirmed: true,
+		});
+	});
+
+	test('notifies once when input is needed again before the notification shows', async () => {
+		const { model, requestNeedsInput } = createModel(store, 'again');
+		const host = createNotifier(model);
+
+		requestNeedsInput.set({ title: 'Fix again', detail: 'Read file?' }, undefined);
+		requestNeedsInput.set(undefined, undefined);
+		requestNeedsInput.set({ title: 'Fix again', detail: 'Write file?' }, undefined);
+		await flushNotifications();
+
+		assert.deepStrictEqual(host.toasts.map(toast => toast.body), ['Write file?']);
+	});
+
+	test('does not allow a request that is no longer the one the notification described', async () => {
+		const answered = createModel(store, 'answered');
+		const answeredHost = createNotifier(answered.model);
+		const edited = createModel(store, 'edited');
+		const editedHost = createNotifier(edited.model);
+		const removed = createModel(store, 'removed');
+		const removedHost = createNotifier(removed.model);
+		const described = createPendingTool();
+		const later = createPendingTool();
+		const terminalData: IChatTerminalToolInvocationData = { kind: 'terminal', commandLine: { original: 'ls' }, language: 'sh' };
+		const terminal = createPendingTool({ toolSpecificData: terminalData });
+		const detached = createPendingTool();
+
+		for (const [{ requestNeedsInput, parts }, host, tool] of [[answered, answeredHost, described], [edited, editedHost, terminal], [removed, removedHost, detached]] as const) {
+			host.keepToastsOpen = true;
+			parts.push(tool.tool);
+			requestNeedsInput.set({ title: 'Fix', detail: 'Read file?' }, undefined);
+		}
+		await flushNotifications();
+		// Answered in the session, where another request comes to wait.
+		described.skip();
+		answered.parts.push(later.tool);
+		// Edited in the session to run another command.
+		terminalData.commandLine.userEdited = 'rm -rf .';
+		// Removed from the response.
+		removed.parts.length = 0;
+		for (const host of [answeredHost, editedHost, removedHost]) {
+			host.answerToast();
+		}
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			bodies: [answeredHost, editedHost, removedHost].map(host => host.toasts.map(toast => toast.body)),
+			confirmed: [described.isConfirmed(), later.isConfirmed(), terminal.isConfirmed(), detached.isConfirmed()],
+			opened: openedSessions,
+		}, {
+			bodies: [['Read file?'], ['ls'], ['Read file?']],
+			confirmed: [false, false, false, false],
+			opened: ['test:/answered', 'test:/edited', 'test:/removed'],
+		});
+	});
+
+	test('keeps a newer notification when the one it replaced is answered late', async () => {
+		const { model, requestNeedsInput, parts } = createModel(store, 'late');
+		const host = createNotifier(model);
+		host.keepToastsOpen = true;
+		host.closeCancelledToastsLate = true;
+		const tool = createPendingTool();
+		parts.push(tool.tool);
+
+		requestNeedsInput.set({ title: 'Fix late' }, undefined);
+		await flushNotifications();
+		requestNeedsInput.set(undefined, undefined);
+		requestNeedsInput.set({ title: 'Fix late' }, undefined);
+		await flushNotifications();
+		// The click on the replaced notification arrives only now.
+		host.answerToast();
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			cancelled: host.tokens.map(token => token.isCancellationRequested),
+			confirmed: tool.isConfirmed(),
+			opened: openedSessions,
+		}, {
+			cancelled: [true, false],
+			confirmed: false,
+			opened: [],
+		});
+		host.closeToast();
 	});
 });
