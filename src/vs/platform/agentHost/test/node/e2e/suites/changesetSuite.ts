@@ -52,8 +52,6 @@ import {
 } from '../../../../common/changesetUri.js';
 import { createRealSession, disableTestGitMaintenance, dispatchTurn, driveChatTurnToCompletion, driveTurnToCompletion, initTestGitRepo, resolveGitHubToken } from '../harness/agentHostE2ETestHarness.js';
 import { getActionEnvelope, getAgentHostE2ETestTimeout, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
-import { assertExpectedFailure } from '../harness/expectedFailure.js';
-import { vscodeAgentHostTarget } from '../harness/agentHostTarget.js';
 import { conformanceTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
 import { newTestChatUri } from '../../hostDefaultChats.js';
@@ -435,14 +433,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		await runBangTurn(session, 'binary-update', '!node -e "require(\'fs\').writeFileSync(\'binary.dat\',Buffer.from([0,128,129,2,3]))"', 1);
 		const [file] = await waitForChangesetFiles(channel, ['binary.dat']);
 		assert.deepStrictEqual(await readChangesetBytes(file.edit.after?.content?.uri), after);
-		const historical = await readChangesetBytes(file.edit.before?.content?.uri);
-		const assertHistoricalBytes = () => assert.ok(historical.equals(before), 'Historical Git blob did not preserve binary bytes');
-		if (context.targetId === vscodeAgentHostTarget.id) {
-			await assertExpectedFailure('Agent Host historical binary Git blob transport',
-				/^Historical Git blob did not preserve binary bytes/, assertHistoricalBytes);
-		} else {
-			assertHistoricalBytes();
-		}
+		assert.deepStrictEqual(await readChangesetBytes(file.edit.before?.content?.uri), before);
 	});
 
 	for (const { title, filename } of [

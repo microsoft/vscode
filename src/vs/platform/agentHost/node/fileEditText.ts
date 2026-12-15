@@ -17,8 +17,9 @@ interface IFileEditTextCodec {
  * in Windows-1252 or Shift JIS, every content maps to one character per byte
  * instead: such encodings keep a line break as its own byte, so a line-based
  * merge keeps the exact bytes of every line. Returns `undefined` for binary
- * contents, which have a NUL byte, and when contents that aren't UTF-8 come
- * with UTF-8 text that isn't ASCII, as they are in different encodings.
+ * contents, which have a NUL byte or, when some contents aren't UTF-8, other
+ * control characters than whitespace, and when contents that aren't UTF-8
+ * come with UTF-8 text that isn't ASCII, as they are in different encodings.
  *
  * @param keepBom Whether UTF-8 text keeps its byte order mark.
  */
@@ -33,7 +34,7 @@ export function getFileEditTextCodec(contents: readonly Uint8Array[], keepBom: b
 			encode: text => new TextEncoder().encode(text),
 		};
 	}
-	if (contents.some(content => !isAscii(content) && isUtf8(content))) {
+	if (contents.some(content => (!isAscii(content) && isUtf8(content)) || hasControlCharacters(content))) {
 		return undefined;
 	}
 	return {
@@ -71,4 +72,9 @@ export function isUtf8(content: Uint8Array): boolean {
 /** Whether `content` has only ASCII bytes, the same text in UTF-8 and in encodings like Windows-1252. */
 export function isAscii(content: Uint8Array): boolean {
 	return content.every(byte => byte < 0x80);
+}
+
+/** Whether `content` has control characters other than tabs, line breaks and the like, which text rarely has. */
+function hasControlCharacters(content: Uint8Array): boolean {
+	return content.some(byte => byte < 0x20 && (byte < 0x09 || byte > 0x0D));
 }
