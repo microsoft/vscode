@@ -24,14 +24,14 @@ Icon names refer to the product's [Codicons](../../../../src/vs/base/common/codi
 | --- | --- | --- | --- |
 | Not started | `circle-small-filled` | Neutral · Muted (`status.neutral`) | Not started |
 | Work in progress | [Pixel spinner](../../../../src/vs/base/browser/ui/pixelSpinner/pixelSpinner.ts) | Information · Blue (`status.information`) | Working |
-| Needs input | `report-question` | Warning · Yellow (`status.warning`) | Needs attention |
+| Needs input | `report-question` | Warning · Yellow (`status.warning`) | Needs input |
 | Unread | `circle-filled` | Information · Blue (`status.information`) | Unread |
 | Completed and read | `circle-small-filled` | Neutral · Muted (`status.neutral`) | Completed |
 | Failed | `error` | Error · Red (`status.error`) | Error |
 | Succeeded | `pass-filled` | Success · Green (`status.success`) | Succeeded |
 | Archived | `pass-filled` | Neutral · Muted (`status.neutral`) | Archived |
 
-Animate the working matrix when motion is allowed; show the still matrix with reduced motion. Needs attention means the person must answer, approve, or intervene. Prefer a specific explanation, such as Waiting for approval, when available.
+Animate the working matrix when motion is allowed; show the still matrix with reduced motion. Use Needs input for a chat waiting for a reply. Prefer a specific explanation for other interventions, such as Waiting for approval, when available.
 
 ## Indicate an action in progress
 
@@ -78,30 +78,30 @@ Collapsed groups reuse the same meanings: attention first, then failing checks, 
 
 ### Compact indicators
 
-Use the same working matrix and question icon in compact layouts. When a tab has room for only an attention dot, use a yellow dot (`circle-filled`, proposed `status.warning`) with the Needs attention accessible label. Keep attention and unread distinguishable through their labels and placement.
+Use the same working matrix and question icon in compact layouts. When a chat tab has room for only an attention dot, use a yellow dot (`circle-filled`, proposed `status.warning`) with the Needs input accessible label. Keep attention and unread distinguishable through their labels and placement.
 
 Use the agent icon (`agent`) for session identity and the conversation icon (`comment-discussion`) for chat identity, both with `icon.foreground`. Use the lock (`lock`, proposed `status.neutral`) for Read-only.
 
 | Object | Icon | Color | Label |
 | --- | --- | --- | --- |
-| Attention | `circle-filled` | Warning | Needs attention |
+| Needs input | `circle-filled` | Warning | Needs input |
 | Session | `agent` | `icon.foreground` | Session |
 | Conversation | `comment-discussion` | `icon.foreground` | Conversation |
 | Read-only | `lock` | Neutral · Muted | Read-only |
 
 ### Model and string references
 
-The [session model](../../../../src/vs/workbench/services/sessions/common/session.ts) defines these code values. The [session-reference labels](../../../../src/vs/platform/agentHost/common/openSessionLink.ts) provide the preferred wording.
+The [session model](../../../../src/vs/workbench/services/sessions/common/session.ts) defines these code values. The table shows the suggested labels for these states.
 
 | Model value | Label |
 | --- | --- |
 | `Untitled` | Not started |
 | `InProgress` | Working |
-| `NeedsInput` | Needs attention |
+| `NeedsInput` | Needs input |
 | `Completed` | Completed |
 | `Error` | Error |
 
-The existing [conversation labels](../../../../src/vs/workbench/contrib/sessions/browser/sessionConversationGroups.ts) are New, In Progress, Attention Needed, Completed, and Failed, respectively.
+The existing [conversation labels](../../../../src/vs/workbench/contrib/sessions/browser/sessionConversationGroups.ts) are New, In Progress, Needs input, Completed, and Failed, respectively.
 
 Reuse [SessionStatusIcon](../../../../src/vs/workbench/contrib/sessions/browser/sessionStatusIcon.ts), the [pixel spinner](../../../../src/vs/base/browser/ui/pixelSpinner/pixelSpinner.ts), and the [shared status resolver](../../../../src/vs/workbench/contrib/sessions/browser/sessionsListModelService.ts). The [group-summary resolver](../../../../src/vs/workbench/contrib/sessions/browser/views/sessionsListHelpers.ts) owns group aggregation.
 

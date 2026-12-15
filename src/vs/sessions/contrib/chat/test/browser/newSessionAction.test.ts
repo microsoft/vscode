@@ -84,7 +84,7 @@ suite('NewChatInSessionsWindowAction', () => {
 		};
 	}
 
-	test('shows in the title bar in place of the hidden sessions list of the main window, and of an editor window as before, never in a chat window', () => {
+	test('shows in the title bar in place of the hidden sessions list of the main window, never in a chat window nor in an editor window, such as the Process Explorer, whose keys are those of the main window', () => {
 		store.add(appendNewSessionTitleBarMenuItem());
 		const when = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarLeftLayout).filter(isIMenuItem).find(item => item.command.id === NEW_SESSION_ACTION_ID)?.when;
 		// A chat window has layout modes; the main window and editor windows have none.
@@ -94,7 +94,7 @@ suite('NewChatInSessionsWindowAction', () => {
 				return values[key] as T | undefined;
 			}
 		}());
-		assert.deepStrictEqual({ mainWindow: shows({ auxiliary: false }), editorWindow: shows({ auxiliary: true }), chatWindow: shows({ auxiliary: true, layoutMode: 'sideBySide' }) }, { mainWindow: true, editorWindow: true, chatWindow: false });
+		assert.deepStrictEqual({ mainWindow: shows({ auxiliary: false }), editorWindow: shows({ auxiliary: true }), chatWindow: shows({ auxiliary: true, layoutMode: 'sideBySide' }) }, { mainWindow: true, editorWindow: false, chatWindow: false });
 	});
 
 	test('reuses an already registered New Session command', async () => {

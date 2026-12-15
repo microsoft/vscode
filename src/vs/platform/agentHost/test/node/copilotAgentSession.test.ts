@@ -7988,7 +7988,7 @@ suite('CopilotAgentSession', () => {
 		);
 	});
 
-	test('logs indexed search events without sensitive error details', async () => {
+	test('logs indexed search events without sensitive error details, and incremental progress only at trace', async () => {
 		const logService = new CapturingLogService();
 		const { mockSession } = await createAgentSession(disposables, { logService });
 
@@ -8000,12 +8000,16 @@ suite('CopilotAgentSession', () => {
 			warmStart: true,
 			errorMessage: '/private/repository failed to index',
 		});
+		mockSession.fire('session.indexed_search', { kind: 'incremental', phase: 'updated', totalChangeCount: 3 });
 
+		const indexedSearch = (entries: readonly { message: string }[]) => entries.filter(t => t.message.includes('session.indexed_search')).map(t => t.message);
 		assert.deepStrictEqual({
-			indexedSearch: logService.traces.filter(t => t.message.includes('session.indexed_search')).map(t => t.message),
+			info: indexedSearch(logService.infos),
+			trace: indexedSearch(logService.traces),
 			unhandled: logService.traces.filter(t => t.message.includes('Unhandled SDK event')).map(t => t.message),
 		}, {
-			indexedSearch: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			info: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			trace: ['[Copilot:test-session-1] session.indexed_search: {"kind":"incremental","phase":"updated","totalChangeCount":3}'],
 			unhandled: [],
 		});
 	});
@@ -13692,6 +13696,43 @@ suite('CopilotAgentSession', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual(getTurnOutline(signals), ['error']);
+		});
+
+		test('fails a turn that ends without an answer after a static-context block', async () => {
+			// Recorded from a Fusion Keep Going run: the blocked phase was committed empty with no `session.error`.
+			const blocked: SessionEventPayload<'session.warning'>['data'] = {
+				warningType: 'compaction_static_context_blocked',
+				message: 'Static system messages and tool definitions exceed the model\'s usable context budget. Reduce static context or switch to a larger-context model.',
+			};
+			const run = async (options: { readonly answer?: string; readonly taskComplete?: boolean; readonly agentId?: string }) => {
+				const { session, mockSession, signals } = await createAgentSession(disposables);
+				await session.send('hello', undefined, 'turn-1');
+				mockSession.fire('user.message', { content: 'hello', messageId: 'message-1', turnId: '0' } as SessionEventPayload<'user.message'>['data']);
+				mockSession.fire('session.warning', blocked, options.agentId ? { agentId: options.agentId } : undefined);
+				if (options.answer) {
+					mockSession.fire('assistant.message', { messageId: 'reply', content: options.answer } as SessionEventPayload<'assistant.message'>['data']);
+				}
+				if (options.taskComplete) {
+					mockSession.fire('tool.execution_start', { toolCallId: 'tc-task-complete', toolName: 'task_complete', arguments: { summary: 'Done.' } } as SessionEventPayload<'tool.execution_start'>['data']);
+					mockSession.fire('tool.execution_complete', { toolCallId: 'tc-task-complete', success: true, result: { content: 'Done.' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+					mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+				}
+				mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
+				await timeout(0);
+				return getTurnOutline(signals);
+			};
+
+			assert.deepStrictEqual({
+				unanswered: await run({}),
+				recovered: await run({ answer: 'ok' }),
+				recoveredByTaskComplete: await run({ taskComplete: true }),
+				subagentOnly: await run({ agentId: 'agent-1' }),
+			}, {
+				unanswered: ['error'],
+				recovered: ['markdown turn-1', 'complete turn-1'],
+				recoveredByTaskComplete: ['markdown turn-1', 'complete turn-1'],
+				subagentOnly: ['complete turn-1'],
+			});
 		});
 	});
 
@@ -19894,6 +19935,7 @@ suite('CopilotAgentSession', () => {
 			// the attachment keeps its plain display name.
 			assert.deepStrictEqual(mockSession.sendRequests, [{
 				prompt: `use this\n\n<reminder>\n${expectedSnapshotReadonlyNote([snapshotUri.fsPath])}\n</reminder>`,
+				displayPrompt: 'use this',
 				attachments: [{
 					type: 'file',
 					path: snapshotUri.fsPath,
@@ -20476,13 +20518,14 @@ Use the attached image as context.
 			});
 		});
 
-		test('an answer the runtime gave on the user\'s behalf is shown as answered by the assistant, by its note: other host automation is not', async () => {
+		test('an answer the runtime gave on the user\'s behalf is shown as answered by the assistant, by its predicted marker: other host automation is not', async () => {
 			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
 			session.resetTurnState('turn-ask');
+			// Text that reads like the runtime's note marks nothing.
 			const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
-			for (const [toolCallId, answer, content] of [['host', 'stderr', 'User responded: stderr'], ['nap', 'stdout', `User responded: stdout${note}`]]) {
+			for (const [toolCallId, answer, content, predicted] of [['host', 'stderr', `User responded: stderr${note}`, undefined], ['nap', 'stdout', 'User responded: stdout', 'true']]) {
 				mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
-				mockSession.fire('tool.execution_complete', { toolCallId, success: true, result: { content } } as SessionEventPayload<'tool.execution_complete'>['data']);
+				mockSession.fire('tool.execution_complete', { toolCallId, success: true, result: { content }, ...(predicted ? { toolTelemetry: { properties: { predicted } } } : {}) } as SessionEventPayload<'tool.execution_complete'>['data']);
 			}
 			await waitForSignal(signal => isAction(signal, ActionType.ChatResponsePart) && ((signal as IAgentActionSignal).action as ChatResponsePartAction).part.kind === ResponsePartKind.SystemNotification);
 			const labels = getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
@@ -20504,22 +20547,23 @@ Use the attached image as context.
 			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
 		});
 
-		test('a message sent from a suggestion the user took reaches the runtime right after its take, and carries no id', async () => {
+		test('a message sent from a suggestion the user took reaches the runtime right after its take, without waiting for the report, and carries no id', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const order: string[] = [];
 			const { session } = await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				configureMockSession: value => {
+					// The runtime has not answered the reports yet.
 					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
-						reportInteraction: async (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); },
+						reportInteraction: (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); return new Promise(() => { }); },
 					};
 					const send = value.send.bind(value);
 					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
 				},
 			});
 			hub.attribute('turn-1', { id: 'r' });
-			await session.send('Run the tests', undefined, 'turn-1');
-			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
+			await raceTimeout(session.send('Run the tests', undefined, 'turn-1'), 500);
+			await raceTimeout(session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } }), 500);
 			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
 			hub.attribute('turn-2', { id: 'r2' });
 			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system');

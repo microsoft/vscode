@@ -9,8 +9,8 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChange, IAgentSessionMetadata } from '../common/agent.js';
-import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
-import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostConnectionChannel, IAgentHostConnectionChannelAction, IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
+import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, nextActionPredictionSuggestionRequestedValidator, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionSuggestOutcome, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
@@ -169,6 +169,10 @@ export class AgentServiceNextActionPrediction extends Disposable {
 		this._forChat(chat)?.nap.attribute?.(turnId, take);
 	}
 
+	async suggest(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
+		return await this._forChat(chat)?.nap.suggest?.(chat) ?? { reason: 'ineligible' };
+	}
+
 	/** Offers a chat's kept reply again after the host restarted, read only for an agent that keeps replies. */
 	async restoreKept(session: string, read: () => Promise<IAgentNextActionPredictionChange | undefined>): Promise<void> {
 		const nap = this._providerService.getProviderForSession(session)?.nextActionPrediction;
@@ -210,13 +214,13 @@ export class AgentServiceNextActionPrediction extends Disposable {
  * Serves each chat's suggestions on its `x-vscode-nap:` channel, and takes what each client shows of the chat and what
  * the user did with a suggestion. A client that closes its last channel, or disconnects, no longer shows any chat.
  */
-export class NextActionPredictionChannelProvider implements IAgentHostCustomChannelProvider {
+export class NextActionPredictionChannelProvider implements IAgentHostConnectionChannelProvider {
 	/** By client, then chat: the channels open on it, and what the client last said it shows of it. */
 	private readonly _clients = new Map<string, Map<string, { channels: number; presence?: IAgentHostNextActionPredictionChatPresence }>>();
 
-	constructor(private readonly _nap: Pick<AgentServiceNextActionPrediction, 'onDidChange' | 'snapshots' | 'report' | 'updatePresence' | 'clientDisconnected'>) { }
+	constructor(private readonly _nap: Pick<AgentServiceNextActionPrediction, 'onDidChange' | 'snapshots' | 'report' | 'suggest' | 'updatePresence' | 'clientDisconnected'>) { }
 
-	open(channel: string, clientId: string): IAgentHostCustomChannel {
+	open(channel: string, clientId: string): IAgentHostConnectionChannel {
 		const chat = parseNextActionPredictionChannel(channel);
 		if (!chat || !isAhpChatChannel(chat)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'A Next Action Prediction channel names an Agent Host chat');
@@ -226,7 +230,7 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 		const entry = chats.get(chat) ?? { channels: 0 };
 		chats.set(chat, entry);
 		entry.channels++;
-		const onDidAction = new Emitter<IAgentHostCustomChannelAction>();
+		const onDidAction = new Emitter<IAgentHostConnectionChannelAction>();
 		const listener = this._nap.onDidChange(snapshot => {
 			if (snapshot.chat === chat) {
 				onDidAction.fire({ type: NextActionPredictionActionType.SuggestionsChanged, ...snapshot });
@@ -238,7 +242,7 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 			resource: chat,
 			state: current ?? { epoch: -1, revision: -1, suggestions: [], served: false },
 			onDidAction: onDidAction.event,
-			dispatch: action => this._dispatch(clientId, chats, chat, entry, action),
+			dispatch: action => this._dispatch(clientId, chats, chat, entry, action, settled => onDidAction.fire(settled)),
 			dispose: () => {
 				listener.dispose();
 				onDidAction.dispose();
@@ -256,7 +260,7 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 		};
 	}
 
-	private _dispatch(clientId: string, chats: ReadonlyMap<string, { presence?: IAgentHostNextActionPredictionChatPresence }>, chat: string, entry: { presence?: IAgentHostNextActionPredictionChatPresence }, action: IAgentHostCustomChannelAction): void {
+	private _dispatch(clientId: string, chats: ReadonlyMap<string, { presence?: IAgentHostNextActionPredictionChatPresence }>, chat: string, entry: { presence?: IAgentHostNextActionPredictionChatPresence }, action: IAgentHostConnectionChannelAction, reply: (action: IAgentHostConnectionChannelAction) => void): void {
 		switch (action.type) {
 			case NextActionPredictionActionType.PresenceChanged: {
 				const { content } = nextActionPredictionPresenceChangedValidator.validate(action);
@@ -271,6 +275,13 @@ export class NextActionPredictionChannelProvider implements IAgentHostCustomChan
 				if (content) {
 					// Synchronous up to the runtime call, so an `applied` answer is registered before the client's next message.
 					this._nap.report(URI.parse(chat, true), content.report);
+				}
+				break;
+			}
+			case NextActionPredictionActionType.SuggestionRequested: {
+				const { content } = nextActionPredictionSuggestionRequestedValidator.validate(action);
+				if (content) {
+					void this._nap.suggest(URI.parse(chat, true)).then(outcome => reply({ type: NextActionPredictionActionType.SuggestionRequestSettled, id: content.id, ...outcome }));
 				}
 				break;
 			}

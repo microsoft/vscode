@@ -138,7 +138,7 @@ import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
 import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
-import { buildChatErrorInfoFromCopilotSdkFields, isCopilotSdkHookError } from './copilotSdkChatError.js';
+import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, isCopilotSdkHookError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
 import { getMcpSkillCustomizationUri, getMcpSkillName } from '../../common/agentHostCustomizationUri.js';
 import { CopilotMcpServerLogs } from './copilotMcpServerLogs.js';
 import { applyMcpServerRuntimeStates, buildMcpChannel, buildMcpTopLevelCustomizationId, getMcpServerCustomizations, McpCustomizationController, mcpSkillDisplayName, type IMcpServerProvenance, type IMcpSkill, type ISdkMcpServer } from '../shared/mcpCustomizationController.js';
@@ -1312,6 +1312,8 @@ class CopilotTurn extends Disposable {
 	readonly sendReturned = new DeferredPromise<void>();
 	activeSdkTurnId: string | undefined;
 	imageGenerationSdkTurnId: string | undefined;
+	/** Whether a root model call was blocked on its static context since this turn's last root answer text. */
+	staticContextBlocked = false;
 	toolCallRounds = 0;
 	totalToolCalls = 0;
 	parallelToolCallRounds = 0;
@@ -4126,6 +4128,14 @@ export class CopilotAgentSession extends Disposable {
 		this._reasoningTiming.finish(parentToolCallId);
 		this._reasoningTiming.clear(parentToolCallId);
 		this._subagentResponsePartState.markdownPartIds.delete(parentToolCallId);
+	}
+
+	/** Root answer text after a static-context block means the runtime recovered, for example on another model. */
+	private _markRootAnswer(): void {
+		const turn = this._currentTurn.value;
+		if (turn) {
+			turn.staticContextBlocked = false;
+		}
 	}
 
 	private _beginToolCallRound(parentToolCallId: string | undefined): void {
@@ -8430,9 +8440,8 @@ export class CopilotAgentSession extends Disposable {
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
 					// Next Action Prediction counts only a person's messages.
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
-					if (reported) {
-						await reported;
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(nextActionSuggestion);
 					}
 					return await this._wrapper.session.send({ ...sent, attachments: sdkAttachments?.length ? sdkAttachments : undefined, ...toCopilotMessageSourceOptions(messageSource, sendingTurn?.id) });
 				}
@@ -9082,6 +9091,7 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,
+			() => this._nextActionPredictionSync,
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
@@ -9188,15 +9198,12 @@ export class CopilotAgentSession extends Disposable {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
 					}
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
-					if (reported) {
-						await reported;
-						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
-							return undefined;
-						}
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta));
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,
+						...(snapshotReminder && steeringMessage.message.text ? { displayPrompt: steeringMessage.message.text } : {}),
 						attachments: sdkAttachments?.length ? sdkAttachments : undefined,
 						mode: 'immediate',
 						...toCopilotMessageSourceOptions(messageSource, steeringMessage.id),
@@ -12609,7 +12616,11 @@ export class CopilotAgentSession extends Disposable {
 			if (this._shouldDropUnmappedSubagentEvent(e, 'assistant.message_delta')) {
 				return;
 			}
-			this._emitMarkdownDelta(e.data.deltaContent, this._parentToolCallIdForSubagentEvent(e));
+			const deltaParentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			if (deltaParentToolCallId === undefined && e.data.deltaContent) {
+				this._markRootAnswer();
+			}
+			this._emitMarkdownDelta(e.data.deltaContent, deltaParentToolCallId);
 		}));
 
 		// A phase's streamed reasoning arrives again in its complete message, which shows the reasoning only when it did not stream.
@@ -12640,6 +12651,9 @@ export class CopilotAgentSession extends Disposable {
 			if (e.data.content && !contentStreamed && (isFusionMessage || (!state?.markdownPartIds.has(markdownScope) && !this._reasoningTiming.hasMarkdown(contentParentToolCallId)))) {
 				const partId = generateUuid();
 				state?.markdownPartIds.set(markdownScope, partId);
+				if (contentParentToolCallId === undefined) {
+					this._markRootAnswer();
+				}
 				this._emitAction({
 					type: ActionType.ChatResponsePart,
 					turnId: this._turnId,
@@ -13680,7 +13694,14 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._completeActiveRepoInfoTelemetry();
 			const steeredFromTurnContext = this.turnInteractionCorrelation.getSteeringContext(turn.id);
-			this._completeActiveTurn();
+			// Fusion can commit a phase whose model call was blocked on its static context, ending the turn without a
+			// `session.error` or an answer; report the block rather than a silent, empty completion.
+			if (!e.agentId && this._currentTurn.value?.staticContextBlocked) {
+				this._logService.info(`[Copilot:${sessionId}] Turn ${turn.id} ended without an answer after a static-context block; failing it`);
+				this.failActiveTurn(createStaticContextBlockedError());
+			} else {
+				this._completeActiveTurn();
+			}
 			if (!e.agentId && !e.data.aborted) {
 				const steering = [...this._pendingSteeringFlips.values()].find(pending => pending.sdkSend && !pending.promotedTurnId && !pending.withdrawing);
 				if (steering) {
@@ -15593,6 +15614,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const summary = getTaskCompleteMarkdown(pending.parameters, pending.toolOutput, review);
 		if (summary) {
+			this._markRootAnswer();
 			this._emitAction({
 				type: ActionType.ChatResponsePart,
 				turnId: pending.turnId,
@@ -15954,7 +15976,14 @@ export class CopilotAgentSession extends Disposable {
 			const data = e.data.kind === 'startup' || e.data.kind === 'server_error'
 				? (({ errorMessage: _, ...data }) => data)(e.data)
 				: e.data;
-			this._logService.trace(`[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`);
+			// Startup outcomes, state changes and server failures are rare and explain indexed-search load in
+			// exported logs at the default level; per-update incremental progress stays at trace.
+			const message = `[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`;
+			if (data.kind === 'incremental') {
+				this._logService.trace(message);
+			} else {
+				this._logService.info(message);
+			}
 		}));
 
 		store.add(wrapper.onExtensionsLoaded(e => {
@@ -16090,6 +16119,9 @@ export class CopilotAgentSession extends Disposable {
 			// Sent after the hook ended, without naming it.
 			if (e.data.warningType === HOOK_OUTPUT_WARNING_TYPE) {
 				this._showHookNotice(createHookWarningNotification(undefined, e.data.message), e);
+			}
+			if (e.data.warningType === STATIC_CONTEXT_BLOCKED_WARNING_TYPE && !e.agentId && this._currentTurn.value) {
+				this._currentTurn.value.staticContextBlocked = true;
 			}
 		}));
 

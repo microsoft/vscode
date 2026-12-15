@@ -13,6 +13,7 @@ import { DisposableStore, toDisposable } from '../../../../../../../base/common/
 import { constObservable, IObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../../platform/actions/common/actions.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../../../platform/actions/browser/actionViewItemService.js';
@@ -21,7 +22,7 @@ import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
-import { checkoutOperationDirtyWorkingTreeErrorData, checkoutOperationMeta } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
+import { checkoutOperationBranchConflictErrorData, checkoutOperationDirtyWorkingTreeErrorData, checkoutOperationMeta } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { SessionConfigKey } from '../../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -68,7 +69,7 @@ import { IChatViewFactory } from '../../../../../../../workbench/contrib/session
 import { worktreeSuggestionInputPresentation } from '../../../../../../../workbench/contrib/sessions/browser/worktreeSuggestion/worktreeSuggestionInputPresentation.js';
 import { getWindow } from '../../../../../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../../../../../base/browser/domStylesheets.js';
-import { ENVIRONMENT_PICKER_SETTING } from '../../../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { BRANCH_PICKER_PULL_REQUESTS_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IWorktreeSuggestionService } from '../../../../../../../workbench/contrib/sessions/browser/worktreeSuggestion/worktreeSuggestionService.js';
 import { NullWorktreeSuggestionService, TestWorktreeSuggestionService } from '../../../../../../../workbench/contrib/sessions/test/browser/worktreeSuggestion/worktreeSuggestionTestUtils.js';
 import { WorktreeSuggestionVariant } from '../../../../../../../workbench/contrib/sessions/common/worktreeSuggestion.js';
@@ -78,6 +79,8 @@ import '../../../browser/agentHostSessionConfigPicker.contribution.js';
 import { InSessionHostScopeContext, ISessionHost, ISessionHostService } from '../../../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ITestSessionWithChat, testChatSourceOf, testGridPanes } from '../../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IChatSessionFileChange2 } from '../../../../../../../workbench/common/chatSessionFileChange.js';
+import { IGitHubService } from '../../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { IGitHubPullRequestsPage, IGitHubPullRequestSummary } from '../../../../../../../workbench/contrib/sessions/common/github/types.js';
 
 const SESSION_ID = 'local-agent-host:s1';
 const SESSION_RESOURCE = URI.parse('agent-session:/s1');
@@ -202,6 +205,76 @@ function makeDynamicBranchConfig(branchValue: string, isolation: 'folder' | 'wor
 	} as ResolveSessionConfigResult;
 }
 
+/** {@link makeDynamicBranchConfig} of a host that lets a draft pick a pull request to start from after it was created. */
+function makePullRequestBranchConfig(isolation: 'folder' | 'worktree'): ResolveSessionConfigResult {
+	const config = makeDynamicBranchConfig('main', isolation);
+	return {
+		...config,
+		schema: {
+			...config.schema,
+			properties: {
+				...config.schema.properties,
+				[SessionConfigKey.PullRequestUrl]: { title: 'Pull Request', type: 'string', sessionMutable: false },
+			},
+		},
+	};
+}
+
+/** {@link makeWorkspace} of a folder whose repository is `microsoft/vscode` on GitHub, on its default branch `main`. */
+function makeGitHubWorkspace(): ISessionWorkspace {
+	const workspace = makeWorkspace(undefined, 'main', undefined, URI.file('/repo'), { name: 'main', remoteName: 'origin/main' });
+	const folder = workspace.folders[0];
+	return { ...workspace, folders: [{ ...folder, gitRepository: { ...folder.gitRepository!, gitHubInfo: constObservable({ owner: 'microsoft', repo: 'vscode' }) } }] };
+}
+
+function pullRequestSummary(number: number, overrides: Partial<IGitHubPullRequestSummary> = {}): IGitHubPullRequestSummary {
+	return {
+		number,
+		title: `Pull request ${number}`,
+		author: { login: 'author', avatarUrl: '' },
+		headRef: `feature-${number}`,
+		checkoutRef: `refs/pull/${number}/head`,
+		isCrossRepository: false,
+		isDraft: false,
+		// Long before the last 48 hours
+		createdAt: '2020-01-01T00:00:00Z',
+		updatedAt: new Date().toISOString(),
+		additions: 1,
+		deletions: 1,
+		reviewRequestedFromViewer: false,
+		assignedToViewer: false,
+		...overrides,
+	};
+}
+
+/**
+ * A GitHub service listing `pages` of pull requests, each once its gate completes, with `waitingForReview` waiting for
+ * the user's review.
+ */
+class FakePullRequestsGitHubService extends mock<IGitHubService>() {
+	override readonly enterpriseHost = undefined;
+	readonly pageGates: readonly DeferredPromise<void>[];
+	readonly requestedPages: { readonly cursor: string | undefined; readonly first: number | undefined }[] = [];
+
+	constructor(private readonly _pages: readonly (readonly IGitHubPullRequestSummary[])[], private readonly _waitingForReview: readonly IGitHubPullRequestSummary[] = []) {
+		super();
+		this.pageGates = _pages.map(() => new DeferredPromise<void>());
+	}
+
+	override async getPullRequests(_owner: string, _repo: string, cursor?: string, first?: number): Promise<IGitHubPullRequestsPage> {
+		this.requestedPages.push({ cursor, first });
+		const index = cursor === undefined ? 0 : Number(cursor);
+		await this.pageGates[index].p;
+		return { pullRequests: this._pages[index], cursor: String(index + 1), hasNextPage: index + 1 < this._pages.length };
+	}
+	override async getPullRequestsWaitingForReview(): Promise<readonly IGitHubPullRequestSummary[]> {
+		return this._waitingForReview;
+	}
+	override async getPullRequestsAssignedToViewer(): Promise<readonly IGitHubPullRequestSummary[]> {
+		return [];
+	}
+}
+
 function makeNoGitConfig(): ResolveSessionConfigResult {
 	return {
 		schema: {
@@ -223,13 +296,14 @@ function makeNoGitConfig(): ResolveSessionConfigResult {
  * provider (not the picker) owns the seeded schema, so a picker recreated by a
  * toolbar rebuild still reads the seeded chips from here.
  */
-class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChangeSessionConfig' | 'getSessionConfig' | 'getCreateSessionConfig' | 'isSessionConfigResolving' | 'setSessionConfigValue' | 'trackSessionConfigOperation' | 'getSessionConfigCompletions' | 'getWorktreeFolderBranch' | 'setWorktreeFolderBranch' | 'isDevContainerEnabled'> {
+class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChangeSessionConfig' | 'getSessionConfig' | 'getCreateSessionConfig' | 'supportsPullRequestCheckout' | 'isSessionConfigResolving' | 'setSessionConfigValue' | 'trackSessionConfigOperation' | 'getSessionConfigCompletions' | 'getWorktreeFolderBranch' | 'setWorktreeFolderBranch' | 'isDevContainerEnabled'> {
 	readonly id = LOCAL_AGENT_HOST_PROVIDER_ID;
 	readonly environment = { id: 'local', label: 'This Computer' };
 	readonly onDidChangeSessionConfig: Event<string>;
 	config: ResolveSessionConfigResult = makeRepoConfig('main');
 	readonly resolving = observableValue<boolean>('resolving', false);
 	isNew = true;
+	supportsPullRequestCheckout = true;
 	setSessionConfigValueCalls = 0;
 	readonly setSessionConfigValueArguments: { sessionId: string; property: string; value: unknown }[] = [];
 	devContainerEnabled = false;
@@ -353,7 +427,7 @@ class CapturingActionWidgetHolder {
 function setupServices(
 	store: Pick<ReturnType<typeof ensureNoDisposablesAreLeakedInTestSuite>, 'add'>,
 	options?: {
-		checkoutDialogChoice?: 'Stash & Checkout' | 'Commit & Checkout';
+		checkoutDialogChoice?: 'Stash & Checkout' | 'Commit & Checkout' | 'Checkout in Worktree';
 		checkoutDialogShown?: DeferredPromise<void>;
 		checkoutDialogRelease?: DeferredPromise<void>;
 		worktreeSuggestions?: boolean;
@@ -2407,6 +2481,205 @@ suite('Agent Host Session Config Picker', () => {
 			branchSelectionEvents: ['checkout', 'set:dev'],
 		});
 	});
+
+	test('lists recent branches and pull requests, then new pull requests, the other branches and the other pull requests, at once when opened again, and starts a worktree session from a picked one', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, true);
+		const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+		const gitHubService = new FakePullRequestsGitHubService([[
+			pullRequestSummary(1), pullRequestSummary(2, { isCrossRepository: true }), pullRequestSummary(3), pullRequestSummary(4), pullRequestSummary(5), pullRequestSummary(6),
+			pullRequestSummary(7, { createdAt: hoursAgo(2) }), pullRequestSummary(8), pullRequestSummary(9, { createdAt: hoursAgo(1) }),
+		]], [pullRequestSummary(3)]);
+		services.instantiationService.stub(IGitHubService, gitHubService);
+		services.workspaceObs.set(makeGitHubWorkspace(), undefined);
+		const config = makePullRequestBranchConfig('worktree');
+		services.provider.config = { ...config, values: { ...config.values, [SessionConfigKey.Branch]: 'b4' } };
+		services.provider.completions = ['main', 'dev', 'b1', 'b2', 'b3', 'b4'].map(value => ({ value, label: value }));
+		const { container } = renderPicker(store, services);
+		const open = async () => {
+			branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!.click();
+			await timeout(0);
+		};
+
+		await open();
+		const whileLoading = branchRows(services.actionWidget.items);
+		gitHubService.pageGates[0].complete();
+		await timeout(0);
+		const loaded = branchRows(services.actionWidget.items);
+		services.actionWidget.delegate!.onHide!();
+		await open();
+		const reopened = { rows: branchRows(services.actionWidget.items), pageRequests: gitHubService.requestedPages.length };
+		const filtered = branchRows(await services.actionWidget.delegate!.onFilter!('request 1', CancellationToken.None));
+		services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.label === '#1 Pull request 1')!.item!);
+		await timeout(0);
+		const chip = { label: branchLabel(container), icon: branchState(container).icon };
+		// The session starts from the pull request all the same once pull requests are no longer offered
+		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, false);
+		const chipWhenNotOffered = branchLabel(renderPicker(store, services).container);
+
+		// The pinned branches, the three most recent others and the selected one
+		const recentBranches = ['origin/main', 'main', '[Branches (recent)]', 'dev', 'b1', 'b2', 'b4'];
+		const all = [
+			...recentBranches,
+			// Those waiting for the user's review first
+			'[Pull Requests (recent)]', '#3 Pull request 3', '#1 Pull request 1', '#4 Pull request 4', '#5 Pull request 5', '#6 Pull request 6',
+			// Those created in the last 48 hours, newest first, the other branches, then the other pull requests
+			'|', '#9 Pull request 9', '#7 Pull request 7', 'b3', '#8 Pull request 8',
+		];
+		assert.deepStrictEqual({
+			whileLoading,
+			loaded,
+			reopened,
+			filtered,
+			filter: { showFilter: services.actionWidget.listOptions?.showFilter, filterPlaceholder: services.actionWidget.listOptions?.filterPlaceholder },
+			setConfigArguments: services.provider.setSessionConfigValueArguments,
+			chip,
+			chipWhenNotOffered,
+		}, {
+			whileLoading: [...recentBranches, '[Pull Requests (recent)]', 'Loading pull requests\u2026', '|', 'b3'],
+			loaded: all,
+			reopened: { rows: all, pageRequests: 1 },
+			filtered: ['#1 Pull request 1'],
+			filter: { showFilter: true, filterPlaceholder: 'Filter branches and pull requests...' },
+			setConfigArguments: [{ sessionId: SESSION_ID, property: SessionConfigKey.PullRequestUrl, value: 'https://github.com/microsoft/vscode/pull/1' }],
+			chip: { label: '#1 Pull request 1', icon: 'codicon-git-pull-request' },
+			chipWhenNotOffered: '#1 Pull request 1',
+		});
+	});
+
+	test('checks the head branch of a picked pull request out in the folder of a folder session, or offers a new worktree of it when local changes or a local branch of its name are in the way, and keeps the chip when that is cancelled', async () => {
+		const dialog: { checkoutDialogChoice?: 'Checkout in Worktree' } = {};
+		const services = setupServices(store, dialog, async meta => {
+			if (meta?.treeish === 'feature-8') {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Dirty working tree', checkoutOperationDirtyWorkingTreeErrorData());
+			}
+			if (meta?.treeish === 'feature-9') {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Branch conflict', checkoutOperationBranchConflictErrorData());
+			}
+		});
+		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, true);
+		const gitHubService = new FakePullRequestsGitHubService([[pullRequestSummary(7), pullRequestSummary(8), pullRequestSummary(9)]]);
+		gitHubService.pageGates[0].complete();
+		services.instantiationService.stub(IGitHubService, gitHubService);
+		services.workspaceObs.set(makeGitHubWorkspace(), undefined);
+		services.provider.config = makePullRequestBranchConfig('folder');
+		services.provider.completions = [{ value: 'main', label: 'main' }];
+		const { container } = renderPicker(store, services);
+		const pick = async (label: string) => {
+			branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!.click();
+			await timeout(0);
+			services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.label === label)!.item!);
+			await timeout(0);
+			return branchLabel(container);
+		};
+
+		const checkedOut = await pick('#7 Pull request 7');
+		// Local changes are in the way of checking out #8; the chip of a toolbar rebuilt then still shows #7
+		await pick('#8 Pull request 8');
+		const cancelled = branchLabel(renderPicker(store, services).container);
+		dialog.checkoutDialogChoice = 'Checkout in Worktree';
+		// A local branch of the head branch's name that does not track it is in the way of checking out #9
+		const inWorktree = await pick('#9 Pull request 9');
+
+		const url = (number: number) => `https://github.com/microsoft/vscode/pull/${number}`;
+		assert.deepStrictEqual({
+			chips: { checkedOut, cancelled, inWorktree },
+			checkouts: services.checkoutInvocations.map(invocation => invocation._meta),
+			dialogs: services.checkoutDialogs.map(({ message, buttons, cancelButton }) => ({ message, buttons, cancelButton })),
+			setConfigArguments: services.provider.setSessionConfigValueArguments.map(({ property, value }) => ({ property, value })),
+		}, {
+			// The pull request whose head branch is checked out in the folder, also once checking out another was cancelled
+			chips: { checkedOut: '#7 Pull request 7', cancelled: '#7 Pull request 7', inWorktree: '#9 Pull request 9' },
+			checkouts: [
+				{ treeish: 'feature-7', 'vscode.pullRequestUrl': url(7) },
+				{ treeish: 'feature-8', 'vscode.pullRequestUrl': url(8) },
+				{ treeish: 'feature-9', 'vscode.pullRequestUrl': url(9) },
+			],
+			dialogs: [
+				{ message: 'Your local changes would be overwritten when checking out pull request #8.', buttons: ['Checkout in Worktree'], cancelButton: true },
+				{ message: 'The local branch \'feature-9\' differs from the branch of pull request #9.', buttons: ['Checkout in Worktree'], cancelButton: true },
+			],
+			setConfigArguments: [
+				{ property: SessionConfigKey.Branch, value: 'feature-7' },
+				{ property: SessionConfigKey.PullRequestUrl, value: url(9) },
+			],
+		});
+	});
+
+	test('does not list pull requests while they are disabled, when the host cannot start a draft from one, when none are open, or in a Dev Container', async () => {
+		const open = async (enabled: boolean, config: ResolveSessionConfigResult, { pullRequests = [pullRequestSummary(1)], devContainer = false, supportsPullRequestCheckout = true } = {}) => {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, enabled);
+			const gitHubService = new FakePullRequestsGitHubService([pullRequests]);
+			gitHubService.pageGates[0].complete();
+			services.instantiationService.stub(IGitHubService, gitHubService);
+			services.workspaceObs.set(makeGitHubWorkspace(), undefined);
+			services.provider.config = config;
+			services.provider.devContainerEnabled = devContainer;
+			services.provider.supportsPullRequestCheckout = supportsPullRequestCheckout;
+			services.provider.completions = ['main', 'dev', 'b1', 'b2', 'b3'].map(value => ({ value, label: value }));
+			const { container } = renderPicker(store, services);
+
+			branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!.click();
+			await timeout(0);
+			return { rows: branchRows(services.actionWidget.items), pageRequests: gitHubService.requestedPages.length };
+		};
+
+		const rows = ['origin/main', 'main', '[Branches]', 'dev', 'b1', 'b2', 'b3'];
+		assert.deepStrictEqual({
+			disabled: await open(false, makePullRequestBranchConfig('worktree')),
+			unsupported: await open(true, makeDynamicBranchConfig('main')),
+			// A pull request it can take only when the session is created
+			noDraftPullRequests: await open(true, makePullRequestBranchConfig('worktree'), { supportsPullRequestCheckout: false }),
+			noneOpen: await open(true, makePullRequestBranchConfig('worktree'), { pullRequests: [] }),
+			devContainer: await open(true, makePullRequestBranchConfig('worktree'), { devContainer: true }),
+		}, {
+			disabled: { rows, pageRequests: 0 },
+			unsupported: { rows, pageRequests: 0 },
+			noDraftPullRequests: { rows, pageRequests: 0 },
+			// All branches, as usual
+			noneOpen: { rows, pageRequests: 1 },
+			devContainer: { rows, pageRequests: 0 },
+		});
+	});
+
+	test('searches more pull requests once the user stops typing, also for a filter typed before they loaded, and lists those a superseded search found', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, true);
+		const gitHubService = new FakePullRequestsGitHubService([[pullRequestSummary(1)], [pullRequestSummary(150, { title: 'Fix the zz feature', author: { login: 'alice', avatarUrl: '' } })]]);
+		services.instantiationService.stub(IGitHubService, gitHubService);
+		services.workspaceObs.set(makeGitHubWorkspace(), undefined);
+		services.provider.config = makePullRequestBranchConfig('worktree');
+		services.provider.completions = [{ value: 'main', label: 'main' }, { value: 'dev', label: 'dev' }];
+		const { container } = renderPicker(store, services);
+
+		branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!.click();
+		await timeout(0);
+		const filter = (query: string) => services.actionWidget.delegate!.onFilter!(query, CancellationToken.None);
+		const beforeLoad = branchRows(await filter('zz'));
+		gitHubService.pageGates[0].complete();
+		await timeout(0);
+		// Not searched yet, as the user may still be typing
+		const noMatchLoaded = { rows: branchRows(services.actionWidget.items), pageRequests: gitHubService.requestedPages.length };
+		await timeout(1000);
+		// The user types on while the search for 'zz' loads the next page, which has a match for both
+		await filter('feature alice');
+		gitHubService.pageGates[1].complete();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			beforeLoad,
+			noMatchLoaded,
+			listed: branchRows(services.actionWidget.items),
+			requestedPages: gitHubService.requestedPages,
+		}, {
+			beforeLoad: ['Loading pull requests\u2026'],
+			noMatchLoaded: { rows: [], pageRequests: 1 },
+			listed: ['#150 Fix the zz feature'],
+			// A few to list them quickly, then full pages to search
+			requestedPages: [{ cursor: undefined, first: 10 }, { cursor: '1', first: undefined }],
+		});
+	}));
 
 	test('new-session branch picker filters the full list locally without refetching on search', async () => {
 		const services = setupServices(store);

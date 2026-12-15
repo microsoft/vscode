@@ -232,6 +232,10 @@ export class MockChatSessionsService implements IChatSessionsService {
 		return provider.provideChatInputCompletions(sessionResource, params, token);
 	}
 
+	async requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined> {
+		return this.contentProviders.get(getChatSessionType(sessionResource))?.requestInputSuggestion?.(sessionResource);
+	}
+
 	resolveChatResponseUri(sessionResource: URI, href: string, kind: 'link' | 'image'): string {
 		const sessionType = getChatSessionType(sessionResource);
 		return this.contentProviders.get(sessionType)?.resolveChatResponseUri?.(sessionResource, href, kind) ?? href;

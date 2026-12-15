@@ -50,10 +50,7 @@ jobs:
     templateContext:
       sdl:
         binskim:
-          ${{ if eq(parameters.VSCODE_ARCH, 'armhf') }}:
-            analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node'
-          ${{ else }}:
-            analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web/**/*.node'
+          analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web/**/*.node'
           preReleaseVersion: '4.3.1'
         antimalwareScan:
           scanTimeoutInMinutes: '10'
@@ -80,24 +77,15 @@ jobs:
           VSCODE_BUILD_ONLY: true
           VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-      - ${{ if eq(parameters.VSCODE_ARCH, 'armhf') }}:
-        - script: |
-            set -e
-            mkdir -p $(Build.ArtifactStagingDirectory)/compilation
-            tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
-              -C $(Agent.BuildDirectory) \
-              VSCode-linux-$(VSCODE_ARCH)
-          displayName: Archive client build
-      - ${{ else }}:
-        - script: |
-            set -e
-            mkdir -p $(Build.ArtifactStagingDirectory)/compilation
-            tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
-              -C $(Agent.BuildDirectory) \
-              VSCode-linux-$(VSCODE_ARCH) \
-              vscode-server-linux-$(VSCODE_ARCH) \
-              vscode-server-linux-$(VSCODE_ARCH)-web
-          displayName: Archive client, server and web server builds
+      - script: |
+          set -e
+          mkdir -p $(Build.ArtifactStagingDirectory)/compilation
+          tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
+            -C $(Agent.BuildDirectory) \
+            VSCode-linux-$(VSCODE_ARCH) \
+            vscode-server-linux-$(VSCODE_ARCH) \
+            vscode-server-linux-$(VSCODE_ARCH)-web
+        displayName: Archive client, server and web server builds
 
       - ${{ if eq(parameters.VSCODE_RUN_TESTS, true) }}:
         - script: |
@@ -191,29 +179,28 @@ jobs:
             ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
               sbomEnabled: false
               isProduction: false
-          - ${{ if ne(parameters.VSCODE_ARCH, 'armhf') }}:
-            - output: pipelineArtifact
-              targetPath: $(Build.ArtifactStagingDirectory)/out/server/vscode-server-linux-$(VSCODE_ARCH).tar.gz
-              artifactName: vscode_server_linux_$(VSCODE_ARCH)_archive-unsigned
-              condition: and(succeeded(), ne(variables['SERVER_ARCHIVE_PUBLISHED'], 'true'))
-              displayName: Publish server archive
-              sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)
-              sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Server"
-              sbomPackageVersion: $(Build.SourceVersion)
-              ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
-                sbomEnabled: false
-                isProduction: false
-            - output: pipelineArtifact
-              targetPath: $(Build.ArtifactStagingDirectory)/out/web/vscode-server-linux-$(VSCODE_ARCH)-web.tar.gz
-              artifactName: vscode_web_linux_$(VSCODE_ARCH)_archive-unsigned
-              condition: and(succeeded(), ne(variables['WEB_ARCHIVE_PUBLISHED'], 'true'))
-              displayName: Publish web server archive
-              sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web
-              sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Web"
-              sbomPackageVersion: $(Build.SourceVersion)
-              ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
-                sbomEnabled: false
-                isProduction: false
+          - output: pipelineArtifact
+            targetPath: $(Build.ArtifactStagingDirectory)/out/server/vscode-server-linux-$(VSCODE_ARCH).tar.gz
+            artifactName: vscode_server_linux_$(VSCODE_ARCH)_archive-unsigned
+            condition: and(succeeded(), ne(variables['SERVER_ARCHIVE_PUBLISHED'], 'true'))
+            displayName: Publish server archive
+            sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)
+            sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Server"
+            sbomPackageVersion: $(Build.SourceVersion)
+            ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+              sbomEnabled: false
+              isProduction: false
+          - output: pipelineArtifact
+            targetPath: $(Build.ArtifactStagingDirectory)/out/web/vscode-server-linux-$(VSCODE_ARCH)-web.tar.gz
+            artifactName: vscode_web_linux_$(VSCODE_ARCH)_archive-unsigned
+            condition: and(succeeded(), ne(variables['WEB_ARCHIVE_PUBLISHED'], 'true'))
+            displayName: Publish web server archive
+            sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web
+            sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Web"
+            sbomPackageVersion: $(Build.SourceVersion)
+            ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+              sbomEnabled: false
+              isProduction: false
           - output: pipelineArtifact
             targetPath: $(Build.ArtifactStagingDirectory)/out/deb/$(DEB_PACKAGE_NAME)
             artifactName: ${{ iif(parameters.VSCODE_PRIVILEGED_CONNECTIONS, '', 'unsigned_') }}vscode_client_linux_$(VSCODE_ARCH)_deb-package

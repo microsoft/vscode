@@ -952,6 +952,25 @@ suite('RemoteAgentHostService', () => {
 		assert.strictEqual((await waiting).address, 'host1:8080');
 	});
 
+	test('a client that gives up its own recovery leaves the host disconnected', () => runWithFakedTimers({}, async () => {
+		configService.setEntries([{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'host1:8080' } }]);
+		await waitForCreatedClients(1);
+		createdClients[0].connectDeferred.complete();
+		await waitForConnected();
+
+		createdClients[0].fireConnectionState('reconnecting');
+		createdClients[0].fireClose();
+		await timeout(120_000);
+
+		assert.deepStrictEqual({
+			status: service.connections.find(connection => connection.address === 'host1:8080')?.status,
+			clientsCreated: createdClients.length,
+		}, {
+			status: RemoteAgentHostConnectionStatus.disconnected,
+			clientsCreated: 1,
+		});
+	}));
+
 	test('re-enabling reconnects configured remotes', async () => {
 		configService.setEntries([{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'host1:8080' } }]);
 		await waitForCreatedClients(1);
@@ -1761,34 +1780,41 @@ suite('RemoteAgentHostService', () => {
 			}
 		}
 
-		for (const initiallyConnected of [false, true]) {
-			test(`does not restart client-owned recovery after ${initiallyConnected ? 'a live connection' : 'an initial handshake'} gives up`, () => runWithFakedTimers({}, async () => {
-				const factory = createFactory();
-				factory.reconnectManagedByClient = true;
-				const entry = cloudSandboxEntry('Sandbox', 'cloudsandbox:owned-recovery');
-				const address = getEntryAddress(entry);
-				const client = disposables.add(new MockProtocolClient(address));
-				factory.stage(entry, client);
-				service.reconnect(address);
-				await waitForFactoryConnection(factory, 1);
-				if (initiallyConnected) {
+		// A Dev Container factory leaves retries to the service, but its protocol client still restores itself first.
+		for (const kind of [RemoteAgentHostEntryType.CloudSandbox, RemoteAgentHostEntryType.DevContainer] as const) {
+			for (const initiallyConnected of [false, true]) {
+				test(`does not restart client-owned recovery after ${initiallyConnected ? 'a live connection' : 'an initial handshake'} gives up (${kind})`, () => runWithFakedTimers({}, async () => {
+					const factory = createFactory(kind);
+					factory.reconnectManagedByClient = kind === RemoteAgentHostEntryType.CloudSandbox;
+					const entry: IRemoteAgentHostEntry = kind === RemoteAgentHostEntryType.CloudSandbox
+						? cloudSandboxEntry('Sandbox', 'cloudsandbox:owned-recovery')
+						: { name: 'Dev Container', connection: { type: RemoteAgentHostEntryType.DevContainer, address: 'devcontainer:owned-recovery', hostPath: '/workspace' } };
+					const address = getEntryAddress(entry);
+					const client = disposables.add(new MockProtocolClient(address));
+					factory.stage(entry, client);
+					// Gives a rebuild a client to dial.
+					factory.stageConnection(entry, disposables.add(new MockProtocolClient(address)));
+					service.reconnect(address);
+					await waitForFactoryConnection(factory, 1);
+					if (initiallyConnected) {
+						client.connectDeferred.complete();
+						await service.waitForConnection(address);
+					}
+					client.fireConnectionState('reconnecting');
+					const failed = assert.rejects(service.waitForConnection(address), /closed before recovery completed/);
+					client.fireClose();
+					await failed;
 					client.connectDeferred.complete();
-					await service.waitForConnection(address);
-				}
-				client.fireConnectionState('reconnecting');
-				const failed = assert.rejects(service.waitForConnection(address), /closed before recovery completed/);
-				client.fireClose();
-				await failed;
-				client.connectDeferred.complete();
-				await timeout(120_000);
-				const states = factory.observations.map(observation => observation.state);
-				service.dispose();
+					await timeout(120_000);
+					const states = factory.observations.map(observation => observation.state);
+					service.dispose();
 
-				assert.deepStrictEqual({ states, creates: factory.createdConnectionCount }, {
-					states: ['connecting', ...(initiallyConnected ? ['connected'] : []), 'reconnecting', 'reconnecting', 'failed'],
-					creates: 1,
-				});
-			}));
+					assert.deepStrictEqual({ states, creates: factory.createdConnectionCount }, {
+						states: ['connecting', ...(initiallyConnected ? ['connected'] : []), 'reconnecting', 'reconnecting', 'failed'],
+						creates: 1,
+					});
+				}));
+			}
 		}
 
 		for (const action of ['remove', 'disable', 'dispose'] as const) {
