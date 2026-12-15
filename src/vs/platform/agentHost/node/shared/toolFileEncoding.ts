@@ -65,7 +65,7 @@ export interface IAgentHostToolFileEncodingService {
 	 */
 	acquireForEdit(owner: string, resource: URI): Promise<IToolFileEncodingLease | undefined>;
 
-	/** Releases every lease of `owner`, such as a chat that went idle or ended. */
+	/** Releases every lease of `owner`, such as a chat that ended. */
 	releaseOwner(owner: string): Promise<void>;
 
 	/**
@@ -74,6 +74,12 @@ export interface IAgentHostToolFileEncodingService {
 	 * keeps the file's own encoding.
 	 */
 	readFile(resource: URI): Promise<IFileContent>;
+
+	/**
+	 * Decodes a file's content, such as an edit's before and after content,
+	 * like the editor does: content that isn't UTF-8 with the configured encoding.
+	 */
+	decodeText(content: VSBuffer): Promise<string>;
 }
 
 interface IHeldFile {
@@ -157,6 +163,11 @@ export class AgentHostToolFileEncodingService implements IAgentHostToolFileEncod
 			const saved = held && await this._toSavedContent(content.value, held);
 			return saved ? { ...content, value: saved } : content;
 		});
+	}
+
+	async decodeText(content: VSBuffer): Promise<string> {
+		const encoding = isUtf8(content.buffer) ? undefined : await this._getEncoding();
+		return encoding ? (await this._loadIconv()).decode(content.buffer, encoding) : content.toString();
 	}
 
 	private _release(key: string, lease: { readonly owner: string }): Promise<void> {

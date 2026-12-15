@@ -25900,6 +25900,9 @@ Use the attached image as context.
 			async readFile(resource: URI) {
 				return { resource, name: resource.path, mtime: 0, ctime: 0, etag: '', size: 0, readonly: false, locked: false, executable: false, value: VSBuffer.fromString('') };
 			}
+			async decodeText(content: VSBuffer): Promise<string> {
+				return content.toString();
+			}
 		}
 
 		test('repairs what the view tool read from a file in the configured encoding', async () => {
@@ -25966,6 +25969,37 @@ Use the attached image as context.
 				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
 				cancelled: true,
 				callsAfterDispose: ['acquire /repo/config.txt', 'release chat', 'release'],
+			});
+		});
+
+		test('keeps an edit\'s files until its tool call completes, also when the chat goes idle first, and holds back the host\'s changes until they are written back', async () => {
+			const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
+			const encodings = new TestToolFileEncodingService();
+			const capturedRuntime: { current?: ICopilotSessionRuntime } = {};
+			const { mockSession } = await createAgentSession(disposables, { captureRuntime: capturedRuntime, fileEditCoordinator, toolFileEncodingService: encodings });
+			const file = URI.file('/repo/config.txt');
+			const toolArgs = { path: file.fsPath, old_str: 'a', new_str: 'b' };
+			const writtenBack = new DeferredPromise<void>();
+			encodings.acquire = async () => ({ release: () => { encodings.calls.push('release'); return writtenBack.p; } });
+
+			// Like a background subagent's edit, which can still run when the root turn ends.
+			mockSession.fire('tool.execution_start', { toolCallId: 'tc-edit', toolName: 'edit', arguments: toolArgs } as SessionEventPayload<'tool.execution_start'>['data']);
+			await capturedRuntime.current!.handlePreToolUse({ sessionId: 'test-session-1', timestamp: new Date(0), workingDirectory: '/repo', toolName: 'edit', toolArgs, toolCallId: 'tc-edit' });
+			mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
+			await timeout(0);
+			const callsAfterIdle = encodings.calls.splice(0);
+			// A rejected edit gets no post-tool hook.
+			mockSession.fire('tool.execution_complete', { toolCallId: 'tc-edit', success: false, error: { message: 'Rejected' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			await timeout(0);
+			const editingWhileWrittenBack = fileEditCoordinator.isEditing(file);
+			writtenBack.complete();
+			await timeout(0);
+
+			assert.deepStrictEqual({ callsAfterIdle, calls: encodings.calls, editingWhileWrittenBack, editingAfter: fileEditCoordinator.isEditing(file) }, {
+				callsAfterIdle: ['acquire /repo/config.txt'],
+				calls: ['release'],
+				editingWhileWrittenBack: true,
+				editingAfter: false,
 			});
 		});
 

@@ -189,6 +189,16 @@ suite('AgentHostToolFileEncodingService', () => {
 		});
 	});
 
+	test('decodes content that is not UTF-8 with the encoding, like the editor', async () => {
+		const service = createService();
+
+		const decoded = [await service.decodeText(windows1252('caf\xE9 \x80\n')), await service.decodeText(VSBuffer.fromString('雪 café\n'))];
+		encoding = 'utf8';
+		decoded.push(await service.decodeText(windows1252('caf\xE9\n')));
+
+		assert.deepStrictEqual(decoded, ['café €\n', '雪 café\n', 'caf\uFFFD\n']);
+	});
+
 	test('leaves a file that changed or was deleted after it was read as it is', async () => {
 		const converted = file('converted.txt');
 		const writtenBack = file('writtenBack.txt');

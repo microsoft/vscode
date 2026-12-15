@@ -330,18 +330,22 @@ suite('FileEditTracker', () => {
 		assert.strictEqual(new TextDecoder().decode(content.afterContent), 'new file\ncontent');
 	});
 
-	test('counts a changed accent in a file in another encoding, like Windows-1252, as a changed line', async () => {
+	test('decodes the snapshots of a file in another encoding, like Windows-1252, for its counts and attribution', async () => {
+		const attributedTexts: string[] = [];
 		const services = new ServiceCollection(
 			[ILogService, new NullLogService()],
 			[IFileService, fileService],
 			[IAgentHostFileEditCoordinator, fileEditCoordinator],
 			[IDiffComputeService, new InProcessDiffComputeService()],
 			[ISessionDataService, createSessionDataService(db)],
-			[IAgentEditAttributionService, new NullAgentEditAttributionService()],
+			[IAgentEditAttributionService, new class extends NullAgentEditAttributionService {
+				override async recordEdit(edit: IAgentEditAttribution) { attributedTexts.push(edit.beforeText, edit.afterText); return undefined; }
+			}],
 			[IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory()],
 			[IEditArcReporterService, new NullEditArcReporterService()],
 		);
-		const localTracker = disposables.add(disposables.add(new InstantiationService(services)).createInstance(FileEditTracker, location, () => 'copilot:/test-session', undefined, undefined));
+		const decodeText = async (content: VSBuffer) => String.fromCharCode(...content.buffer);
+		const localTracker = disposables.add(disposables.add(new InstantiationService(services)).createInstance(FileEditTracker, location, () => 'copilot:/test-session', undefined, { toUri: URI.file, toFileServiceUri: URI.file, decodeText }));
 		const file = URI.file('/workspace/notes.txt');
 		await fileService.writeFile(file, VSBuffer.wrap(new Uint8Array([0xE9, 0x6C, 0xE8, 0x76, 0x65, 0x0A]))); // "élève" in Windows-1252
 
@@ -351,7 +355,7 @@ suite('FileEditTracker', () => {
 		const fileEdit = await localTracker.takeCompletedEdit('turn-1', 'tc-accent', file.fsPath, '', undefined, undefined, false);
 
 		const record = (await db.getAllFileEdits()).find(r => r.toolCallId === 'tc-accent');
-		assert.deepStrictEqual({ diff: fileEdit?.diff, addedLines: record?.addedLines, removedLines: record?.removedLines }, { diff: { added: 1, removed: 1 }, addedLines: 1, removedLines: 1 });
+		assert.deepStrictEqual({ diff: fileEdit?.diff, addedLines: record?.addedLines, removedLines: record?.removedLines, attributedTexts }, { diff: { added: 1, removed: 1 }, addedLines: 1, removedLines: 1, attributedTexts: ['élève\n', 'èlève\n'] });
 	});
 
 	test('takeCompletedEdit returns undefined for unknown file path', async () => {
