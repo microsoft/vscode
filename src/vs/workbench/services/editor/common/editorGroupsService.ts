@@ -524,6 +524,13 @@ export interface IEditorPart extends IEditorGroupsContainer {
 	readonly onDidScroll: Event<void>;
 
 	/**
+	 * An event that fires before a group gets maximized (`true`) or before
+	 * the maximized group gets restored (`false`), while the groups still
+	 * have their previous layout.
+	 */
+	readonly onWillChangeGroupMaximized: Event<boolean>;
+
+	/**
 	 * An event for when the editor part is disposed.
 	 */
 	readonly onWillDispose: Event<void>;
