@@ -700,6 +700,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			if (sizing?.type === 'auto') {
 				if (this.areViewsDistributed()) {
 					sizing = { type: 'distribute' };
@@ -749,6 +751,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			const viewItems = this.viewItems.splice(0, this.viewItems.length);
 
 			for (const viewItem of viewItems) {
@@ -1044,8 +1048,12 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	private onSashChange({ current }: ISashEvent): void {
-		const { index, start, sizes, alt, minDelta, maxDelta, snapBefore, snapAfter } = this.sashDragState!;
-		this.sashDragState!.current = current;
+		if (!this.sashDragState) {
+			return;
+		}
+
+		const { index, start, sizes, alt, minDelta, maxDelta, snapBefore, snapAfter } = this.sashDragState;
+		this.sashDragState.current = current;
 
 		const delta = current - start;
 		const newDelta = this.resize(index, delta, sizes, undefined, undefined, minDelta, maxDelta, snapBefore, snapAfter);
@@ -1067,9 +1075,28 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	private onSashEnd(index: number): void {
+		if (!this.sashDragState) {
+			return;
+		}
+
 		this._onDidSashChange.fire(index);
-		this.sashDragState!.disposable.dispose();
+		this.endSashDrag();
 		this.saveProportions();
+	}
+
+	/**
+	 * Ends an active sash drag: re-enables pointer events on the views and
+	 * disposes the drag state. Called when the drag ends normally and when
+	 * views are added or removed mid-drag, since the drag state refers to the
+	 * old views and the dragged sash may be disposed before it reports the end.
+	 */
+	private endSashDrag(): void {
+		if (!this.sashDragState) {
+			return;
+		}
+
+		this.sashDragState.disposable.dispose();
+		this.sashDragState = undefined;
 
 		for (const item of this.viewItems) {
 			item.enabled = true;
@@ -1232,6 +1259,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			// Add view
 			const container = $('.split-view-view');
 
