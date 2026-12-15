@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-U7aJC9aSlxUN++e9QusMY6rbOzaf9D36NrAjweQHOCc=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-Hl2dcQPgRRCzSayiAfW+CCeVHMuedzI9RloTr6GAtnk=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -853,6 +853,8 @@
 				deltaZ: event.deltaZ,
 				detail: event.detail,
 				type: event.type,
+				// The time of an event counts from when its window was created, which differs between contents.
+				timeStamp: /** @type {Window} */ (event.currentTarget).performance.timeOrigin + event.timeStamp,
 				scrollsContent: scrollsContent(event)
 			});
 		};

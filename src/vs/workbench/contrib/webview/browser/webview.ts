@@ -213,6 +213,12 @@ export interface IWebviewWheelEvent extends IMouseWheelEvent {
 	 * Whether the content of the webview has room to scroll vertically for this event.
 	 */
 	readonly scrollsContent?: boolean;
+
+	/**
+	 * When the event happened, in milliseconds since the Unix epoch, so that the times of the events of
+	 * different contents of a webview compare.
+	 */
+	readonly timeStamp: number;
 }
 
 export interface IWebview extends IDisposable {

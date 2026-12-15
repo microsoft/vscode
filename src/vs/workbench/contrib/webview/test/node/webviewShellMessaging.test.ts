@@ -338,9 +338,9 @@ suite('Webview shell messaging', () => {
 		const start = html.indexOf(startMarker);
 		const end = html.indexOf(endMarker, start + startMarker.length);
 		assert.ok(start !== -1 && end > start, 'Wheel forwarding markers must delimit the preload handler');
-		const messages: { readonly scrollsContent: boolean }[] = [];
-		const handleWheel: (event: { readonly deltaY: number; readonly currentTarget: object; composedPath(): object[] }) => void = new Function('hostMessaging', 'isHandlingScroll', `${html.slice(start + startMarker.length, end)}\nreturn handleWheel;`)(
-			{ postMessage: (_channel: string, data: { readonly scrollsContent: boolean }) => messages.push(data) },
+		const messages: { readonly scrollsContent: boolean; readonly timeStamp: number }[] = [];
+		const handleWheel: (event: { readonly deltaY: number; readonly timeStamp: number; readonly currentTarget: object; composedPath(): object[] }) => void = new Function('hostMessaging', 'isHandlingScroll', `${html.slice(start + startMarker.length, end)}\nreturn handleWheel;`)(
+			{ postMessage: (_channel: string, data: { readonly scrollsContent: boolean; readonly timeStamp: number }) => messages.push(data) },
 			false,
 		);
 
@@ -372,6 +372,7 @@ suite('Webview shell messaging', () => {
 			const body = bodyOverflowY instanceof FakeElement ? bodyOverflowY : new FakeElement(bodyOverflowY, documentHeight, documentHeight);
 			const contentWindow = {
 				Element: FakeElement,
+				performance: { timeOrigin: 1000 },
 				document: { documentElement, body, scrollingElement: documentElement },
 				getComputedStyle: (element: FakeElement) => element.style,
 			};
@@ -383,9 +384,12 @@ suite('Webview shell messaging', () => {
 					messages.length = 0;
 					handleWheel({
 						deltaY,
+						timeStamp: 5,
 						currentTarget: contentWindow,
 						composedPath: () => [new FakeElement('visible', 0, 0), ...ancestors, body, documentElement, {}, contentWindow],
 					});
+					// Events are timed since the Unix epoch rather than since their window was created.
+					assert.strictEqual(messages[0].timeStamp, 1005);
 					return messages[0].scrollsContent ? (deltaY < 0 ? 'up' : deltaY > 0 ? 'down' : 'none') : undefined;
 				}).filter(direction => direction !== undefined).join('+');
 			});
