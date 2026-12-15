@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ChatInputRequestPurpose } from '../../../common/meta/agentChatInputRequestMeta.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { buildElicitationRequest, elicitationResponseFromAnswers } from '../../../node/codex/codexElicitationMapper.js';
-import type { McpServerElicitationRequestParams } from '../../../node/codex/protocol/generated/v2/McpServerElicitationRequestParams.js';
+import type { McpServerElicitationRequestParams } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('codexElicitationMapper', () => {
 

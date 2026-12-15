@@ -1857,6 +1857,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._updateComputerUsePermissionSetup();
 		this._computerUseAvailability = this._register(this._instantiationService.createInstance(CopilotComputerUseAvailability, {
 			isOffered: () => this._lastStartupConfig.computerUse && this._localModelSetupService.isLocalAgentHost,
+			canOffer: () => this._localModelSetupService.isLocalAgentHost,
 			// Publishing never starts the shared client; it refreshes once the client starts.
 			listPlugins: async () => this._client ? (await this._client.rpc.plugins.list()).plugins : undefined,
 			resolveManagedSettings: async () => {
@@ -4396,8 +4397,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new Error(localize('copilot.checkPluginUpdates.noActiveChat', "Checking for plugin updates requires an active Copilot chat. Send a message in a chat, then try again."));
 		}
 		// The user inventory includes disabled plugins, which a chat omits, and stays current when a chat missed the post-update reload.
-		const { plugins, updatable } = await this._classifyPluginUpdateOwnership(liveSession);
-		const candidates = plugins.flatMap(plugin => plugin.marketplace && updatable.has(`${plugin.name}@${plugin.marketplace}`) ? [{ name: plugin.name, marketplace: plugin.marketplace, version: plugin.version }] : []);
+		const { plugins, updatable, sessionUpdatable } = await this._classifyPluginUpdateOwnership(liveSession);
+		const candidates = plugins.flatMap(plugin => plugin.marketplace && (updatable.has(`${plugin.name}@${plugin.marketplace}`) || sessionUpdatable.has(`${plugin.name}@${plugin.marketplace}`)) ? [{ name: plugin.name, marketplace: plugin.marketplace, version: plugin.version }] : []);
 		return Promise.all(candidates.map(async ({ name, marketplace, version }): Promise<IAgentPluginUpdateCheck> => {
 			try {
 				const result = await liveSession.checkPluginUpdate(name, marketplace);
@@ -4440,22 +4441,23 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/**
-	 * Splits installed plugins into those this machine updates and those owned elsewhere. Enterprise-managed plugins
-	 * follow their policy, and Team-provided plugins, or plugins from marketplaces the user's runtime doesn't persist,
-	 * such as GitHub Team marketplaces, are updated by their owner. `plugins.updateAll` can't exclude them, so updating
-	 * them here would fail or override the organization. Also returns the user-level inventory, which includes disabled plugins.
+	 * Splits installed plugins into locally updateable plugins, Team plugins updateable through the selected session, and
+	 * plugins that must remain excluded. Also returns the user-level inventory, which includes disabled plugins.
 	 */
 	private async _classifyPluginUpdateOwnership(session?: CopilotAgentSession) {
-		const [{ plugins }, { marketplaces }, effective] = await Promise.all([
+		const [{ plugins }, { marketplaces: clientMarketplaces }, effective, sessionMarketplaces] = await Promise.all([
 			this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list()),
 			this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list()),
 			session?.listInstalledPlugins(),
+			session?.listPluginMarketplaces(),
 		]);
 		if (session && !effective) {
 			throw new Error(localize('copilot.pluginUpdate.inventoryUnavailable', "The selected Copilot chat's plugin inventory is unavailable. Send a message in it, then try again."));
 		}
+		const marketplaces = sessionMarketplaces ?? clientMarketplaces;
 		const localMarketplaces = new Set(marketplaces.filter(marketplace => marketplace.team !== true).map(marketplace => marketplace.name));
 		const updatable = new Set<string>();
+		const sessionUpdatable = new Set<string>();
 		const organizationOwned = new Set<string>();
 		for (const plugin of plugins) {
 			if (plugin.installed === false || plugin.source === 'builtin') {
@@ -4463,11 +4465,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			const spec = plugin.marketplace ? `${plugin.name}@${plugin.marketplace}` : plugin.name;
 			const effectivePlugin = effective?.find(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace);
-			// Like listPluginInstallations, the session's Team assignment is authoritative.
-			const reason = plugin.managed === true || effectivePlugin?.managed === true ? 'managed by your organization'
-				: (effectivePlugin?.team ?? plugin.team) === true ? 'provided by your team'
-					: plugin.marketplace && !localMarketplaces.has(plugin.marketplace) ? `marketplace '${plugin.marketplace}' is not registered locally`
-						: undefined;
+			if (plugin.managed === true || effectivePlugin?.managed === true) {
+				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: managed by your organization`);
+				organizationOwned.add(spec);
+				continue;
+			}
+			if (session && (effectivePlugin?.team ?? plugin.team) === true) {
+				sessionUpdatable.add(spec);
+				continue;
+			}
+			if (session && sessionMarketplaces?.some(marketplace => marketplace.name === plugin.marketplace && marketplace.team === true)) {
+				sessionUpdatable.add(spec);
+				continue;
+			}
+			const reason = !session && plugin.team === true ? 'provided by your team'
+				: plugin.marketplace && !localMarketplaces.has(plugin.marketplace) ? `marketplace '${plugin.marketplace}' is not registered locally`
+					: undefined;
 			if (reason) {
 				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: ${reason}`);
 				organizationOwned.add(spec);
@@ -4475,13 +4488,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			updatable.add(spec);
 		}
-		return { plugins, updatable, organizationOwned };
+		return { plugins, updatable, sessionUpdatable, organizationOwned };
 	}
 
 	private async _updatePlugins(plugins: readonly string[] | undefined, session?: CopilotAgentSession, automatic = false): Promise<readonly IAgentPluginUpdateResult[]> {
 		const results: IAgentPluginUpdateResult[] = [];
-		const { updatable, organizationOwned } = await this._classifyPluginUpdateOwnership(session);
-		for (const spec of plugins ?? updatable) {
+		const { updatable, sessionUpdatable, organizationOwned } = await this._classifyPluginUpdateOwnership(session);
+		const candidates = plugins ?? [...updatable, ...(session ? sessionUpdatable : [])];
+		for (const spec of candidates) {
 			const separator = spec.lastIndexOf('@');
 			const name = separator > 0 ? spec.slice(0, separator) : spec;
 			const marketplace = separator > 0 ? spec.slice(separator + 1) : '';
@@ -4489,17 +4503,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 				results.push({ name, marketplace, success: false, error: localize('copilot.pluginUpdate.organizationOwned', "Plugin '{0}' is updated by your organization, not on this machine.", name) });
 				continue;
 			}
-			if (!updatable.has(spec)) {
+			if (!updatable.has(spec) && !sessionUpdatable.has(spec)) {
 				results.push({ name, marketplace, success: false, error: localize('copilot.pluginUpdate.notInstalledLocally', "Plugin '{0}' is not an updatable local installation.", spec) });
 				continue;
 			}
 			try {
-				const result = await this._retryAfterClosedConnection('updatePlugins', client => this._pluginMutations.run(`update ${spec}`, async () => {
-					if (automatic && (this._isShuttingDown || !session || !(await this._getAutoUpdatingMarketplaces(session)).has(marketplace))) {
-						return undefined;
-					}
-					return client.rpc.plugins.update({ name: spec });
-				}));
+				const result = sessionUpdatable.has(spec) && session
+					? await session.updatePlugin(spec)
+					: await this._retryAfterClosedConnection('updatePlugins', client => this._pluginMutations.run(`update ${spec}`, async () => {
+						if (automatic && (this._isShuttingDown || !session || !(await this._getAutoUpdatingMarketplaces(session)).has(marketplace))) {
+							return undefined;
+						}
+						return client.rpc.plugins.update({ name: spec });
+					}));
 				if (!result) {
 					continue;
 				}
@@ -11065,17 +11081,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 
 			let agentSession: CopilotAgentSession | undefined;
+			let remapped: Promise<void> | undefined;
 			try {
 				forkTiming?.startStage('runtimeInitialization');
 				agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
 				const initializingSession = agentSession;
+				// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
+				remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
+				remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
 				await this._initializeAndRegisterSession(initializingSession, () => {
 					this._throwIfClientReplaced(client, initializingSession);
 					this._registerLiveChat(chat, initializingSession, activeClient);
 				}, async () => {
-					if (fork?.turnIdMapping) {
+					if (remapped) {
 						forkTiming?.startStage('remapTurnIds');
-						await initializingSession.remapTurnIds(fork.turnIdMapping);
+						await remapped;
 					}
 					forkTiming?.startStage('runtimeRegistration');
 				});
@@ -11093,6 +11113,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				};
 				this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? ' (forked)' : ''}`);
 			} catch (error) {
+				// The creation queue is released next, so the copied database is no longer written to after this.
+				await remapped?.catch(() => { /* The creation's own error is reported. */ });
 				agentSession?.dispose();
 				throw error;
 			}
