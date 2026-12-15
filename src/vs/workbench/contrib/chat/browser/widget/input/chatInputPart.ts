@@ -4031,7 +4031,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.chatAttachmentHintContainer = elements.chatAttachmentHintContainer;
 		this.chatPlanReviewContainer = elements.chatPlanReviewContainer;
 		this.requestCarouselContainer = elements.requestCarouselContainer;
-		dom.hide(this.requestCarouselContainer);
 		this._register(this.chatInputNoticeHubService.registerHost(this.noticeHost, this.container));
 		this.chatInputNotificationContainer = elements.chatInputNotificationContainer;
 		this._register(registerChatInputOnboardingHosts(
@@ -5481,14 +5480,12 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this._requestCarousels.deleteAndDispose(key);
 			if (this._currentSessionKey === key) {
 				dom.clearNode(this.requestCarouselContainer);
-				dom.hide(this.requestCarouselContainer);
 				if (hadFocus) {
 					this.focus();
 				}
 			}
 		}));
 		dom.reset(this.requestCarouselContainer, part.domNode);
-		dom.show(this.requestCarouselContainer);
 		return part;
 	}
 
@@ -5561,11 +5558,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		const carousel = this.currentRequestCarousel;
 		if (carousel) {
 			dom.reset(this.requestCarouselContainer, carousel.domNode);
-			dom.show(this.requestCarouselContainer);
 			this.updateToolConfirmationCarouselMaxHeight();
 		} else {
 			dom.clearNode(this.requestCarouselContainer);
-			dom.hide(this.requestCarouselContainer);
 		}
 		this._hasQuestionCarouselContextKey?.set(!!carousel?.activeQuestion);
 		this._onDidChangeActiveConfirmationSubagent.fire(carousel?.activeSubAgentInvocationId);
