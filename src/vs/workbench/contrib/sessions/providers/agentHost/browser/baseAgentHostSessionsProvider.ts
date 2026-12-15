@@ -639,15 +639,6 @@ function isGitHubInfoEqual(a: IGitHubInfo | undefined, b: IGitHubInfo | undefine
 			x.recordedReferenceId === y.recordedReferenceId);
 }
 
-function readSubscriptionState<T>(subscription: IAgentSubscription<T>, token: CancellationToken): Promise<T> {
-	return waitForState(
-		observableFromEvent(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => subscription.value),
-		(state): state is T => state !== undefined && !(state instanceof Error),
-		state => state instanceof Error ? state : undefined,
-		token,
-	);
-}
-
 function dateEquals(a: Date | undefined, b: Date | undefined): boolean {
 	return a?.getTime() === b?.getTime();
 }
@@ -2607,8 +2598,10 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			if (!input || input.kind === SessionInputRequestKind.ToolClientExecution) {
 				return null;
 			}
-			if (input.kind === SessionInputRequestKind.ChatInput) {
-				return { id: input.id, eventId: input.request.id };
+			// ChatInput request IDs can be reused after resolution. Neither they nor unknown
+			// input kinds provide a shared occurrence, so only track the opaque queue entry.
+			if (input.kind !== SessionInputRequestKind.ToolConfirmation && input.kind !== SessionInputRequestKind.ToolAuthentication) {
+				return { id: input.id };
 			}
 			const tool = input.toolCall;
 			const stage = tool.status === ToolCallStatus.PendingResultConfirmation ? IChatToolInvocation.StateKind.WaitingForPostApproval
@@ -7376,6 +7369,15 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const lease = this._sessionConfigLeases.add(new DisposableStore());
 		const cancellation = new CancellationTokenSource(token);
 		lease.add(toDisposable(() => cancellation.dispose(true)));
+		const readState = <T>(subscription: IAgentSubscription<T>) => waitForState(
+			observableFromEvent(this, Event.any(
+				Event.map(subscription.onDidChange, () => undefined),
+				Event.map(subscription.onDidError ?? Event.None, () => undefined),
+			), () => subscription.value),
+			(state): state is T => state !== undefined && !(state instanceof Error),
+			state => state instanceof Error ? state : undefined,
+			cancellation.token,
+		);
 		// The lease ends with the provider: a state that arrives as the provider is disposed, also in a microtask queued
 		// with it, takes no further config. Checked right where each wait resumes, before anything is added to the lease.
 		const throwIfCancelled = () => {
@@ -7386,7 +7388,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		try {
 			lease.add(this._sessionChatDetailsReferences.acquire(sessionId));
 			const reference = lease.add(connection.getSubscription(StateComponents.Session, cached.backendUri, 'BaseAgentHostSessionsProvider.configLease'));
-			const state = await readSubscriptionState(reference.object, cancellation.token);
+			const state = await readState(reference.object);
 			throwIfCancelled();
 			const backendChat = this.getBackendChatResource(chat)?.toString();
 			if (!state.config || !state.chats.some(summary => summary.resource === backendChat)) {
@@ -7406,7 +7408,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					if (!entry) {
 						throw new Error(localize('agentHost.chatConfigUnavailable', "Could not resolve the originating chat's configuration. Please try again."));
 					}
-					await readSubscriptionState(entry.subscription, cancellation.token);
+					await readState(entry.subscription);
 					throwIfCancelled();
 				}
 			}

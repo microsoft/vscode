@@ -3103,6 +3103,23 @@ suite('ChatResponseModel', () => {
 		});
 	});
 
+	test('reopen after restoration does not reuse a previous retry completion', () => {
+		const options = { initialLocation: ChatAgentLocation.Chat, canUseTools: true };
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, options));
+		const response = model.addRequest({ text: 'retry', parts: [] }, { variables: [] }, 0).response!;
+		response.complete();
+		response.reopen();
+		response.complete();
+		const log = new ChatSessionOperationLog();
+		for (const value of [model.toJSON(), log.read(log.createInitial(model))]) {
+			const restored = testDisposables.add(instantiationService.createInstance(ChatModel, { value, serializer: undefined! }, options)).lastRequest!.response!;
+			const previous = restored.completionEventId;
+			restored.reopen();
+			restored.complete();
+			assert.deepStrictEqual([previous === response.completionEventId, restored.completionEventId !== response.completionEventId], [true, true]);
+		}
+	});
+
 	test('MCP tool authentication marks the response as needing input', () => {
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const text = 'hello';

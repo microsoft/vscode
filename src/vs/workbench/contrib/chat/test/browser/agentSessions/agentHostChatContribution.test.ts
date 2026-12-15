@@ -13476,7 +13476,6 @@ suite('AgentHostChatContribution', () => {
 
 				assert.deepStrictEqual({
 					parts: collected.flat().map(part => part.kind),
-					resolveId: card.resolveId,
 					title: textOf(card.title),
 					message: textOf(card.message),
 					buttons: [card.acceptButtonLabel, card.rejectButtonLabel],
@@ -13486,7 +13485,6 @@ suite('AgentHostChatContribution', () => {
 					openedUrls: openerService.openedUrls,
 				}, {
 					parts: ['elicitation2'],
-					resolveId: 'empty-form',
 					title: 'Confirmation Required',
 					message: '**Proceed** with this operation?',
 					buttons: ['Accept', 'Decline'],
@@ -13896,7 +13894,7 @@ suite('AgentHostChatContribution', () => {
 			const part = collected.flat().find(p => (p as { kind?: string }).kind === 'elicitation2') as ChatElicitationRequestPart | undefined;
 			assert.ok(part, 'url input request should render an elicitation part');
 			assert.ok(part instanceof ChatElicitationRequestPart);
-			assert.deepStrictEqual([part.resolveId, textOf(part.title)], ['url-1', 'Authorization Required']);
+			assert.strictEqual(textOf(part.title), 'Authorization Required');
 			const messageText = textOf(part.message) ?? '';
 			// `appendText` converts spaces to `&nbsp;`, so check for individual words.
 			assert.ok(messageText.includes('authorize'), 'message should include the request message');

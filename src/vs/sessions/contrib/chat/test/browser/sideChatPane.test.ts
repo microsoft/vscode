@@ -498,7 +498,8 @@ suite('SideChatPaneContribution', () => {
 	test('only a visible side chat acknowledges attention on reveal, window focus and focus within the tab', () => {
 		const { store, instantiationService, side, sideStatus, session, setEditorVisible } = setup();
 		sideStatus.set(SessionStatus.NeedsInput, undefined);
-		session.observePendingInput = () => constObservable({ id: 'queue', eventId: 'side-prompt' });
+		const input = observableValue<{ id: string; eventId: string } | undefined>('pending', undefined);
+		session.observePendingInput = () => input;
 		const focus = store.add(new Emitter<boolean>());
 		const activeWindow = store.add(new Emitter<number>());
 		const cleared: string[][] = [];
@@ -523,17 +524,21 @@ suite('SideChatPaneContribution', () => {
 		const background = cleared.splice(0);
 		focused = true;
 		focus.fire(true);
+		input.set({ id: 'queue', eventId: 'side-prompt' }, undefined);
 		activeWindow.fire(mainWindow.vscodeWindowId);
+		input.set(undefined, undefined);
 		element.dispatchEvent(new FocusEvent('focusin'));
 		visible.set(false, undefined);
+		input.set({ id: 'queue', eventId: 'hidden' }, undefined);
 		activeWindow.fire(mainWindow.vscodeWindowId);
 		element.dispatchEvent(new FocusEvent('focusin'));
 		setEditorVisible(false);
 		visible.set(true, undefined);
 		const beforeReveal = cleared.splice(0);
+		input.set({ id: 'queue', eventId: 'side-prompt' }, undefined);
 		setEditorVisible(true);
 		const keys = ['needsInput', 'idle', 'attention'].map(kind => `chat-session:${side.resource}:${kind}`);
-		assert.deepStrictEqual({ background, beforeReveal, revealed: cleared, prompts }, { background: [], beforeReveal: [keys, keys, keys], revealed: [keys], prompts: Array(4).fill('side-prompt') });
+		assert.deepStrictEqual({ background, beforeReveal, revealed: cleared, prompts }, { background: [], beforeReveal: [keys, keys, keys], revealed: [keys], prompts: Array(3).fill('side-prompt') });
 	});
 
 	test('a side chat tab shows the side chat icon, and its status while it works, waits, failed, or is unread', async () => {

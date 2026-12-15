@@ -149,6 +149,7 @@ const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestDa
 
 	response: Adapt.t(m => m.response?.entireResponse.value.filter((p): p is PersistedResponsePart => p.kind !== 'mcpAuthenticationRequired' && p.kind !== 'mcpServersStartingSlow' && p.kind !== 'voiceProgress'), Adapt.array(responsePartSchema)),
 	responseId: Adapt.v(m => m.response?.id),
+	reopenCount: Adapt.v(m => m.response?.reopenCount),
 	responseTimestamp: Adapt.v(m => m.response?.timestamp),
 	result: Adapt.v(m => m.response?.result, objectsEqual),
 	responseMarkdownInfo: Adapt.v(

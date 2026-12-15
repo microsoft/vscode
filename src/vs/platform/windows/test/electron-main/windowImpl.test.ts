@@ -518,6 +518,24 @@ suite('BaseWindow - window visibility and focus', () => {
 		assert.deepStrictEqual([duplicate, agents.notifying], [false, true]);
 	});
 
+	test('a catalog completion arriving first matches only the overlapping live operation', () => {
+		const { editor, agents, attention } = createAttention();
+		const complete = (window: TestWindow, notifySince: number, notifyTimestamp: number, notifyEventId?: string) =>
+			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifySince, notifyTimestamp, notifyEventId });
+		complete(agents, 70, 90);
+		attention.clear(['shared'], 100);
+		complete(editor, 80, 110, 'first');
+		const delayed = editor.notifying;
+		complete(agents, 120, 150);
+		complete(editor, 130, 160, 'second');
+		attention.clear(['shared'], 160, 'second');
+		const paired = [editor.notifying, agents.notifying];
+		complete(agents, 180, 190);
+		attention.clear(['shared'], 200);
+		complete(editor, 210, 230, 'later');
+		assert.deepStrictEqual([delayed, paired, editor.notifying], [false, [false, false], true]);
+	});
+
 	test('a late copy of the same turn and a late acknowledgment cannot supersede a newer turn', () => {
 		const { editor, agents, attention, notify } = createAttention();
 		notify(editor, 'first', 90);

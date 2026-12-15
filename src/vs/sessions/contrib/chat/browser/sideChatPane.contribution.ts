@@ -171,9 +171,11 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 			if (!view || !shown) {
 				return;
 			}
+			const visit = reader.store.add(new DisposableStore());
 			const acknowledge = () => {
+				visit.clear();
 				if (hostService.hasFocus && getActiveWindow() === mainWindow) {
-					acknowledgeSessionChat(hostService, chatService, shown.session, shown.chat);
+					acknowledgeSessionChat(hostService, chatService, shown.session, shown.chat, visit);
 				}
 			};
 			reader.store.add(addDisposableListener(view.element, EventType.FOCUS_IN, acknowledge));

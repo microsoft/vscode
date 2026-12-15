@@ -335,6 +335,7 @@ export interface IChatResponseModel {
 	readonly completionTimestamp?: number;
 	/** Shared provider revision or retry generation when the request ID alone cannot identify this completion. */
 	completionEventId?: string;
+	readonly reopenCount?: number;
 	/** The state of this response */
 	readonly state: ResponseModelState;
 	/** @internal */
@@ -1410,6 +1411,7 @@ export interface IChatResponseModelParameters {
 	restoredId?: string;
 	modelState?: ResponseModelStateT;
 	completionTimestamp?: number | null;
+	reopenCount?: number;
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
 	/**
@@ -1458,8 +1460,14 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	private readonly _shouldBeBlocked = observableValue<boolean>(this, false);
 	private readonly _timestamp: number;
 	private _completionTimestamp: number | undefined;
-	private _reopenCount = 0;
-	public completionEventId?: string;
+	public reopenCount?: number;
+	private _completionEventId?: string;
+	public get completionEventId(): string | undefined {
+		return this._completionEventId ?? (this.reopenCount ? JSON.stringify([this.requestId, this.reopenCount]) : undefined);
+	}
+	public set completionEventId(id: string | undefined) {
+		this._completionEventId = id;
+	}
 	private _timeSpentWaitingAccumulator: number;
 	private _elapsedMs: number | undefined;
 	private readonly _timingChanged = observableSignal(this);
@@ -1672,6 +1680,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._agent = params.agent;
 		this._slashCommand = params.slashCommand;
 		this.requestId = params.requestId;
+		this.reopenCount = params.reopenCount;
 		this._timestamp = params.timestamp || Date.now();
 		if (params.modelState) {
 			this._modelState.set(params.modelState, undefined);
@@ -1986,7 +1995,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			this._timingChanged.trigger(undefined);
 		}
 		this._completionTimestamp = undefined;
-		this.completionEventId = JSON.stringify([this.requestId, ++this._reopenCount]);
+		this.completionEventId = undefined;
+		this.reopenCount = (this.reopenCount ?? 0) + 1;
 		this._elapsedMs = undefined;
 		this._modelState.set({ value: ResponseModelState.Pending }, undefined);
 		this._onDidChange.fire(defaultChatResponseModelChangeReason);
@@ -2096,6 +2106,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 
 		return {
 			responseId: this.id,
+			reopenCount: this.reopenCount,
 			result: this.result,
 			responseMarkdownInfo: this.codeBlockInfos?.map<ISerializableMarkdownInfo>(info => ({ suggestionId: info.suggestionId })),
 			followups: this.followups,
@@ -2225,6 +2236,7 @@ export type ISerializableChatAgentData = UriDto<IChatAgentData>;
 
 interface ISerializableChatResponseData {
 	responseId?: string;
+	reopenCount?: number;
 	result?: IChatAgentResult; // Optional for backcompat
 	responseMarkdownInfo?: ISerializableMarkdownInfo[];
 	followups?: ReadonlyArray<IChatFollowup>;
@@ -3525,6 +3537,7 @@ export class ChatModel extends Disposable implements IChatModel {
 				result,
 				followups: raw.followups,
 				restoredId: raw.responseId,
+				reopenCount: raw.reopenCount,
 				timeSpentWaiting: raw.timeSpentWaiting,
 				elapsedMs: raw.elapsedMs,
 				shouldBeBlocked: request.shouldBeBlocked.get(),

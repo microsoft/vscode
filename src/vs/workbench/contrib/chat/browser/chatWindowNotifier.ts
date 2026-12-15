@@ -21,7 +21,8 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ChatResponseConfirmationPart, IChatModel, IChatRequestNeedsInputInfo } from '../common/model/chatModel.js';
 import { observeChatModelIsIdle } from '../common/model/chatModelIdle.js';
-import { IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
+import { ConfirmedReason, IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
+import { isAgentHostSessionResource } from '../common/chatSessionsService.js';
 import { migrateLegacyTerminalToolSpecificData } from '../common/chat.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationKeys, getChatNotificationResource, getToolInputEventId } from '../common/chatNotification.js';
 import { ChatConfiguration, ChatNotificationMode } from '../common/constants.js';
@@ -41,40 +42,62 @@ function getCompletionSince(model: IChatModel, watchingSince: number): number | 
 	return completedAt !== undefined && completedAt >= watchingSince ? completedAt : undefined;
 }
 
-interface IPendingInputAttention {
+interface IInputIdentity {
+	readonly eventId: string | undefined;
+	readonly localGate?: (reason: ConfirmedReason) => void;
+}
+
+interface IPendingInputAttention extends IInputIdentity {
 	readonly keys: Set<string>;
 	readonly timestamp: number;
-	readonly eventId: string | undefined;
 }
 
 const pendingInputs = new WeakMap<IChatModel, Map<ChatResponseConfirmationPart | undefined, IPendingInputAttention>>();
 
-function getInputEventId(prompt: ChatResponseConfirmationPart | undefined, reader?: IReader): string | undefined {
+function getInputIdentity(model: IChatModel, prompt: ChatResponseConfirmationPart | undefined, reader?: IReader): IInputIdentity {
 	if (prompt?.kind === 'toolInvocation') {
 		const state = prompt.state.read(reader);
-		const generation = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation
-			? state.confirmationGeneration ?? state.confirmationMessages?.confirmationGeneration
-			: state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.confirmationGeneration : undefined;
-		return getToolInputEventId(prompt.toolCallId, state.type, generation);
+		if (state.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
+			return { eventId: getToolInputEventId(prompt.toolCallId, state.type) };
+		}
+		if (state.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state.type === IChatToolInvocation.StateKind.WaitingForAuthentication) {
+			const generation = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation
+				? state.confirmationMessages?.confirmationGeneration ?? state.confirmationGeneration
+				: state.confirmationGeneration;
+			if (generation !== undefined) {
+				return { eventId: getToolInputEventId(prompt.toolCallId, state.type, generation) };
+			}
+			// Callbacks survive presentation refreshes, but are local to this invocation.
+			return { eventId: undefined, localGate: state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? state.confirm : state.cancel };
+		}
 	}
-	return prompt?.kind === 'confirmation' ? undefined : prompt?.resolveId;
+	// Agent hosts can reuse a request ID after resolution. It identifies where to send an answer, not the occurrence.
+	const eventId = (prompt?.kind === 'questionCarousel' || prompt?.kind === 'planReview') && !isAgentHostSessionResource(model.sessionResource) ? prompt.resolveId : undefined;
+	return { eventId };
 }
 
 /** A visit also covers prompts seen here before a background window requested attention for them. */
-export function acknowledgeChatSession(host: IHostService, resource: URI, models: Iterable<IChatModel>, catalogEventId?: string): void {
+export function acknowledgeChatSession(host: IHostService, resource: URI, models: Iterable<IChatModel>): void {
 	const through = Date.now();
 	void host.clearWindowAttention(getChatNotificationKeys(resource), through);
 	const key = getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput);
 	const ids = new Set<string>();
 	for (const model of models) {
-		if (!isEqual(getChatNotificationResource(model), resource) || !model.requestNeedsInput.get()) {
+		if (!isEqual(getChatNotificationResource(model), resource)) {
+			continue;
+		}
+		if (!model.requestNeedsInput.get()) {
+			const request = model.lastRequest;
+			if (request?.response?.completionTimestamp !== undefined) {
+				void host.clearWindowAttention([getChatNotificationDedupeKey(resource, ChatNotificationKind.Idle)], through, request.response.completionEventId ?? request.id);
+			}
 			continue;
 		}
 		const tracked = pendingInputs.get(model);
 		for (const prompt of model.lastRequest?.response?.pendingConfirmations.get() ?? []) {
-			const id = getInputEventId(prompt);
-			if (id !== undefined) {
-				ids.add(id);
+			const { eventId } = getInputIdentity(model, prompt);
+			if (eventId !== undefined) {
+				ids.add(eventId);
 			}
 		}
 		for (const input of tracked?.values() ?? []) {
@@ -83,9 +106,6 @@ export function acknowledgeChatSession(host: IHostService, resource: URI, models
 				void host.clearWindowAttention(previousKeys, input.timestamp, input.eventId);
 			}
 		}
-	}
-	if (catalogEventId !== undefined) {
-		ids.add(catalogEventId);
 	}
 	for (const id of ids) {
 		void host.clearWindowAttention([key], through, id);
@@ -246,8 +266,9 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		store.add(toDisposable(() => this._clearNotification(model.sessionResource)));
 		const isIdle = observeChatModelIsIdle(model);
 		const watchingSince = Date.now();
+		let busySince = watchingSince;
 		let idleSince: number;
-		const idleScheduler = store.add(new RunOnceScheduler(() => void this._notifyIdleIfNeeded(model, isIdle, idleSince), this._getIdleNotificationDelay()));
+		const idleScheduler = store.add(new RunOnceScheduler(() => void this._notifyIdleIfNeeded(model, isIdle, idleSince, busySince), this._getIdleNotificationDelay()));
 		this._trackInput(model, store);
 		store.add(autorunDelta(isIdle, ({ lastValue, newValue }) => {
 			// Only notify on a genuine busy -> idle transition of a response that finished
@@ -257,6 +278,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				idleSince = completedAt;
 				idleScheduler.schedule();
 			} else if (!newValue) {
+				busySince = Date.now();
 				idleScheduler.cancel();
 			}
 		}));
@@ -276,11 +298,11 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			const response = info && model.lastRequestObs.read(reader)?.response;
 			const pending = response?.pendingConfirmations.read(reader) ?? [];
 			const prompt = pending[0];
-			const eventId = getInputEventId(prompt, reader);
+			const identity = getInputIdentity(model, prompt, reader);
 			const key = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
 			// A tool earlier in the response can start waiting without resolving the current prompt.
 			for (const [part, input] of notified) {
-				const stillPending = part === prompt ? input.eventId === eventId : part && pending.includes(part);
+				const stillPending = part === prompt ? input.eventId === identity.eventId && input.localGate === identity.localGate : part && pending.includes(part);
 				if (info && stillPending) {
 					continue;
 				}
@@ -295,7 +317,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			}
 			if (info && !active) {
 				const started = !previous ? response?.isPendingConfirmation.read(reader)?.startedWaitingAt : undefined;
-				active = { keys: new Set([key]), timestamp: started ?? Date.now(), eventId };
+				active = { keys: new Set([key]), timestamp: started ?? Date.now(), ...identity };
 				notified.set(prompt, active);
 				void this._notifyIfNeeded(model, info, active, prompt);
 			}
@@ -353,7 +375,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		}
 	}
 
-	private async _notifyIdleIfNeeded(model: IChatModel, isIdle: IObservable<boolean>, idleSince: number): Promise<void> {
+	private async _notifyIdleIfNeeded(model: IChatModel, isIdle: IObservable<boolean>, idleSince: number, busySince: number): Promise<void> {
 		if (model.lastRequest?.response?.completionTimestamp !== idleSince || !isIdle.get() || model.requestNeedsInput.get()) {
 			return;
 		}
@@ -381,6 +403,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				action: localize('openChatAction', "Open Session"),
 				dedupeKey: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.Idle),
 				timestamp: idleSince,
+				since: busySince,
 				eventId: model.lastRequest?.response?.completionEventId ?? model.lastRequest?.id,
 			}, async () => {
 				const openedWidget = await this._chatWidgetService.openSession(getChatNotificationResource(model));

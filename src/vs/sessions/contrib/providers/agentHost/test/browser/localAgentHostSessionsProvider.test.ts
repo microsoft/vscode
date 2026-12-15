@@ -89,7 +89,7 @@ import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../.
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionPendingInput, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -13629,15 +13629,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const active = () => (agentHost.sessionSubscribeCounts.get(sessionUri) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(sessionUri) ?? 0);
 			const before = active();
 			const observations = disposables.add(new DisposableStore());
-			const ids: (string | undefined)[][] = [];
+			const inputs: ISessionPendingInput[][] = [];
 			for (const chat of session.chats.get()) {
 				const input = session.observePendingInput!(chat.resource);
-				const events: (string | undefined)[] = [];
-				ids.push(events);
+				const events: ISessionPendingInput[] = [];
+				inputs.push(events);
 				observations.add(autorun(reader => {
 					const value = input.read(reader);
 					if (value && !(value instanceof Error)) {
-						events.push(value.eventId);
+						events.push(value);
 					}
 				}));
 			}
@@ -13667,10 +13667,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 					}],
 				});
 			}
+			agentHost.setSessionState(rawId, 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+				inputNeeded: [JSON.parse('{"kind":"futurePrompt","id":"unknown","chat":"ahp-chat:/opaque-primary"}')],
+			});
 			observations.dispose();
-			const [plan, first, reask, ...shared] = ids[0];
-			assert.deepStrictEqual({ plan, first, reask, shared: new Set(shared.filter(Boolean)).size, peer: ids[1], additionalSubscriptions: active() - before }, {
-				plan: 'main-plan', first: undefined, reask: undefined, shared: 3, peer: ['peer-question'], additionalSubscriptions: 0,
+			const [plan, first, reask, ...remaining] = inputs[0];
+			const unknown = remaining.pop();
+			const shared = new Set(remaining.map(entry => entry.eventId).filter(Boolean));
+			assert.deepStrictEqual({ plan, first: first.eventId, reask: reask.eventId, unknown, shared: shared.size, peer: inputs[1], additionalSubscriptions: active() - before }, {
+				plan: { id: 'queue-b' }, first: undefined, reask: undefined, unknown: { id: 'unknown' }, shared: 3, peer: [{ id: 'queue-a' }], additionalSubscriptions: 0,
 			});
 		});
 

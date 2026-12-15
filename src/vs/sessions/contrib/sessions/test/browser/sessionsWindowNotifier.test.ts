@@ -8,10 +8,11 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { constObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { FocusMode, IWindowFocusOptions } from '../../../../../platform/native/common/native.js';
@@ -181,19 +182,20 @@ suite('SessionsWindowNotifier', () => {
 		const host = new TestHostService(focus.event, activeWindow.event);
 		const chat = new TestChatService();
 		const widgets = new TestChatWidgetService();
+		const configurationService = new TestConfigurationService(configuration);
 		const notifier = store.add(new TestSessionsWindowNotifier(
 			management,
 			sessions,
 			focusedHost ?? focusedSessionHostServiceOf(sessions.activeSession),
 			host,
-			new TestConfigurationService(configuration),
+			configurationService,
 			chat,
 			widgets,
 			comparisons,
 			new NullLogService(),
 		));
 		store.add(management);
-		return { notifier, sessions, host, focus, activeWindow };
+		return { notifier, sessions, host, focus, activeWindow, configurationService };
 	}
 
 	/**
@@ -460,17 +462,88 @@ suite('SessionsWindowNotifier', () => {
 		assert.deepStrictEqual([host.toasts.length, host.lastNotification?.notifyEventId, host.acknowledgedEvent], [2, 'third', 'first']);
 	});
 
-	test('selecting a pending catalog chat acknowledges its identity without a prior notification', () => {
+	test('a cold catalog prompt is acknowledged only while the visited chat is still shown', () => {
 		const { session, status } = createSession('remote', SessionStatus.NeedsInput);
+		const input = observableValue<ISessionPendingInput | undefined>('pending', undefined);
 		const waiting = upcastPartial<ITestSessionWithChat>({
 			...session, activeChat: constObservable(upcastPartial<IChat>({ resource: session.resource, status })),
-			observePendingInput: () => constObservable({ id: 'queue', eventId: 'plan' }),
+			observePendingInput: () => input,
 		});
 		const { host, sessions, focus } = createNotifier(waiting, {});
 		sessions.activeSession.set(waiting, undefined);
 		host.hasFocus = true;
 		focus.fire(true);
-		assert.deepStrictEqual([host.toasts.length, host.acknowledgedEvent], [0, 'plan']);
+		sessions.activeSession.set(undefined, undefined);
+		input.set({ id: 'queue', eventId: 'old' }, undefined);
+		const hidden = host.acknowledgedEvent;
+		input.set(undefined, undefined);
+		sessions.activeSession.set(waiting, undefined);
+		input.set({ id: 'queue', eventId: 'plan' }, undefined);
+		assert.deepStrictEqual([host.toasts.length, hidden, host.acknowledgedEvent], [0, undefined, 'plan']);
+	});
+
+	test('disabled confirmations do not subscribe to blocked catalog sessions', async () => {
+		const { session, status } = createSession('off', SessionStatus.NeedsInput);
+		let lookups = 0;
+		const { host } = createNotifier(upcastPartial<ISession>({
+			...session,
+			observePendingInput: () => {
+				lookups++;
+				return constObservable(null);
+			},
+		}), { [ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.Off });
+		status.set(SessionStatus.InProgress, undefined);
+		status.set(SessionStatus.NeedsInput, undefined);
+		await flushNotifications();
+		assert.deepStrictEqual([lookups, host.toasts.length], [0, 0]);
+	});
+
+	test('turning confirmations off releases the catalog when the dispatched prompt is replaced', async () => {
+		const { session, status } = createSession('disable', SessionStatus.InProgress);
+		const changes = store.add(new Emitter<void>());
+		let current = { id: 'first', eventId: 'one' };
+		const input = observableFromEvent(changes.event, () => current);
+		const setting = ChatConfiguration.NotifyWindowOnConfirmation;
+		const { host, configurationService } = createNotifier(upcastPartial<ISession>({ ...session, observePendingInput: () => input }), {
+			[setting]: ChatNotificationMode.Always,
+		});
+		status.set(SessionStatus.NeedsInput, undefined);
+		await flushNotifications();
+		await configurationService.setUserConfiguration(setting, ChatNotificationMode.Off);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === setting }));
+		const retained = changes.hasListeners();
+		current = { id: 'second', eventId: 'two' };
+		changes.fire();
+		await flushNotifications();
+		assert.deepStrictEqual([retained, changes.hasListeners(), host.acknowledgedEvent, host.toasts.length], [true, false, 'one', 1]);
+	});
+
+	test('a catalog visit acknowledges the displayed completion revision', () => {
+		const { session, status } = createSession('visited', SessionStatus.Completed);
+		const completed = upcastPartial<ITestSessionWithChat>({
+			...session,
+			activeChat: constObservable(upcastPartial<IChat>({ resource: session.resource, status, updatedAt: constObservable(new Date(123)) })),
+			getCompletionEventId: revision => `revision:${revision}`,
+		});
+		const { host, sessions, focus } = createNotifier(completed, {});
+		sessions.activeSession.set(completed, undefined);
+		host.hasFocus = true;
+		focus.fire(true);
+		assert.deepStrictEqual([host.toasts.length, host.acknowledgedEvent], [0, 'revision:123']);
+	});
+
+	test('a queue entry reused after removal notifies again even if status stays blocked', async () => {
+		const { session, status } = createSession('reuse', SessionStatus.InProgress);
+		const input = observableValue<ISessionPendingInput | null>('pending', { id: 'queue' });
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, observePendingInput: () => input }), {
+			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.Always,
+		});
+		status.set(SessionStatus.NeedsInput, undefined);
+		await flushNotifications();
+		input.set(null, undefined);
+		input.set({ id: 'queue' }, undefined);
+		await flushNotifications();
+		assert.deepStrictEqual([host.toasts.length, host.lastNotification?.notifyEventId], [2, undefined]);
 	});
 
 	test('a failed input lookup still notifies and clears anonymous attention on resolution', async () => {

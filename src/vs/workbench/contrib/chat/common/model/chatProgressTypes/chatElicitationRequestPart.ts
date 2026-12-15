@@ -11,7 +11,6 @@ import { ToolDataSource } from '../../tools/languageModelToolsService.js';
 
 export class ChatElicitationRequestPart implements IChatElicitationRequest {
 	public readonly kind = 'elicitation2';
-	public resolveId?: string;
 	public state = observableValue('state', ElicitationState.Pending);
 	public acceptedResult?: Record<string, unknown>;
 	public keepActionsWhilePending = false;
