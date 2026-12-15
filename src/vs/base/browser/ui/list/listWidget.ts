@@ -1034,6 +1034,10 @@ export class DefaultStyleController implements IStyleController {
 			`);
 		}
 
+		if (styles.listDropOverBackground && styles.listHoverOutline) {
+			content.push(`.monaco-list${suffix} .monaco-list-row.drop-target { outline: 1px dashed ${styles.listHoverOutline}; outline-offset: -1px; }`);
+		}
+
 		if (styles.listDropBetweenBackground) {
 			content.push(`
 			.monaco-list${suffix} .monaco-list-rows.drop-target-before .monaco-list-row:first-child::before,

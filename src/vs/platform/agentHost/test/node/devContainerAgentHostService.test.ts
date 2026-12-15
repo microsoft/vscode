@@ -19,6 +19,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { getCaseInsensitive } from '../../../../base/common/objects.js';
+import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -92,6 +93,13 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
+	/** Results of `docker version`, which checks that Docker runs; it runs once the results are used up. */
+	readonly dockerVersionResults: { stdout: string; stderr: string; code: number }[] = [];
+	dockerVersionChecks = 0;
+	/** Whether Docker Desktop is installed, see {@link dockerDesktopLaunches}. */
+	dockerDesktopInstalled = true;
+	/** Launches of Docker Desktop, which leave Docker as {@link dockerVersionResults} have it. */
+	dockerDesktopLaunches = 0;
 	readonly devContainerArgs: string[][] = [];
 	readonly devContainerEnvironments: (NodeJS.ProcessEnv | undefined)[] = [];
 	execEnvironment: NodeJS.ProcessEnv | undefined;
@@ -244,9 +252,22 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		return engine === 'docker' || engine === 'appleContainer' && this.lookUpAppleContainer ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
 	}
 
+	protected override async _isDockerDesktopInstalled(): Promise<boolean> {
+		return this.dockerDesktopInstalled;
+	}
+
+	protected override async _launchDockerDesktop(): Promise<boolean> {
+		this.dockerDesktopLaunches++;
+		return true;
+	}
+
 	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
 		if (args[0] === 'exec' && args[1] === '--user') {
 			return this._runLocalCommand(engine, args);
+		}
+		if (args[0] === 'version') {
+			this.dockerVersionChecks++;
+			return Promise.resolve(this.dockerVersionResults.shift() ?? { stdout: 'Server: Docker Engine\n', stderr: '', code: 0 });
 		}
 		this.dockerCommands.push([...args]);
 		this.dockerEngines.push(engine);
@@ -2417,6 +2438,106 @@ suite('Dev Container Agent Host Main Service', () => {
 		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
 	});
 
+	test('does not start Apple container\'s services for a folder container that must run, which cannot run while they are stopped', async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			readonly appleCommands: string[] = [];
+			protected override _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (command === '/usr/local/bin/container') {
+					this.appleCommands.push(args.join(' '));
+					return Promise.resolve({ stdout: '', stderr: 'Error: apiserver is not running and not registered with launchd\n', code: 1 });
+				}
+				return super._runLocalCommand(command, args);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', appleContainer: '/usr/local/bin/container' };
+		const result = await service.connect({ connectionId: 'apple', workspaceFolder: '/workspace', name: 'Project', engine: 'appleContainer', requireRunning: true }).then(() => 'connected', (error: Error) => error.message);
+		assert.deepStrictEqual({ result, appleCommands: service.appleCommands, dockerCommands: service.dockerCommands }, {
+			result: 'The Dev Container for \'Project\' is not running.',
+			appleCommands: ['system status'],
+			dockerCommands: [],
+		});
+	});
+
+	test('launches Docker Desktop when Docker\'s daemon is not running and waits for it, as the Dev Containers extension does', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		type DockerResult = { stdout: string; stderr: string; code: number };
+		const notRunning: DockerResult = { stdout: 'Client:\n Version: 28.3.2\n', stderr: 'Cannot connect to the Docker daemon at unix:///Users/me/.docker/run/docker.sock. Is the docker daemon running?\n', code: 1 };
+		const running: DockerResult = { stdout: 'Server: Docker Engine - Community\n', stderr: '', code: 0 };
+		const run = async (results: readonly DockerResult[], options: { readonly launch?: boolean; readonly installed?: boolean; readonly environment?: typeof process.env; readonly requireRunning?: boolean } = {}) => {
+			const configurationService = new TestConfigurationService({ 'dev.containers.optimisticallyLaunchDocker': options.launch });
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, options.environment ?? {}, true, [], new Set(), '/tmp', new NullLogService(), undefined, configurationService));
+			service.inheritedEnvironment = {};
+			service.dockerDesktopInstalled = options.installed ?? true;
+			service.dockerVersionResults.push(...results);
+			const output: string[] = [];
+			store.add(service.onDidOutput(event => output.push(event.data)));
+			const result = await service.connect({ connectionId: 'docker', workspaceFolder: '/workspace', name: 'Project', requireRunning: options.requireRunning }).then(() => 'connected', (error: Error) => error.message);
+			return { result, launches: service.dockerDesktopLaunches, checks: service.dockerVersionChecks, starting: output.includes('Starting Docker...\n') };
+		};
+		const daemonError = 'Docker returned an error. Make sure the Docker daemon is running.';
+		assert.deepStrictEqual({
+			running: await run([]),
+			started: await run([notRunning, notRunning, running]),
+			windowsPipeMissing: await run([{ stdout: '', stderr: 'error during connect: Get "http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.46/version": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.\n', code: 1 }, running]),
+			neverStarted: await run(Array(7).fill(notRunning)),
+			launchDisabled: await run([notRunning], { launch: false }),
+			notInstalled: await run([notRunning], { installed: false }),
+			remote: await run([notRunning], { environment: { DOCKER_HOST: 'tcp://docker.example.com:2376' } }),
+			permissionDenied: await run([{ stdout: '', stderr: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied\n', code: 1 }]),
+			sshPermissionDenied: await run([{ stdout: '', stderr: 'error during connect: Get "http://docker.example.com/v1.47/version": command [ssh -o ConnectTimeout=30 -- docker.example.com docker system dial-stdio] has exited with exit status 255, make sure the URL is valid, and Docker 18.09 or later is installed on the remote host: stderr=me@docker.example.com: Permission denied (publickey).\n', code: 1 }], { environment: { DOCKER_HOST: 'ssh://docker.example.com' } }),
+			requireRunning: await run([notRunning], { requireRunning: true }),
+		}, {
+			running: { result: 'connected', launches: 0, checks: 1, starting: false },
+			started: { result: 'connected', launches: 1, checks: 3, starting: true },
+			windowsPipeMissing: { result: 'connected', launches: 1, checks: 2, starting: true },
+			// The check runs once on connecting and once after each of six intervals.
+			neverStarted: { result: daemonError, launches: 1, checks: 7, starting: true },
+			launchDisabled: { result: daemonError, launches: 0, checks: 1, starting: false },
+			notInstalled: { result: daemonError, launches: 0, checks: 1, starting: false },
+			remote: { result: daemonError, launches: 0, checks: 1, starting: false },
+			permissionDenied: { result: 'Current user does not have permission to run \'docker\'. Try adding the user to the \'docker\' group.', launches: 0, checks: 1, starting: false },
+			sshPermissionDenied: { result: 'Cannot connect to Docker daemon using \'ssh\'. Make sure public/private keys are set up for connecting without keyboard interaction.', launches: 0, checks: 1, starting: false },
+			// A connection without user action does not launch Docker Desktop.
+			requireRunning: { result: 'The Dev Container for \'Project\' is not running.', launches: 0, checks: 1, starting: false },
+		});
+	}));
+
+	test('lets connections wait for a launch of Docker Desktop in progress', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
+				// Connections to different folders run at the same time; the test service runs the Dev Containers CLI for /workspace.
+				return super._runDevContainer(connectionId, args.map(arg => arg === '/second' ? '/workspace' : arg), token, environment);
+			}
+		}('', false, undefined, {}));
+		service.inheritedEnvironment = {};
+		const notRunning = { stdout: '', stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n', code: 1 };
+		service.dockerVersionResults.push(notRunning, notRunning, notRunning);
+		await Promise.all([
+			service.connect({ connectionId: 'first', workspaceFolder: '/workspace', name: 'First' }),
+			service.connect({ connectionId: 'second', workspaceFolder: '/second', name: 'Second' }),
+		]);
+		// Each connection checks Docker once, and the launch checks it until it runs.
+		assert.deepStrictEqual({ launches: service.dockerDesktopLaunches, checks: service.dockerVersionChecks }, { launches: 1, checks: 4 });
+	}));
+
+	test('does not launch Docker Desktop for a connection cancelled while checking whether it may', async () => {
+		const checking = new DeferredPromise<void>();
+		const installed = new DeferredPromise<boolean>();
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _isDockerDesktopInstalled(): Promise<boolean> {
+				void checking.complete();
+				return installed.p;
+			}
+		}('', false, undefined, {}));
+		service.inheritedEnvironment = {};
+		service.dockerVersionResults.push({ stdout: '', stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n', code: 1 });
+		const connecting = service.connect({ connectionId: 'cancelled', workspaceFolder: '/workspace', name: 'Project' });
+		await checking.p;
+		await service.disconnect('cancelled');
+		await installed.complete(true);
+		await assert.rejects(connecting, CancellationError);
+		assert.strictEqual(service.dockerDesktopLaunches, 0);
+	});
+
 	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI once it is installed, without a restart', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
 		try {
@@ -2542,7 +2663,9 @@ suite('Dev Container Agent Host Main Service', () => {
 				}
 
 				protected override _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None) {
-					cleanupCancellation.push(token.isCancellationRequested);
+					if (args[0] !== 'version') {
+						cleanupCancellation.push(token.isCancellationRequested);
+					}
 					return super._runDocker(args);
 				}
 			}());
@@ -2636,7 +2759,8 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('stops and removes the container after disconnecting its relay', async () => {
-		const service = store.add(new TestDevContainerAgentHostMainService());
+		const log = new TestLogService();
+		const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, process.env, true, [], new Set(), '/tmp', log));
 		await service.connect({
 			connectionId: 'connection',
 			workspaceFolder: '/workspace',
@@ -2657,16 +2781,24 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 		await service.removeContainer('/workspace');
 
+		const workspaceKey = extUriBiasedIgnorePathCase.getComparisonKey(URI.file('/workspace'));
 		assert.deepStrictEqual({
 			relayDisposed: service.relay.disposed,
 			dockerOperations: service.dockerCommands.map(command => command[0]),
 			sessionChecksUseMarker: service.dockerCommands
 				.filter(command => command[0] === 'exec')
 				.every(command => command.at(-1)?.includes(VSCODE_REMOTE_CONTAINERS_SESSION_ENV)),
+			lifecycleLogs: log.infoMessages.filter(message => / container (stop|removal) /.test(message)),
 		}, {
 			relayDisposed: true,
 			dockerOperations: ['context', 'exec', 'stop', 'context', 'exec', 'rm'],
 			sessionChecksUseMarker: true,
+			lifecycleLogs: [
+				`[DevContainerAgentHost] Requesting container stop for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container stop for ${workspaceKey} (container container-id).`,
+				`[DevContainerAgentHost] Requesting container removal for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container removal for ${workspaceKey} (container container-id).`,
+			],
 		});
 	});
 

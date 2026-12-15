@@ -911,7 +911,7 @@ function createImageElements(resource: URI | undefined, name: string, fullName: 
 				hoverImage.tabIndex = 0;
 				disposable.add(imageContextMenu(hoverImage));
 			}
-		}, '', showImageInHover);
+		}, '', showImageInHover, undefined, element);
 		disposable.add(hoverContent.disposable);
 		const hoverElement = hoverContent.element;
 		if (hoverHint) {

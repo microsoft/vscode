@@ -7068,7 +7068,7 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 			questions: carousel.questions.map(question => ({
 				prompt: question.message ?? (question.title !== question.id ? question.title : undefined),
 				details: includeDetails ? question.description ?? question.detailedMessage : undefined,
-				options: (question.options ?? []).map(option => option.label),
+				options: (question.options ?? []).map(option => option.description ? `${option.label} - ${option.description}` : option.label),
 				allowFreeformInput: question.allowFreeformInput !== false,
 			})),
 		};
