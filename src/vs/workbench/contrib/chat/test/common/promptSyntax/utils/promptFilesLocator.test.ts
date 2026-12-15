@@ -100,13 +100,13 @@ suite('PromptFilesLocator', () => {
 		configValues[PromptsConfig.SKILLS_LOCATION_KEY] = value;
 	};
 
-	// Sets the location config keys of all prompt types except hooks to the same local User and Remote settings values
-	const setLocationsBySettingsLayer = (userLocalValue: Record<string, boolean>, userRemoteValue: Record<string, boolean>) => {
-		const value = { ...userLocalValue, ...userRemoteValue };
+	// Sets the location config keys of all prompt types except hooks to the given settings layer values
+	const setLocationsBySettingsLayer = (userLocalValue: Record<string, boolean>, userRemoteValue: Record<string, boolean>, workspaceValue: Record<string, boolean> = {}) => {
+		const value = { ...userLocalValue, ...userRemoteValue, ...workspaceValue };
 		for (const type of [PromptsType.agent, PromptsType.prompt, PromptsType.instructions, PromptsType.skill]) {
 			const key = getPromptFileLocationsConfigKey(type);
 			configValues[key] = value;
-			inspectValues[key] = { value, userLocalValue, userRemoteValue };
+			inspectValues[key] = { value, userLocalValue, userRemoteValue, workspaceValue };
 		}
 	};
 
@@ -2510,6 +2510,28 @@ suite('PromptFilesLocator', () => {
 				promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared').toString(),
 				promptFile(PromptsType.agent, userDataPromptsHome, 'user-data').toString(),
 			]);
+		});
+
+		testT('ignores ~/ locations from untrusted workspace settings', async () => {
+			setLocationsBySettingsLayer(
+				{ ...disabledDefaults, '~/shared': true },
+				{},
+				{ '~/shared': true },
+			);
+			await writeFiles([
+				promptFile(PromptsType.agent, joinPath(localHome, 'shared'), 'local-shared'),
+				promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared'),
+			]);
+
+			await workspaceTrustService.setWorkspaceTrust(false);
+			const untrusted = await listFiles(PromptsType.agent, PromptsStorage.user);
+			await workspaceTrustService.setWorkspaceTrust(true);
+			const trusted = await listFiles(PromptsType.agent, PromptsStorage.user);
+
+			assert.deepStrictEqual({ untrusted, trusted }, {
+				untrusted: [promptFile(PromptsType.agent, joinPath(localHome, 'shared'), 'local-shared').toString()],
+				trusted: [promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared').toString()],
+			});
 		});
 	});
 

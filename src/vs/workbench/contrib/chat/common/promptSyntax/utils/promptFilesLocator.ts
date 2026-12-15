@@ -658,7 +658,11 @@ export class PromptFilesLocator {
 		}
 		const value = this.configService.inspect<Record<string, unknown>>(getPromptFileLocationsConfigKey(type));
 		const tildePaths = (layer: unknown) => isObject(layer) ? Object.keys(layer).map(path => path.trim()).filter(isTildePath) : [];
-		const remotePaths = new Set([value.userRemoteValue, value.workspaceValue, value.workspaceFolderValue].flatMap(tildePaths));
+		// `inspect` also returns the ignored workspace values of these restricted settings in an untrusted workspace
+		const overridingLayers = this.workspaceTrustManagementService.isWorkspaceTrusted()
+			? [value.userRemoteValue, value.workspaceValue, value.workspaceFolderValue]
+			: [value.userRemoteValue];
+		const remotePaths = new Set(overridingLayers.flatMap(tildePaths));
 		const paths = new Set([value.applicationValue, value.userLocalValue].flatMap(tildePaths).filter(path => !remotePaths.has(path)));
 		return paths.size ? { uri: localUserHome, paths } : undefined;
 	}
