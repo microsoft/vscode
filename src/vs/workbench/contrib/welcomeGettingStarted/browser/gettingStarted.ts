@@ -1305,6 +1305,7 @@ export class GettingStartedPage extends EditorPane {
 
 			// A walkthrough that is its own editor stands out until it's first opened
 			const highlighted = !!category.command && category.newEntry;
+			const levels = category.levels && this.instantiationService.invokeFunction(category.levels);
 
 			return $('button.getting-started-category' + (category.isFeatured && this.showFeaturedWalkthrough ? '.featured' : '') + (category.command ? '.no-progress' : '') + (highlighted ? '.highlighted' : ''),
 				{
@@ -1325,7 +1326,7 @@ export class GettingStartedPage extends EditorPane {
 					}),
 				),
 				descriptionContent,
-				...(category.levels?.length ? [this.renderWalkthroughLevels(category.levels)] : []),
+				...(levels?.length ? [this.renderWalkthroughLevels(levels)] : []),
 				...(category.command ? [] : [$('.category-progress', { 'x-data-category-id': category.id, },
 					$('.progress-bar-outer', { 'role': 'progressbar' },
 						$('.progress-bar-inner')))]));

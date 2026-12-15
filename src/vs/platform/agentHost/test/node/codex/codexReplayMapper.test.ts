@@ -14,8 +14,7 @@ import { SessionServerToolName } from '../../../common/serverToolNames.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { createCodexSessionMapState, mapItemCompleted, mapItemStarted } from '../../../node/codex/codexMapAppServerEvents.js';
 import { replayThreadToTurns, type ICodexReplayedCommand } from '../../../node/codex/codexReplayMapper.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
-import type { ThreadItem } from '../../../node/codex/protocol/generated/v2/ThreadItem.js';
+import type { Thread, ThreadItem } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { getTurnError, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallStatus, ToolResultContentType, TurnState, type ModelSelection } from '../../../common/state/sessionState.js';
 
 suite('codexReplayMapper', () => {

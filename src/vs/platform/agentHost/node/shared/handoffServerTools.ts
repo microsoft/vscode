@@ -6,12 +6,12 @@
 import { raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationTokenSource, type CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelInfo } from '../../common/agent.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { getEffectiveAgents } from '../../common/customAgents.js';
+import { ChatInputRequestPurpose } from '../../common/meta/agentChatInputRequestMeta.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { HandoffServerToolName } from '../../common/serverToolNames.js';
 import { ActionType } from '../../common/state/sessionActions.js';
@@ -133,19 +133,14 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 	const options = resolved.map((handoff, index) => ({
 		id: String(index),
 		label: handoff.model ? localize('handoff.optionLabelWithModel', "{0} (model: {1})", handoff.label, handoff.model.name) : handoff.label,
-		description: agentDisplayName(handoff.target),
+		description: localize('handoff.optionDescription', "Agent: {0}\nPrompt: {1}", agentDisplayName(handoff.target), handoff.prompt),
 	}));
-	const confirmation = new MarkdownString().appendText(input.message ?? localize('handoff.message', "How do you want to continue?"));
-	for (const [index, option] of options.entries()) {
-		confirmation.appendMarkdown('\n\n')
-			.appendText(localize('handoff.optionPrompt', "{0} ({1})", option.label, option.description))
-			.appendCodeblock('plaintext', resolved[index].prompt);
-	}
 	const answer = await askServerToolSingleSelect(stateManager, context, turnId, {
 		id: handoffQuestionId,
 		title: localize('handoff.title', "Hand Off"),
-		message: confirmation.value,
+		message: input.message ?? localize('handoff.message', "How do you want to continue?"),
 		options,
+		purpose: ChatInputRequestPurpose.Handoff,
 	});
 	if (!answer) {
 		throw new CancellationError();

@@ -301,11 +301,9 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 		this._register(this.on('load-resource', async (entry) => {
 			try {
-				// Restore the authority we previously encoded
-				const authority = decodeAuthority(entry.authority);
 				const uri = URI.from({
 					scheme: entry.scheme,
-					authority: authority,
+					authority: entry.isRawAuthority ? entry.authority : decodeAuthority(entry.authority),
 					path: decodeURIComponent(entry.path), // This gets re-encoded
 					query: entry.query ? decodeURIComponent(entry.query) : entry.query,
 				});
