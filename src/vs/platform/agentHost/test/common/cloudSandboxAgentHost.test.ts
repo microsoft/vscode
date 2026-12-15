@@ -5,10 +5,12 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { agentHostAuthority } from '../../common/agentHostUri.js';
 import {
 	buildWpsUrl,
 	cloudSandboxAddress,
 	CloudSandboxAuthenticationRequiredError,
+	cloudSandboxEnvironmentIdFromAuthority,
 	CloudSandboxNetworkError,
 	CloudSandboxRequestError,
 	ICloudSandboxClientToken,
@@ -35,6 +37,25 @@ suite('cloudSandbox url/address helpers', () => {
 
 	test('cloudSandboxAddress prefixes the environment id', () => {
 		assert.strictEqual(cloudSandboxAddress('env_42'), 'cloudsandbox:env_42');
+	});
+
+	test('cloudSandboxEnvironmentIdFromAuthority inverts the agent host authority of a cloud sandbox address', () => {
+		const ids = ['8c27c272-c3b5-4bdb-8e6f-c7638669f52b', 'env_42', 'Env-Upper'];
+		assert.deepStrictEqual({
+			roundTrip: ids.map(id => cloudSandboxEnvironmentIdFromAuthority(agentHostAuthority(cloudSandboxAddress(id)))),
+			upperCaseAuthority: cloudSandboxEnvironmentIdFromAuthority(agentHostAuthority(cloudSandboxAddress(ids[0])).toUpperCase()),
+			otherHost: cloudSandboxEnvironmentIdFromAuthority(agentHostAuthority('tunnel:abc')),
+			badHex: cloudSandboxEnvironmentIdFromAuthority('hex-zz'),
+			nonCanonical: cloudSandboxEnvironmentIdFromAuthority('cloudsandbox___abc'),
+			emptyId: cloudSandboxEnvironmentIdFromAuthority('cloudsandbox__'),
+		}, {
+			roundTrip: ids,
+			upperCaseAuthority: ids[0],
+			otherHost: undefined,
+			badHex: undefined,
+			nonCanonical: undefined,
+			emptyId: undefined,
+		});
 	});
 
 	test('buildWpsUrl attaches url-encoded access_token and clientId and forces wss', () => {

@@ -8,6 +8,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { AgentHostProtocolClient } from '../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE } from '../../../../../platform/agentHost/common/agentService.js';
+import { getEntryAddress, IRemoteAgentHostEntry, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthRequiredReason } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import {
 	CLOUD_SANDBOX_ADDRESS_PREFIX,
@@ -47,6 +48,7 @@ function isGitHubResource(resource: string): boolean {
  *    the current connection challenge.
  *  - **Scheme**: the host advertises provider `copilot` but addresses sessions as `ahp-session`.
  *  - **Directory**: prepare an advertised repository checkout before creating a session.
+ *  - **Trust**: only managed sandboxes bypass workspace trust; user-local hosts run on the user's own computer.
  *
  * Returns `undefined` for non-sandbox addresses.
  */
@@ -75,7 +77,7 @@ export function createCloudSandboxConnectionCustomization(
 		return { resource, scopes, token: sealed };
 	};
 	return {
-		requiresWorkspaceTrust: false,
+		requiresWorkspaceTrust: userLocal,
 		inputPlaceholder: provider => !userLocal && provider === CLOUD_SANDBOX_AGENT_PROVIDER ? CLOUD_SANDBOX_INPUT_PLACEHOLDER : undefined,
 		authenticate: async (request: IAgentHostAuthenticateRequest, reason?: AuthRequiredReason): Promise<IAgentHostAuthenticateRequest> => {
 			if (reason !== AuthRequiredReason.Expired && isSealedEnvironmentToken(request.token)) {
@@ -115,4 +117,10 @@ export function createCloudSandboxConnectionCustomization(
 /** Whether a remote-agent-host connection address identifies a cloud sandbox environment. */
 export function isCloudSandboxConnectionAddress(address: string): boolean {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX);
+}
+
+/** Whether Mission Control relays to a user's computer rather than a managed sandbox. */
+export function isUserLocalCloudSandboxConnectionAddress(entries: readonly IRemoteAgentHostEntry[], address: string): boolean {
+	const connection = isCloudSandboxConnectionAddress(address) ? entries.find(entry => getEntryAddress(entry) === address)?.connection : undefined;
+	return connection?.type === RemoteAgentHostEntryType.CloudSandbox && connection.environmentKind === 'user-local';
 }

@@ -8,13 +8,16 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { isLinux, isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationTarget, IConfigurationService, type IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IPickOptions, IQuickInputService, Omit, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
-import { IExtensionTerminalProfile, ITerminalBackend, ITerminalProfile } from '../../../../../platform/terminal/common/terminal.js';
+import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { IExtensionTerminalProfile, IPtyHostAttachTarget, ITerminalBackend, ITerminalProfile } from '../../../../../platform/terminal/common/terminal.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { ITerminalInstanceService } from '../../browser/terminal.js';
@@ -31,8 +34,12 @@ import type { SingleOrMany } from '../../../../../base/common/types.js';
 
 class TestTerminalProfileService extends TerminalProfileService implements Partial<ITerminalProfileService> {
 	hasRefreshedProfiles: Promise<void> | undefined;
+	/** Like the throttled refresh, which can run seconds after a change. */
+	deferRefresh = false;
 	override refreshAvailableProfiles(): void {
-		this.hasRefreshedProfiles = this._refreshAvailableProfilesNow();
+		if (!this.deferRefresh) {
+			this.hasRefreshedProfiles = this._refreshAvailableProfilesNow();
+		}
 	}
 	refreshAndAwaitAvailableProfiles(): Promise<void> {
 		this.refreshAvailableProfiles();
@@ -211,6 +218,19 @@ suite('TerminalProfileService', () => {
 		configurationService.setUserConfiguration('terminal', { integrated: defaultTerminalConfig });
 	});
 
+	test('resolves explicit Agent Host cwd profiles but not persistent-process configs', async () => {
+		const cwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'environment', path: '/workspace' });
+		const profile: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'Environment' };
+		store.add(terminalProfileService.registerDefaultProfileOverrideResolver(resource => resource.authority === cwd.authority ? profile : undefined));
+		const attachPersistentProcess = upcastPartial<IPtyHostAttachTarget>({ id: 1, cwd: cwd.path });
+
+		deepStrictEqual({
+			explicitCwd: await terminalProfileService.getContributedDefaultProfile({ cwd: cwd.toString() }, false),
+			persistentProcess: await terminalProfileService.getContributedDefaultProfile({ cwd, attachPersistentProcess }),
+			executable: await terminalProfileService.getContributedDefaultProfile({ cwd, executable: '/bin/zsh' }),
+		}, { explicitCwd: profile, persistentProcess: undefined, executable: undefined });
+	});
+
 	suite('Contributed Profiles', () => {
 		test('should filter out contributed profiles set to null (Linux)', async () => {
 			remoteAgentService.setEnvironment(OperatingSystem.Linux);
@@ -264,6 +284,26 @@ suite('TerminalProfileService', () => {
 			await terminalProfileService.refreshAndAwaitAvailableProfiles();
 			deepStrictEqual(terminalProfileService.availableProfiles, [powershellProfile]);
 			deepStrictEqual(terminalProfileService.contributedProfiles, [jsdebugProfile]);
+		});
+		test('should make an internal profile the default as soon as it is registered, unless set to null or replaced by a user profile', async () => {
+			await terminalProfileService.refreshAndAwaitAvailableProfiles();
+			terminalProfileService.deferRefresh = true;
+			const devbox: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'devbox', title: 'Agent Host (devbox)', icon: 'remote' };
+			store.add(terminalProfileService.registerInternalContributedProfile(devbox));
+			store.add(terminalProfileService.overrideDefaultProfile('agent-host', 'devbox'));
+			const beforeRefresh = await terminalProfileService.getContributedDefaultProfile({});
+			await configurationService.setUserConfiguration('terminal', {
+				integrated: { profiles: { windows: { [devbox.title]: null }, linux: { [devbox.title]: null }, osx: { [devbox.title]: null } } }
+			});
+			const setToNull = await terminalProfileService.getContributedDefaultProfile({});
+			const platform = await terminalProfileService.getPlatformKey();
+			await configurationService.setUserConfiguration('terminal', { integrated: { ...defaultTerminalConfig, defaultProfile: { [platform]: devbox.title } } });
+			terminalInstanceService.setProfiles(undefined, [{ ...powershellProfile, profileName: devbox.title }]);
+			terminalProfileService.deferRefresh = false;
+			await terminalProfileService.refreshAndAwaitAvailableProfiles();
+			const replacedByUserProfile = await terminalProfileService.getContributedDefaultProfile({});
+			const local = terminalProfileService.getDefaultProfile()?.path;
+			deepStrictEqual({ beforeRefresh, setToNull, replacedByUserProfile, local }, { beforeRefresh: devbox, setToNull: undefined, replacedByUserProfile: undefined, local: powershellProfile.path });
 		});
 	});
 

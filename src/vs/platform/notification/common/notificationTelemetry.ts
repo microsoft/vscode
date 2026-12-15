@@ -33,6 +33,8 @@ export enum NotificationTelemetryId {
 	RemoteAgentHostWSLConnectError = 'remoteAgentHost.wsl.connectError',
 	RemoteAgentHostUpdate = 'remoteAgentHost.update',
 	RemoteAgentHostReconnect = 'remoteAgentHost.reconnect',
+	RemoteAgentHostGitHubEnvironmentConnectError = 'remoteAgentHost.githubEnvironment.connectError',
+	RemoteAgentHostGitHubEnvironmentConnectionLost = 'remoteAgentHost.githubEnvironment.connectionLost',
 	PluginPackageOperation = 'plugins.packageOperation',
 	PluginUpdate = 'plugins.update',
 	PluginRepositoryClone = 'plugins.repository.clone',

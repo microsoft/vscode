@@ -14,14 +14,14 @@ import { constObservable } from '../../../base/common/observable.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
+import { getChatSessionToOpenInEditor, OpenSessionInVSCodeAction, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Codicon } from '../../../base/common/codicons.js';
-import { agentHostAuthority, agentHostLabelFormatter, toAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostAuthority, agentHostConnectionLabelFormatter, agentHostLabelFormatter, toAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostSessionsProvider } from '../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { LabelService } from '../../../workbench/services/label/common/labelService.js';
@@ -41,6 +41,7 @@ import { NullGitHubEnvironmentDevTunnelService } from '../../../platform/agentHo
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 import { IProgressService } from '../../../platform/progress/common/progress.js';
 import { JSON_RPC_INTERNAL_ERROR, ProtocolError } from '../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 
 suite('VS Code Actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -48,6 +49,7 @@ suite('VS Code Actions', () => {
 	let instantiationService: TestInstantiationService;
 	let labelService: LabelService;
 	let notifications: string[];
+	let handoffEvents: unknown[];
 
 	setup(() => {
 		instantiationService = workbenchInstantiationService(undefined, disposables);
@@ -63,6 +65,14 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
+		handoffEvents = [];
+		instantiationService.stub(ITelemetryService, upcastPartial<ITelemetryService>({
+			publicLog2: (eventName, data) => {
+				if (eventName === 'missionControlEditorHandoff') {
+					handoffEvents.push(data);
+				}
+			},
+		}));
 	});
 
 	test('shows return action only when there is no other main window', () => {
@@ -401,6 +411,82 @@ suite('VS Code Actions', () => {
 		});
 	}
 
+	function stubGitHubEnvironment(managed = false) {
+		const address = 'cloudsandbox:environment';
+		const calls: { toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]; options?: IOpenWindowOptions }[] = [];
+		const provider: ISessionsProvider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-test', remoteAddress: address });
+		instantiationService.stub(INativeHostService, {
+			async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions) { calls.push({ toOpen, options }); },
+		});
+		instantiationService.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>() => provider as T });
+		instantiationService.stub(IRemoteAgentHostService, {
+			getEntryByAddress: () => ({
+				name: 'Windows dev box',
+				connection: { type: RemoteAgentHostEntryType.CloudSandbox, address, environmentId: 'environment', environmentKind: managed ? undefined : 'user-local' },
+			}),
+		});
+		return { authority: agentHostAuthority(address), calls };
+	}
+
+	function openThroughAction(session: ISession, chat = session.mainChat.get()): Promise<void> {
+		return instantiationService.invokeFunction(accessor => new OpenSessionInVSCodeAction().run(accessor, { session, chat }));
+	}
+
+	test('explains instead of opening an empty editor window for a folderless GitHub Environment chat', async () => {
+		const { authority, calls } = stubGitHubEnvironment();
+
+		await openThroughAction(createSession('no-workspace', true));
+		await openThroughAction(createSession('parent', true, [toAgentHostUri(URI.file('/remote/project'), authority)]), createSession('nested', true, []).mainChat.get());
+
+		const noFolder = { outcome: 'noFolder', folderCount: 0, openedWorkspaceFile: false, sessionIncluded: false };
+		assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
+			calls: [],
+			notifications: ['This chat has no folder to open in an editor window.', 'This chat has no folder to open in an editor window.'],
+			handoffEvents: [noFolder, noFolder],
+		});
+	});
+
+	test('opens a GitHub Environment chat with its folder in an editor window that connects to the environment', async () => {
+		const { authority, calls } = stubGitHubEnvironment();
+		const folder = toAgentHostUri(URI.from({ scheme: 'file', path: '/c:/Users/test/project' }), authority.toUpperCase());
+		const resource = URI.from({ scheme: remoteAgentHostSessionTypeId(authority, 'copilotcli'), path: '/remote', fragment: 'chat' });
+		disposables.add(labelService.registerFormatter(agentHostConnectionLabelFormatter(authority, 'Windows dev box', PathStyle.Windows)));
+		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
+			resolveSessionResourceIdentity: () => ({ connectionAuthority: authority, backendSession: resource.with({ scheme: 'copilotcli', fragment: '' }) }),
+		}));
+		const session = createSession('environment', true, [folder]);
+
+		await openThroughAction(session, upcastPartial<IChat>({ resource, workspace: session.mainChat.get().workspace }));
+
+		assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
+			calls: [{
+				toOpen: [{ folderUri: folder, label: 'C:\\Users\\test\\project [Windows dev box]' }],
+				options: { forceNewWindow: true, chatSessionToOpen: resource },
+			}],
+			notifications: [],
+			handoffEvents: [{ outcome: 'opened', folderCount: 1, openedWorkspaceFile: false, sessionIncluded: true }],
+		});
+	});
+
+	const environmentFolder = toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:environment'));
+	for (const { name, folders, managed } of [
+		{ name: 'mixed folders', folders: [environmentFolder, URI.file('/local/project')] },
+		{ name: 'another environment', folders: [toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:other'))] },
+		{ name: 'managed sandbox', folders: [environmentFolder], managed: true },
+	]) {
+		test(`does not open GitHub Environment folders directly: ${name}`, async () => {
+			const { calls } = stubGitHubEnvironment(managed);
+
+			await openThroughAction(createSession('elsewhere', true, folders));
+
+			assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
+				calls: [{ toOpen: { remoteAuthority: null }, options: undefined }],
+				notifications: [],
+				handoffEvents: [],
+			});
+		});
+	}
+
 	const askedToShare = `confirm: Share 'Laptop' through a Dev Tunnel?`;
 	const askedToRequestSignIn = `confirm: Ask VS Code on 'Laptop' to sign in to Dev Tunnels?`;
 	const openedThroughTunnel = 'open: vscode-remote://tunnel%2Blaptop/home/me/project';
@@ -440,7 +526,7 @@ suite('VS Code Actions', () => {
 			`error: Couldn't share 'Laptop' through a Dev Tunnel: VS Code on 'Laptop' has no Dev Tunnels sign-in for the GitHub account that 'Laptop' is shared with. On 'Laptop', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.`,
 		]],
 		['explains that its agent host does not support it', 'unsupported', undefined, [true], undefined, undefined, [
-			`error: Can't open folders on 'Laptop' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on 'Laptop' doesn't support sharing 'Laptop' through a Dev Tunnel.`,
+			`error: Can't open these folders directly in an editor window. The agent host on 'Laptop' doesn't support sharing through a Dev Tunnel.`,
 		]],
 		['explains that it needs a connection', 'disconnected', undefined, [true], undefined, undefined, [
 			`error: Can't open folders on 'Laptop' in an editor window while the Agents window isn't connected to 'Laptop'. Connect to 'Laptop', then try again.`,

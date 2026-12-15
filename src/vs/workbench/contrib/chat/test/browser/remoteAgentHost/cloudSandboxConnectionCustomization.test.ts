@@ -29,14 +29,16 @@ suite('CloudSandboxConnectionCustomization', () => {
 		});
 	});
 
-	test('only cloud sandbox connections opt out of workspace trust', () => {
+	test('only managed cloud sandboxes opt out of workspace trust; user-local hosts keep it, as other remote hosts do', () => {
 		const service = new class extends mock<ICloudSandboxAgentHostService>() { }();
 		assert.deepStrictEqual({
 			sandbox: createCloudSandboxConnectionCustomization(cloudSandboxAddress('env-1'), service)?.requiresWorkspaceTrust,
+			userLocal: createCloudSandboxConnectionCustomization(cloudSandboxAddress('desktop'), service, true)?.requiresWorkspaceTrust,
 			ssh: createCloudSandboxConnectionCustomization('ssh:host', service),
 			websocket: createCloudSandboxConnectionCustomization('localhost:8080', service),
 		}, {
 			sandbox: false,
+			userLocal: true,
 			ssh: undefined,
 			websocket: undefined,
 		});

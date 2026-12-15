@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../base/common/cancellation.js';
+import { CancellationError } from '../../../base/common/errors.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { IObservable } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
@@ -225,6 +226,31 @@ export interface IGitHubEnvironmentDevTunnelService {
 	registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable;
 }
 
+/** Why {@link IMissionControlEnvironmentService.connect} did not try to connect. */
+export type MissionControlConnectBlockedReason =
+	/** A setting turns off GitHub Environments, remote agent hosts or AI features, or the user hid AI features. */
+	| 'disabled'
+	/** An organization policy turns off one of those settings, or the agent host's policy disables GitHub Environments. */
+	| 'policyDisabled'
+	/** The agent host's policy requires an account in an organization approved by the administrator. */
+	| 'requireSSOUnsatisfied'
+	/** No GitHub account is signed in, or the account signed out while connecting. */
+	| 'signedOut'
+	/** The signed-in account has no user-shared environment with this id. */
+	| 'notFound';
+
+/**
+ * {@link IMissionControlEnvironmentService.connect} did not try to connect
+ * because a precondition does not hold. It is a {@link CancellationError},
+ * so callers that ignore cancellation stay silent, and callers that explain
+ * failures can read {@link reason}.
+ */
+export class MissionControlConnectBlockedError extends CancellationError {
+	constructor(readonly reason: MissionControlConnectBlockedReason) {
+		super();
+	}
+}
+
 export const IMissionControlEnvironmentService = createDecorator<IMissionControlEnvironmentService>('missionControlEnvironmentService');
 
 /** Account/profile-local inventory; discovery and local preferences never provision or attach compute. */
@@ -239,6 +265,12 @@ export interface IMissionControlEnvironmentService {
 	readonly enabled: boolean;
 	initialize(): Promise<void>;
 	refresh(token: CancellationToken): Promise<void>;
+	/**
+	 * Connect to a user-shared environment. Lists the account's environments
+	 * when `id` is not in the cached inventory, so a window that just started
+	 * can connect. Rejects with {@link MissionControlConnectBlockedError} when
+	 * a precondition does not hold before connecting.
+	 */
 	connect(id: string, token: CancellationToken): Promise<void>;
 	disconnect(id: string): Promise<void>;
 	/** Delete a user-local registration and withdraw its connection without deleting the machine's files. */

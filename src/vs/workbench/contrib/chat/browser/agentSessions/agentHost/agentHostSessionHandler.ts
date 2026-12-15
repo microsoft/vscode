@@ -8535,10 +8535,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** `undefined` is preserved for createSession to let the host choose its working directories. */
 	private _resolveRequestedWorkingDirectories(sessionResource: URI): readonly URI[] | undefined {
 		const primary = this._resolveRequestedWorkingDirectory(sessionResource);
-		// A session created in several folders names them, its working directory first. The trust gate before the
-		// session is created reads them here too.
+		// A scoped creation can exclude other workspace folders even when it names only one root.
 		const creation = this._resolveSessionCreation(sessionResource);
-		if (primary && creation && creation.workingDirectories.length > 1 && isEqual(creation.workingDirectories[0], primary)) {
+		if (primary && creation && isEqual(creation.workingDirectories[0], primary)) {
 			return this._hostAddressableWorkingDirectories(creation.workingDirectories);
 		}
 		return this._hostAddressableWorkingDirectories(

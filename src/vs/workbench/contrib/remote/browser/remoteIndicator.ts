@@ -290,7 +290,7 @@ export class RemoteStatusIndicator extends Disposable implements IWorkbenchContr
 				}));
 			}
 		} else {
-			this._register(this.workspaceContextService.onDidChangeWorkbenchState(() => {
+			this._register(Event.any(this.workspaceContextService.onDidChangeWorkbenchState, this.workspaceContextService.onDidChangeWorkspaceFolders)(() => {
 				this.updateVirtualWorkspaceLocation();
 				this.updateRemoteStatusIndicator();
 			}));

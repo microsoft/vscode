@@ -38,6 +38,10 @@ import { PathStyle } from './state/protocol/common/commands.js';
  */
 export const AGENT_HOST_SCHEME = 'vscode-agent-host';
 
+export function isAgentHostUriOnAuthority(resource: URI, authority: string): boolean {
+	return resource.scheme === AGENT_HOST_SCHEME && isEqualAuthority(resource.authority, authority);
+}
+
 /**
  * Maps resource URIs between the Agent Host and its client.
  */
@@ -354,6 +358,25 @@ export function agentHostLabelFormatter(authority: string, pathStyle: PathStyle)
 			label: '${path}',
 			separator: isWindows ? '\\' : '/',
 			normalizeDriveLetter: isWindows,
+		},
+	};
+}
+
+/**
+ * Label formatter for the {@link AGENT_HOST_SCHEME} URIs of one agent host
+ * connection: its paths in the host's style when known, and its name as the
+ * workspace suffix that the label service returns as its host label.
+ */
+export function agentHostConnectionLabelFormatter(authority: string, name: string, pathStyle: PathStyle | undefined): ResourceLabelFormatter {
+	const pathFormatting = pathStyle === undefined
+		? AGENT_HOST_LABEL_FORMATTER.formatting
+		: agentHostLabelFormatter(authority, pathStyle).formatting;
+	return {
+		scheme: AGENT_HOST_SCHEME,
+		authority,
+		formatting: {
+			...pathFormatting,
+			workspaceSuffix: name,
 		},
 	};
 }

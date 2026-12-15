@@ -11,13 +11,15 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { identityAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { PathStyle, type InitializeResult } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { type INotification } from '../../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI, SessionStatus, withSessionMultiRootMetadata, withSessionWorkspaceless } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { AgentHostSessionListStore, IAgentHostSessionListConnection } from '../../../../browser/agentSessions/agentHost/agentHostSessionListStore.js';
 
 suite('AgentHostSessionListStore - project root', () => {
@@ -34,14 +36,15 @@ suite('AgentHostSessionListStore - project root', () => {
 	});
 
 	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, while matching by project root as `matchProjectRoot` says. */
-	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string }) {
+	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly (string | URI)[]; readonly configuration?: string; readonly pathStyle?: PathStyle }) {
 		const matchProjectRoot = observableValue('matchProjectRoot', false);
 		const listAllSessions = observableValue('listAllSessions', false);
 		let calls = 0;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IWorkbenchEnvironmentService, { untitledWorkspacesHome: URI.file('/untitled-workspaces') });
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ registerSessionResource: (backendSession: URI) => backendSession }));
-		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.file(folder) }));
+		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.isUri(folder) ? folder : URI.file(folder) }));
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			getWorkspace: () => upcastPartial<IWorkspace>(options?.configuration ? { configuration: URI.file(options.configuration), folders } : { uri: URI.file('/work/vscode'), folders }),
 			onDidChangeWorkspaceFolders: Event.None,
@@ -51,6 +54,7 @@ suite('AgentHostSessionListStore - project root', () => {
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
 			resourceUris: identityAgentHostResourceUriMapper,
+			initializeResult: observableValue('initializeResult', options?.pathStyle === undefined ? undefined : upcastPartial<InitializeResult>({ environment: { pathStyle: options.pathStyle } })),
 			listSessions: async () => { calls++; return [...sessions]; },
 			disposeChat: async () => { },
 			disposeSession: async () => { },
@@ -95,6 +99,53 @@ suite('AgentHostSessionListStore - project root', () => {
 		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
 			folderWindow: { byFolder: ['folder'], byProject: ['folder'] },
 			workspaceWindow: { byFolder: ['own-file'], byProject: ['own-file'] },
+		});
+	});
+
+	test('an untitled workspace also lists folder sessions but never sessions from another workspace file', async () => {
+		const configuration = '/untitled-workspaces/open-in-editor/workspace.json';
+		const sessions: IAgentSessionMetadata[] = [
+			{ ...session('own', '/work/a', '/work/a', configuration), workingDirectories: undefined },
+			session('different', '/work/a', '/work/a', '/untitled-workspaces/other/workspace.json'),
+			session('saved', '/work/a', '/work/a', '/work/team.code-workspace'),
+			{ ...session('folders', '/work/a', '/work/a'), workingDirectories: [URI.file('/work/a'), URI.file('/work/b')] },
+			{ ...session('no-folder', '/other', '/other'), workingDirectories: undefined },
+			session('outside', '/other', '/other'),
+			session('worktree', '/work/a.worktrees/x', '/work/a'),
+		];
+		const run = async (folders: string[], byProject = false) => {
+			const list = createList(sessions, { folders, configuration });
+			list.matchProjectRoot.set(byProject, undefined);
+			await list.settle();
+			return list.shown();
+		};
+
+		const roots = ['/work/a', '/work/b'];
+		assert.deepStrictEqual([await run([]), await run(roots), await run(roots, true)], [
+			['own'], ['folders', 'own'], ['folders', 'own', 'worktree'],
+		]);
+	});
+
+	test('matches remote workspace folders with the host path casing rules', async () => {
+		const remote = (path: string) => toAgentHostUri(URI.file(path), 'cloudsandbox__test');
+		const run = async (pathStyle?: PathStyle, root = '/workspace') => {
+			const sessions = ['repo', 'Repo'].map(name => ({
+				...session(name, root, root), workingDirectories: [remote(`${root}/${name}/src`)],
+			}));
+			const list = createList(sessions, { folders: [remote(`${root}/Repo`)], pathStyle });
+			await list.settle();
+			return list.shown();
+		};
+		assert.deepStrictEqual({
+			posix: await run(PathStyle.Posix),
+			windows: await run(PathStyle.Windows),
+			unknown: await run(),
+			drive: await run(undefined, '/C:/workspace'),
+		}, {
+			posix: ['Repo'],
+			windows: ['Repo', 'repo'],
+			unknown: ['Repo'],
+			drive: ['Repo', 'repo'],
 		});
 	});
 

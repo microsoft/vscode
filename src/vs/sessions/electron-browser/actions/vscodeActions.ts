@@ -10,7 +10,7 @@ import { URI } from '../../../base/common/uri.js';
 import { Schemas } from '../../../base/common/network.js';
 import { ServicesAccessor } from '../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../editor/common/editorContextKeys.js';
-import { localize2 } from '../../../nls.js';
+import { localize, localize2 } from '../../../nls.js';
 import { Action2 } from '../../../platform/actions/common/actions.js';
 import { IRemoteAgentHostService } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentHostConnectionsService } from '../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -34,7 +34,7 @@ import { OpenInVSCodeTitleBarWidget } from '../../browser/widget/openInVSCodeWid
 import { IActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { getEditorWindowSessionResource, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { getEditorWindowSessionResource, getGitHubEnvironmentAuthority, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
 import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
@@ -45,7 +45,7 @@ import { ILabelService, Verbosity } from '../../../platform/label/common/label.j
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
 import { IResolvedSessionWorkspaceFile, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
-import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+import { extUriBiasedIgnorePathCase, isEqualAuthority } from '../../../base/common/resources.js';
 import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
@@ -74,11 +74,39 @@ export class OpenSessionInVSCodeAction extends Action2 {
 
 		// The session of the window it is invoked from, such as from the title row of a chat window, else of the focused window.
 		const target = context?.session ? context : instantiationService.invokeFunction(accessor => resolveSessionCommandTarget(accessor, []));
-		return instantiationService.invokeFunction(openSessionInVSCode, target?.session, target?.chat);
+		const session = target?.session;
+		const gitHubEnvironmentAuthority = session && getGitHubEnvironmentAuthority(session.providerId, accessor.get(ISessionsProvidersService), accessor.get(IRemoteAgentHostService));
+		return instantiationService.invokeFunction(openSessionInVSCode, session, target?.chat, gitHubEnvironmentAuthority);
 	}
 }
 
-export async function openSessionInVSCode(accessor: ServicesAccessor, session: ISession | undefined, chat?: IChat): Promise<void> {
+/** How opening a GitHub Environment chat in an editor window ended. */
+type GitHubEnvironmentEditorHandoffEvent = {
+	outcome: 'opened' | 'noFolder';
+	folderCount: number;
+	openedWorkspaceFile: boolean;
+	sessionIncluded: boolean;
+};
+
+type GitHubEnvironmentEditorHandoffClassification = {
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the editor window was opened, or not because the chat has no folder.' };
+	folderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of folders opened in the editor window.' };
+	openedWorkspaceFile: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the editor window was asked to open a workspace file instead of the folders.' };
+	sessionIncluded: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the editor window was asked to open the chat as well.' };
+	owner: 'federicobrancasi';
+	comment: 'Tracks opening chats on a GitHub Environment in an editor window that connects to the environment itself.';
+};
+
+function logGitHubEnvironmentEditorHandoff(telemetryService: ITelemetryService, event: GitHubEnvironmentEditorHandoffEvent): void {
+	telemetryService.publicLog2<GitHubEnvironmentEditorHandoffEvent, GitHubEnvironmentEditorHandoffClassification>('missionControlEditorHandoff', event);
+}
+
+/**
+ * Opens a session's folders, and the session, in a new editor window.
+ * @param gitHubEnvironmentAuthority The Agent Host authority of the session's GitHub Environment, when the editor window
+ * can connect to it itself. Folders that are all on it then open as they are, with the session, instead of through a Dev Tunnel.
+ */
+export async function openSessionInVSCode(accessor: ServicesAccessor, session: ISession | undefined, chat?: IChat, gitHubEnvironmentAuthority?: string): Promise<void> {
 	const nativeHostService = accessor.get(INativeHostService);
 	const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 	const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
@@ -96,20 +124,27 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 		progressService: accessor.get(IProgressService),
 		notificationService,
 	};
+	const telemetryService = accessor.get(ITelemetryService);
 
 	const workspace = (chat ?? session?.mainChat.get())?.workspace.get();
 	const folders = workspace?.folders;
 	if (!session || !folders?.length) {
+		if (gitHubEnvironmentAuthority) {
+			// An empty editor window can't reach the GitHub Environment
+			logGitHubEnvironmentEditorHandoff(telemetryService, { outcome: 'noFolder', folderCount: 0, openedWorkspaceFile: false, sessionIncluded: false });
+			return notificationService.info(localize('openInVSCode.gitHubEnvironmentNoFolder', "This chat has no folder to open in an editor window."));
+		}
 		const remoteAuthority = session && resolveRemoteAuthority(session.providerId, sessionsProvidersService, remoteAgentHostService);
 		return nativeHostService.openWindow(remoteAuthority ? { remoteAuthority } : undefined);
 	}
 
+	const openedEnvironmentAuthority = gitHubEnvironmentAuthority && folders.every(folder => folder.workingDirectory.scheme === AGENT_HOST_SCHEME && isEqualAuthority(folder.workingDirectory.authority, gitHubEnvironmentAuthority)) ? gitHubEnvironmentAuthority : undefined;
 	const foldersToOpen: IFolderToOpen[] = [];
 	let tunnelAuthority: string | undefined;
 	for (const folder of folders) {
-		let folderUri = resolveRemoteFolderUri(folder.workingDirectory, session.providerId, sessionsProvidersService, remoteAgentHostService);
+		let folderUri = openedEnvironmentAuthority ? folder.workingDirectory : resolveRemoteFolderUri(folder.workingDirectory, session.providerId, sessionsProvidersService, remoteAgentHostService);
 		if (!folderUri && folder.workingDirectory.scheme === AGENT_HOST_SCHEME) {
-			// Editor windows can't connect through a GitHub environment, but they can through a Dev Tunnel of its computer.
+			// An editor window that doesn't connect to the GitHub environment itself can reach its computer through a Dev Tunnel.
 			tunnelAuthority ??= await resolveGitHubEnvironmentTunnelAuthority(session.providerId, tunnelAuthorityServices);
 			if (tunnelAuthority === 'canceled') {
 				return;
@@ -124,19 +159,22 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 		}
 		foldersToOpen.push({
 			folderUri,
-			label: folderUri.scheme === Schemas.vscodeRemote ? labelService.getWorkspaceLabel(folder.workingDirectory, { verbose: Verbosity.LONG }) : undefined,
+			label: folderUri.scheme === Schemas.vscodeRemote || openedEnvironmentAuthority ? labelService.getWorkspaceLabel(folder.workingDirectory, { verbose: Verbosity.LONG }) : undefined,
 		});
 	}
 
 	const chatSessionToOpen = getChatSessionToOpenInEditor(session, chat);
-	const editorChatSession = chatSessionToOpen && getEditorWindowSessionResource(chatSessionToOpen, session.providerId, sessionsProvidersService, remoteAgentHostService, agentHostConnectionsService, tunnelAgentHostService, sshRemoteAgentHostService, locationPreferenceService);
+	const editorChatSession = chatSessionToOpen && getEditorWindowSessionResource(chatSessionToOpen, session.providerId, sessionsProvidersService, remoteAgentHostService, agentHostConnectionsService, tunnelAgentHostService, sshRemoteAgentHostService, locationPreferenceService, openedEnvironmentAuthority);
 	if (typeof editorChatSession === 'string') {
 		notifyEditorWindowSessionUnsupported(notificationService, editorChatSession);
 	}
 	// Even with forceNewWindow, an editor window that already shows the workspace or folder is focused instead
 	const workspaceFile = workspace?.workspaceConfig && await getWorkspaceFileToOpen(workspace.workspaceConfig, foldersToOpen.map(folder => folder.folderUri), sessionWorkspacesService);
 	const workspaceToOpen = workspaceFile ?? await findOpenWorkspaceWithFolders(foldersToOpen.map(folder => folder.folderUri), nativeHostService, sessionWorkspacesService);
-	return nativeHostService.openWindow(workspaceToOpen ? [{ workspaceUri: workspaceToOpen }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	await nativeHostService.openWindow(workspaceToOpen ? [{ workspaceUri: workspaceToOpen }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	if (openedEnvironmentAuthority) {
+		logGitHubEnvironmentEditorHandoff(telemetryService, { outcome: 'opened', folderCount: foldersToOpen.length, openedWorkspaceFile: !!workspaceToOpen, sessionIncluded: URI.isUri(editorChatSession) });
+	}
 }
 
 /**

@@ -44,7 +44,7 @@ import { AgentSession, type IAgentSessionMetadata } from '../../../../../platfor
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { findRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -57,7 +57,7 @@ import { IChatEntitlementService } from '../../../../services/chat/common/chatEn
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { CloudSandboxSessionHandler } from './cloudSandboxSessionHandler.js';
 import { IRemoteAgentHostConnectionCustomizationService } from './remoteAgentHostConnectionCustomization.js';
-import { createCloudSandboxConnectionCustomization, isCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
+import { createCloudSandboxConnectionCustomization, isCloudSandboxConnectionAddress, isUserLocalCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
 import { withSessionInitiator } from '../../../../../platform/agentHost/common/meta/agentSessionInitiatorMeta.js';
 import { readCloudSandboxProjects } from '../../../../../platform/agentHost/common/meta/cloudSandboxProjectMeta.js';
 import { getGitHubRepositoryFromRemoteUrl } from '../../../git/common/utils.js';
@@ -242,8 +242,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		this._register(this._connectionCustomizations.register(
 			isCloudSandboxConnectionAddress,
 			address => {
-				const connection = this._remoteAgentHostService.configuredEntries.find(entry => getEntryAddress(entry) === address)?.connection;
-				const userLocal = connection?.type === RemoteAgentHostEntryType.CloudSandbox && connection.environmentKind === 'user-local';
+				const userLocal = isUserLocalCloudSandboxConnectionAddress(this._remoteAgentHostService.configuredEntries, address);
 				const customization = createCloudSandboxConnectionCustomization(address, this._cloudSandboxService, userLocal)!;
 				return {
 					...customization,

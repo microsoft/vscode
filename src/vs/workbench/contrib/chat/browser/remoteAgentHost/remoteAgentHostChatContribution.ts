@@ -3,15 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ThrottlerByKey } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { autorun, constObservable, ISettableObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { AGENT_HOST_SCHEME, agentHostAuthority, normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, isAgentHostUriOnAuthority, normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostProtocolClient } from '../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { type AgentProvider, type AuthenticateParams, type AuthenticateResult } from '../../../../../platform/agentHost/common/agent.js';
@@ -19,7 +21,7 @@ import { type IAgentConnection } from '../../../../../platform/agentHost/common/
 import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, getEntryAddress, getWorkspaceRemoteAgentHostAddresses } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { type ProtectedResourceMetadata } from '../../../../../platform/agentHost/common/state/protocol/state.js';
-import { type AgentInfo, type RootState } from '../../../../../platform/agentHost/common/state/sessionState.js';
+import { type AgentInfo, type RootState, withSessionMultiRootMetadata } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { AuthRequiredReason, NotificationType, type INotification } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -35,7 +37,8 @@ import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostD
 import { AgentHostModelCatalogErrorNotification } from '../agentSessions/agentHost/agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostClientCustomizationsService } from '../agentSessions/agentHost/agentHostClientCustomizationsService.js';
-import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
+import { supportsMultipleWorkingDirectories } from '../agentSessions/agentHost/agentHostNewSessionFolderService.js';
+import { IAgentHostSessionCreation, IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { AgentHostCustomizationHarness } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
@@ -55,14 +58,16 @@ import { RemoteAgentHostLogForwarder } from './remoteAgentHostLogForwarder.js';
 import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostSessionPreparation } from './remoteAgentHostConnectionCustomization.js';
 import { IAgentHostTerminalService } from '../../../terminal/browser/agentHostTerminalService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { isCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
+import { isCloudSandboxConnectionAddress, isUserLocalCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
 import { IRemoteAgentHostAuthenticationService } from './remoteAgentHostAuthentication.js';
 import { CloudSandboxModels } from './cloudSandboxModels.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { getAgentHostScenarioAutomationToken } from './remoteAgentHostAuthenticationResolver.js';
+import { IGitHubEnvironmentWorkspaceService } from './gitHubEnvironmentWorkspaceConnector.js';
 
 Registry.as<IAsyncChatSessionActivationRegistry>(ChatSessionsExtensions.AsyncActivation).register({
 	matchSessionType: sessionType => isRemoteAgentHostSessionType(sessionType),
@@ -136,11 +141,13 @@ class ConnectionState extends Disposable {
 	prepareSession: RemoteAgentHostSessionPreparation | undefined;
 	/** Set for hosts whose sessions the editor window lists itself. */
 	sessionList: AgentHostSessionListStore | undefined;
+	disconnected = false;
 
 	constructor(
 		address: string,
 		readonly name: string | undefined,
 		readonly connection: IAgentConnection,
+		readonly filterToWorkspace: boolean,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IRemoteAgentHostAuthenticationService authenticationService: IRemoteAgentHostAuthenticationService,
 	) {
@@ -167,6 +174,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	/** Per-connection state: client state + per-agent registrations. */
 	private readonly _connections = this._register(new DisposableMap<string, ConnectionState>());
 	private readonly _progressConnections = this._register(new DisposableMap<IAgentConnection, DisposableStore>());
+	private readonly _terminalRecovery = this._register(new ThrottlerByKey<string>());
 	private readonly _enableSmokeTestDriver: boolean;
 	private readonly _isSessionsWindow: boolean;
 	private readonly _movedChatEditors: MovedChatEditorRetargeter;
@@ -193,6 +201,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
 		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IGitHubEnvironmentWorkspaceService private readonly _gitHubEnvironmentWorkspaceService: IGitHubEnvironmentWorkspaceService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
@@ -201,6 +211,12 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcile()));
 		this._register(this._remoteAgentHostService.onDidChangeDisplayName(() => this._reconcile()));
+		if (this._gitHubEnvironmentWorkspaceService.enabled) {
+			this._register(Event.any(
+				this._workspaceContextService.onDidChangeWorkspaceFolders,
+				this._gitHubEnvironmentWorkspaceService.onDidChangeConnectionState,
+			)(() => this._reconcileConnections()));
+		}
 		this._register(this._defaultAccountService.onDidChangeDefaultAccount(() => this._authenticateAllConnections()));
 		this._register(this._authenticationService.onDidRegisterAuthenticationProvider(() => this._authenticateAllConnections()));
 		this._register(this._authenticationService.onDidChangeSessions(event => {
@@ -261,11 +277,6 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	private _reconcileConnections(): void {
 		const editorWindowHosts = this._isSessionsWindow ? undefined : this._editorWindowHostAddresses();
 		const currentConnections = this._remoteAgentHostService.connections.filter(connection => !editorWindowHosts || isCloudSandboxConnectionAddress(connection.address) || editorWindowHosts.has(connection.address));
-		const connectedAddresses = new Set(
-			currentConnections
-				.filter(c => RemoteAgentHostConnectionStatus.isConnected(c.status) && c.clientId !== undefined)
-				.map(c => c.address)
-		);
 		const allAddresses = new Set(currentConnections.map(c => c.address));
 
 		// Remove contribution state for connections that are no longer present at all
@@ -273,63 +284,75 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			if (!allAddresses.has(address)) {
 				this._logService.info(`[RemoteAgentHost] Removing contribution for ${address}`);
 				this._connections.deleteAndDispose(address);
-			} else if (!connectedAddresses.has(address)) {
-				// Connection exists but is not connected (reconnecting or disconnected).
-				// Keep the contribution state while the connection restores.
 			}
 		}
 
 		// Add or update connections
 		for (const connectionInfo of currentConnections) {
-			// Only set up contribution state for connected entries
-			if (!RemoteAgentHostConnectionStatus.isConnected(connectionInfo.status) || connectionInfo.clientId === undefined) {
+			const { address, name, clientId } = connectionInfo;
+			const existing = this._connections.get(address);
+			if (!RemoteAgentHostConnectionStatus.isConnected(connectionInfo.status) || clientId === undefined) {
+				// Keep the contribution during reconnect, even when the host reuses the same client.
+				if (existing) {
+					existing.disconnected = true;
+				}
 				continue;
 			}
-			const existing = this._connections.get(connectionInfo.address);
-			if (existing) {
-				const nameChanged = existing.name !== connectionInfo.name;
-				const clientIdChanged = existing.connection.clientId !== connectionInfo.clientId;
-
-				// If the name or clientId changed, tear down and re-register
-				if (nameChanged || clientIdChanged) {
-					this._logService.info(`[RemoteAgentHost] Reconnecting contribution for ${connectionInfo.address}: oldClientId=${existing.connection.clientId}, newClientId=${connectionInfo.clientId}, nameChanged=${nameChanged}`);
-					const oldClientId = existing.connection.clientId;
-					this._connections.deleteAndDispose(connectionInfo.address);
-					this._setupConnection(connectionInfo);
-
-					// Reconnect active terminals only when the backing
-					// client changed. Name-only updates don't invalidate
-					// subscriptions and would cause unnecessary buffer
-					// clear/replay flicker.
-					if (clientIdChanged) {
-						const newConnection = this._remoteAgentHostService.getConnection(connectionInfo.address);
-						if (newConnection) {
-							this._agentHostTerminalService.reconnectTerminals(newConnection, oldClientId).then(
-								({ recovered, total }) => {
-									if (total > 0) {
-										this._logService.info(`[RemoteAgentHost] Terminal reconnection: ${recovered}/${total} recovered`);
-										logTerminalRecovery(this._telemetryService, { recoveredCount: recovered, totalCount: total });
-									}
-								},
-								err => this._logService.warn('[RemoteAgentHost] Terminal reconnection failed', err)
-							);
-						}
-					}
-				}
+			const filterToWorkspace = this._isGitHubEnvironmentWorkspace(address);
+			if (filterToWorkspace && !this._gitHubEnvironmentWorkspaceService.isConnected(agentHostAuthority(address))) {
+				this._connections.deleteAndDispose(address);
+				continue;
+			}
+			const clientChanged = existing?.connection.clientId !== clientId;
+			const recoverTerminals = clientChanged || existing?.disconnected;
+			if (!existing || clientChanged || existing.name !== name || existing.filterToWorkspace !== filterToWorkspace) {
+				this._connections.deleteAndDispose(address);
+				this._setupConnection(connectionInfo, filterToWorkspace);
 			} else {
-				this._setupConnection(connectionInfo);
+				existing.disconnected = false;
+			}
+			// A name or folder change alone must not clear and replay terminal buffers.
+			if (recoverTerminals) {
+				void this._terminalRecovery.queue(address, () => this._reconnectTerminals(address));
 			}
 		}
 	}
 
-	private _setupConnection(connectionInfo: IRemoteAgentHostConnectionInfo): void {
+	private async _reconnectTerminals(address: string): Promise<void> {
+		const current = this._connections.get(address);
+		if (!current || current.disconnected) {
+			return;
+		}
+		try {
+			const { recovered, total } = await this._agentHostTerminalService.reconnectTerminals(current.connection, address);
+			if (!this._store.isDisposed && total > 0) {
+				this._logService.info(`[RemoteAgentHost] Terminal reconnection: ${recovered}/${total} recovered`);
+				logTerminalRecovery(this._telemetryService, { recoveredCount: recovered, totalCount: total });
+			}
+		} catch (err) {
+			if (!this._store.isDisposed) {
+				this._logService.warn('[RemoteAgentHost] Terminal reconnection failed', err);
+			}
+		}
+	}
+
+	private _isGitHubEnvironmentWorkspace(address: string): boolean {
+		if (!this._gitHubEnvironmentWorkspaceService.enabled || !isUserLocalCloudSandboxConnectionAddress(this._remoteAgentHostService.configuredEntries, address)) {
+			return false;
+		}
+		const authority = agentHostAuthority(address);
+		const { configuration, folders } = this._workspaceContextService.getWorkspace();
+		return (!!configuration && isAgentHostUriOnAuthority(configuration, authority)) || folders.some(folder => isAgentHostUriOnAuthority(folder.uri, authority));
+	}
+
+	private _setupConnection(connectionInfo: IRemoteAgentHostConnectionInfo, filterToWorkspace = false): void {
 		const connection = this._remoteAgentHostService.getConnection(connectionInfo.address);
 		if (!connection) {
 			return;
 		}
 
 		const { address, name } = connectionInfo;
-		const connState = this._instantiationService.createInstance(ConnectionState, address, name, connection);
+		const connState = this._instantiationService.createInstance(ConnectionState, address, name, connection, filterToWorkspace);
 		this._connections.set(address, connState);
 		const store = connState.store;
 		if (connection.registerMcpAuthenticationHandler) {
@@ -355,13 +378,13 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			name || address,
 		));
 
-		// Track authority -> connection mapping for FS provider routing
 		const authority = agentHostAuthority(address);
-		store.add(this._agentHostFileSystemService.registerAuthority(authority, connection));
-
-		// The Agents window and the cloud sandbox contribution list their own sessions.
-		if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
-			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: false, connectionAuthority: authority }));
+		// The workspace connector owns the filesystem authority for admitted GitHub Environments.
+		if (!filterToWorkspace) {
+			store.add(this._agentHostFileSystemService.registerAuthority(authority, connection));
+		}
+		if (filterToWorkspace || !this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
+			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace, connectionAuthority: authority }));
 		}
 
 		// React to root state changes (agent discovery)
@@ -439,33 +462,51 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const displayName = `${agentLabel} [${hostLabel}]`;
 
 		// Per-agent working directory cache, scoped to the agent store lifetime
-		const sessionWorkingDirs = new Map<string, URI>();
+		const sessionWorkingDirs = new ResourceMap<URI>();
 		agentStore.add(toDisposable(() => sessionWorkingDirs.clear()));
 		const prepareSession = connState.prepareSession;
+		const isNewSession = (sessionResource: URI): boolean => this._workingDirectoryResolver.isNewSession(sessionResource);
 
-		// Capture the working directory from the session that is being created. An explicit
-		// `null` from the session type is preserved so the host chooses the directory.
+		// Workspace drafts follow folder changes until the controller clears their pending marker.
 		const resolveWorkingDirectory = (sessionResource: URI): RequestedWorkingDirectory => {
-			const resourceKey = sessionResource.toString();
-			const cached = sessionWorkingDirs.get(resourceKey);
-			if (cached) {
+			const cached = sessionWorkingDirs.get(sessionResource);
+			if (cached && (!connState.filterToWorkspace || !isNewSession(sessionResource))) {
 				return cached;
 			}
 			const workingDirectory = this._workingDirectoryResolver.resolveRequested(sessionResource);
 			if (workingDirectory) {
-				sessionWorkingDirs.set(resourceKey, workingDirectory);
+				sessionWorkingDirs.set(sessionResource, workingDirectory);
+			} else {
+				sessionWorkingDirs.delete(sessionResource);
 			}
 			return workingDirectory;
 		};
-		const isNewSession = (sessionResource: URI): boolean => this._workingDirectoryResolver.isNewSession(sessionResource);
 		const customization = this._connectionCustomizations.get(address);
+		const cloud = isCloudSandboxConnectionAddress(address);
 
 		if (connState.sessionList) {
 			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false));
 			agentStore.add(this._chatSessionsService.registerChatSessionItemController(sessionType, listController));
 			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
-			// Local workspace folders do not exist on the host, so let it choose the directory.
-			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => null, sessionResource => listController.isNewSession(sessionResource)));
+			// A mixed workspace can contain local folders and folders on other hosts.
+			const resolveCreation = (): IAgentHostSessionCreation | undefined => {
+				const { configuration, folders } = this._workspaceContextService.getWorkspace();
+				const roots = folders.map(folder => folder.uri).filter(uri => isAgentHostUriOnAuthority(uri, sanitized));
+				if (!roots.length) {
+					return undefined;
+				}
+				return {
+					workingDirectories: supportsMultipleWorkingDirectories(connection.rootState.value, agent.provider) ? roots : [roots[0]],
+					metadata: configuration && isAgentHostUriOnAuthority(configuration, sanitized)
+						? withSessionMultiRootMetadata(undefined, { workspaceFile: connection.resourceUris.toAgentHost(configuration).toString() })
+						: undefined,
+				};
+			};
+			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType,
+				connState.filterToWorkspace ? () => resolveCreation()?.workingDirectories[0] ?? null : () => null,
+				resource => listController.isNewSession(resource),
+				connState.filterToWorkspace ? resolveCreation : undefined,
+			));
 		}
 
 		// Chat session contribution
@@ -476,7 +517,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			description: agent.description,
 			inputPlaceholder: customization?.inputPlaceholder?.(agent.provider),
 			icon: isCopilotAgentHostProvider(agent.provider) ? Codicon.copilot.id : undefined,
-			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address),
+			hideFromSessionTypePicker: !this._isSessionsWindow && cloud && !connState.sessionList,
 			canDelegate: true,
 			requiresCustomModels: true,
 			supportsAutoModel: agentHostProviderSupportsAutoModel(agent.provider),
@@ -579,7 +620,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			prepareSession: prepareSession ? async (sessionResource, token) => {
 				const directory = await prepareSession(resolveWorkingDirectory(sessionResource) ?? undefined, token);
 				if (directory) {
-					sessionWorkingDirs.set(sessionResource.toString(), connection.resourceUris.fromAgentHost(directory));
+					sessionWorkingDirs.set(sessionResource, connection.resourceUris.fromAgentHost(directory));
 				}
 			} : undefined,
 			isNewSession,
@@ -604,7 +645,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		agentStore.add(toDisposable(() => connState.modelProviders.delete(agent.provider)));
 		agentStore.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
 		modelProvider.updateModels(agent.models);
-		if (isCloudSandboxConnectionAddress(address) && agent.provider === CLOUD_SANDBOX_AGENT_PROVIDER) {
+		if (cloud && agent.provider === CLOUD_SANDBOX_AGENT_PROVIDER) {
 			// Sandbox runtimes can accept cloud-service models omitted from their AHP catalog.
 			const cloudModels = agentStore.add(this._instantiationService.createInstance(CloudSandboxModels, sessionType, vendor, modelProvider));
 			cloudModels.load();

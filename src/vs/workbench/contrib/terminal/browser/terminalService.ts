@@ -7,6 +7,7 @@ import * as domStylesheets from '../../../../base/browser/domStylesheets.js';
 import * as cssValue from '../../../../base/browser/cssValue.js';
 import { DeferredPromise, disposableTimeout, RunOnceScheduler, timeout, type MaybePromise } from '../../../../base/common/async.js';
 import { debounce, memoize } from '../../../../base/common/decorators.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { DynamicListEventMultiplexer, Emitter, Event, IDynamicListEventMultiplexer } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -28,6 +29,7 @@ import { isDark } from '../../../../platform/theme/common/theme.js';
 import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { VirtualWorkspaceContext } from '../../../common/contextkeys.js';
 import { ICreateTerminalOptions, IDetachedTerminalInstance, IDetachedXTermOptions, IRequestAddInstanceToGroupEvent, ITerminalConfigurationService, ITerminalEditorService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalInstanceHost, ITerminalInstanceService, ITerminalLocationOptions, ITerminalService, ITerminalServiceNativeDelegate, TerminalConnectionState, TerminalEditorLocation } from './terminal.js';
 import { getCwdForSplit } from './terminalActions.js';
@@ -35,11 +37,11 @@ import { TerminalEditorInput } from './terminalEditorInput.js';
 import { getColorStyleContent, getUriClasses } from './terminalIcon.js';
 import { TerminalProfileQuickpick } from './terminalProfileQuickpick.js';
 import { getInstanceFromResource, getTerminalUri, parseTerminalUri } from './terminalUri.js';
-import { IRemoteTerminalAttachTarget, IStartExtensionTerminalRequest, ITerminalProcessExtHostProxy, ITerminalProfileService } from '../common/terminal.js';
+import { canUseContributedProfile, IRemoteTerminalAttachTarget, IStartExtensionTerminalRequest, ITerminalProcessExtHostProxy, ITerminalProfileService } from '../common/terminal.js';
 import { TerminalContextKeys } from '../common/terminalContextKey.js';
 import { columnToEditorGroup } from '../../../services/editor/common/editorGroupColumn.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
-import { ACTIVE_GROUP, ACTIVE_GROUP_TYPE, AUX_WINDOW_GROUP, AUX_WINDOW_GROUP_TYPE, IEditorService, SIDE_GROUP, SIDE_GROUP_TYPE } from '../../../services/editor/common/editorService.js';
+import { ACTIVE_GROUP, ACTIVE_GROUP_TYPE, AUX_WINDOW_GROUP, AUX_WINDOW_GROUP_TYPE, IEditorService, SIDE_GROUP_TYPE } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { ILifecycleService, ShutdownReason, StartupKind, WillShutdownEvent } from '../../../services/lifecycle/common/lifecycle.js';
@@ -264,7 +266,8 @@ export class TerminalService extends Disposable implements ITerminalService {
 				await this.createContributedTerminalProfile(result.config.extensionIdentifier, result.config.id, {
 					icon: result.config.options?.icon,
 					color: result.config.options?.color,
-					location: !!(keyMods?.alt && activeInstance) ? { splitActiveTerminal: true } : defaultLocation,
+					location: keyMods?.alt && activeInstance ? { parentTerminal: activeInstance.instanceId } : defaultLocation,
+					cwd,
 					titleTemplate: result.config.titleTemplate,
 				});
 				return;
@@ -422,20 +425,29 @@ export class TerminalService extends Disposable implements ITerminalService {
 		return this.focusInstance(this._activeInstance);
 	}
 
-	async createContributedTerminalProfile(extensionIdentifier: string, id: string, options: ICreateContributedTerminalProfileOptions): Promise<void> {
-		await this._extensionService.activateByEvent(`onTerminalProfile:${id}`);
-
-		const profileProvider = this._terminalProfileService.getContributedProfileProvider(extensionIdentifier, id);
-		if (!profileProvider) {
-			this._notificationService.error(`No terminal profile provider registered for id "${id}"`);
-			return;
-		}
+	async createContributedTerminalProfile(extensionIdentifier: string, id: string, options: ICreateContributedTerminalProfileOptions): Promise<ITerminalInstance | undefined> {
 		try {
-			await profileProvider.createContributedTerminalProfile(options);
-			this._terminalGroupService.setActiveInstanceByIndex(this._terminalGroupService.instances.length - 1);
-			await this._terminalGroupService.activeInstance?.focusWhenReady();
+			await this._extensionService.activateByEvent(`onTerminalProfile:${id}`);
+			const profileProvider = this._terminalProfileService.getContributedProfileProvider(extensionIdentifier, id);
+			if (!profileProvider) {
+				throw new Error(nls.localize('terminalService.missingProfileProvider', "No terminal profile provider registered for id \"{0}\"", id));
+			}
+			const instanceId = await profileProvider.createContributedTerminalProfile(options);
+			const instance = typeof instanceId === 'number' ? this.getInstanceFromId(instanceId) : undefined;
+			if (!instance) {
+				throw new Error(nls.localize('terminalService.profileDidNotCreateTerminal', "The terminal profile provider did not create a terminal."));
+			}
+			if (instance.target === TerminalLocation.Panel) {
+				this._terminalGroupService.setActiveInstance(instance);
+			}
+			await instance.focusWhenReady();
+			return instance;
 		} catch (e) {
-			this._notificationService.error(e.message);
+			if (isCancellationError(e)) {
+				throw e;
+			}
+			this._notificationService.error(e);
+			return undefined;
 		}
 	}
 
@@ -994,12 +1006,23 @@ export class TerminalService extends Disposable implements ITerminalService {
 	}
 
 	async createTerminal(options?: ICreateTerminalOptions): Promise<ITerminalInstance> {
+		// Resolve the split once: the workspace picker can change both the target host and the active terminal.
+		const parent = await this._getSplitParent(options?.location);
+		let config = options?.config;
+		const configCwd = config && !hasKey(config, { profileName: true }) && !hasKey(config, { extensionIdentifier: true }) ? config.cwd : undefined;
+		let cwd = configCwd || options?.cwd;
+		if (parent) {
+			const folders = this._workspaceContextService.getWorkspace().folders;
+			cwd = this._preserveSplitCwd(parent, cwd || await getCwdForSplit(parent, folders, this._commandService, this._terminalConfigurationService));
+		}
+		const remote = this._remoteAgentService.getConnection();
+		const isLocalInRemoteTerminal = remote && URI.isUri(cwd) && cwd.scheme === Schemas.file;
+
 		// Await the initialization of available profiles as long as this is not a pty terminal or a
 		// local terminal in a remote workspace as profile won't be used in those cases and these
 		// terminals need to be launched before remote connections are established.
-		const isLocalInRemoteTerminal = this._remoteAgentService.getConnection() && URI.isUri(options?.cwd) && options?.cwd.scheme === Schemas.file;
 		if (this._terminalProfileService.availableProfiles.length === 0) {
-			const isPtyTerminal = options?.config && hasKey(options.config, { customPtyImplementation: true });
+			const isPtyTerminal = config && hasKey(config, { customPtyImplementation: true });
 			if (!isPtyTerminal && !isLocalInRemoteTerminal) {
 				if (this._connectionState === TerminalConnectionState.Connecting) {
 					mark(`code/terminal/willGetProfiles`);
@@ -1011,7 +1034,6 @@ export class TerminalService extends Disposable implements ITerminalService {
 			}
 		}
 
-		let config = options?.config;
 		if (!config && isLocalInRemoteTerminal) {
 			const backend = await this._terminalInstanceService.getBackend(undefined);
 			const executable = await backend?.getDefaultSystemShell();
@@ -1020,78 +1042,52 @@ export class TerminalService extends Disposable implements ITerminalService {
 			}
 		}
 
-		if (!config) {
-			config = this._terminalProfileService.getDefaultProfile();
+		let shellLaunchConfig: IShellLaunchConfig = config && !hasKey(config, { extensionIdentifier: true })
+			? this._terminalInstanceService.convertProfileToShellLaunchConfig(config) : {};
+		if (cwd) {
+			shellLaunchConfig.cwd = cwd;
 		}
-		const shellLaunchConfig = config && hasKey(config, { extensionIdentifier: true }) ? {} : this._terminalInstanceService.convertProfileToShellLaunchConfig(config || {});
-
-		// Get the contributed profile if it was provided
-		const contributedProfile = options?.skipContributedProfileCheck ? undefined : await this._getContributedProfile(shellLaunchConfig, options);
-
-		const splitActiveTerminal = typeof options?.location === 'object' && hasKey(options.location, { splitActiveTerminal: true })
-			? options.location.splitActiveTerminal
-			: typeof options?.location === 'object' ? hasKey(options.location, { parentTerminal: true }) : false;
-
-		await this._resolveCwd(shellLaunchConfig, splitActiveTerminal, options, contributedProfile === undefined);
-
-		// Launch the contributed profile
-		// If it's a custom pty implementation, we did not await the profiles ready, so
-		// we cannot launch the contributed profile and doing so would cause an error
-		if (!shellLaunchConfig.customPtyImplementation && contributedProfile) {
-			const resolvedLocation = await this.resolveLocation(options?.location);
-			let location: TerminalLocation | { viewColumn: number; preserveState?: boolean } | { splitActiveTerminal: boolean } | undefined;
-			if (splitActiveTerminal) {
-				location = resolvedLocation === TerminalLocation.Editor ? { viewColumn: SIDE_GROUP } : { splitActiveTerminal: true };
-			} else {
-				location = typeof options?.location === 'object' && hasKey(options.location, { viewColumn: true }) ? options.location : resolvedLocation;
-			}
-			await this.createContributedTerminalProfile(contributedProfile.extensionIdentifier, contributedProfile.id, {
-				icon: contributedProfile.icon,
-				color: contributedProfile.color,
-				location,
-				cwd: shellLaunchConfig.cwd,
-				titleTemplate: contributedProfile.titleTemplate,
-			});
-			const instanceHost = resolvedLocation === TerminalLocation.Editor ? this._terminalEditorService : this._terminalGroupService;
-			// TODO@meganrogge: This returns undefined in the remote & web smoke tests but the function
-			// does not return undefined. This should be handled correctly.
-			const instance = instanceHost.instances[instanceHost.instances.length - 1];
-			await instance?.focusWhenReady();
-			this._terminalHasBeenCreated.set(true);
-			return instance;
+		let contributedProfile: IExtensionTerminalProfile | undefined;
+		if (!options?.skipContributedProfileCheck) {
+			const local = URI.isUri(cwd) ? cwd.scheme === Schemas.file : !remote && (parent ? !parent.shellLaunchConfig.isRemotePty : typeof cwd === 'string');
+			contributedProfile = config && hasKey(config, { extensionIdentifier: true })
+				? config : await this._terminalProfileService.getContributedDefaultProfile(shellLaunchConfig, !config && !local);
 		}
+		const isAgentHostCwd = URI.isUri(cwd) ? cwd.scheme === AGENT_HOST_SCHEME : cwd?.startsWith(`${AGENT_HOST_SCHEME}:`);
+		if (isAgentHostCwd && !contributedProfile && canUseContributedProfile(shellLaunchConfig)) {
+			throw new Error(nls.localize('terminalService.agentHostProfileUnavailable', "The Agent Host for the selected folder is not available."));
+		}
+		if (!config && !contributedProfile) {
+			shellLaunchConfig = this._terminalInstanceService.convertProfileToShellLaunchConfig(this._terminalProfileService.getDefaultProfile() ?? {}, cwd);
+		}
+		await this._resolveCwd(shellLaunchConfig, !!parent, options, !contributedProfile);
 
-		if (!shellLaunchConfig.customPtyImplementation && !this.isProcessSupportRegistered) {
-			const resolvedLocation = await this.resolveLocation(options?.location);
-			let location: TerminalLocation | { viewColumn: number; preserveState?: boolean } | { splitActiveTerminal: boolean } | undefined;
-			if (splitActiveTerminal) {
-				location = resolvedLocation === TerminalLocation.Editor ? { viewColumn: SIDE_GROUP } : { splitActiveTerminal: true };
-			} else {
-				location = typeof options?.location === 'object' && hasKey(options.location, { viewColumn: true }) ? options.location : resolvedLocation;
+		const location = parent ? parent.target ?? TerminalLocation.Panel : await this.resolveLocation(options?.location) ?? this._terminalConfigurationService.defaultLocation;
+		if (!shellLaunchConfig.customPtyImplementation && (contributedProfile || !this.isProcessSupportRegistered)) {
+			const profiles = contributedProfile ? [contributedProfile] : this._terminalProfileService.contributedProfiles;
+			if (!profiles.length) {
+				throw new Error('Could not create terminal when process support is not registered');
 			}
-			const instanceHost = resolvedLocation === TerminalLocation.Editor ? this._terminalEditorService : this._terminalGroupService;
-			for (const fallbackProfile of this._terminalProfileService.contributedProfiles) {
-				const instanceCount = instanceHost.instances.length;
-				await this.createContributedTerminalProfile(fallbackProfile.extensionIdentifier, fallbackProfile.id, {
-					icon: fallbackProfile.icon,
-					color: fallbackProfile.color,
-					location,
+			const profileLocation = parent ? { parentTerminal: parent.instanceId }
+				: typeof options?.location === 'object' && hasKey(options.location, { viewColumn: true }) ? options.location : location;
+			for (const profile of profiles) {
+				const instance = await this.createContributedTerminalProfile(profile.extensionIdentifier, profile.id, {
+					icon: profile.icon,
+					color: profile.color,
+					location: profileLocation,
 					cwd: shellLaunchConfig.cwd,
-					titleTemplate: fallbackProfile.titleTemplate,
+					titleTemplate: profile.titleTemplate,
 				});
-				const instance = instanceHost.instances[instanceCount];
-				if (!instance) {
-					continue;
+				if (instance) {
+					this._terminalHasBeenCreated.set(true);
+					return instance;
 				}
-				await instance.focusWhenReady();
-				this._terminalHasBeenCreated.set(true);
-				return instance;
 			}
-			throw new Error('Could not create terminal when process support is not registered');
+			// The provider failure has already been reported.
+			throw new CancellationError();
 		}
 
 		this._evaluateLocalCwd(shellLaunchConfig);
-		const location = await this.resolveLocation(options?.location) || this._terminalConfigurationService.defaultLocation;
 
 		if (shellLaunchConfig.hideFromUser) {
 			const instance = this._terminalInstanceService.createInstance(shellLaunchConfig, location);
@@ -1101,7 +1097,6 @@ export class TerminalService extends Disposable implements ITerminalService {
 			return instance;
 		}
 
-		const parent = await this._getSplitParent(options?.location);
 		this._terminalHasBeenCreated.set(true);
 		this._extensionService.activateByEvent('onTerminal:*');
 		let instance;
@@ -1122,14 +1117,6 @@ export class TerminalService extends Disposable implements ITerminalService {
 		this.setActiveInstance(instance);
 		await instance.focusWhenReady();
 		return instance;
-	}
-
-	private async _getContributedProfile(shellLaunchConfig: IShellLaunchConfig, options?: ICreateTerminalOptions): Promise<IExtensionTerminalProfile | undefined> {
-		if (options?.config && hasKey(options.config, { extensionIdentifier: true })) {
-			return options.config;
-		}
-
-		return this._terminalProfileService.getContributedDefaultProfile(shellLaunchConfig);
 	}
 
 	async createDetachedTerminal(options: IDetachedXTermOptions): Promise<IDetachedTerminalInstance> {
@@ -1199,47 +1186,49 @@ export class TerminalService extends Disposable implements ITerminalService {
 	}
 
 	private async _resolveCwd(shellLaunchConfig: IShellLaunchConfig, splitActiveTerminal: boolean, options: ICreateTerminalOptions | undefined, useDefaultCwd: boolean): Promise<void> {
-		const cwd = shellLaunchConfig.cwd;
-		if (!cwd) {
-			if (options?.cwd) {
-				shellLaunchConfig.cwd = options.cwd;
-			} else if (splitActiveTerminal && options?.location) {
-				let parent = this.activeInstance;
-				if (typeof options.location === 'object' && hasKey(options.location, { parentTerminal: true })) {
-					parent = await options.location.parentTerminal;
-				}
-				if (!parent) {
-					throw new Error('Cannot split without an active instance');
-				}
-				shellLaunchConfig.cwd = await getCwdForSplit(parent, this._workspaceContextService.getWorkspace().folders, this._commandService, this._terminalConfigurationService);
-			} else if (
-				useDefaultCwd
-				&& !shellLaunchConfig.hideFromUser
-				&& !shellLaunchConfig.extHostTerminalId
-				&& (await this.resolveLocation(options?.location) ?? this._terminalConfigurationService.defaultLocation) === TerminalLocation.Panel
-			) {
-				const panelDefaultCwd = this.getPanelDefaultCwd();
-				if (panelDefaultCwd) {
-					shellLaunchConfig.cwd = await panelDefaultCwd;
-				}
+		if (shellLaunchConfig.cwd || splitActiveTerminal) {
+			return;
+		}
+		if (options?.cwd) {
+			shellLaunchConfig.cwd = options.cwd;
+		} else if (useDefaultCwd && !shellLaunchConfig.hideFromUser && !shellLaunchConfig.extHostTerminalId
+			&& (await this.resolveLocation(options?.location) ?? this._terminalConfigurationService.defaultLocation) === TerminalLocation.Panel) {
+			const panelDefaultCwd = this.getPanelDefaultCwd();
+			if (panelDefaultCwd) {
+				shellLaunchConfig.cwd = await panelDefaultCwd;
 			}
 		}
 	}
 
+	private _preserveSplitCwd(parent: ITerminalInstance, cwd: string | URI | undefined): string | URI | undefined {
+		const parentCwd = parent.shellLaunchConfig.cwd;
+		if (!cwd) {
+			return parentCwd;
+		}
+		if (typeof cwd === 'string' && cwd.startsWith(`${AGENT_HOST_SCHEME}:`)) {
+			return URI.parse(cwd);
+		}
+		if (typeof cwd !== 'string' || !URI.isUri(parentCwd)) {
+			return cwd;
+		}
+		const unc = cwd.startsWith('\\\\');
+		let path = unc || /^\/?[a-z]:[\\/]/i.test(cwd) ? cwd.replace(/\\/g, '/') : cwd;
+		if (parentCwd.authority && !path.startsWith('/')) {
+			path = `/${path}`;
+		}
+		if (parentCwd.scheme === AGENT_HOST_SCHEME) {
+			const hostCwd = unc ? URI.file(path) : URI.from({ scheme: Schemas.file, path });
+			// eslint-disable-next-line local/code-agent-host-uri-mapping -- split CWD is a host path string, not a client resource URI
+			return toAgentHostUri(hostCwd, parentCwd.authority);
+		}
+		if (parentCwd.scheme === Schemas.file) {
+			return URI.file(path);
+		}
+		return parentCwd.with({ path });
+	}
+
 	private async _splitTerminal(shellLaunchConfig: IShellLaunchConfig, location: TerminalLocation, parent: ITerminalInstance): Promise<ITerminalInstance> {
 		let instance;
-		// Use the URI from the base instance if it exists, this will correctly split local terminals
-		if (typeof shellLaunchConfig.cwd !== 'object' && typeof parent.shellLaunchConfig.cwd === 'object') {
-			let path = shellLaunchConfig.cwd || parent.shellLaunchConfig.cwd.path;
-			if (parent.shellLaunchConfig.cwd.authority && path && path[0] !== '/') {
-				path = '/' + path;
-			}
-			shellLaunchConfig.cwd = URI.from({
-				scheme: parent.shellLaunchConfig.cwd.scheme,
-				authority: parent.shellLaunchConfig.cwd.authority,
-				path
-			});
-		}
 		if (location === TerminalLocation.Editor || parent.target === TerminalLocation.Editor) {
 			instance = await this._terminalEditorService.splitInstance(parent, shellLaunchConfig);
 		} else {
@@ -1288,8 +1277,12 @@ export class TerminalService extends Disposable implements ITerminalService {
 	private async _getSplitParent(location?: ITerminalLocationOptions): Promise<ITerminalInstance | undefined> {
 		if (location && typeof location === 'object' && hasKey(location, { parentTerminal: true })) {
 			return location.parentTerminal;
-		} else if (location && typeof location === 'object' && hasKey(location, { splitActiveTerminal: true })) {
-			return this.activeInstance;
+		} else if (location && typeof location === 'object' && hasKey(location, { splitActiveTerminal: true }) && location.splitActiveTerminal) {
+			const parent = this.activeInstance;
+			if (!parent) {
+				throw new Error('Cannot split without an active instance');
+			}
+			return parent;
 		}
 		return undefined;
 	}
@@ -1309,7 +1302,7 @@ export class TerminalService extends Disposable implements ITerminalService {
 	}
 
 	private _evaluateLocalCwd(shellLaunchConfig: IShellLaunchConfig) {
-		if (this._environmentService.isSessionsWindow) {
+		if (this._environmentService.isSessionsWindow || shellLaunchConfig.isRemotePty) {
 			return;
 		}
 

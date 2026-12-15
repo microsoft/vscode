@@ -19,7 +19,7 @@ import { AccessibilityCommandId } from '../../accessibility/common/accessibility
 import { IEnvironmentVariableInfo } from './environmentVariable.js';
 import { IExtensionPointDescriptor } from '../../../services/extensions/common/extensionsRegistry.js';
 import { defaultTerminalContribCommandsToSkipShell } from '../terminalContribExports.js';
-import type { SingleOrMany } from '../../../../base/common/types.js';
+import { hasKey, type SingleOrMany } from '../../../../base/common/types.js';
 
 export const TERMINAL_VIEW_ID = 'terminal';
 
@@ -75,22 +75,24 @@ export interface ITerminalProfileService {
 	getDefaultProfileName(): string | undefined;
 	getDefaultProfile(os?: OperatingSystem): ITerminalProfile | undefined;
 	readonly onDidChangeAvailableProfiles: Event<ITerminalProfile[]>;
-	getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig): Promise<IExtensionTerminalProfile | undefined>;
+	getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean): Promise<IExtensionTerminalProfile | undefined>;
 	registerContributedProfile(args: IRegisterContributedProfileArgs): Promise<void>;
 	registerInternalContributedProfile(profile: IExtensionTerminalProfile): IDisposable;
 	getContributedProfileProvider(extensionIdentifier: string, id: string): ITerminalProfileProvider | undefined;
 	registerTerminalProfileProvider(extensionIdentifier: string, id: string, profileProvider: ITerminalProfileProvider): IDisposable;
-	/**
-	 * Overrides the default contributed terminal profile. When set,
-	 * {@link getContributedDefaultProfile} returns the matching profile
-	 * regardless of the user's configuration. Dispose the returned
-	 * disposable to remove the override.
-	 */
+	/** Overrides the configured default contributed profile until disposed. */
 	overrideDefaultProfile(extensionIdentifier: string, id: string): IDisposable;
+	/** Registers a resolver for a default profile override associated with a terminal cwd. */
+	registerDefaultProfileOverrideResolver(resolver: (cwd: URI) => IExtensionTerminalProfile | undefined): IDisposable;
 }
 
 export interface ITerminalProfileProvider {
-	createContributedTerminalProfile(options: ICreateContributedTerminalProfileOptions): Promise<void>;
+	createContributedTerminalProfile(options: ICreateContributedTerminalProfileOptions): Promise<number | void>;
+}
+
+/** Explicit launches, including an extension profile's own terminal, must not invoke a profile provider. */
+export function canUseContributedProfile(config: IShellLaunchConfig): boolean {
+	return !config.extHostTerminalId && !config.attachPersistentProcess && !config.customPtyImplementation && !hasKey(config, { executable: true });
 }
 
 export interface IShellLaunchConfigResolveOptions {

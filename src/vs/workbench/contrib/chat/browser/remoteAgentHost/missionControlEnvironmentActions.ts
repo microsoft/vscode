@@ -22,6 +22,7 @@ import { IQuickInputButton, IQuickInputService, IQuickPickItem } from '../../../
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
 export const ConnectMissionControlEnvironmentCommand = 'workbench.action.chat.connectMissionControlEnvironment';
+export const missionControlConnectPrecondition = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.not('config.chat.disableAIFeatures'), ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true), ContextKeyExpr.equals(`config.${GitHubEnvironmentsEnabledSettingId}`, true), GitHubEnvironmentsAvailableContext);
 
 interface IEnvironmentPick extends IQuickPickItem {
 	readonly environment: IMissionControlHost;
@@ -33,7 +34,7 @@ registerAction2(class extends Action2 {
 			id: ConnectMissionControlEnvironmentCommand,
 			title: localize2('connectMissionControlEnvironment', "Connect to Environment..."),
 			f1: true,
-			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.not('config.chat.disableAIFeatures'), ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true), ContextKeyExpr.equals(`config.${GitHubEnvironmentsEnabledSettingId}`, true), GitHubEnvironmentsAvailableContext),
+			precondition: missionControlConnectPrecondition,
 		});
 	}
 

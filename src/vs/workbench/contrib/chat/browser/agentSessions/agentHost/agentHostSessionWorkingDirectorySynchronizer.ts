@@ -95,6 +95,7 @@ import { autorun } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AGENT_HOST_SCHEME, isAgentHostUriOnAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionEnvelope, ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ACTION_INTRODUCED_IN, compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
@@ -299,12 +300,16 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 	 * folder replaces an earlier one.
 	 */
 	private _onDidChangeWorkspaceFolders(e: IWorkspaceFoldersChangeEvent): void {
+		const { configuration } = this._workspaceContextService.getWorkspace();
+		const belongsToWorkspaceHost = ({ uri }: { uri: URI }) => configuration?.scheme !== AGENT_HOST_SCHEME || isAgentHostUriOnAuthority(uri, configuration.authority);
+		const added = e.added.filter(belongsToWorkspaceHost);
+		const removed = e.removed.filter(belongsToWorkspaceHost);
 		for (const registration of this._registrations.values()) {
-			for (const { uri } of e.added) {
+			for (const { uri } of added) {
 				registration.pendingRemovals.delete(uri);
 				registration.pendingAdditions.add(uri);
 			}
-			for (const { uri } of e.removed) {
+			for (const { uri } of removed) {
 				registration.pendingAdditions.delete(uri);
 				registration.pendingRemovals.add(uri);
 			}
@@ -580,10 +585,13 @@ export class AgentHostSessionWorkingDirectorySynchronizer extends Disposable imp
 		}
 		const workspace = this._workspaceContextService.getWorkspace();
 		const multiRoot = readSessionMultiRootMetadata(state._meta);
-		if (!multiRoot || !URI.isUri(workspace.configuration) || !this._uriIdentityService.extUri.isEqual(URI.parse(multiRoot.workspaceFile), workspace.configuration)) {
+		if (!multiRoot || !URI.isUri(workspace.configuration)) {
 			return false;
 		}
-		return hasImmutablePrimaryWorkingDirectory(registration.connection.rootState.value, registration.provider);
+		const file = URI.parse(multiRoot.workspaceFile);
+		const workspaceFile = workspace.configuration.scheme === AGENT_HOST_SCHEME ? registration.connection.resourceUris.fromAgentHost(file) : file;
+		return this._uriIdentityService.extUri.isEqual(workspaceFile, workspace.configuration)
+			&& hasImmutablePrimaryWorkingDirectory(registration.connection.rootState.value, registration.provider);
 	}
 
 	/** Returns an error for the first untrusted folder, or `undefined` if all are trusted. */

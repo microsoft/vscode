@@ -14,7 +14,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from '../common/agentHostSessionsProvider.js';
 import { URI } from '../../../../base/common/uri.js';
-import { AGENT_HOST_SCHEME, fromAgentHostUri, LOCAL_AGENT_HOST_AUTHORITY } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, fromAgentHostUri, LOCAL_AGENT_HOST_AUTHORITY } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { findDevContainerSample } from '../../../../platform/agentHost/common/devContainerSamples.js';
@@ -75,6 +75,18 @@ function getRemoteAgentHostEntry(
 	return remoteAgentHostService.getEntryByAddress(provider.remoteAddress);
 }
 
+/** The authority a desktop editor can open directly for a user-local GitHub Environment. */
+export function getGitHubEnvironmentAuthority(
+	providerId: string,
+	sessionsProvidersService: ISessionsProvidersService,
+	remoteAgentHostService: IRemoteAgentHostService,
+): string | undefined {
+	const entry = getRemoteAgentHostEntry(providerId, sessionsProvidersService, remoteAgentHostService);
+	return entry?.connection.type === RemoteAgentHostEntryType.CloudSandbox && entry.connection.environmentKind === 'user-local'
+		? agentHostAuthority(getEntryAddress(entry))
+		: undefined;
+}
+
 /** Resolves an Agent Host folder for the Editor window, or returns undefined when no remote resolver supports it. */
 export function resolveRemoteFolderUri(
 	folderUri: URI,
@@ -130,6 +142,8 @@ export function getEditorWindowSessionUnsupportedReason(
 /**
  * Names a session or chat as the editor window that opens its folder does, or returns why that window cannot open it.
  * Supported remote editor windows reach the shared host as their own agent host, using local session schemes.
+ * An editor window opened on the GitHub Environment with `gitHubEnvironmentAuthority` connects to it under that
+ * authority, so it knows the environment's sessions by the same resource.
  */
 export function getEditorWindowSessionResource(
 	resource: URI,
@@ -140,9 +154,10 @@ export function getEditorWindowSessionResource(
 	tunnelAgentHostService: ITunnelAgentHostService,
 	sshRemoteAgentHostService: ISSHRemoteAgentHostService,
 	locationPreferenceService: IRemoteAgentHostLocationPreferenceService,
+	gitHubEnvironmentAuthority?: string,
 ): URI | EditorWindowSessionUnsupportedReason {
 	const connectionAuthority = agentHostConnectionsService.resolveSessionResourceIdentity(resource)?.connectionAuthority;
-	if (!connectionAuthority || connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY) {
+	if (!connectionAuthority || connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY || connectionAuthority === gitHubEnvironmentAuthority) {
 		return resource;
 	}
 	const sessionType = toLocalAgentHostSessionType(resource.scheme, connectionAuthority);
@@ -189,7 +204,7 @@ export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string
 	if (availability !== 'available') {
 		services.notificationService.error(availability === 'disconnected'
 			? localize('openInVSCode.gitHubEnvironmentDisconnected', "Can't open folders on '{0}' in an editor window while the Agents window isn't connected to '{0}'. Connect to '{0}', then try again.", name)
-			: localize('openInVSCode.devTunnelUnsupported', "Can't open folders on '{0}' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on '{0}' doesn't support sharing '{0}' through a Dev Tunnel.", name));
+			: localize('openInVSCode.devTunnelUnsupported', "Can't open these folders directly in an editor window. The agent host on '{0}' doesn't support sharing through a Dev Tunnel.", name));
 		return 'canceled';
 	}
 	const existing = services.devTunnelService.getTunnel(address);
@@ -198,7 +213,7 @@ export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string
 	}
 	const { confirmed } = await services.dialogService.confirm({
 		message: localize('openInVSCode.shareDevTunnel', "Share '{0}' through a Dev Tunnel?", name),
-		detail: localize('openInVSCode.shareDevTunnelDetail', "Editor windows can't connect through GitHub environments, but they can connect through Dev Tunnels. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
+		detail: localize('openInVSCode.shareDevTunnelDetail', "Opening these folders in an editor window requires a Dev Tunnel. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
 		primaryButton: localize({ key: 'openInVSCode.shareDevTunnelButton', comment: ['&& denotes a mnemonic'] }, "&&Share and Open"),
 	});
 	if (!confirmed) {

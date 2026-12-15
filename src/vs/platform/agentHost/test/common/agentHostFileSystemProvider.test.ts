@@ -5,21 +5,25 @@
 
 import assert from 'assert';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
+import { decodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event, setGlobalLeakWarningThreshold } from '../../../../base/common/event.js';
 import { constObservable, type IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErrorCode, FileType, IFileChange, toFileSystemProviderErrorCode } from '../../../files/common/files.js';
+import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErrorCode, FileType, IFileChange, type IFileWriteOptions, toFileSystemProviderErrorCode } from '../../../files/common/files.js';
+import { AgentHostClientFileSystemProvider } from '../../common/agentHostClientFileSystemProvider.js';
 import { AgentHostFileSystemProvider, agentHostRemotePath, agentHostUri, type IRemoteFilesystemConnection, type IRemoteWatchHandle } from '../../common/agentHostFileSystemProvider.js';
+import { toAgentClientUri } from '../../common/agentClientUri.js';
+import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
 import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, agentHostAuthorityPrefixPattern, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, isAgentHostContentRefUri, toAgentHostContentUri, toAgentHostUri } from '../../common/agentHostUri.js';
-import { ContentEncoding, PathStyle, ResourceType, type CreateResourceWatchParams, type InitializeResult, type ResourceCopyParams, type ResourceListResult, type ResourceMkdirParams, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult } from '../../common/state/protocol/commands.js';
+import { ContentEncoding, PathStyle, ResourceType, type CreateResourceWatchParams, type InitializeResult, type ResourceCopyParams, type ResourceListResult, type ResourceMkdirParams, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult, type ResourceWriteParams } from '../../common/state/protocol/commands.js';
 import { AhpErrorCodes } from '../../common/state/protocol/errors.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
 import { buildMcpResourceUri } from '../../common/mcpResourceUri.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
+import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../../common/webPubSub/chunking.js';
 
 suite('AgentHostFileSystemProvider - URI helpers', () => {
 
@@ -463,6 +467,33 @@ suite('AgentHostFileSystemProvider - authority registrations', () => {
 		async resourceMkdir(): Promise<{}> { return {}; }
 	}
 
+	test('resolves an Agent Host URI when its authority differs from the registration only by case', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider());
+		const connection = new NamedConnection('host');
+		disposables.add(provider.registerAuthority('host', connection));
+		const resource = agentHostUri('host', '/workspace/file').with({ authority: 'HOST' });
+
+		const contents = VSBuffer.wrap(await provider.readFile(resource)).toString();
+
+		assert.deepStrictEqual({ contents, reads: connection.readCalls.map(uri => uri.toString()) }, {
+			contents: 'host',
+			reads: [URI.file('/workspace/file').toString()],
+		});
+	});
+
+	test('keeps case-sensitive Agent Host client identifiers distinct', async () => {
+		const provider = disposables.add(new AgentHostClientFileSystemProvider());
+		const lowerConnection = new NamedConnection('lower');
+		const upperConnection = new NamedConnection('upper');
+		disposables.add(provider.registerAuthority('client', lowerConnection));
+		disposables.add(provider.registerAuthority('CLIENT', upperConnection));
+
+		const lowerContents = VSBuffer.wrap(await provider.readFile(toAgentClientUri(URI.file('/workspace/file'), 'client'))).toString();
+		const upperContents = VSBuffer.wrap(await provider.readFile(toAgentClientUri(URI.file('/workspace/file'), 'CLIENT'))).toString();
+
+		assert.deepStrictEqual({ lowerContents, upperContents }, { lowerContents: 'lower', upperContents: 'upper' });
+	});
+
 	test('disposing a stale registration does not remove a newer registration for the same authority', async () => {
 		const provider = disposables.add(new AgentHostFileSystemProvider());
 		const first = new NamedConnection('first');
@@ -674,6 +705,63 @@ suite('AgentHostFileSystemProvider - authority registrations', () => {
 			FileSystemProviderErrorCode.Unavailable,
 			FileSystemProviderErrorCode.Unavailable,
 		]);
+	});
+
+	test('operations on a reserved authority wait for the first registration', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider(20));
+		const connection = new NamedConnection('connection');
+		disposables.add(provider.reserveAuthority('client', 10_000));
+		// Ending one of two reservations does not stop the wait.
+		provider.reserveAuthority('client', 10_000).dispose();
+
+		const pendingList = provider.readdir(agentHostUri('client', '/workspace'));
+		const pendingRead = provider.readFile(agentHostUri('client', '/workspace/file.txt'));
+		const pendingWrite = provider.writeFile(agentHostUri('client', '/workspace/out.txt'), VSBuffer.fromString('x').buffer, { create: true, overwrite: true, unlock: false, atomic: false });
+		// Longer than the grace window: a reservation is not a grace window.
+		await timeout(40);
+		disposables.add(provider.registerAuthority('client', connection));
+
+		const [entries, content] = await Promise.all([pendingList, pendingRead, pendingWrite]);
+		assert.deepStrictEqual({ entries, content: VSBuffer.wrap(content).toString() }, {
+			entries: [['connection.txt', FileType.File]],
+			content: 'connection',
+		});
+	});
+
+	test('a reservation that times out or is disposed without a registration fails waiting operations with Unavailable', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider());
+		disposables.add(provider.reserveAuthority('timed-out', 10));
+		const disposed = provider.reserveAuthority('disposed', 10_000);
+
+		const results = await Promise.allSettled([
+			provider.readdir(agentHostUri('timed-out', '/workspace')),
+			(async () => {
+				const pending = provider.stat(agentHostUri('disposed', '/workspace/file.txt'));
+				disposed.dispose();
+				return pending;
+			})(),
+		]);
+
+		assert.deepStrictEqual(results.map(result => result.status === 'rejected' ? toFileSystemProviderErrorCode(result.reason) : result.status), [
+			FileSystemProviderErrorCode.Unavailable,
+			FileSystemProviderErrorCode.Unavailable,
+		]);
+	});
+
+	test('a fulfilled reservation does not shorten the grace window of a later disconnect', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider(10_000));
+		const first = new NamedConnection('first');
+		const second = new NamedConnection('second');
+		const reservation = provider.reserveAuthority('client', 10_000);
+		const firstRegistration = provider.registerAuthority('client', first);
+
+		firstRegistration.dispose();
+		const pending = provider.readdir(agentHostUri('client', '/workspace'));
+		reservation.dispose();
+		await timeout(0);
+		disposables.add(provider.registerAuthority('client', second));
+
+		assert.deepStrictEqual(await pending, [['second.txt', FileType.File]]);
 	});
 
 	test('disposing the provider rejects an in-flight resource read', async () => {
@@ -1182,7 +1270,9 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 		readonly resolveCalls: ResourceResolveParams[] = [];
 		readonly mkdirCalls: ResourceMkdirParams[] = [];
 		readonly copyCalls: ResourceCopyParams[] = [];
+		readonly writeCalls: ResourceWriteParams[] = [];
 		readonly watchCalls: CreateResourceWatchParams[] = [];
+		clientConnectionKind?: AgentHostClientConnectionKind;
 		onDidReconnect?: Event<void>;
 		initializeResult?: IObservable<InitializeResult | undefined>;
 		rootState?: IAgentConnection['rootState'];
@@ -1192,7 +1282,10 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 
 		async resourceRead(): Promise<ResourceReadResult> { return { data: '', encoding: ContentEncoding.Utf8 }; }
 		async resourceList(): Promise<ResourceListResult> { return { entries: [] }; }
-		async resourceWrite(): Promise<{}> { return {}; }
+		async resourceWrite(params: ResourceWriteParams): Promise<{}> {
+			this.writeCalls.push(params);
+			return {};
+		}
 		async resourceDelete(): Promise<{}> { return {}; }
 		async resourceMove(): Promise<{}> { return {}; }
 		async resourceCopy(params: ResourceCopyParams): Promise<{}> {
@@ -1272,6 +1365,65 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 
 		assert.strictEqual(connection.mkdirCalls.length, 1);
 		assert.strictEqual(connection.mkdirCalls[0].uri, fromAgentHostUri(wrapped).toString());
+	});
+
+	test('writeFile sends text as UTF-8 and other bytes as Base64, so every byte survives', async () => {
+		const { provider, connection } = setup();
+		const options: IFileWriteOptions = { create: true, overwrite: true, unlock: false, atomic: false };
+		const textFile = agentHostUri('remote', '/notes.txt');
+		const binaryFile = agentHostUri('remote', '/images/logo.png');
+		// A byte order mark and non-ASCII text; a PNG signature followed by bytes that are not valid UTF-8.
+		const text = [...VSBuffer.fromString('\uFEFFcafé 🎉\n').buffer];
+		const binary = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xC3, 0x00];
+
+		await provider.writeFile(textFile, new Uint8Array(text), options);
+		await provider.writeFile(binaryFile, new Uint8Array(binary), options);
+
+		// Decode the way the host does (fileSystemResources.ts) to see the bytes it would store.
+		assert.deepStrictEqual(connection.writeCalls.map(call => ({
+			uri: call.uri,
+			encoding: call.encoding,
+			bytes: [...(call.encoding === ContentEncoding.Base64 ? decodeBase64(call.data) : VSBuffer.fromString(call.data)).buffer],
+		})), [
+			{ uri: fromAgentHostUri(textFile).toString(), encoding: ContentEncoding.Utf8, bytes: text },
+			{ uri: fromAgentHostUri(binaryFile).toString(), encoding: ContentEncoding.Base64, bytes: binary },
+		]);
+	});
+
+	test('relay writes encode control-heavy UTF-8 as Base64 before it exceeds the message limit', async () => {
+		const { provider, connection } = setup();
+		connection.clientConnectionKind = AgentHostClientConnectionKind.MissionControl;
+		const content = new Uint8Array(6 * 1024 * 1024).fill(1);
+
+		await provider.writeFile(agentHostUri('remote', '/control-heavy.txt'), content, { create: true, overwrite: true, unlock: false, atomic: false });
+
+		const write = connection.writeCalls[0];
+		const decoded = decodeBase64(write.data).buffer;
+		assert.deepStrictEqual({
+			encoding: write.encoding,
+			byteLength: decoded.byteLength,
+			allBytesPreserved: decoded.every(byte => byte === 1),
+		}, {
+			encoding: ContentEncoding.Base64,
+			byteLength: content.byteLength,
+			allBytesPreserved: true,
+		});
+	});
+
+	test('relay writes allow UTF-8 payloads within the serialized message limit', async () => {
+		const { provider, connection } = setup();
+		connection.clientConnectionKind = AgentHostClientConnectionKind.MissionControl;
+		const content = new Uint8Array(DEFAULT_MAX_REASSEMBLY_BYTES - 1536).fill(0x61);
+
+		await provider.writeFile(agentHostUri('remote', '/near-limit.txt'), content, { create: true, overwrite: true, unlock: false, atomic: false });
+
+		assert.deepStrictEqual({
+			encoding: connection.writeCalls[0].encoding,
+			dataLength: connection.writeCalls[0].data.length,
+		}, {
+			encoding: ContentEncoding.Utf8,
+			dataLength: content.byteLength,
+		});
 	});
 
 	test('copy delegates to resourceCopy with overwrite mapped to !failIfExists', async () => {

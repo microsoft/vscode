@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { isEqualAuthority } from '../../../../base/common/resources.js';
+import { hasKey } from '../../../../base/common/types.js';
 import { IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -14,6 +17,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { AgentHostClientConnectionKind } from '../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -44,6 +48,10 @@ export interface IAgentHostEntry {
 	readonly address: string;
 	/** Getter for the connection (may be lazily resolved). */
 	readonly getConnection: () => IAgentConnection | undefined;
+	/** Waits for a pending connection, or returns `undefined` if the host does not connect. */
+	readonly waitForConnection?: () => Promise<IAgentConnection | undefined>;
+	/** Host-specific profile cwd, taking precedence over the shared default. */
+	readonly getDefaultCwd?: () => URI | undefined;
 }
 
 /** A registered {@link IAgentHostEntry}. Dispose it to remove the entry. */
@@ -87,6 +95,8 @@ interface IAgentHostTerminalRegistration {
 	readonly key: string;
 	/** The client id of the connection that created it. */
 	readonly clientId: string;
+	/** The stable address of its owning host, when the connection is registered. */
+	readonly address: string | undefined;
 	/** The working directory it was created to start in, if any. */
 	readonly cwd?: URI;
 }
@@ -126,17 +136,17 @@ export interface IAgentHostTerminalService {
 
 	/**
 	 * Creates a terminal for the agent host registered at the given address,
-	 * resolving the connection from the registered entry. Returns `undefined`
-	 * if no entry is registered for the address.
+	 * resolving the connection from the registered entry, and waiting for it
+	 * if the host is still connecting. Returns `undefined` if no entry is
+	 * registered for the address or its host does not connect.
 	 */
 	createTerminalForEntry(address: string, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance | undefined>;
 
 	/**
-	 * Reconnects all active terminals that belonged to {@link oldClientId}
-	 * to a new agent host connection. Only terminals matching the old
-	 * client are touched — terminals from other hosts are left alone.
+	 * Reconnects all active terminals that belonged to {@link address}
+	 * to a new agent host connection. Terminals from other hosts are left alone.
 	 */
-	reconnectTerminals(newConnection: IAgentConnection, oldClientId: string): Promise<{ recovered: number; total: number }>;
+	reconnectTerminals(newConnection: IAgentConnection, address: string): Promise<{ recovered: number; total: number }>;
 
 	/**
 	 * Attaches to an existing server-side terminal by subscribing to its
@@ -149,7 +159,8 @@ export interface IAgentHostTerminalService {
 
 	/**
 	 * Sets the default cwd used by profile providers when no explicit cwd
-	 * is provided. Call with `undefined` to clear.
+	 * is provided and the host has no {@link IAgentHostEntry.getDefaultCwd}.
+	 * Call with `undefined` to clear.
 	 */
 	setDefaultCwd(cwd: URI | undefined): void;
 
@@ -213,11 +224,8 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 	/** Revived terminal instances, keyed by terminal URI string. */
 	private readonly _revivedInstances = new Map<string, ITerminalInstance>();
-	/**
-	 * Active AgentHostPty instances with their owning connection clientId,
-	 * keyed by terminal URI string. Used for reconnection scoping.
-	 */
-	private readonly _activePtys = new Map<string, { pty: AgentHostPty; clientId: string }>();
+	/** Active AgentHostPty instances and their owning host, keyed by terminal URI string. */
+	private readonly _activePtys = new Map<string, { pty: AgentHostPty; clientId: string; address: string | undefined }>();
 	/** The {@link _activePtys} key, connection and requested cwd of each agent host terminal, keyed by instance id. */
 	private readonly _instanceKeys = new Map<number, IAgentHostTerminalRegistration>();
 	/**
@@ -238,6 +246,14 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) {
 		super();
+		this._register(this._terminalProfileService.registerDefaultProfileOverrideResolver(cwd => {
+			if (cwd.scheme !== AGENT_HOST_SCHEME) {
+				return undefined;
+			}
+			const entry = this._getEntryByAuthority(cwd.authority);
+			const profile = entry && this.getProfileForConnection(entry.address);
+			return profile && { extensionIdentifier: profile.extensionIdentifier, id: profile.profileId, title: profile.title };
+		}));
 	}
 
 	// #region Profile management
@@ -326,7 +342,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		}
 		for (const [key, entry] of desiredProfiles) {
 			if (!this._profileRegistrations.has(key)) {
-				this._profileRegistrations.set(key, this._registerProfile(key, entry, entries));
+				this._profileRegistrations.set(key, this._registerProfile(key, entry));
 			}
 		}
 
@@ -349,13 +365,25 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			: localize('agentHostTerminal.profileName', "Agent Host ({0})", entry.name);
 	}
 
-	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): IAgentHostProfileRegistration {
-		const provider: ITerminalProfileProvider = {
-			createContributedTerminalProfile: async (options) => {
-				let connection: IAgentConnection | undefined;
+	private _getEntryByAuthority(authority: string): IAgentHostEntry | undefined {
+		return this._entries.find(entry => isEqualAuthority(agentHostAuthority(entry.address), authority));
+	}
 
-				if (key === '__quickpick__') {
-					const picks: (IQuickPickItem & { address: string })[] = allEntries.map(e => ({
+	private _registerProfile(key: string, entry: IAgentHostEntry): IAgentHostProfileRegistration {
+		const provider: ITerminalProfileProvider = {
+			createContributedTerminalProfile: async options => {
+				let cwd = options.cwd || undefined;
+				if (typeof cwd === 'string') {
+					cwd = cwd.startsWith(`${AGENT_HOST_SCHEME}:`) ? URI.parse(cwd) : URI.file(cwd);
+				}
+				let target: IAgentHostEntry | undefined = entry;
+				if (cwd?.scheme === AGENT_HOST_SCHEME) {
+					target = this._getEntryByAuthority(cwd.authority);
+					if (!target) {
+						throw new Error(localize('agentHostTerminal.hostNotRegistered', "No Agent Host is registered for the selected folder."));
+					}
+				} else if (key === '__quickpick__') {
+					const picks: (IQuickPickItem & { address: string })[] = this._entries.map(e => ({
 						label: localize('agentHostTerminal.profileName', "Agent Host ({0})", e.name),
 						address: e.address,
 					}));
@@ -363,23 +391,37 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 						placeHolder: localize('agentHostTerminal.pickHost', "Select an agent host to open a terminal on"),
 					});
 					if (!pick) {
-						return;
+						throw new CancellationError();
 					}
 					this._usedHosts.add(pick.address);
 					this._reconcile();
-					connection = allEntries.find(e => e.address === pick.address)?.getConnection();
-				} else {
-					connection = entry.getConnection();
+					target = this._entries.find(e => e.address === pick.address);
+					if (!target) {
+						throw new Error(localize('agentHostTerminal.hostNoLongerAvailable', "The selected Agent Host is no longer available."));
+					}
 				}
 
+				const connection = await this._resolveConnection(target);
 				if (!connection) {
-					return;
+					// The host connection flow owns the error shown to the user.
+					throw new CancellationError();
 				}
 
-				await this.createTerminal(connection, {
-					cwd: options.cwd ? (typeof options.cwd === 'string' ? URI.file(options.cwd) : options.cwd) : this._defaultCwd,
-					location: options.location,
+				let location: ITerminalLocationOptions | undefined;
+				if (options.location && typeof options.location === 'object' && hasKey(options.location, { parentTerminal: true })) {
+					const parent = this._terminalService.getInstanceFromId(options.location.parentTerminal);
+					if (!parent) {
+						throw new CancellationError();
+					}
+					location = { parentTerminal: parent };
+				} else {
+					location = options.location;
+				}
+				const instance = await this.createTerminal(connection, {
+					cwd: cwd ?? target.getDefaultCwd?.() ?? this._defaultCwd,
+					location,
 				});
+				return instance.instanceId;
 			},
 		};
 
@@ -406,20 +448,29 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		if (!entry) {
 			return undefined;
 		}
-		const connection = entry.getConnection();
+		const connection = await this._resolveConnection(entry);
 		if (!connection) {
 			return undefined;
 		}
 		return this.createTerminal(connection, options);
 	}
 
+	private async _resolveConnection(entry: IAgentHostEntry): Promise<IAgentConnection | undefined> {
+		return entry.getConnection() ?? await entry.waitForConnection?.();
+	}
+
 	async createTerminal(connection: IAgentConnection, options?: IAgentHostTerminalCreateOptions): Promise<ITerminalInstance> {
 		const terminalUri = URI.from({ scheme: Schemas.agentHostTerminal, path: `/${generateUuid()}` });
 		const name = options?.name;
 		const key = terminalUri.toString();
-		const ptyRegistration = this._createPtyRegistration(key, connection.clientId);
+		const address = this._getHostAddress(connection);
+		const ptyRegistration = this._createPtyRegistration(key, connection.clientId, address);
+		const launchCwd = options?.cwd && address && connection.clientConnectionKind !== AgentHostClientConnectionKind.Local && options.cwd.scheme === Schemas.file
+			? connection.resourceUris.fromAgentHost(options.cwd)
+			: options?.cwd;
 
 		const config: IShellLaunchConfig = {
+			cwd: launchCwd,
 			customPtyImplementation: (id, cols, rows) => {
 				const pty = new AgentHostPty(id, connection, terminalUri, {
 					name,
@@ -438,7 +489,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		};
 
 		let instance: ITerminalInstance;
-		const registration: IAgentHostTerminalRegistration = { key, clientId: connection.clientId, cwd: options?.cwd };
+		const registration: IAgentHostTerminalRegistration = { key, clientId: connection.clientId, address, cwd: options?.cwd };
 		this._creatingInstanceKeys.set(config, registration);
 		try {
 			instance = await this._terminalService.createTerminal({ config, location: options?.location });
@@ -483,7 +534,8 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		}
 		const store = new DisposableStore();
 		const commandSource = store.add(new AhpTerminalCommandSource());
-		const ptyRegistration = this._createPtyRegistration(key, connection.clientId);
+		const address = this._getHostAddress(connection);
+		const ptyRegistration = this._createPtyRegistration(key, connection.clientId, address);
 
 		const instancePromise = Promise.resolve().then(() => this._terminalService.createTerminal({
 			config: {
@@ -522,13 +574,13 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 		this._revivedInstances.set(key, instance);
 		instance.store.add(store);
-		this._registerInstancePtyCleanup(instance, { key, clientId: connection.clientId }, ptyRegistration);
+		this._registerInstancePtyCleanup(instance, { key, clientId: connection.clientId, address }, ptyRegistration);
 
 		return instance;
 	}
 
 	/** Creates the registration that owns the pty produced for {@link key}. */
-	private _createPtyRegistration(key: string, clientId: string): IAgentHostPtyRegistration {
+	private _createPtyRegistration(key: string, clientId: string, address: string | undefined): IAgentHostPtyRegistration {
 		let pty: AgentHostPty | undefined;
 		const commandListeners = new DisposableStore();
 		// Every command id this terminal reported, so a replayed command is not mistaken for one that just started.
@@ -548,7 +600,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					this._onDidPtyCommandEvent.fire({ kind: 'executed', key, commandId: e.commandId, isNew });
 				}));
 				commandListeners.add(value.onCommandFinished(e => this._onDidPtyCommandEvent.fire({ kind: 'finished', key, commandId: e.commandId, exitCode: e.exitCode })));
-				this._activePtys.set(key, { pty, clientId });
+				this._activePtys.set(key, { pty, clientId, address });
 			},
 			dispose: () => {
 				if (isDisposed) {
@@ -594,8 +646,17 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			return undefined;
 		}
 		// Reconnection moves the terminal's PTY to the new connection.
+		const { address } = registration;
+		if (address && this._remoteAgentHostService.connections.some(connection => connection.address === address)) {
+			return address;
+		}
 		const clientId = this._activePtys.get(registration.key)?.clientId ?? registration.clientId;
 		return this._entries.find(entry => entry.getConnection()?.clientId === clientId)?.address;
+	}
+
+	private _getHostAddress(connection: IAgentConnection): string | undefined {
+		return this._remoteAgentHostService.connections.find(info => info.clientId === connection.clientId)?.address
+			?? this._entries.find(entry => entry.getConnection()?.clientId === connection.clientId)?.address;
 	}
 
 	getRequestedCwd(instance: ITerminalInstance): URI | undefined {
@@ -669,30 +730,22 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		return this._activePtys.get(registration.key)?.pty;
 	}
 
-	async reconnectTerminals(newConnection: IAgentConnection, oldClientId: string): Promise<{ recovered: number; total: number }> {
-		// Only reconnect terminals that belonged to the old connection
-		// identified by oldClientId. In multi-host setups, other hosts'
-		// terminals are left untouched.
-		const entries = [...this._activePtys.entries()].filter(
-			([, entry]) => entry.clientId === oldClientId
-		);
+	async reconnectTerminals(newConnection: IAgentConnection, address: string): Promise<{ recovered: number; total: number }> {
+		const entries = [...this._activePtys.entries()].filter(([, entry]) => entry.address === address && entry.clientId !== newConnection.clientId);
 		const total = entries.length;
 		let recovered = 0;
-		const promises: Promise<void>[] = [];
-		for (const [key, entry] of entries) {
-			promises.push(
-				entry.pty.reconnect(newConnection).then(success => {
-					if (success) {
-						recovered++;
-						// Update the clientId to the new connection
-						entry.clientId = newConnection.clientId;
-					} else {
-						this._logService.warn(`[AgentHostTerminalService] Failed to reconnect terminal: ${key}`);
-					}
-				})
-			);
-		}
-		await Promise.all(promises);
+		await Promise.all(entries.map(async ([key, entry]) => {
+			try {
+				if (await entry.pty.reconnect(newConnection) && this._activePtys.get(key) === entry) {
+					entry.clientId = newConnection.clientId;
+					recovered++;
+				} else {
+					this._logService.warn(`[AgentHostTerminalService] Failed to reconnect terminal: ${key}`);
+				}
+			} catch (error) {
+				this._logService.warn(`[AgentHostTerminalService] Failed to reconnect terminal: ${key}`, error);
+			}
+		}));
 		return { recovered, total };
 	}
 }

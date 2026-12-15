@@ -6,18 +6,18 @@
 import assert from 'assert';
 import { DeferredPromise, raceCancellationError, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { CancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, MissionControlConnectBlockedError } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { type GitHubEnvironmentsHostPolicyState } from '../../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxEnvironment, IMissionControlEnvironment } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostService, IRemoteAgentHostConnectionInfo, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -56,11 +56,18 @@ suite('Mission Control inventory', () => {
 		const accountChanged = store.add(new Emitter<string | undefined>());
 		const authenticationChanged = store.add(new Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>());
 		const sentimentChanged = store.add(new Emitter<void>());
-		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [GitHubEnvironmentsEnabledSettingId]: true });
+		const policies = new Set<string>();
+		const configuration = new class extends TestConfigurationService {
+			override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
+				const inspected = super.inspect<T>(key, overrides);
+				return policies.has(key) ? { ...inspected, policyValue: inspected.value } : inspected;
+			}
+		}({ [RemoteAgentHostsEnabledSettingId]: true, [GitHubEnvironmentsEnabledSettingId]: true });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const calls = { lists: 0, lookups: [] as string[], connects: [] as ICloudSandboxConnectOptions[], disconnects: [] as string[], waits: [] as string[] };
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
 		let account: string | undefined = initialAccount;
+		let accountLookup: Promise<void> | undefined;
 		let hidden = false;
 		let own: string | undefined = 'own';
 		let list: Promise<readonly IMissionControlEnvironment[]> = Promise.resolve([host('remote'), { ...host('managed'), kind: 'managed-sandbox' }]);
@@ -91,7 +98,12 @@ suite('Mission Control inventory', () => {
 		}());
 		instantiation.stub(ICloudSandboxApiService, new class extends mock<ICloudSandboxApiService>() {
 			override readonly onDidChangeAccount = accountChanged.event;
-			override async getAccountKey() { return account; }
+			override async getAccountKey() {
+				if (accountLookup) {
+					await accountLookup;
+				}
+				return account;
+			}
 			override async listEnvironments(token: CancellationToken) { discoveryToken = token; calls.lists++; void listed.complete(); return list; }
 			override async getEnvironment(id: string) { calls.lookups.push(id); return environment; }
 			override async deleteEnvironment(id: string, token: CancellationToken, account: string) {
@@ -130,7 +142,7 @@ suite('Mission Control inventory', () => {
 		}());
 		const service = store.add(instantiation.createInstance(MissionControlEnvironmentService));
 		return {
-			service, storage, calls, configuration, authenticationChanged, events, deletions, hostPolicy,
+			service, storage, calls, configuration, authenticationChanged, events, deletions, hostPolicy, policies,
 			get discoveryToken() { return discoveryToken; },
 			setList: (result: Promise<readonly IMissionControlEnvironment[]>) => { list = result; listed = new DeferredPromise<void>(); return listed.p; },
 			setEnvironment: (result: Promise<ICloudSandboxEnvironment>) => { environment = result; },
@@ -138,6 +150,8 @@ suite('Mission Control inventory', () => {
 			setRecovering: (result: Promise<void>) => { recovering = result; },
 			setDeleting: (result: Promise<void>) => { deleting = result; },
 			changeAccount: (value: string | undefined) => { account = value; accountChanged.fire(value); },
+			setAccount: (value: string | undefined) => { account = value; },
+			setAccountLookup: (result: Promise<void> | undefined) => { accountLookup = result; },
 			disableAI: () => { hidden = true; sentimentChanged.fire(); },
 			setOwn: (id: string | undefined) => { own = id; },
 			setSharingState: (state: 'disabled' | 'connecting' | 'enabled') => sharingState.set(state, undefined),
@@ -900,6 +914,200 @@ suite('Mission Control inventory', () => {
 			await rejection;
 			assert.deepStrictEqual(context.calls.connects, []);
 		});
+	}
+
+	test('a window that has not listed environments lists them and connects', async () => {
+		const context = fixture();
+		await context.service.connect('remote', CancellationToken.None);
+		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId), hosts: context.service.hosts.get().map(host => host.id) }, {
+			lists: 1, connects: ['remote'], hosts: ['remote'],
+		});
+	});
+
+	test('a connection whose list is superseded uses the newer list', async () => {
+		const context = fixture();
+		const stale = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const listed = context.setList(stale.p);
+		const connected = context.service.connect('remote', CancellationToken.None);
+		await listed;
+		void context.setList(Promise.resolve([host('remote')]));
+		await context.service.refresh(CancellationToken.None);
+		await stale.complete([]);
+		await connected;
+		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId) }, { lists: 2, connects: ['remote'] });
+	});
+
+	for (const { change, expected } of [
+		{ change: 'the account arriving', expected: { outcome: 'connected', connects: ['remote'], events: ['success'] } },
+		{ change: 'GitHub Environments being disabled', expected: { outcome: 'disabled', connects: [], events: ['cancelled'] } },
+	]) {
+		test(`a connection that starts before the window resolves its account handles ${change}`, async () => {
+			const context = fixture();
+			const lookup = new DeferredPromise<void>();
+			context.setAccountLookup(lookup.p);
+			const connected = context.service.connect('remote', CancellationToken.None);
+			await timeout(0);
+			if (expected.outcome === 'connected') {
+				context.changeAccount(firstAccount);
+			} else {
+				await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
+			}
+			context.setAccountLookup(undefined);
+			await lookup.complete();
+			const outcome = await connected.then(() => 'connected', (error: unknown) => error instanceof MissionControlConnectBlockedError ? error.reason : String(error));
+			assert.deepStrictEqual({
+				outcome,
+				connects: context.calls.connects.map(options => options.environmentId),
+				events: context.events.map(event => event.data?.outcome),
+			}, expected);
+		});
+	}
+
+	for (const { withdrawal, reason } of [
+		{ withdrawal: 'signing out', reason: 'signedOut' },
+		{ withdrawal: 'removing the account session', reason: 'signedOut' },
+		{ withdrawal: 'an account lookup without an account', reason: 'signedOut' },
+		{ withdrawal: 'a disconnect', reason: undefined },
+		{ withdrawal: 'caller cancellation', reason: undefined },
+	] as const) {
+		test(`${withdrawal} while a connection lists environments ${reason ? 'names the sign-out' : 'cancels it silently'}`, async () => {
+			const context = fixture();
+			const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+			const listed = context.setList(response.p);
+			const cancellation = store.add(new CancellationTokenSource());
+			const connected = context.service.connect('remote', cancellation.token).then(() => undefined, (error: unknown) => error);
+			await listed;
+			switch (withdrawal) {
+				case 'signing out': context.changeAccount(undefined); break;
+				case 'removing the account session':
+					context.authenticationChanged.fire({
+						providerId: 'github', label: 'GitHub', event: { added: [], changed: [], removed: [{ id: 'session', account: { id: 'first', label: 'Account' }, scopes: [], accessToken: 'test-only' }] },
+					});
+					break;
+				case 'an account lookup without an account':
+					context.setAccount(undefined);
+					await response.complete([host('remote')]);
+					break;
+				case 'a disconnect': await context.service.disconnect('remote'); break;
+				case 'caller cancellation': cancellation.cancel(); break;
+			}
+			const error = await connected;
+			await response.complete([host('remote')]);
+			assert.deepStrictEqual({
+				reason: error instanceof MissionControlConnectBlockedError ? error.reason : undefined,
+				cancellation: isCancellationError(error),
+				connects: context.calls.connects,
+			}, { reason, cancellation: true, connects: [] });
+		});
+	}
+
+	test('disconnecting one connection does not cancel a shared discovery needed by another', async () => {
+		const context = fixture();
+		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const listed = context.setList(response.p);
+		context.setEnvironment(Promise.resolve({ id: 'other', status: 'online' }));
+		const disconnected = assert.rejects(context.service.connect('remote', CancellationToken.None), CancellationError);
+		const connected = context.service.connect('other', CancellationToken.None);
+		await listed;
+		await timeout(0);
+		await context.service.disconnect('remote');
+		await disconnected;
+		await response.complete([host('other')]);
+		await connected;
+
+		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId) }, {
+			lists: 1, connects: ['other'],
+		});
+	});
+
+	test('a connection that times out while listing never connects late, and a retry lists again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const context = fixture();
+		const firstResponse = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const firstListed = context.setList(firstResponse.p);
+		const failed = assert.rejects(context.service.connect('remote', CancellationToken.None), /timed out.*owning application/);
+		await firstListed;
+		await timeout(60_000);
+		await failed;
+
+		context.setList(Promise.resolve([host('remote')]));
+		const retry = context.service.connect('remote', CancellationToken.None);
+		await timeout(0);
+		const listsAfterRetry = context.calls.lists;
+		await firstResponse.complete([host('remote')]);
+		await retry;
+
+		assert.deepStrictEqual({ listsAfterRetry, lists: context.calls.lists, hosts: context.service.hosts.get().map(value => value.id), connects: context.calls.connects.map(options => options.environmentId), events: context.events.map(event => event.data?.outcome) }, {
+			listsAfterRetry: 2, lists: 2, hosts: ['remote'], connects: ['remote'], events: ['timeout', 'success'],
+		});
+	}));
+
+	test('a cold connection times out when its list stalls after the environments return', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const context = fixture();
+		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const listed = context.setList(response.p);
+		const failed = assert.rejects(context.service.connect('remote', CancellationToken.None), /timed out.*owning application/);
+		await listed;
+		const lookup = new DeferredPromise<void>();
+		context.setAccountLookup(lookup.p);
+		await response.complete([host('remote')]);
+		await timeout(60_000);
+		await failed;
+		context.setAccountLookup(undefined);
+		await lookup.complete();
+		assert.deepStrictEqual({ connects: context.calls.connects, events: context.events.map(event => event.data?.outcome) }, { connects: [], events: ['timeout'] });
+	}));
+
+	test('cold connections to two environments share one list', async () => {
+		const context = fixture();
+		const outcomes = await Promise.all(['remote', 'other'].map(id => context.service.connect(id, CancellationToken.None).then(() => 'connected', (error: unknown) => error instanceof MissionControlConnectBlockedError ? error.reason : String(error))));
+		assert.deepStrictEqual({ lists: context.calls.lists, outcomes }, { lists: 1, outcomes: ['connected', 'notFound'] });
+	});
+
+	for (const { name, reason, block } of [
+		{ name: 'host policy disabled', reason: 'policyDisabled', block: context => context.hostPolicy.set('disabled', undefined) },
+		{ name: 'host requires SSO', reason: 'requireSSOUnsatisfied', block: context => context.hostPolicy.set('requireSSOUnsatisfied', undefined) },
+		{ name: 'host requires SSO and a managed setting', reason: 'policyDisabled', block: context => { context.hostPolicy.set('requireSSOUnsatisfied', undefined); context.policies.add(GitHubEnvironmentsEnabledSettingId); return context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false); } },
+		{ name: 'user setting', reason: 'disabled', block: context => context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false) },
+		{ name: 'hidden AI', reason: 'disabled', block: context => context.disableAI() },
+		{ name: 'managed setting', reason: 'policyDisabled', block: context => { context.policies.add(RemoteAgentHostsEnabledSettingId); return context.configuration.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false); } },
+		{ name: 'signed out', reason: 'signedOut', block: context => context.changeAccount(undefined) },
+		{ name: 'not in inventory', reason: 'notFound', block: context => { void context.setList(Promise.resolve([host('other')])); } },
+	] satisfies { name: string; reason: string; block: (context: ReturnType<typeof fixture>) => unknown }[]) {
+		test(`a connection blocked by ${name} is a silent cancellation that names its reason`, async () => {
+			const context = fixture();
+			await block(context);
+			const error = await context.service.connect('remote', CancellationToken.None).then(() => undefined, (error: unknown) => error);
+			assert.deepStrictEqual({
+				reason: error instanceof MissionControlConnectBlockedError ? error.reason : error,
+				cancellation: isCancellationError(error),
+				lists: context.calls.lists,
+				connects: context.calls.connects,
+				events: context.events.map(event => event.data?.outcome),
+			}, { reason, cancellation: true, lists: reason === 'notFound' ? 1 : 0, connects: [], events: ['cancelled'] });
+		});
+	}
+
+	for (const stage of ['resolving its account', 'listing environments']) {
+		test(`a connection still ${stage} names the host policy that withdraws it`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const context = fixture();
+			const pending = new DeferredPromise<void>();
+			let started: Promise<unknown>;
+			if (stage === 'resolving its account') {
+				context.setAccountLookup(pending.p);
+				started = timeout(0);
+			} else {
+				started = context.setList(pending.p.then(() => [host('remote')]));
+			}
+			const connected = context.service.connect('remote', CancellationToken.None).then(() => undefined, (error: unknown) => error);
+			await started;
+			context.hostPolicy.set('disabled', undefined);
+			const error = await connected;
+			assert.deepStrictEqual({
+				reason: error instanceof MissionControlConnectBlockedError ? error.reason : error,
+				connects: context.calls.connects,
+				events: context.events.map(event => event.data?.outcome),
+			}, { reason: 'policyDisabled', connects: [], events: ['cancelled'] });
+		}));
 	}
 
 	for (const gate of ['remote-disabled', 'environments-disabled', 'AI-disabled', 'AI-master-setting'] as const) {
