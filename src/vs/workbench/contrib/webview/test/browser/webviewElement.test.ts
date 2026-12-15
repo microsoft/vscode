@@ -6,7 +6,10 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { isSafari } from '../../../../../base/browser/browser.js';
-import { $, addDisposableListener, append, registerWindow } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, ModifierKeyEmitter, registerWindow } from '../../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { unthemedMenuStyles } from '../../../../../base/browser/ui/menu/menu.js';
+import { MenuBar } from '../../../../../base/browser/ui/menu/menubar.js';
 import { Orientation, Sash } from '../../../../../base/browser/ui/sash/sash.js';
 import { ensureCodeWindow, mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
@@ -446,6 +449,88 @@ suite('WebviewElement', () => {
 				assert.deepStrictEqual(forwarded, forwardUntrustedKeypressEvents ? ['trusted', 'untrusted'] : ['trusted']);
 			});
 		}
+	}
+
+	async function createFocusedWebviewForKeys() {
+		const { webview, port, frame, createReadyEvent } = await createWebview();
+		frame.contentWindow!.focus();
+		assert.strictEqual(document.activeElement, frame);
+		const sendAltS = (type: 'keydown' | 'keyup', repeat = false) => sendWebviewMessage(webview, port, `did-${type}`, {
+			key: 's', code: 'KeyS', keyCode: 83, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+			repeat, isTrusted: true, keyEventToken: createReadyEvent().data.data.keyEventToken,
+		});
+		return { frame, sendAltS };
+	}
+
+	for (const handled of [true, false]) {
+		test(`${handled ? 'handled' : 'unhandled'} Alt+S from a webview ${handled ? 'skips' : 'opens'} the Selection menu`, async () => {
+			const { frame, sendAltS } = await createFocusedWebviewForKeys();
+			const prevented: boolean[] = [];
+			// The workbench keybinding service gets the keydown before the menu bar.
+			store.add(addDisposableListener(mainWindow, 'keydown', event => {
+				if (event.target === frame && event.altKey && event.key === 's') {
+					if (handled) {
+						new StandardKeyboardEvent(event).preventDefault();
+					}
+					prevented.push(event.defaultPrevented);
+				}
+			}));
+
+			const host = append(document.body, $('.menubar'));
+			store.add(toDisposable(() => host.remove()));
+			store.add(toDisposable(() => ModifierKeyEmitter.disposeInstance()));
+			host.style.width = '400px';
+			const menu = store.add(new MenuBar(host, { enableMnemonics: true, visibility: 'visible' }, unthemedMenuStyles));
+			// A single menu would collapse into the overflow button.
+			menu.push([
+				{ label: '&File', actions: [] },
+				{ label: '&Selection', actions: [store.add(new Action('test.selectAll', 'Select All'))] },
+			]);
+			menu.update();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			await sendAltS('keydown');
+			const opened = host.querySelector('.menubar-menu-button.open')?.getAttribute('aria-label');
+			menu.blur();
+			assert.deepStrictEqual({ prevented, opened }, { prevented: [handled], opened: handled ? undefined : 'Selection' });
+		});
+	}
+
+	for (const type of ['keydown', 'keyup'] as const) {
+		test(`forwarded ${type} can be canceled and preserves keyboard details`, async () => {
+			const { frame, sendAltS } = await createFocusedWebviewForKeys();
+			const received: KeyboardEvent[] = [];
+			store.add(addDisposableListener(mainWindow, type, event => {
+				if (event.target === frame) {
+					event.preventDefault();
+					received.push(event);
+				}
+			}));
+			const repeat = type === 'keydown';
+			await sendAltS(type, repeat);
+			assert.deepStrictEqual(received.map(({ key, code, keyCode, altKey, repeat, defaultPrevented }) =>
+				({ key, code, keyCode, altKey, repeat, defaultPrevented })), [
+				{ key: 's', code: 'KeyS', keyCode: 83, altKey: true, repeat, defaultPrevented: true },
+			]);
+		});
+
+		test(`forwards ${type} only while the webview has focus`, async () => {
+			const { frame, sendAltS } = await createFocusedWebviewForKeys();
+			const input = append(document.body, $('input'));
+			store.add(toDisposable(() => input.remove()));
+			let count = 0;
+			store.add(addDisposableListener(mainWindow, type, event => {
+				if (event.target === frame) {
+					count++;
+				}
+			}));
+			input.focus();
+			await sendAltS(type);
+			assert.strictEqual(count, 0);
+			frame.contentWindow!.focus();
+			await sendAltS(type);
+			assert.strictEqual(count, 1);
+		});
 	}
 
 	test('ignores an earlier mount whose origin hash finishes after a remount', async () => {
