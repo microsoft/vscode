@@ -2113,7 +2113,9 @@ interface ISerializedSessionContext {
 /** Builds the compacted, model-facing session-context payload from a snapshot. */
 export function serializeSessionContext(session: URI, chatId: string | undefined, snapshot: IChatContextSnapshot, detail: SessionContextDetail, transcriptLimit: number, sourceChat?: URI, harness?: string): string {
 	const caps = contextCaps[detail];
-	let truncated = false;
+	const { turns, activeTurn } = snapshot;
+	const windowStart = Math.max(0, turns.length + (activeTurn ? 1 : 0) - transcriptLimit);
+	let truncated = windowStart > 0;
 	const trunc = (text: string, max: number): string | undefined => {
 		if (max <= 0 || !text) {
 			return undefined;
@@ -2124,17 +2126,12 @@ export function serializeSessionContext(session: URI, chatId: string | undefined
 	};
 
 	const entries: { id?: string; message: Message; parts: readonly ResponsePart[]; state: TurnState | 'inProgress' }[] =
-		snapshot.turns.map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
-	if (snapshot.activeTurn) {
-		entries.push({ message: snapshot.activeTurn.message, parts: snapshot.activeTurn.responseParts, state: 'inProgress' });
+		turns.slice(windowStart).map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
+	if (activeTurn) {
+		entries.push({ message: activeTurn.message, parts: activeTurn.responseParts, state: 'inProgress' });
 	}
-	if (entries.length > transcriptLimit) {
-		truncated = true;
-	}
-	const windowStart = Math.max(0, entries.length - transcriptLimit);
-	const windowed = entries.slice(windowStart);
 
-	const transcript: ISerializedContextTurn[] = windowed.map((entry, index): ISerializedContextTurn => {
+	const transcript: ISerializedContextTurn[] = entries.map((entry, index): ISerializedContextTurn => {
 		const user = trunc(entry.message.text, caps.user);
 		const assistantText = assistantTextOf(entry.parts);
 		const assistant = trunc(assistantText, caps.assistant);
