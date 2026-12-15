@@ -807,7 +807,7 @@
 	border-bottom: none;
 }
 
-.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link),
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)),
 .interactive-item-container .value .interactive-session-followups {
 	color: var(--vscode-textLink-foreground);
 }
@@ -820,8 +820,8 @@
 	user-select: text;
 }
 
-.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link):hover,
-.interactive-item-container .value .rendered-markdown a:not(.chat-rich-link):active {
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)):hover,
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)):active {
 	color: var(--vscode-textLink-activeForeground);
 }
 
@@ -2697,12 +2697,17 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	padding: 8px 0 0 0
 }
 
+/* Reference pills, such as attachments and rich links, share one border. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment,
+.chat-rich-link {
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-input-background, transparent));
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment {
 	display: flex;
 	overflow: hidden;
 	font-size: var(--vscode-fontSize-label2);
 	padding: 0 4px 0 0;
-	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-input-background, transparent));
 	border-radius: var(--vscode-cornerRadius-small);
 	height: var(--chat-pill-height);
 	/* Centers the label in the pill rather than in the line height of its surroundings, such as the text of a request. */

@@ -13,10 +13,7 @@
 	box-sizing: border-box;
 	gap: var(--vscode-spacing-size40);
 	padding: 0 var(--vscode-spacing-size60) 0 var(--vscode-spacing-size40);
-	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, var(--vscode-button-border, transparent));
 	border-radius: var(--vscode-cornerRadius-small);
-	background: var(--vscode-button-secondaryBackground);
-	color: var(--vscode-button-secondaryForeground);
 	font-size: var(--vscode-chat-font-size-body-xs);
 	font-weight: var(--vscode-fontWeight-regular);
 	line-height: var(--chat-pill-height);
@@ -25,10 +22,14 @@
 	cursor: pointer;
 }
 
-/* Outranks `.monaco-workbench a:active`, which resets the color and background of a pressed link. */
+/* Takes the color of the surrounding text, like attachment pills. Outranks the workbench link color. */
+.monaco-workbench .chat-rich-link {
+	color: inherit;
+}
+
+/* Outranks `.monaco-workbench a:active`, which resets the background of a pressed link. */
 .monaco-workbench .chat-rich-link:is(:hover, :active) {
-	background: var(--vscode-button-secondaryHoverBackground);
-	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-list-hoverBackground);
 	text-decoration: none;
 }
 
