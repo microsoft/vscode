@@ -47,28 +47,40 @@ export function withoutAutomaticAnswerNote(text: string): string {
 	return text.endsWith(automaticAnswerNote) ? text.slice(0, -automaticAnswerNote.length) : text;
 }
 
+function answeredByAssistant(answer: string): ResponsePart {
+	return {
+		kind: ResponsePartKind.SystemNotification,
+		content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
+		_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
+	};
+}
+
 /**
  * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's `predicted` marker, with the
- * answer their record holds. Its actor, host automation, is other host automation's too.
+ * answer their record holds. Its actor, host automation, is other host automation's too. A record marked `predicted` whose
+ * call has no tool events here, as in a staged Fusion pass that is never committed, is labeled by itself.
  */
 export class AutomaticAnswers {
 	private readonly _answers = new Map<string, string>();
 
-	recorded(e: SessionEventPayload<'human_response.recorded'>): void {
+	/** The SDK types `predicted` from its release after 2.0.15-preview.0. */
+	recorded(e: SessionEventPayload<'human_response.recorded'> & { readonly data: { readonly predicted?: boolean } }, hasToolCall: (toolCallId: string) => boolean): ResponsePart | undefined {
 		const r = e.data.response;
-		if (!e.agentId && e.data.toolCallId) {
-			setBounded(this._answers, e.data.toolCallId, r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '');
+		if (e.agentId || !e.data.toolCallId) {
+			return undefined;
 		}
+		const answer = r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '';
+		if (e.data.predicted && !hasToolCall(e.data.toolCallId)) {
+			return answeredByAssistant(answer);
+		}
+		setBounded(this._answers, e.data.toolCallId, answer);
+		return undefined;
 	}
 
 	completed(e: SessionEventPayload<'tool.execution_complete'>): ResponsePart | undefined {
 		const answer = this._answers.get(e.data.toolCallId);
 		this._answers.delete(e.data.toolCallId);
-		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? {
-			kind: ResponsePartKind.SystemNotification,
-			content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
-			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
-		} : undefined;
+		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? answeredByAssistant(answer) : undefined;
 	}
 }
 

@@ -1170,9 +1170,13 @@ export async function mapSessionEvents(
 				}
 				break;
 			}
-			case 'human_response.recorded':
-				automaticAnswers.recorded(e);
+			case 'human_response.recorded': {
+				const automaticAnswer = automaticAnswers.recorded(e, toolCallId => toolInfoByCallId.has(toolCallId));
+				if (automaticAnswer) {
+					targetBuilderFor(undefined)?.responseParts.push(automaticAnswer);
+				}
 				break;
+			}
 			case 'skill.invoked': {
 				const synth = synthesizeSkillToolCall(e.data, e.id, options?.resolveSkill);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);
