@@ -497,11 +497,11 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}
 	}
 
-	private reportDecision(selected: string[], text: string | undefined, suggested = false): void {
+	private reportDecision(selected: string[], text: string | undefined, suggested = false, asSuggested = false): void {
 		if (suggested) {
 			this._answerClaim.value?.reportInteraction('accepted');
 		}
-		this._answerClaim.value?.submit(selected, text ?? '');
+		this._answerClaim.value?.submit(selected, text ?? '', undefined, asSuggested);
 		this._answerClaim.clear();
 	}
 
@@ -878,7 +878,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			// Only the textarea-only flow (no planUri) attaches a draft to the action click.
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
-			this.reportDecision([action.label], textareaFeedback, this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined));
+			const starred = this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined);
+			// Another action that runs the plan follows a suggested approval too: any but one the suggestion takes another in place of.
+			const followed = !starred && this.suggestedAnswer?.decision === 'approve' && (action.id === undefined || !this.suggestedAnswer.approveInstead?.[action.id]);
+			this.reportDecision([action.label], textareaFeedback, starred, followed);
 			this._options.onSubmit({
 				action: action.label,
 				...(action.id ? { actionId: action.id } : {}),

@@ -82,8 +82,11 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	readonly onDidChangeAnswer: Event<void>;
 	/** With the suggestion's `words` the user took into their answer, when they took words. */
 	reportInteraction(state: 'shown' | 'accepted', words?: string): void;
-	/** With each question's own answer, in order, when there are several. */
-	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): void;
+	/**
+	 * With each question's own answer, in order, when there are several. With `asSuggested`, an answer that takes nothing of
+	 * the suggestion still answers as it does, as exactly its words would.
+	 */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[], asSuggested?: boolean): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
 	/**

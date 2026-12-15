@@ -260,6 +260,16 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([kept, focused()], [1, undefined]);
 	});
 
+	test('answer surfaces: an answer submitted as the suggestion\'s, taking nothing of it, is credited as exactly its words', () => {
+		const session = URI.parse('agent-host-copilot:/plan-followed');
+		const { service, submissions } = suggestionHarness(session);
+		for (const asSuggested of [true, false]) {
+			service.setSuggestion(session, { id: 'p1', answer: { reviewId: 'r1', decision: 'approve' } });
+			store.add(service.claimAnswerSurface(session, 'planDecision', 'r1')).submit(['Implement with Autopilot'], '', undefined, asSuggested);
+		}
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'p1', identical: true }, undefined]);
+	});
+
 	test('answer surfaces: a plan review\'s feedback box has focus as its review\'s one question', () => {
 		const session = URI.parse('agent-host-copilot:/plan-focus');
 		const { service } = suggestionHarness(session);

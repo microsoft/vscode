@@ -445,12 +445,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					this.reportInteraction(session, entry, state);
 				}
 			},
-			submit: (selected, words, questions) => {
+			submit: (selected, words, questions, asSuggested) => {
 				if (!active.has(target)) {
 					return;
 				}
 				const entry = entryForSurface();
-				const used = entry && answerUsesSuggestion(entry, selected, words, questions);
+				const used = entry && (answerUsesSuggestion(entry, selected, words, questions) ?? (asSuggested ? 'identical' : undefined));
 				dispose();
 				this._onDidSubmitRequest.fire({
 					session, requestId, text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,

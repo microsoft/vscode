@@ -1342,19 +1342,20 @@ suite('ChatPlanReviewPart', () => {
 		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
 			const focus: [number, boolean][] = [];
+			const submits: [readonly string[], boolean | undefined][] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
 					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
 					onDidChangeAnswer: VSCodeEvent.None,
 					dispose() { },
-					submit() { },
+					submit: (selected, _text, _questions, asSuggested) => submits.push([selected, asSuggested]),
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
 					noteWords() { },
 					focusAnswer: (index, focused) => focus.push([index, focused !== false]),
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
-			return { interactions, focus, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+			return { interactions, focus, submits, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
@@ -1374,6 +1375,24 @@ suite('ChatPlanReviewPart', () => {
 			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
 			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
 			assert.strictEqual(s.interactions.at(-1), 'accepted');
+		});
+
+		test('an approving suggestion is followed, untaken, by another action that runs the plan, and not by one that doesn\'t', async () => {
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			const chosen: { submits: unknown[]; accepted: boolean }[] = [];
+			for (const label of ['Implement with Autopilot', 'Approve Plan Only']) {
+				const s = suggesting('approve');
+				createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+				const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
+				(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
+				await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === label)!.run();
+				await tick();
+				chosen.push({ submits: s.submits, accepted: s.interactions.includes('accepted') });
+			}
+			assert.deepStrictEqual(chosen, [
+				{ submits: [[['Implement with Autopilot'], true]], accepted: false },
+				{ submits: [[['Approve Plan Only'], false]], accepted: false },
+			]);
 		});
 
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
