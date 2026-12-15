@@ -2101,12 +2101,13 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	}
 
 	toJSON(): Omit<ISerializableChatResponseData, 'timestamp'> {
+		type OptionalResponseFields = 'reopenCount' | 'latestModelCall' | 'contextUsage';
 		const modelState = this._modelState.get();
 		const pendingConfirmation = this.isPendingConfirmation.get();
 
 		return {
 			responseId: this.id,
-			reopenCount: this.reopenCount,
+			...(this.reopenCount !== undefined ? { reopenCount: this.reopenCount } : {}),
 			result: this.result,
 			responseMarkdownInfo: this.codeBlockInfos?.map<ISerializableMarkdownInfo>(info => ({ suggestionId: info.suggestionId })),
 			followups: this.followups,
@@ -2130,7 +2131,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
 			sessionCopilotCreditsStatus: this.usage?.sessionCopilotCreditsStatus,
 			elapsedMs: this.elapsedMs ?? (this.completionTimestamp ? Math.max(0, this.completionTimestamp - this.confirmationAdjustedTimestamp.get()) : undefined),
-		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
+		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | OptionalResponseFields>> & Pick<ISerializableChatResponseData, OptionalResponseFields>;
 	}
 }
 
