@@ -4013,6 +4013,7 @@ suite('CopilotAgent', () => {
 		client.pluginInstallations = [
 			{ name: 'local', marketplace: 'mp', enabled: true },
 			{ name: 'team', marketplace: 'team-mp', enabled: true },
+			{ name: 'disabled-team', marketplace: 'mp', enabled: false, team: true },
 		];
 		const agent = createTestAgent(disposables, { copilotClient: client });
 		afterTest(() => disposeAgent(agent));
@@ -4034,15 +4035,16 @@ suite('CopilotAgent', () => {
 		chatBackings(agent).set(chat.toString(), { sdkSessionId: 'selected' });
 
 		const checks = await agent.checkPluginUpdates(session, chat);
-		const results = await agent.updatePlugins(['local@mp', 'team@team-mp'], session, chat);
+		const results = await agent.updatePlugins(['local@mp', 'team@team-mp', 'disabled-team@mp'], session, chat);
 		assert.deepStrictEqual({ checks: checks.map(check => check.name), results, requests: client.pluginUpdateRequests, sessionUpdates }, {
-			checks: ['local', 'team'],
+			checks: ['local', 'team', 'disabled-team'],
 			results: [
 				{ name: 'local', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
 				{ name: 'team', marketplace: 'team-mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
+				{ name: 'disabled-team', marketplace: 'mp', success: true, previousVersion: '1.0.0', newVersion: '2.0.0', changed: true, warnings: undefined },
 			],
 			requests: [{ name: 'local@mp' }],
-			sessionUpdates: ['selected:team@team-mp'],
+			sessionUpdates: ['selected:team@team-mp', 'selected:disabled-team@mp'],
 		});
 	});
 
@@ -4380,14 +4382,14 @@ suite('CopilotAgent', () => {
 			{ name: 'feed', marketplace: 'awesome-copilot', enabled: true },
 			{ name: 'current', marketplace: 'auto', enabled: true },
 			{ name: 'stale', marketplace: 'auto', enabled: false },
-			{ name: 'team-stale', marketplace: 'auto', enabled: true, team: true },
+			{ name: 'team-stale', marketplace: 'auto', enabled: false, team: true },
 			{ name: 'manual-stale', marketplace: 'manual', enabled: true },
 			{ name: 'direct', marketplace: '', enabled: true },
 		];
 		client.pluginMarketplaces = [{ name: 'awesome-copilot', source: 'GitHub: github/awesome-copilot', isDefault: true }, { name: 'auto', source: 'GitHub: owner/auto' }, { name: 'manual', source: 'GitHub: owner/manual' }];
 		const liveSession = {
 			sessionId: 'live-auto-update',
-			listInstalledPlugins: async () => client.pluginInstallations,
+			listInstalledPlugins: async () => client.pluginInstallations.filter(plugin => plugin.enabled),
 			listPluginMarketplaces: async () => [
 				{ name: 'awesome-copilot', isDefault: true },
 				{ name: 'auto' },

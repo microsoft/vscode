@@ -4479,7 +4479,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				organizationOwned.add(spec);
 				continue;
 			}
-			if (session && effectivePlugin?.team === true) {
+			if (session && (effectivePlugin?.team ?? plugin.team) === true) {
 				sessionUpdatable.add(spec);
 				continue;
 			}
