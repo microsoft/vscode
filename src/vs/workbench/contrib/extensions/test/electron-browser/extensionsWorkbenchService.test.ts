@@ -36,7 +36,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { NativeURLService } from '../../../../../platform/url/common/urlService.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { ExtensionType, ExtensionIdentifier, TargetPlatform } from '../../../../../platform/extensions/common/extensions.js';
+import { ExtensionType, ExtensionIdentifier, TargetPlatform, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
 import { ExtensionKind } from '../../../../../platform/environment/common/environment.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { RemoteAgentService } from '../../../../services/remote/electron-browser/remoteAgentService.js';
@@ -50,7 +50,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { platform } from '../../../../../base/common/platform.js';
 import { arch } from '../../../../../base/common/process.js';
-import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IExtensionService, toExtensionDescription } from '../../../../services/extensions/common/extensions.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Mutable } from '../../../../../base/common/types.js';
@@ -1776,6 +1776,70 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 				return testObject.setEnablement(testObject.local[0], EnablementState.DisabledGlobally)
 					.then(() => assert.fail('An extension with dependent should not be disabled'), () => null);
 			});
+	});
+
+	function stubExtensionRestart(running: IExtensionDescription[] = [], veto = false) {
+		let stopped = false;
+		const stop = sinon.stub<[string, boolean?], Promise<boolean>>().callsFake(async () => {
+			stopped = !veto;
+			return stopped;
+		});
+		const start = sinon.stub<Parameters<IExtensionService['startExtensionHosts']>, Promise<void>>().resolves();
+		instantiationService.stub(IExtensionService, {
+			onDidChangeExtensions: Event.None,
+			extensions: running,
+			canAddExtension: () => stopped,
+			canRemoveExtension: () => stopped,
+			whenInstalledExtensionsRegistered: async () => true,
+			stopExtensionHosts: stop,
+			startExtensionHosts: start,
+		});
+		return { stop, start };
+	}
+
+	test('restart extensions captures the installed update before stopping the active version', async () => {
+		const installed = aLocalExtension('a', { version: '2.0.0' }, { location: URI.file('/extensions/pub.a-2.0.0') });
+		const running = toExtensionDescription(aLocalExtension('a', { version: '1.0.0' }, { location: URI.file('/extensions/pub.a-1.0.0') }));
+		const { stop, start } = stubExtensionRestart([running]);
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [installed]);
+		testObject = await aWorkbenchService();
+
+		await testObject.restartExtensions('Changing workspace folders');
+
+		assert.deepStrictEqual({
+			stop: stop.firstCall.args,
+			updates: start.firstCall.args[0],
+			stoppedFirst: stop.calledBefore(start),
+		}, { stop: ['Changing workspace folders', false], updates: { toAdd: [installed], toRemove: [running.identifier.value] }, stoppedFirst: true });
+	});
+
+	test('restart extensions restarts without pending changes while updateRunningExtensions remains a no-op', async () => {
+		const { stop, start } = stubExtensionRestart();
+		testObject = await aWorkbenchService();
+		await testObject.updateRunningExtensions();
+		const updateOnly = { stop: stop.callCount, start: start.callCount };
+		await testObject.restartExtensions();
+		assert.deepStrictEqual({ updateOnly, stop: stop.callCount, start: start.callCount, updates: start.firstCall.args[0] }, {
+			updateOnly: { stop: 0, start: 0 }, stop: 1, start: 1, updates: { toAdd: [], toRemove: [] }
+		});
+	});
+
+	test('restart extensions respects a stop veto', async () => {
+		const { stop, start } = stubExtensionRestart([], true);
+		testObject = await aWorkbenchService();
+		await testObject.restartExtensions();
+		assert.deepStrictEqual({ stop: stop.callCount, start: start.callCount }, { stop: 1, start: 0 });
+	});
+
+	test('restart extensions removes a disabled running extension without adding it back', async () => {
+		const installed = aLocalExtension('a');
+		const running = toExtensionDescription(installed);
+		const { start } = stubExtensionRestart([running]);
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [installed]);
+		testObject = await aWorkbenchService();
+		await testObject.setEnablement(testObject.local[0], EnablementState.DisabledGlobally);
+		await testObject.restartExtensions();
+		assert.deepStrictEqual(start.firstCall.args[0], { toAdd: [], toRemove: [running.identifier.value] });
 	});
 
 	test('test reload prompt when disabling running extension', async () => {

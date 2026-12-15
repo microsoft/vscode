@@ -209,6 +209,10 @@ export class AgentsWindowExtensionPageWorkbenchService implements IExtensionsWor
 		return this.delegate.updateRunningExtensions(message);
 	}
 
+	restartExtensions(message?: string): Promise<void> {
+		return this.delegate.restartExtensions(message);
+	}
+
 	getExtensionsNotification(): IExtensionsNotification | undefined {
 		return this.delegate.getExtensionsNotification();
 	}

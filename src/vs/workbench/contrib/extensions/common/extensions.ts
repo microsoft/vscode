@@ -170,6 +170,8 @@ export interface IExtensionsWorkbenchService {
 	getExtensionRuntimeStatus(extension: IExtension): IExtensionRuntimeStatus | undefined;
 	updateAll(): Promise<InstallExtensionResult[]>;
 	updateRunningExtensions(message?: string): Promise<void>;
+	/** Applies pending extension changes and restarts the hosts even when no changes are pending. */
+	restartExtensions(message?: string): Promise<void>;
 
 	readonly onDidChangeExtensionsNotification: Event<IExtensionsNotification | undefined>;
 	getExtensionsNotification(): IExtensionsNotification | undefined;
