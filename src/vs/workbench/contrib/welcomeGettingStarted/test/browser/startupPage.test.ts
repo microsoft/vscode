@@ -27,7 +27,7 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IOnboardingService } from '../../../welcomeOnboarding/common/onboardingService.js';
-import { restoreWalkthroughsConfigurationKey, StartupPageRunnerContribution } from '../../browser/startupPage.js';
+import { isReadmeStartupEditor, restoreWalkthroughsConfigurationKey, StartupPageRunnerContribution } from '../../browser/startupPage.js';
 
 suite('StartupPageRunnerContribution in Agents mode', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -63,5 +63,19 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 
 	test('opens no startup editor in the mode, where it would outside it', async () => {
 		assert.deepStrictEqual({ inMode: await opened(true), outsideMode: await opened(false) }, { inMode: 0, outsideMode: 1 });
+	});
+});
+
+suite('isReadmeStartupEditor', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('honors readme only from user or default settings', () => {
+		assert.deepStrictEqual([
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }),
+			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
+		], [true, true, false, false, false]);
 	});
 });

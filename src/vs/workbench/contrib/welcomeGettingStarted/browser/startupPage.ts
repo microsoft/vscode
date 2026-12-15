@@ -11,7 +11,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService, IConfigurationValue } from '../../../../platform/configuration/common/configuration.js';
 import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
 import { Disposable, } from '../../../../base/common/lifecycle.js';
@@ -149,7 +149,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			if (!this.editorService.activeEditor || this.layoutService.openedDefaultEditors) {
 				const startupEditorSetting = this.configurationService.inspect<string>(configurationKey);
 
-				if (startupEditorSetting.value === 'readme') {
+				if (isReadmeStartupEditor(startupEditorSetting)) {
 					await this.openReadme();
 				} else if (startupEditorSetting.value === 'welcomePage' || startupEditorSetting.value === 'welcomePageInEmptyWorkbench') {
 					await this.openGettingStarted(true);
@@ -289,7 +289,15 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
 	}
 
 	return startupEditor.value === 'welcomePage'
-		|| startupEditor.value === 'readme'
+		|| isReadmeStartupEditor(startupEditor)
 		|| (contextService.getWorkbenchState() === WorkbenchState.EMPTY && startupEditor.value === 'welcomePageInEmptyWorkbench')
 		|| startupEditor.value === 'terminal';
+}
+
+/**
+ * 'readme' is only honored from user or default settings: a workspace must not be able to
+ * auto-open its README preview, which could load remote content to track the user.
+ */
+export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>): boolean {
+	return startupEditor.value === 'readme' && (startupEditor.userValue === 'readme' || startupEditor.defaultValue === 'readme');
 }
