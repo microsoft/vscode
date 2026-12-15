@@ -1468,10 +1468,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// Update the maximum content width
 		this._register(autorun(reader => {
 			this.chatLayoutService.maxContentWidth.read(reader);
-			this.updateMaximumWidthStyle();
-			if (this.requestedLayoutDimension) {
-				this.layout(this.requestedLayoutDimension.height, this.requestedLayoutDimension.width);
-			}
+			this.relayoutForMaximumWidth();
 		}));
 
 		this._register(Event.runAndSubscribe(this.editorOptions.onDidChange, () => this.onDidStyleChange()));
@@ -5109,6 +5106,23 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	private get maximumWidth(): number {
 		return this.maximumWidthOverride ?? this.chatLayoutService.maxContentWidth.get();
+	}
+
+	private relayoutForMaximumWidth(): void {
+		// Inline chat is not width capped.
+		if (this.viewOptions.renderStyle === 'minimal') {
+			return;
+		}
+		this.updateMaximumWidthStyle();
+		if (this._dynamicMessageLayoutData?.enabled) {
+			// A content-sized widget measures its width from its container, which the stylesheet caps, and fits its height to its content.
+			if (this.bodyDimension) {
+				this.doLayout(this.bodyDimension.height, this.container.offsetWidth);
+				this.layoutDynamicChatTreeItemMode();
+			}
+		} else if (this.requestedLayoutDimension) {
+			this.layout(this.requestedLayoutDimension.height, this.requestedLayoutDimension.width);
+		}
 	}
 
 	private updateMaximumWidthStyle(): void {

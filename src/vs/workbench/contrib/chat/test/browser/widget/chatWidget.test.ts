@@ -1922,6 +1922,35 @@ suite('ChatWidget', () => {
 		});
 	});
 
+	test('a content-sized chat follows a chat.maxContentWidth change at the width it gets and fits its content', () => {
+		const layouts: Array<[number, number] | 'fitContent'> = [];
+		const container = mainWindow.document.createElement('div');
+		// The stylesheet now caps the container at the new width.
+		Object.defineProperty(container, 'offsetWidth', { value: 400 });
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			chatLayoutService: { maxContentWidth: observableValue('maxContentWidth', 400) },
+			container,
+			viewOptions: {},
+			_location: { location: ChatAgentLocation.Chat },
+			chatSuggestNextWidget: { height: 0 },
+			inputPartDisposable: { value: { setMaxHeight: () => { }, layout: () => { } } },
+			_layoutListForInputHeight: () => { },
+			_onDidLayout: { fire: ({ width, height }: { width: number; height: number }) => layouts.push([width, height]) },
+			// Like Quick Chat after its sash was dragged and reset.
+			_dynamicMessageLayoutData: { numOfMessages: 2, maxHeight: 800, enabled: true },
+			bodyDimension: new dom.Dimension(600, 300),
+			requestedLayoutDimension: new dom.Dimension(600, 700),
+			layoutDynamicChatTreeItemMode: () => layouts.push('fitContent'),
+		});
+
+		(Reflect.get(ChatWidget.prototype, 'relayoutForMaximumWidth') as (this: ChatWidget) => void).call(widget);
+
+		assert.deepStrictEqual({ layouts, cssMaxWidth: container.style.getPropertyValue('--chat-max-content-width') }, {
+			layouts: [[400, 300], 'fitContent'],
+			cssMaxWidth: '400px',
+		});
+	});
+
 	function createRerenderWidget() {
 		const domNode = mainWindow.document.createElement('div');
 		let rerenders = 0;
