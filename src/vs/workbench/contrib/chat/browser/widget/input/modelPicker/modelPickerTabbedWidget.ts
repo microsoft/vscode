@@ -461,8 +461,14 @@ export class TabbedModelPicker extends Disposable {
 		if (this._searchVisible || this._widget.isShowingDetails || this._getListLayout(destinations, context) === this._listLayout) {
 			return false;
 		}
-		// The row the user moved to stays focused, so Enter still picks it; the list falls back to the checked row if it is gone.
-		this._showCurrent(undefined, this._widget.focusedItemId);
+		// The row the user moved to stays focused, so Enter still picks it, on whichever tab now lists it, e.g. a router
+		// moving between Copilot Fusion and the Routers tab. The list falls back to the checked row if it is gone.
+		const focusedItemId = this._widget.focusedItemId;
+		const focusedDestination = this._destinationForModel(focusedItemId, destinations, context);
+		if (focusedDestination) {
+			this._activeDestination = focusedDestination;
+		}
+		this._showCurrent(undefined, focusedItemId);
 		return true;
 	}
 
@@ -515,7 +521,7 @@ export class TabbedModelPicker extends Disposable {
 		}
 		this._listLayout = this._getListLayout(destinations, context);
 		if (!this._activeDestination || !destinations.some(destination => destination.id === this._activeDestination)) {
-			this._activeDestination = this._destinationForSelectedModel(destinations, context) ?? destinations[0].id;
+			this._activeDestination = this._destinationForModel(context.selectedModelId, destinations, context) ?? destinations[0].id;
 		}
 
 		this._widget.show<IActionWidgetDropdownAction>({
@@ -909,13 +915,17 @@ export class TabbedModelPicker extends Disposable {
 		return this._hydraFusionModels(context).includes(model) && this._hostsHydraFusion(context) ? this._autoModel(context) : undefined;
 	}
 
-	private _destinationForSelectedModel(destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string | undefined {
-		if (context.selectedModelId === this._autoModel(context)?.identifier
-			|| this._hydraFusionModels(context).some(model => model.identifier === context.selectedModelId)
-			|| (this._listsRoutersUnderFusion(context) && context.models.some(model => model.identifier === context.selectedModelId && isModelRouter(model)))) {
+	/** The tab that lists a model's row, if any. */
+	private _destinationForModel(modelId: string | undefined, destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string | undefined {
+		if (modelId === undefined) {
+			return undefined;
+		}
+		if (modelId === this._autoModel(context)?.identifier
+			|| this._hydraFusionModels(context).some(model => model.identifier === modelId)
+			|| (this._listsRoutersUnderFusion(context) && context.models.some(model => model.identifier === modelId && isModelRouter(model)))) {
 			return MODEL_PICKER_BUILT_IN_DESTINATION;
 		}
-		return destinations.find(destination => destination.models.some(model => model.identifier === context.selectedModelId))?.id;
+		return destinations.find(destination => destination.models.some(model => model.identifier === modelId))?.id;
 	}
 
 	private _buildSections(destination: Pick<IModelPickerDestination, 'id' | 'models'>, context: ITabbedModelPickerContext): IModelPickerSections {

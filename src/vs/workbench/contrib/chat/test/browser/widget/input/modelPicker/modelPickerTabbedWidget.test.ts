@@ -3221,6 +3221,24 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('a focused router keeps focus as Copilot Fusion comes and goes, on whichever tab now lists it', () => {
+		const daily = routerModel('Daily', 'First to build.');
+		const fusion = createFusionModel();
+		const auto = createAutoModel();
+		const result = createPicker({ models: [fusion, ...models, daily], selectedModelId: fusion.identifier, onCreateModelRouter: () => { } });
+		const state = () => ({ active: tabState(result.popup).active, focused: result.popup.querySelector('.monaco-list-row.focused .title')?.textContent });
+		element(result.popup, '.monaco-list').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }));
+		const underFusion = state();
+		result.picker.refresh([auto, ...models, daily]);
+		const withoutFusion = state();
+		result.picker.refresh([fusion, ...models, daily]);
+		assert.deepStrictEqual({ underFusion, withoutFusion, backUnderFusion: state() }, {
+			underFusion: { active: 'Copilot', focused: 'Daily' },
+			withoutFusion: { active: 'Routers', focused: 'Daily' },
+			backUnderFusion: { active: 'Copilot', focused: 'Daily' },
+		});
+	});
+
 	test('a router\'s details left open while Copilot Fusion goes away return to a list with a Routers tab', () => {
 		const daily = routerModel('Daily', 'First to build.');
 		const result = createPicker({ models: [createFusionModel(), ...models, daily], onCreateModelRouter: () => { } });
