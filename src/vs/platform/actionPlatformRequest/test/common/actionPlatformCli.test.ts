@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { cliCredentialsFromEnv, cliHome, looksLikeApiToken, parseCliCredentialsFile, parseTokenScope } from '../../common/actionPlatformCli.js';
+import { isWindowsScript, windowsScriptCommandLine } from '../../common/actionPlatformAgentProcess.js';
 import { isAllowedActionPlatformUrl } from '../../common/actionPlatformRequest.js';
 
 suite('ActionPlatform CLI credentials', () => {
@@ -68,5 +69,24 @@ suite('ActionPlatform CLI credentials', () => {
 			isAllowedActionPlatformUrl('http://cloud.example.io/api'),
 			isAllowedActionPlatformUrl('file:///etc/passwd'),
 		], [true, false, true, true, true, false, false]);
+	});
+});
+
+suite('ActionPlatform Windows scripts', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('scripts run through cmd.exe with escaped arguments', () => {
+		assert.deepStrictEqual([
+			isWindowsScript('C:\\nodejs\\npm.cmd'),
+			isWindowsScript('C:\\git\\git.exe'),
+			windowsScriptCommandLine('C:\\nodejs\\npm.cmd', ['run', 'build']),
+			windowsScriptCommandLine('C:\\Program Files\\nodejs\\npm.cmd', ['test', 'a b & calc']),
+		], [
+			true,
+			false,
+			'"C:\\nodejs\\npm.cmd ^"run^" ^"build^""',
+			'"C:\\Program^ Files\\nodejs\\npm.cmd ^"test^" ^"a^ b^ ^&^ calc^""',
+		]);
 	});
 });

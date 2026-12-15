@@ -23,6 +23,8 @@ import {
 	ICommandRunResult,
 	isAgentCli,
 	isSafeArgv,
+	isWindowsScript,
+	windowsScriptCommandLine,
 	IToolDetection,
 	parseCliVersion,
 	sanitizeExtraEnv,
@@ -89,9 +91,19 @@ async function which(command: string): Promise<string | undefined> {
 	return undefined;
 }
 
+function launchTarget(file: string, args: readonly string[]): { readonly file: string; readonly args: string[]; readonly verbatim: boolean } {
+	if (isWindows && isWindowsScript(file)) {
+		return { file: 'cmd.exe', args: ['/d', '/s', '/c', windowsScriptCommandLine(file, args)], verbatim: true };
+	}
+
+	return { file, args: [...args], verbatim: false };
+}
+
 function run(file: string, args: readonly string[], cwd: string | undefined, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ICommandRunResult> {
+	const target = launchTarget(file, args);
+
 	return new Promise(resolve => {
-		execFile(file, [...args], { cwd, env, timeout: timeoutMs, maxBuffer: OUTPUT_LIMIT }, (error, stdout, stderr) => {
+		execFile(target.file, target.args, { cwd, env, timeout: timeoutMs, maxBuffer: OUTPUT_LIMIT, windowsVerbatimArguments: target.verbatim }, (error, stdout, stderr) => {
 			const code = error ? (typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : null) : 0;
 
 			resolve({ code, output: `${stdout}${stderr}`, timedOut: !!error && (error as { killed?: boolean }).killed === true });
@@ -159,7 +171,8 @@ export class AgentProcesses {
 			throw new Error(`${request.command} is not installed`);
 		}
 
-		const child = spawn(file, [...request.args], { cwd: request.cwd, env: await childEnv(request.env), detached: !isWindows, stdio: ['pipe', 'pipe', 'pipe'] });
+		const target = launchTarget(file, request.args);
+		const child = spawn(target.file, target.args, { cwd: request.cwd, env: await childEnv(request.env), detached: !isWindows, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: target.verbatim });
 		const entry: { child: ChildProcess; timer?: ReturnType<typeof setTimeout> } = { child };
 		let timedOut = false;
 

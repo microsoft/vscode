@@ -117,3 +117,25 @@ export function sanitizeExtraEnv(env: Readonly<Record<string, string>> | undefin
 export function isSafeArgv(argv: readonly unknown[]): argv is readonly string[] {
 	return Array.isArray(argv) && argv.length > 0 && argv.every(part => typeof part === 'string' && !part.includes('\0'));
 }
+
+const WINDOWS_SCRIPT = /\.(cmd|bat)$/i;
+const WINDOWS_META = /([()\][%!^"`<>&|;, *?])/g;
+
+export function isWindowsScript(file: string): boolean {
+	return WINDOWS_SCRIPT.test(file);
+}
+
+function escapeWindowsArgument(argument: string): string {
+	const quoted = `"${argument.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+
+	return quoted.replace(WINDOWS_META, '^$1');
+}
+
+/**
+ * The cmd.exe command line that runs a .cmd or .bat file with the given arguments, with every cmd and argument-parser metacharacter escaped.
+ */
+export function windowsScriptCommandLine(file: string, args: readonly string[]): string {
+	const command = file.replace(WINDOWS_META, '^$1');
+
+	return `"${[command, ...args.map(escapeWindowsArgument)].join(' ')}"`;
+}
