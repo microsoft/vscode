@@ -305,9 +305,16 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
  * to auto-open its README preview, which could load remote content to track the user.
  */
 export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>, isWorkspaceTrusted: boolean): boolean {
+	if (startupEditor.value !== 'readme') {
+		return false;
+	}
 	// The setting is restricted, so workspace and folder values only apply in a trusted workspace,
 	// and policy and memory values take precedence over them.
 	const isFromWorkspace = isWorkspaceTrusted && startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
 		&& (startupEditor.workspaceFolderValue ?? startupEditor.workspaceValue) !== undefined;
-	return startupEditor.value === 'readme' && !isFromWorkspace;
+	if (!isFromWorkspace) {
+		return true;
+	}
+	// A workspace repeating 'readme' still honors the value the user, a shared profile or the default resolves to
+	return (startupEditor.userValue ?? startupEditor.applicationValue ?? startupEditor.defaultValue) === 'readme';
 }

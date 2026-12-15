@@ -82,8 +82,11 @@ suite('isReadmeStartupEditor', () => {
 			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
 			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }, true),
 			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }, true),
+			// a workspace repeating the global readme preference
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
+			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }, true),
 			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }, true),
-		], [true, true, true, true, true, false, false, false, false]);
+		], [true, true, true, true, true, false, false, false, true, true, false]);
 	});
 
 	test('ignores workspace values in an untrusted workspace, where they do not apply', () => {
