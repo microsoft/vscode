@@ -138,7 +138,7 @@ suite('ExtHostExtensionService - extension path index', () => {
 		await service.initialize();
 		await service.$startExtensionHost(delta());
 		let activated = false;
-		service.extensionModule = { activate: () => { activated = true; } };
+		service.extensionModule = { activate: async () => { activated = true; return {}; } };
 		await service.$activate(healthy.identifier, { startup: false, extensionId: healthy.identifier, activationEvent: 'test' });
 		assert.deepStrictEqual({
 			healthy: index.findSubstr(URI.joinPath(healthy.extensionLocation, 'main.js'))?.identifier.value,
