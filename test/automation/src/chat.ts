@@ -32,6 +32,8 @@ const AUXILIARYBAR_PART = '.part.auxiliarybar';
 const WORKBENCH_VERTICAL_SASH = '.monaco-sash.vertical:not(.part .monaco-sash)';
 const ACTION_WIDGET = '.action-widget';
 const ACTION_WIDGET_ROW = '.action-widget .monaco-list-row.action';
+// The tooltip of a workbench control, such as a toolbar button.
+const WORKBENCH_HOVER = '.monaco-hover.workbench-hover';
 // Context-usage gauge in the panel chat input. The inline widget only renders a
 // percentage; the absolute context-window denominator lives in the click-through
 // details popup (rendered in a body-level hover).
@@ -119,7 +121,13 @@ export class Chat {
 	 */
 	private async clickInputPastContent(inputSelector: string): Promise<void> {
 		await this.code.waitForElement(inputSelector);
-		const box = await this.code.driver.currentPage.locator(inputSelector).first().boundingBox();
+		const page = this.code.driver.currentPage;
+		// The pointer can still rest on the send button from the previous message. Its tooltip
+		// covers the corner clicked below and would take the click, so park the pointer away
+		// and wait for the tooltip to hide.
+		await page.mouse.move(0, 0);
+		await page.locator(WORKBENCH_HOVER).first().waitFor({ state: 'hidden' });
+		const box = await page.locator(inputSelector).first().boundingBox();
 		if (!box) {
 			throw new Error(`Chat input is not visible: ${inputSelector}`);
 		}
