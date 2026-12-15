@@ -729,7 +729,13 @@ export async function createServer(address: string | net.AddressInfo | null, arg
 
 	if (hasWebClient && address && typeof address !== 'string') {
 		// ships the web ui!
-		const queryPart = (connectionToken.type !== ServerConnectionTokenType.None ? `?${connectionTokenQueryName}=${connectionToken.value}` : '');
+		// The token goes into the address only when the server generated it, the one case in which
+		// whoever started it has no other way to learn it. A token passed in is known already, and
+		// stdout is not private: in a container it ends up in the platform's logs.
+		const tokenWasGiven = typeof args['connection-token'] !== 'undefined' || typeof args['connection-token-file'] !== 'undefined';
+		const queryPart = connectionToken.type === ServerConnectionTokenType.None ? ''
+			: tokenWasGiven ? ` (add ?${connectionTokenQueryName}=<connection token>)`
+				: `?${connectionTokenQueryName}=${connectionToken.value}`;
 		console.log(`Web UI available at http://localhost${address.port === 80 ? '' : `:${address.port}`}${serverBasePath ?? ''}${queryPart}`);
 	}
 
