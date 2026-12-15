@@ -12,6 +12,13 @@ export const PIPELINE_ASK_STAGES: readonly LaneStage[] = [LaneStage.Commit, Lane
 export const DEFAULT_PIPELINE_PRESET: PipelinePreset = 'full';
 
 /**
+ * The preset a new task starts with: delivery stays on the pull request unless automatic deploy is on.
+ */
+export function defaultPipelinePreset(autoDeploy: boolean): PipelinePreset {
+	return autoDeploy ? DEFAULT_PIPELINE_PRESET : 'pullRequest';
+}
+
+/**
  * The stages a preset reaches, in delivery order.
  */
 export function pipelineStages(preset: PipelinePreset): readonly LaneStage[] {

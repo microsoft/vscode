@@ -35,7 +35,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
-import { buildPipeline, DEFAULT_PIPELINE_PRESET } from '../common/actionPlatformNewTaskPipeline.js';
+import { buildPipeline, DEFAULT_PIPELINE_PRESET, defaultPipelinePreset } from '../common/actionPlatformNewTaskPipeline.js';
 import { draftLane, findTaskForIssue, LaneStage, PipelinePreset } from '../common/actionPlatformTasks.js';
 import { applyLaneOrder, ILaneOrderChoice, laneOrderError } from '../common/actionPlatformNewTaskInitiative.js';
 import { IApplicationRow, initialExpansion, IFormOrigin, IIssueInput, IssueNotice, isFormEdited, issueSwitchAction, planIssueApplications, RequestTracker } from '../common/actionPlatformNewTaskForm.js';
@@ -347,7 +347,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 				title: options.issue.title,
 				description: options.description ?? '',
 				selection: newSelection([]),
-				pipeline: newPipeline(),
+				pipeline: newPipeline(defaultPipelinePreset(defaults.autoDeploy)),
 				provider: defaults.provider ?? 'claude',
 				model: '',
 				createIssue: defaults.createIssue,
@@ -366,7 +366,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 				title: '',
 				description: options.description ?? '',
 				selection: newSelection(preselected),
-				pipeline: newPipeline(),
+				pipeline: newPipeline(defaultPipelinePreset(defaults.autoDeploy)),
 				provider: defaults.provider ?? 'claude',
 				model: '',
 				createIssue: defaults.createIssue,
