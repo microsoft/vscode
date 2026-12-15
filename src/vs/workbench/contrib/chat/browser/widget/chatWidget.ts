@@ -66,7 +66,7 @@ import { checkModeOption } from '../../common/chat.js';
 import { IChatAgentAttachmentCapabilities, IChatAgentCommand, IChatAgentData, IChatAgentService, UserSelectedTools } from '../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, inChatEditingSessionContextKey, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
-import { IChatLayoutService } from '../../common/widget/chatLayoutService.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../common/widget/chatLayoutService.js';
 import { IChatModel, IChatModelInputState, IChatResponseModel, logChangesToStateModel } from '../../common/model/chatModel.js';
 import { isChatModelIdle } from '../../common/model/chatModelIdle.js';
 import { ChatMode, getModeNameForTelemetry, IChatMode } from '../../common/chatModes.js';
@@ -511,7 +511,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private readonly chatSuggestNextWidget: ChatSuggestNextWidget;
 
 	private bodyDimension: dom.Dimension | undefined;
-	private maximumWidth = 950;
+	/** The size last passed to {@link layout}, before the maximum width is applied. */
+	private requestedLayoutDimension: dom.Dimension | undefined;
+	private maximumWidthOverride: number | undefined;
 	private visibleChangeCount = 0;
 	private requestInProgress: IContextKey<boolean>;
 	private hasActiveRequest: IContextKey<boolean>;
@@ -1332,7 +1334,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		this._register(this.chatSuggestNextWidget.onDidChangeHeight(() => {
 			if (this.bodyDimension) {
-				this.layout(this.bodyDimension.height, this.bodyDimension.width);
+				this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 			}
 		}));
 		this._register(this.chatSuggestNextWidget.onDidSelectPrompt(({ handoff, agentId, withAutopilot }) => {
@@ -1461,6 +1463,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.container.style.fontSize = `${fontSize}px`;
 
 			this.rerenderListIfConnected();
+		}));
+
+		// Update the maximum content width
+		this._register(autorun(reader => {
+			this.chatLayoutService.maxContentWidth.read(reader);
+			this.relayoutForMaximumWidth();
 		}));
 
 		this._register(Event.runAndSubscribe(this.editorOptions.onDidChange, () => this.onDidStyleChange()));
@@ -2146,7 +2154,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// Trigger layout update
 		if (this.bodyDimension) {
-			this.layout(this.bodyDimension.height, this.bodyDimension.width);
+			this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 		}
 	}
 
@@ -5088,11 +5096,51 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputPartMaxHeightOverride = maxHeight;
 	}
 
-	setMaximumWidth(maximumWidth: number): void {
-		this.maximumWidth = maximumWidth;
+	/**
+	 * Overrides the maximum content width from `chat.maxContentWidth`. Pass `undefined` to follow the setting again.
+	 */
+	setMaximumWidth(maximumWidth: number | undefined): void {
+		this.maximumWidthOverride = maximumWidth;
+		this.updateMaximumWidthStyle();
+	}
+
+	private get maximumWidth(): number {
+		return this.maximumWidthOverride ?? this.chatLayoutService.maxContentWidth.get();
+	}
+
+	private relayoutForMaximumWidth(): void {
+		// Inline chat is not width capped.
+		if (this.viewOptions.renderStyle === 'minimal') {
+			return;
+		}
+		this.updateMaximumWidthStyle();
+		if (this._dynamicMessageLayoutData?.enabled) {
+			// A content-sized widget measures its width from its container, which the stylesheet caps, and fits its height to its content.
+			if (this.bodyDimension) {
+				this.doLayout(this.bodyDimension.height, this.container.offsetWidth);
+				this.layoutDynamicChatTreeItemMode();
+			}
+		} else if (this.requestedLayoutDimension) {
+			this.layout(this.requestedLayoutDimension.height, this.requestedLayoutDimension.width);
+		}
+	}
+
+	private updateMaximumWidthStyle(): void {
+		// Inline chat is not width capped, so it keeps the stylesheet default.
+		if (this.container && this.viewOptions.renderStyle !== 'minimal') {
+			this.container.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.maximumWidth));
+		}
 	}
 
 	layout(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
+		this.doLayout(height, width);
+	}
+
+	/**
+	 * Lays out the widget without recording the size as the host's, for relayouts with the already capped {@link bodyDimension}.
+	 */
+	private doLayout(height: number, width: number): void {
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth); // no min width of inline chat
 
 		this.bodyDimension = new dom.Dimension(width, height);
@@ -5123,6 +5171,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 * surfaces and must not call {@link ChatInputPart.layout}.
 	 */
 	layoutForInputHeight(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth);
 		this.bodyDimension = new dom.Dimension(width, height);
 		this._layoutListForInputHeight();
@@ -5195,7 +5244,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				const inputPartHeight = this.input.height.get();
 				const chatSuggestNextWidgetHeight = this.chatSuggestNextWidget.height;
 				const newHeight = Math.min(renderHeight + diff, possibleMaxHeight - inputPartHeight - chatSuggestNextWidgetHeight);
-				this.layout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
+				this.doLayout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
 			});
 		}));
 	}
@@ -5215,7 +5264,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			hasChanged = true;
 		}
 		if (hasChanged) {
-			this.layout(height, width);
+			this.doLayout(height, width);
 		}
 	}
 
@@ -5249,7 +5298,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			? this._dynamicMessageLayoutData.maxHeight
 			: messages.reduce((acc, message) => acc + message.currentRenderedHeight!, 0);
 
-		this.layout(
+		this.doLayout(
 			Math.min(
 				// we add an additional 18px in order to show that there is scrollable content
 				inputHeight + chatSuggestNextWidgetHeight + listHeight + (totalMessages.length > 2 ? 18 : 0),
