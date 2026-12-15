@@ -9,7 +9,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { Separator, toAction } from '../../../../base/common/actions.js';
 import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
@@ -428,5 +428,33 @@ suite('Pane composite part layout', () => {
 			{ badge: 'other', hasBadge: true, aria: 'vscode, Folder Location, other' },
 			{ badge: null, hasBadge: false, aria: null },
 		]);
+	});
+
+	test('the title context menu adds the enabled, non-duplicate context actions of a view merged with its container, preferring the container\'s Reset Location', () => {
+		let merged = true;
+		let containerMoved = false;
+		const action = (id: string, enabled = true) => toAction({ id, label: id, enabled, run: () => { } });
+		const composite: PaneComposite = Object.assign(Object.create(PaneComposite.prototype), {
+			viewPaneContainer: {
+				viewContainer: { id: 'test.container' },
+				isViewMergedWithContainer: () => merged,
+				menuActions: { getContextMenuActions: () => [action('test.view.toggleVisibility'), new Separator(), action('hideSideBar'), ...(containerMoved ? [action('test.container.resetViewContainerLocation')] : [])] },
+				panes: [{ id: 'test.view', menuActions: { getContextMenuActions: () => [action('test.view.removeView', false), action('test.view.resetViewLocation'), new Separator(), action('test.view.toggleVisibility')] } }],
+			}
+		});
+		const ids = () => composite.getContextMenuActions().map(action => action.id);
+
+		const states = { merged: ids(), mergedInMovedContainer: [] as string[], notMerged: [] as string[] };
+		containerMoved = true;
+		states.mergedInMovedContainer = ids();
+		containerMoved = false;
+		merged = false;
+		states.notMerged = ids();
+
+		assert.deepStrictEqual(states, {
+			merged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar', Separator.ID, 'test.view.resetViewLocation'],
+			mergedInMovedContainer: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar', 'test.container.resetViewContainerLocation'],
+			notMerged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar'],
+		});
 	});
 });
