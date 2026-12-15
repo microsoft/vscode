@@ -664,20 +664,20 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const offAgain = { checked: row().checked, open: isMenuOpen(), updates: menuUpdates(), sharing: sharing.enabled.get() };
 		assert.deepStrictEqual({ devTunnel, devTunnelStopped, off, on, offAgain, events: selectMethodEvents() }, {
 			devTunnel: {
-				item: { label: 'Share This Computer', detail: undefined, badge: undefined, role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: true,
 				description: 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.',
 				hoverMatches: true,
 			},
 			devTunnelStopped: { open: false, tunnel: 'disconnected' },
 			off: {
-				item: { label: 'Share This Computer', detail: undefined, badge: undefined, role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: false,
 				description: 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.',
 				hoverMatches: true,
 			},
 			on: {
-				item: { label: 'Share This Computer', detail: undefined, badge: undefined, role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: true,
 				description: 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.',
 				hoverMatches: true,
