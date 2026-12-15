@@ -2932,6 +2932,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			if (this.toggleSidePane()) {
 				// Closing this side pane shows the Sessions list again, as when the user opened it.
 				this._sidebarHiddenForSidePane = true;
+				this._savePartVisibility();
 				status(localize('sidePaneShownForHiddenSessionsList', "Side panel reopened"));
 			}
 		}
