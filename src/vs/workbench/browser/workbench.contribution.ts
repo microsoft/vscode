@@ -490,6 +490,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				],
 				agentsWindow: { default: 'maximize', readOnly: true },
 			},
+			'workbench.editor.autoExpandMinimizedGroups': {
+				'type': 'boolean',
+				'default': true,
+				'description': localize('autoExpandMinimizedGroups', "Controls whether an editor group that is at its minimum size automatically expands when it becomes active or an editor is opened in it, for example when clicking into it. When disabled, the group keeps its size.")
+			},
 			'workbench.editor.limit.enabled': {
 				'type': 'boolean',
 				'default': false,
