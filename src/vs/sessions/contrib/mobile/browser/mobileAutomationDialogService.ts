@@ -29,6 +29,8 @@ export class MobileAutomationDialogService extends AutomationDialogService {
 	protected override readonly formPresentation: IAutomationFormPresentation = {
 		createScheduleSelect: (options, selected, ariaLabel) => new SelectBoxNative(options, selected, defaultSelectBoxStyles, { ariaLabel, nativeActivation: true }),
 		showPromptLabel: true,
+		// The sheet scrolls like the rest of the phone UI, with the platform's scroll indicator.
+		nativeScrollbar: true,
 	};
 
 	protected override createSurface(options: IAutomationDialogSurfaceOptions): IAutomationDialogSurface {
@@ -108,11 +110,6 @@ export class MobileAutomationDialogService extends AutomationDialogService {
 		save.label = controls.saveLabel;
 		store.add(save.onDidClick(() => controls.save()));
 		return { save, cancel };
-	}
-
-	/** The sheet scrolls like the rest of the phone UI, natively and with the platform's scroll indicator. */
-	protected override renderScrollable(container: HTMLElement, scrollable: HTMLElement): void {
-		container.appendChild(scrollable);
 	}
 
 	protected override getFocusOrder(elements: IAutomationDialogFocusElements): HTMLElement[] {

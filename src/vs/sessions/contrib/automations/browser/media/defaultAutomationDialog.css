@@ -162,27 +162,6 @@
 }
 
 /*
- * The form shows the VS Code scrollbar, in the dialog and inline in the
- * Automations modal. Its wrapper takes the scrolling region's place in the body;
- * the region still scrolls natively, for touch, without its native scrollbar.
- */
-.automation-dialog-scrollbar {
-	display: flex;
-	flex: 1 1 auto;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-}
-
-.automation-dialog-scrollbar > .automation-dialog-scrollable {
-	scrollbar-width: none;
-}
-
-.automation-dialog-scrollbar > .automation-dialog-scrollable::-webkit-scrollbar {
-	display: none;
-}
-
-/*
  * Z-index bridge for popups while the automation dialog is open.
  * The dialog modal block is z-index 2575 (see base/.../dialog.css)
  * and shares that value with .context-view (set inline in
