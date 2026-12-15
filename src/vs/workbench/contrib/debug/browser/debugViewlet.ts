@@ -26,7 +26,7 @@ import { WorkbenchStateContext } from '../../../common/contextkeys.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { FocusSessionActionViewItem, StartDebugActionViewItem } from './debugActionViewItems.js';
-import { DEBUG_CONFIGURE_COMMAND_ID, DEBUG_CONFIGURE_LABEL, DEBUG_RUN_COMMAND_ID, DEBUG_RUN_LABEL, DEBUG_START_COMMAND_ID, DEBUG_START_LABEL, DISCONNECT_ID, FOCUS_SESSION_ID, SELECT_AND_START_ID, STOP_ID } from './debugCommands.js';
+import { DEBUG_CONFIGURE_COMMAND_ID, DEBUG_CONFIGURE_LABEL, DEBUG_LAUNCHER_VISIBLE, DEBUG_START_COMMAND_ID, DEBUG_START_LABEL, DISCONNECT_ID, FOCUS_SESSION_ID, SELECT_AND_START_ID, STOP_ID } from './debugCommands.js';
 import { debugConfigure } from './debugIcons.js';
 import { createDisconnectMenuItemAction } from './debugToolBar.js';
 import { WelcomeView } from './welcomeView.js';
@@ -168,39 +168,14 @@ export class DebugViewPaneContainer extends ViewPaneContainer {
 	}
 }
 
-const launcherVisible = ContextKeyExpr.and(
-	ContextKeyExpr.equals('viewContainer', VIEWLET_ID),
-	CONTEXT_DEBUG_UX.notEqualsTo('simple'),
-	WorkbenchStateContext.notEqualsTo('empty'),
-	ContextKeyExpr.or(
-		CONTEXT_DEBUG_STATE.isEqualTo('inactive'),
-		ContextKeyExpr.notEquals('config.debug.toolBarLocation', 'docked')
-	),
-	ContextKeyExpr.or(
-		ContextKeyExpr.not('config.debug.hideLauncherWhileDebugging'),
-		ContextKeyExpr.not('inDebugMode')
-	)
-);
-
 MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
-	when: launcherVisible,
+	when: DEBUG_LAUNCHER_VISIBLE,
 	order: 10,
 	group: 'navigation',
 	command: {
 		precondition: CONTEXT_DEBUG_STATE.notEqualsTo(getStateLabel(State.Initializing)),
 		id: DEBUG_START_COMMAND_ID,
 		title: DEBUG_START_LABEL
-	}
-});
-
-// Runs the configuration selected in the launcher without debugging
-MenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {
-	when: launcherVisible,
-	order: 5,
-	command: {
-		precondition: CONTEXT_DEBUG_STATE.notEqualsTo(getStateLabel(State.Initializing)),
-		id: DEBUG_RUN_COMMAND_ID,
-		title: DEBUG_RUN_LABEL
 	}
 });
 
