@@ -118,6 +118,11 @@ export class ToolBar extends Disposable {
 	private hiddenActions: IAction[] = [];
 	private minItemsWidth = 0;
 	private readonly dropdownMenuDisposables = this._register(new DisposableMap<IActionViewItem>());
+	/**
+	 * The actions that view items were created for, where they render another action, such as a picker. Such an item
+	 * still counts for the positions of the actions after it.
+	 */
+	private readonly viewItemSourceActions = new WeakMap<IActionViewItem, IAction>();
 
 	constructor(private readonly container: HTMLElement, contextMenuProvider: IContextMenuProvider, options: IToolBarOptions = { orientation: ActionsOrientation.HORIZONTAL }) {
 		super();
@@ -169,6 +174,9 @@ export class ToolBar extends Disposable {
 					const result = options.actionViewItemProvider(action, viewItemOptions);
 
 					if (result) {
+						if (result.action !== action) {
+							this.viewItemSourceActions.set(result, action);
+						}
 						return result;
 					}
 				}
@@ -464,8 +472,12 @@ export class ToolBar extends Disposable {
 	}
 
 	private updateSeparatorVisibility(): void {
+		const separatorIndexes = this.getPrimarySeparatorIndexes();
+		if (separatorIndexes.length === 0) {
+			return; // finding the shown separators reads the style of every action
+		}
 		const shown = this.getShownSeparators(this.hiddenActions, this.hasOverflow());
-		for (const index of this.getPrimarySeparatorIndexes()) {
+		for (const index of separatorIndexes) {
 			const element = this.getItemElement(index);
 			if (element) {
 				element.style.display = shown.has(this.actionBar.getAction(index)!) ? '' : 'none';
@@ -497,7 +509,7 @@ export class ToolBar extends Disposable {
 	}
 
 	private getRenderedPrimaryActionCountBefore(position: number): number {
-		const renderedActions = new Set(this.actionBar.viewItems.map(item => item.action));
+		const renderedActions = new Set(this.actionBar.viewItems.map(item => this.viewItemSourceActions.get(item) ?? item.action));
 		return this.originalPrimaryActions
 			.slice(0, position)
 			.reduce((count, action) => count + (renderedActions.has(action) ? 1 : 0), 0);
@@ -599,6 +611,22 @@ export class ToolBar extends Disposable {
 		}
 	}
 
+	/**
+	 * The minimum width of all rendered items, including those hidden by styles, or `undefined`
+	 * when it depends on layout because there are separators.
+	 */
+	private getMinimumWidthWithoutLayout(): number | undefined {
+		let width = 0;
+		for (let i = 0; i < this.actionBar.length(); i++) {
+			const action = this.actionBar.getAction(i);
+			if (action instanceof Separator) {
+				return undefined;
+			}
+			width += this.getActionMinWidth(action);
+		}
+		return width;
+	}
+
 	private updateActions(containerWidth: number) {
 		// Actions bar is empty
 		if (this.actionBar.isEmpty()) {
@@ -614,6 +642,13 @@ export class ToolBar extends Disposable {
 		// element which is set based on the `responsiveBehavior.minItems` option
 		const parsedMinWidth = parseInt(this.element.style.minWidth);
 		containerWidth = Math.max(containerWidth, Number.isNaN(parsedMinWidth) ? 0 : parsedMinWidth);
+
+		// Nothing changes when no action is hidden and all items fit at their minimum width,
+		// which is checked here without forcing a style or layout computation
+		const minimumWidthWithoutLayout = this.options.responsiveBehavior?.kind === 'all' && this.hiddenActions.length === 0 ? this.getMinimumWidthWithoutLayout() : undefined;
+		if (minimumWidthWithoutLayout !== undefined && minimumWidthWithoutLayout <= containerWidth) {
+			return;
+		}
 
 		// Without a reserved minimum width the toolbar can be narrower than the
 		// width of its minimum items, in which case they overflow too.

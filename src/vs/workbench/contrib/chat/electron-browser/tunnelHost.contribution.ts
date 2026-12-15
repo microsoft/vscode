@@ -297,7 +297,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many other devices are connected while this computer is shared."),
+			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many of your other devices are connected while this computer is shared."),
 		},
 		[RemoteConnectionsOfferDevTunnelSettingId]: {
 			type: 'boolean',

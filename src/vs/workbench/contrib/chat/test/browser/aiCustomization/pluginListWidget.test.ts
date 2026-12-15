@@ -49,9 +49,9 @@ suite('pluginListWidget', () => {
 		}
 	}();
 
-	test('checks and applies updates from a manual plugin menu and reports its result', async () => {
+	test('checks and applies updates from a Team plugin menu and reports its result', async () => {
 		const session = harnessService.activeSessionResource.get();
-		const base = createHarnessItem('azure', { contentUri: URI.from({ scheme: 'agent-host', path: '/plugins/azure' }) });
+		const base = createHarnessItem('azure', { contentUri: URI.from({ scheme: 'agent-host', path: '/plugins/azure' }), teamProvided: true });
 		const item: IHarnessPluginItem = { ...base, plugin: { ...base.plugin, marketplaceId: 'org' } };
 		const managed: IHarnessPluginItem = { ...item, plugin: { ...item.plugin, enablement: { ...item.plugin.enablement, organizationRequiredEnabled: true } } };
 		const notifications: string[] = [];
@@ -63,7 +63,7 @@ suite('pluginListWidget', () => {
 		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
 		const state = observableValue<IPluginUpdatesState>('updates', {
 			provider, sessionResource: session, checks: [], loading: false,
-			marketplaces: [{ name: 'org', source: 'org/plugins', available: true, isDefault: false, managed: false, autoUpdate: false }],
+			marketplaces: [{ name: 'org', source: 'org/plugins', available: true, isDefault: false, managed: false, team: true }],
 		});
 		const calls: ({ name: string; marketplace: string } | undefined)[] = [];
 		const results: (readonly ICustomizationPluginUpdateResult[] | Error)[] = [

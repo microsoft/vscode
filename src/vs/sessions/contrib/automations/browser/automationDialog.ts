@@ -312,14 +312,16 @@ export function getAutomationEndDateError(endDate: string | undefined, initial: 
 }
 
 /**
- * Field presentation choices that a workbench entry makes for the Automations
- * form. Every field is optional; omitting one keeps the default presentation.
+ * Presentation choices that a workbench entry makes for the Automations form
+ * and its fields. Every field is optional; omitting one keeps the default presentation.
  */
 export interface IAutomationFormPresentation {
 	/** Creates the trigger, time, and day selects. Defaults to the themed {@link SelectBox}. */
 	readonly createScheduleSelect?: (options: ISelectOptionItem[], selected: number, ariaLabel: string) => ISelectBoxDelegate;
 	/** Shows a visible label above the prompt editor. */
 	readonly showPromptLabel?: boolean;
+	/** Shows the platform's scroll indicator when the form scrolls. Defaults to the VS Code scrollbar. */
+	readonly nativeScrollbar?: boolean;
 }
 
 interface IRenderFormHandle {

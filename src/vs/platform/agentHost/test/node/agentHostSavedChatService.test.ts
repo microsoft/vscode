@@ -24,7 +24,7 @@ import { CHAT_WORKING_DIRECTORIES_METADATA_KEY } from '../../node/agentHostPeerC
 import { SessionDatabase } from '../../node/sessionDatabase.js';
 import { createTestSessionStateStore } from './chatMetadataTestHelpers.js';
 import { replayThreadToTurns } from '../../node/codex/codexReplayMapper.js';
-import type { Thread } from '../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../node/codex/protocol/generated/codexProtocol.js';
 import { SESSION_WORKING_DIRECTORIES_KEY } from '../../node/shared/persistSessionMetadata.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY } from '../../node/shared/sessionAdditionalWorktrees.js';
 import { readPersistedWorktreeMetadata } from '../../node/shared/worktreeIsolation.js';

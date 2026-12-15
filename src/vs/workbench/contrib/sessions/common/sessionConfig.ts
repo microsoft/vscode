@@ -32,6 +32,9 @@ export const SESSIONS_SPLIT_SIZING_SETTING = 'sessions.splitSizing';
 export const SESSIONS_DETAILS_POSITION_SETTING = 'sessions.experimental.detailsPosition';
 export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floatingDetails';
 
+/** Whether opening the side pane of the desktop Agents window hides the Sessions list until it closes, and widens the side pane. */
+export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.sidePane.autoHideSessionsList';
+
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
 

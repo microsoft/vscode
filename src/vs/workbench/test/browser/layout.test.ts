@@ -21,6 +21,14 @@ import { NullExtensionService } from '../../services/extensions/common/extension
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { Extensions as ViewExtensions, IViewDescriptor, IViewsRegistry, ViewContainer, ViewContainerLocation } from '../../common/views.js';
+import { ZenModeLineNumbers } from '../../browser/zenModeLineNumbers.js';
+import { IEditorService, IVisibleEditorsChangeEvent } from '../../services/editor/common/editorService.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { IActiveCodeEditor, ICodeEditor } from '../../../editor/browser/editorBrowser.js';
+import { EditorType } from '../../../editor/common/editorCommon.js';
+import { IEditorOptions } from '../../../editor/common/config/editorOptions.js';
+import { ITextModel } from '../../../editor/common/model.js';
+import { URI } from '../../../base/common/uri.js';
 import '../../browser/media/floatingPanels.css';
 import '../../browser/parts/panel/media/panelpart.css';
 
@@ -1940,6 +1948,52 @@ suite('Workbench layout chat part', () => {
 			};
 
 			assert.deepStrictEqual({ stateApplied: await restore(true), noState: await restore(false) }, { stateApplied: 'workbench.view.search', noState: 'extensionViewContainer' });
+		});
+	});
+});
+
+suite('Workbench layout Zen Mode line numbers', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('restores the configured line numbers of each editor once it is visible again after leaving Zen Mode', async () => {
+		const onDidVisibleEditorsChange = store.add(new Emitter<IVisibleEditorsChangeEvent>());
+		let visibleTextEditorControls: ICodeEditor[] = [];
+		const editorService = new class extends mock<IEditorService>() {
+			override readonly onDidVisibleEditorsChange = onDidVisibleEditorsChange.event;
+			override get visibleTextEditorControls() { return visibleTextEditorControls; }
+		}();
+		const configurationService = new TestConfigurationService({ 'editor.lineNumbers': 'on' });
+		await configurationService.setUserConfiguration('editor.lineNumbers', 'relative', URI.file('/relative'));
+
+		const lineNumbers: Record<string, string | undefined> = {};
+		const editor = (path: string) => new class extends mock<ICodeEditor>() {
+			private readonly model = upcastPartial<ITextModel>({ uri: URI.file(path), getLanguageId: () => 'plaintext' });
+			override readonly onDidDispose = Event.None;
+			override getEditorType() { return EditorType.ICodeEditor; }
+			override hasModel(): this is IActiveCodeEditor { return true; }
+			override getModel() { return this.model; }
+			override updateOptions(options: IEditorOptions) { lineNumbers[path] = options.lineNumbers as string; }
+		}();
+		const relativeEditor = editor('/relative/file.txt');
+		const defaultEditor = editor('/default/file.txt');
+
+		const zenModeLineNumbers = store.add(new ZenModeLineNumbers(editorService, configurationService));
+		visibleTextEditorControls = [relativeEditor];
+		zenModeLineNumbers.hide();
+		visibleTextEditorControls = [defaultEditor];
+		onDidVisibleEditorsChange.fire({ isExplicit: true });
+		const inZenMode = { ...lineNumbers };
+
+		zenModeLineNumbers.restore();
+		const afterLeaving = { ...lineNumbers };
+
+		visibleTextEditorControls = [relativeEditor];
+		onDidVisibleEditorsChange.fire({ isExplicit: true });
+
+		assert.deepStrictEqual({ inZenMode, afterLeaving, afterShowingHiddenEditor: lineNumbers }, {
+			inZenMode: { '/relative/file.txt': 'off', '/default/file.txt': 'off' },
+			afterLeaving: { '/relative/file.txt': 'off', '/default/file.txt': 'on' },
+			afterShowingHiddenEditor: { '/relative/file.txt': 'relative', '/default/file.txt': 'on' },
 		});
 	});
 });

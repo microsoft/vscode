@@ -17,7 +17,7 @@ import * as nls from '../../../../nls.js';
 import { IMenuService, MenuId, MenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
@@ -51,8 +51,10 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 	private debugExtensionsAvailable!: IContextKey<boolean>;
 	private readonly _onDidRegisterDebugger = this._register(new Emitter<void>());
 	private readonly _onDidDebuggersExtPointRead = this._register(new Emitter<void>());
+	private readonly _onDidChangeBreakpointSupport = this._register(new Emitter<void>());
 	private breakpointContributions: Breakpoints[] = [];
 	private debuggerWhenKeys = new Set<string>();
+	private breakpointWhenKeys = new Set<string>();
 	private taskLabels: string[] = [];
 
 	/** Extensions that were already active before any debugger activation events */
@@ -87,6 +89,9 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 			if (e.affectsSome(this.debuggerWhenKeys)) {
 				this.debuggersAvailable.set(this.hasEnabledDebuggers());
 				this.updateDebugAdapterSchema();
+			}
+			if (e.affectsSome(this.breakpointWhenKeys)) {
+				this._onDidChangeBreakpointSupport.fire();
 			}
 		}));
 		this._register(this.onDidDebuggersExtPointRead(() => {
@@ -150,7 +155,15 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 		});
 
 		breakpointsExtPoint.setHandler(extensions => {
-			this.breakpointContributions = extensions.flatMap(ext => ext.value.map(breakpoint => this.instantiationService.createInstance(Breakpoints, breakpoint)));
+			const breakpointContributions = extensions.flatMap(ext => ext.value);
+			this.breakpointContributions = breakpointContributions.map(breakpoint => this.instantiationService.createInstance(Breakpoints, breakpoint));
+			this.breakpointWhenKeys.clear();
+			for (const breakpoint of breakpointContributions) {
+				if (typeof breakpoint.when === 'string') {
+					ContextKeyExpr.deserialize(breakpoint.when)?.keys().forEach(key => this.breakpointWhenKeys.add(key));
+				}
+			}
+			this._onDidChangeBreakpointSupport.fire();
 		});
 	}
 
@@ -307,6 +320,10 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 
 	get onDidRegisterDebugger(): Event<void> {
 		return this._onDidRegisterDebugger.event;
+	}
+
+	get onDidChangeBreakpointSupport(): Event<void> {
+		return this._onDidChangeBreakpointSupport.event;
 	}
 
 	get onDidDebuggersExtPointRead(): Event<void> {

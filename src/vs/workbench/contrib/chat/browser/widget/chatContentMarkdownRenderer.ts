@@ -156,6 +156,8 @@ export const allowedChatMarkdownHtmlTags = Object.freeze([
 
 export function getChatMarkdownRenderOptions(options?: MarkdownRenderOptions): MarkdownRenderOptions {
 	return {
+		// A transcript renders images in collapsed sections and far from the visible area
+		lazyLoadImages: true,
 		...options,
 		markedExtensions: [
 			...(options?.markedExtensions ?? []),

@@ -497,6 +497,34 @@ suite('EditorWebWorker', () => {
 		});
 	});
 
+	test('MoreMinimal does not add a line when the edit text ends with a lone \\r at the end of a CRLF line (#236671)', async () => {
+		const lines = ['#include "a.h"', '#include "c.h"', '#include "b.h"', '', 'using namespace NS;', ''];
+		const workerModel = worker.addModel(lines, '\r\n');
+		const edits = await worker.$computeMoreMinimalEdits(workerModel.uri.toString(), [{
+			text: '#include "a.h"\r\n#include "b.h"\r\n#include "c.h"\r',
+			range: new Range(1, 1, 3, 16)
+		}], false);
+		const textModel = store.add(createTextModel(lines.join('\r\n')));
+
+		textModel.applyEdits(edits);
+
+		assert.deepStrictEqual(textModel.getLinesContent(), ['#include "a.h"', '#include "b.h"', '#include "c.h"', '', 'using namespace NS;', '']);
+	});
+
+	test('computeHumanReadableDiff does not add a line when the edit text ends with a lone \\r at the end of a CRLF line (#236671)', async () => {
+		const lines = ['#include "a.h"', '#include "c.h"', '#include "b.h"', '', 'using namespace NS;', ''];
+		const workerModel = worker.addModel(lines, '\r\n');
+		const edits = worker.$computeHumanReadableDiff(workerModel.uri.toString(), [{
+			text: '#include "a.h"\r\n#include "b.h"\r\n#include "c.h"\r',
+			range: new Range(1, 1, 3, 16)
+		}], { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: false });
+		const textModel = store.add(createTextModel(lines.join('\r\n')));
+
+		textModel.applyEdits(edits);
+
+		assert.deepStrictEqual(textModel.getLinesContent(), ['#include "a.h"', '#include "b.h"', '#include "c.h"', '', 'using namespace NS;', '']);
+	});
+
 	async function testEdits(lines: string[], edits: TextEdit[]): Promise<unknown> {
 		const model = worker.addModel(lines);
 
