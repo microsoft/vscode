@@ -212,7 +212,7 @@
 	outline-offset: -2px;
 }
 
-.monaco-workbench:where(:not(.hc-black, .hc-light)) .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:is(:active, :focus, .focused, :hover) .profile-text-overlay {
+.monaco-workbench:where(:not(.hc-black, .hc-light)) .activitybar > .content :not(.monaco-menu) > .monaco-action-bar .action-item:is(:active, :focus, :hover) .profile-text-overlay {
 	color: var(--vscode-activityBar-foreground);
 }
 
