@@ -157,7 +157,10 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 
 				items.delete?.forEach(key => storage.delete(key));
 
-				// Changes of a workspace storage are not sent to anyone
+				// A workspace storage has no change events, because only the window
+				// that has the workspace open uses it. A request for one has no profile
+				// either, so without this check it would send the changes of the
+				// application storage.
 				if (items.announce && !workspace) {
 					const storageChangeEmitter = profile ? this.mapProfileToStorageChangeEmitter.get(profile.id) : this.getApplicationStorageChangeEmitter(applicationShared);
 					storageChangeEmitter?.flush();
