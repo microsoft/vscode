@@ -5052,6 +5052,40 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	}));
 
+	for (const failure of ['rejected', 'timedOut'] as const) {
+		test(`keeps a possibly recorded deferred archive pending when the host's unarchive for Restore is ${failure}`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { provider, sessionId } = await createStoppedDevContainerProvider(['failedRestore', 'open']);
+			const id = sessionId('failedRestore');
+			await provider.archiveSession(id);
+			// The host has the session loaded, but does not confirm the archive.
+			connection.setSessionState('failedRestore', 'copilotcli', {
+				provider: 'copilotcli', title: 'failedRestore', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+			});
+			provider.setConnection(connection);
+			await timeout(10 * 1000);
+			const session = provider.getSessions().find(s => s.sessionId === id)!;
+			const history: string[] = [];
+			disposables.add(autorun(reader => {
+				const state = `archived=${session.isArchived.read(reader)} pending=${session.archivePending?.read(reader) ?? false}`;
+				if (history.at(-1) !== state) {
+					history.push(state);
+				}
+			}));
+			if (failure === 'rejected') {
+				connection.echoDispatchedActions = true;
+				connection.dispatchedActionRejectionReason = 'busy';
+			}
+
+			await assert.rejects(provider.unarchiveSession(id), failure === 'rejected' ? /busy/ : /Timed out/);
+
+			assert.deepStrictEqual({ history, toggles: archiveToggles() }, {
+				// Consumers that discard a done session's state never see a confirmed archive.
+				history: ['archived=true pending=true', 'archived=false pending=false', 'archived=true pending=true'],
+				toggles: ['failedRestore true', 'failedRestore false'],
+			});
+		}));
+	}
+
 	test('shows a session marked done while its Dev Container was stopped as done when the summary cache left it out', async () => {
 		const storageService = disposables.add(new InMemoryStorageService());
 		const { provider, options, sessionId } = await createStoppedDevContainerProvider(['uncached'], storageService);

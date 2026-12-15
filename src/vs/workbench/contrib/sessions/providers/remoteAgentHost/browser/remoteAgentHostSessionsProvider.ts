@@ -609,7 +609,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				return;
 			}
 			try {
-				await this._unarchiveDevContainerSession(sessionId, devContainerLifecycle);
+				await this._unarchiveDevContainerSession(sessionId, devContainerLifecycle, !!deferred);
 			} catch (error) {
 				// The host may still have the archive, which it records again the next time the container runs.
 				if (deferred) {
@@ -622,14 +622,15 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		await this._setRemoteSessionArchived(sessionId, false);
 	}
 
-	private async _unarchiveDevContainerSession(sessionId: string, lifecycle: NonNullable<IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']>): Promise<void> {
+	/** `archivePending` is the pending state that a failed unarchive restores, see {@link _setDevContainerSessionArchived}. */
+	private async _unarchiveDevContainerSession(sessionId: string, lifecycle: NonNullable<IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']>, archivePending: boolean): Promise<void> {
 		if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
 			return;
 		}
 		await this._setDetachedWorktreeArchived(sessionId, false);
 		try {
 			await this._ensureDevContainerConnection();
-			await this._setDevContainerSessionArchived(sessionId, false);
+			await this._setDevContainerSessionArchived(sessionId, false, archivePending);
 		} catch (error) {
 			// TODO: Reconcile experimental worktree rollback without removing a mount still used by another session.
 			if (!this._hasUnarchivedDevContainerSession(sessionId)) {
@@ -879,7 +880,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}
 	}
 
-	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+	/**
+	 * Records a session's archive state on the host. A rejected or timed-out change restores the previous state, with
+	 * `previousArchivePending` as its pending state, before consumers see it.
+	 */
+	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean, previousArchivePending = false): Promise<void> {
 		const connection = this.connection;
 		const backendUri = this._getBackendSessionUri(sessionId);
 		const rawId = this._sessionKeyFromChatId(sessionId);
@@ -939,13 +944,13 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			const confirmationEnvelope = await confirmation;
 			if (confirmationEnvelope?.rejectionReason) {
 				if (!deferred) {
-					this._setSessionArchivedLocally(sessionId, !archived);
+					this._setSessionArchivedLocally(sessionId, !archived, previousArchivePending);
 				}
 				throw rejectedError(confirmationEnvelope.rejectionReason);
 			}
 			if (timedOut) {
 				if (!deferred) {
-					this._setSessionArchivedLocally(sessionId, !archived);
+					this._setSessionArchivedLocally(sessionId, !archived, previousArchivePending);
 				}
 				throw timeoutError();
 			}
