@@ -1582,3 +1582,18 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+
+.action-platform-tasks.ap-td .ap-t-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-t-actions .ap-td-btn {
+	flex: 0 0 auto;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
