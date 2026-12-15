@@ -73,16 +73,32 @@ Blobby is the VS Code character in both the editor and the Agents window. Reuse 
 
 Small repeated units form a recognizable subject, such as a picture drawn in glyphs or an image that resolves from a pattern. The [koi background](../../../../src/vs/workbench/contrib/sessions/browser/chatBackgroundRenderer.ts) and the [image generation reveal](../../../../src/vs/workbench/contrib/chat/browser/attachments/chatImageReveal.ts) use it today. It is a supported direction while its details are settled.
 
-- **Units:** [TBD: which units to use, such as glyphs, dots, squares, or shapes derived from the logo, and their size and spacing.]
-- **Fades:** [TBD: how the pattern fades in or out, including direction and opacity.]
-- **Prompt vocabulary:** [TBD: a short description of the pattern that agents can use to generate consistent assets.]
+- **Units:** Start with a silhouette on a fixed grid. Vary the density of the marks to describe its shape. Leave cells empty where the background should show through.
+- **Fades:** Keep the strongest contrast on the subject. Fade the pattern before it reaches text or controls. Check that the subject still reads at the smallest intended size.
+- **Prompt vocabulary:** Name the subject, grid, marks, negative space and what changes over time. For example: "Draw the fish with the characters themselves. Leave the water between them empty."
+
+Use the reference that fits the job. The koi are finished artwork. The image reveal generates its grid from the state of a request.
+
+| Example | Try this prompt |
+| --- | --- |
+| [Koi Light](../../../../src/vs/sessions/services/chatBackground/browser/media/koi-light-static.webp) and [Koi Dark](../../../../src/vs/sessions/services/chatBackground/browser/media/koi-dark-static.webp) | "Draw koi from above on a fixed character grid. Use denser marks for the body, sparse fins and a forked tail. Keep the warm patches inside the silhouettes. Let the fish drift around the edges of the empty chat, away from the input. Match the 30-second loop and compose a still for each theme. Hide the background in high contrast." |
+| [Image generation](../../../../src/vs/workbench/contrib/chat/browser/attachments/chatImageGlyphSurface.ts) | "Start with a square field of `0` and `1` in `descriptionForeground` at 10%, 20%, 30% and 40% opacity. Pass a crest of `· : = + * #` through the grid. Let the same cells pick up the image's colors and resolve into the result. Keep the loading status available without the texture. Skip the animated reveal in reduced motion and high contrast." |
+
+For the image example, reuse `getGlyphMessageBit` to repeat `happy_coding!` in binary across rows. The crest mixes `focusBorder` toward `foreground`. The [wave](../../../../src/vs/workbench/contrib/chat/browser/attachments/chatImageTextures.ts) signals activity, not how much time remains.
 
 ### Gradients and glows
 
 Soft color can signal a mode or set a mood. The [voice mode glow](../../../../src/vs/workbench/contrib/chat/browser/voiceClient/media/voiceGlow.css) shows that Voice Mode is connected, and becomes a solid line in high-contrast themes.
 
-- **Recipes:** [TBD: color stops, angles, opacity, and fade timing for each approved treatment, gathered from existing product, website, and voice mode examples.]
-- **Where each fits:** [TBD: which recipes suit the client and which are limited to the website and campaigns.]
+Choose the state before the color. Use the [registered chat colors](../../../../src/vs/workbench/contrib/chat/common/widget/chatColors.ts) so theme overrides work. These values describe existing examples, not defaults for every surface.
+
+| Job | Color and placement | Motion and exit |
+| --- | --- | --- |
+| Voice Mode is connected | Use `chat.voiceListeningGlow` when set, otherwise `chat.voiceGlowBaseColor`, which defaults to `focusBorder`. The [rim](../../../../src/vs/workbench/contrib/chat/browser/voiceClient/voiceGlow.ts) targets 3:1 contrast against `input.background`. Its elliptical gradients form a hairline, an inner wash fading over 28 px at full size and a blurred outer edge. | The [controller](../../../../src/vs/workbench/contrib/chat/browser/voiceClient/voiceGlowController.ts) uses a 2.3 s cycle, responds to audio and fades opacity over 600 ms. Hold a still rim for reduced motion. In high contrast, use a solid `charts.blue` line, or `charts.orange` for a warning. |
+| A chat request is running | The optional [working border](../../../../src/vs/workbench/contrib/chat/browser/widget/media/chat.css) uses `chat.inputWorkingBorderColor1`, which defaults to `button.background` in light and dark themes. Start the conic gradient at 135 degrees. Use these angle and opacity pairs: `0deg 0%`, `20deg 90%`, `30deg 100%`, `50deg 60%`, `90deg 0%`. | Fade the border in and out over 350 ms. Let the [input](../../../../src/vs/workbench/contrib/chat/browser/widget/input/chatInputPart.ts) set the rotation period from its width. Keep the status text and Cancel action when motion is off. |
+| A visitor is choosing a download | The [download page](https://code.visualstudio.com/download) uses two radial washes of the site's `--dl-accent`. They start at 5% and 3% opacity and fade to transparent at 78% and 80% respectively. | "On a platform card, reveal a faint field of binary digits near the pointer. Fade it before the card edges. Keep the download action readable without hover or motion." Keep the pointer effect on the website. |
+
+For a dedicated story, [Reflections](https://github.com/microsoft/vscode/pull/352694) proposes a different treatment. Try: "Show one statistic per page. Build a related shape from dithered glyphs. Use one `charts.*` accent at 24% in the upper left and 15% in the lower right. Fade each corner to transparent. Keep the full page readable as a still." This is a proposal for that story, not a background for active work.
 
 ### Spot illustration
 
@@ -126,6 +142,18 @@ A clear brief gets consistent results from agents and from people. People can us
 - **Open decisions:** Any `[TBD]` on this page that the work depends on. Raise it with a designer rather than settling it in the work.
 
 For example: "Add a Level Up with Copilot illustration for a new technique. Measured intensity: one concept illustration beside the explanatory text. Start from the concept illustration recipe and reuse parts from the [illustration kit](../../../../src/vs/workbench/contrib/chat/common/levelUp/illustrations/illustrationKit.ts). Support light, dark, and high-contrast themes, and use the final frame as the reduced-motion still."
+
+### Test the guidance on a new task
+
+To test the guidance rather than a prescribed effect, give the agent a job without naming a treatment:
+
+> Show that a request is running while I type a follow-up in the VS Code chat input. Let me cancel it. Show what happens if the connection fails and I retry.
+
+1. Keep the task, component, sample content and model fixed. Try the brief in fresh sessions. Save the exact prompt and guidance revision with each result.
+2. Compare each result with the existing composer at the same moment. Can you tell work is still running, find Cancel and keep typing? Check that [one cue leads](motion.design.md#let-one-cue-lead) and stops when work ends.
+3. Ask what helped or got in the way before showing the intended recipe. Record the reason alongside the preference. If the same problem recurs, change one instruction and try it on another task.
+
+For a separate comparison, try the [six-dot indicator](../../../../src/vs/base/browser/ui/pixelSpinner/pixelSpinner.ts) beside Cancel, a glyph wave beside the status, or a soft edge on the input. Try each **instead of** the working mark. On failure, replace the cue with a plain explanation and a retry action.
 
 ## Review the result
 
