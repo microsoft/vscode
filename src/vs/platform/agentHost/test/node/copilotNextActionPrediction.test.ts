@@ -248,6 +248,20 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ before, inputsApplied, outcome: await outcome, after: session.suggests }, { before: 0, inputsApplied: 0, outcome: { outcome: 'produced', suggestionId: 'p' }, after: 1 });
 	});
 
+	test('input shared before the update that turns Next Action Prediction on lands is sent again once it does, as the runtime refused it', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.start();
+		bridge.updatePresence('w', sharingPresence);
+		bridge.updateInput('w', { kind: 'composer', text: 'then update the docs' });
+		const sent = session.inputs.length;
+		await bridge.updateOptions({ suggestReplies: false });
+		const afterOther = session.inputs.length;
+		await bridge.updateOptions({ enabled: true });
+		const resent = session.inputs.slice(sent).map(i => [i.text, i.focused, i.version > session.inputs[sent - 1].version]);
+		assert.deepStrictEqual({ afterOther: afterOther - sent, resent }, { afterOther: 0, resent: [['then update the docs', true, true]] });
+	});
+
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);

@@ -274,8 +274,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			if (!success) {
 				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
-				// Turning it on starts the runtime's prediction without the reported sessions.
+				// Turning it on starts the runtime's prediction without the reported sessions, or the input sent before then.
 				void this._reportSessions();
+				if (nextActionPrediction.enabled) {
+					for (const { clientId, box, text, focused } of [...this._inputs.values()]) {
+						this._sendInput(clientId, box, text, focused);
+					}
+				}
 			}
 			return success;
 		} catch (error) {
