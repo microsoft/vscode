@@ -96,6 +96,8 @@ export interface INativeZipResult {
 }
 
 export interface IOpenAgentsWindowOptions {
+	/** Reveal the chat in the invoking editor's window stack and remember that editor for the return switch. */
+	readonly switchToAgentsLayout?: boolean;
 	readonly folderUri?: UriComponents;
 	/** Use the invoking editor's folder only for a fresh composer, without replacing an existing session or user choice. */
 	readonly folderUriIsDefault?: boolean;
@@ -423,6 +425,9 @@ export interface ICommonNativeHostService {
 
 	/** The window stack of this window: the windows that share its window on screen, unless it is in none. */
 	getWindowStack(): Promise<IWindowStack | undefined>;
+
+	/** Show this chat in the editor that started the layout switch, without opening another window. */
+	switchToEditorLayout(folder: UriComponents, session?: UriComponents): Promise<boolean>;
 
 	/** Shows the window in its window stack, in place of the window that shows, and focuses it. */
 	revealWindowInStack(windowId: number): Promise<void>;

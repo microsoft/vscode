@@ -43,6 +43,7 @@ import { ISessionsWindowOpenContext, ISessionsWindowOpenViewState, SessionsWindo
 import { getNonArchivedSessionListCount } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { INewSessionComposerService, NewSessionWorkspacePreselectionSource } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { getAgentsWindowWorkspaceArgumentKind, getAgentsWindowWorkspaceArgumentRemoteKind, getDefaultDevContainerSelection, resolveAgentsWindowFolderIntent } from '../browser/agentsWindowOpenIntent.js';
+import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { findSessionForOpenSessionLink } from '../browser/openSessionLinkOpener.contribution.js';
 import { getChatWindowLinkSource, IChatWindowLinkSource, openLinkedChatInChatWindow, resolveLinkedChat } from '../browser/chatLinkRouting.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -127,6 +128,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		@IDevContainerAgentHostService private readonly devContainerAgentHostService: IDevContainerAgentHostService,
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IFileService private readonly fileService: IFileService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 	) {
 		super();
 		// Session providers register in contributions instantiated after restore.
@@ -144,6 +146,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 			const workspaceArgumentIsDefault = args[3] === true;
 			const revealRemoteAuthority = sessionResource && typeof args[6] === 'string' ? args[6] : undefined;
 			const workspace = sessionResource ? undefined : this._reviveWorkspace(args[7]);
+			const switchToAgentsLayout = args[8] === true;
 			const draftPayload = showNewSession || source === AgentsWindowOpenSource.Link ? args[4] : undefined;
 			if (draftPayload !== undefined && !isAgentsWindowDraft(draftPayload)) {
 				this.logService.error('[AgentsHandoff] Invalid draft payload');
@@ -163,6 +166,13 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 			// A remote window's session has another resource once this window opens it from its remote agent host.
 			let openedRemoteSession: URI | undefined;
 			const handoff = async () => {
+				if (switchToAgentsLayout) {
+					await raceCancellation(this.lifecycleService.when(LifecyclePhase.Restored), cancellation.token);
+					if (cancellation.token.isCancellationRequested) {
+						return;
+					}
+					this.layoutService.setPartHidden(false, Parts.SIDEBAR_PART);
+				}
 				openedRemoteSession = await this._handleOpenIntentAndCaptureInitialState(workspaceUri, sessionResource, workspaceArgumentIsDefault, cancellation.token, telemetry, draft, noWorkspace, showNewSession, revealRemoteAuthority, workspace);
 			};
 			const opening = onboardingSessionResource && (!sessionResource || isEqual(onboardingSessionResource, sessionResource))

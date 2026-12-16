@@ -113,6 +113,13 @@ export interface IAgentsModeService {
 	 * shown again later. `undefined` while it shows no folders.
 	 */
 	getShownWorkspace(): IAgentsModeWorkspace | undefined;
+
+	/**
+	 * Shows the folder of a session in the window outside Agents mode, under the window's own workspace id, as
+	 * {@link showWorkspace} does in the mode. The window's own folder shows it again. Resolves to whether the window
+	 * shows `folder`; outside the mode only.
+	 */
+	showFolderInEditor(folder: URI): Promise<boolean>;
 }
 
 /**
@@ -132,6 +139,7 @@ export class NullAgentsModeService implements IAgentsModeService {
 	async reenter(): Promise<void> { }
 	async showWorkspace(): Promise<boolean> { return false; }
 	getShownWorkspace(): IAgentsModeWorkspace | undefined { return undefined; }
+	async showFolderInEditor(): Promise<boolean> { return false; }
 	getWindowWorkspace(): IAnyWorkspaceIdentifier | undefined { return undefined; }
 }
 

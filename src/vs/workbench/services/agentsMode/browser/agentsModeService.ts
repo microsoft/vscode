@@ -73,6 +73,9 @@ export class AgentsModeService extends Disposable implements IAgentsModeService 
 	/** The window's own workspace while it is in the mode, as it was when the window entered it. */
 	private ownWorkspace: IWindowWorkspace | undefined;
 
+	/** The window's own workspace while it shows the folder of a session outside the mode, see {@link showFolderInEditor}. */
+	private editorOwnWorkspace: IWindowWorkspace | undefined;
+
 	/** The window's own workspace as the window left the mode, for {@link reenter}. */
 	private leftWorkspace: IWindowWorkspace | undefined;
 
@@ -109,7 +112,7 @@ export class AgentsModeService extends Disposable implements IAgentsModeService 
 		if (this._isActive && this.ownWorkspace) {
 			return this.ownWorkspace.folders;
 		}
-		return this.getFolders(this.workspaceService.getWorkspace());
+		return this.editorOwnWorkspace?.folders ?? this.getFolders(this.workspaceService.getWorkspace());
 	}
 
 	getWindowWorkspace(): IAnyWorkspaceIdentifier | undefined {
@@ -148,6 +151,27 @@ export class AgentsModeService extends Disposable implements IAgentsModeService 
 		return shown;
 	}
 
+	showFolderInEditor(folder: URI): Promise<boolean> {
+		let shown = false;
+		return this.queue.queue(async () => {
+			if (this._isActive) {
+				return;
+			}
+			const ownWorkspace = this.editorOwnWorkspace ?? this.captureWindowWorkspace();
+			if (ownWorkspace.folders.length === 1 && this.uriIdentityService.extUri.isEqual(ownWorkspace.folders[0], folder)) {
+				shown = await this.showTarget(ownWorkspace, () => false);
+				if (shown) {
+					this.editorOwnWorkspace = undefined;
+				}
+				return;
+			}
+			shown = await this.showTarget({ identifier: { id: this.workspaceService.getWorkspace().id, uri: folder }, folderLocation: folder, trustUris: [folder] }, () => false);
+			if (shown) {
+				this.editorOwnWorkspace = ownWorkspace;
+			}
+		}).then(() => shown);
+	}
+
 	getShownWorkspace(): IAgentsModeWorkspace | undefined {
 		const workspace = this.workspaceService.getWorkspace();
 		const folders = workspace.folders.map(folder => ({ uri: folder.uri, name: folder.name }));
@@ -165,7 +189,9 @@ export class AgentsModeService extends Disposable implements IAgentsModeService 
 		if (this._isActive) {
 			return;
 		}
-		this.ownWorkspace = this.captureWindowWorkspace();
+		// A window showing the folder of a session outside the mode still enters with its own workspace
+		this.ownWorkspace = this.editorOwnWorkspace ?? this.captureWindowWorkspace();
+		this.editorOwnWorkspace = undefined;
 		this.leftWorkspace = undefined;
 		this._onWillChange.fire({ active: true });
 		this._isActive = true;

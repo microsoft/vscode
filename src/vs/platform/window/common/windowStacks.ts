@@ -32,6 +32,8 @@ export interface IWindowStackEntry {
  * The window stack of a window: the windows that share its window, in the order of its bar.
  */
 export interface IWindowStack {
+	/** The editor to return to after switching to the Agents layout, if it is still in this stack. */
+	readonly editorLayoutWindowId?: number;
 
 	/** The windows of the stack, without the Agents window, which {@link agents} describes. */
 	readonly windows: readonly IWindowStackEntry[];

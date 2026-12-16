@@ -134,6 +134,28 @@ suite('AgentsModeService', () => {
 		});
 	}));
 
+	test('shows the folder of a session outside the mode in place, keeping the window\'s own workspace to show again and to enter the mode with', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		await createWindow(windowWorkspace);
+		const session = await createFolder('session');
+		trusted.add(session.toString());
+
+		const shown = await testObject.showFolderInEditor(session);
+		const inEditor = { ...snapshot(), shown, mode: workspaceService.getWorkbenchMode(), windowFolders: testObject.windowFolders.map(folder => folder.path), folderSetting: workspaceService.getValue(folderKey, { resource: joinPath(session, 'a.txt') }) };
+		await testObject.setActive(true);
+		const entered = testObject.getWindowWorkspace();
+		await testObject.setActive(false);
+		const left = snapshot();
+		await testObject.showFolderInEditor(session);
+		const restored = await testObject.showFolderInEditor(windowFolder);
+
+		assert.deepStrictEqual({ inEditor, entered, left, restored: { ...snapshot(), restored, windowFolders: testObject.windowFolders.map(folder => folder.path) } }, {
+			inEditor: { id: 'window', state: WorkbenchState.FOLDER, uri: session.path, configuration: undefined, folders: [session.path], shown: true, mode: WorkbenchMode.Editor, windowFolders: [windowFolder.path], folderSetting: 'session' },
+			entered: windowWorkspace,
+			left: { id: 'window', state: WorkbenchState.FOLDER, uri: windowFolder.path, configuration: undefined, folders: [windowFolder.path] },
+			restored: { id: 'window', state: WorkbenchState.FOLDER, uri: windowFolder.path, configuration: undefined, folders: [windowFolder.path], restored: true, windowFolders: [windowFolder.path] },
+		});
+	}));
+
 	test('shows no folders, a folder at its worktree, a workspace file and several folders in a temporary workspace named after them', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		await createWindow(windowWorkspace);
 		const repo = await createFolder('repo');

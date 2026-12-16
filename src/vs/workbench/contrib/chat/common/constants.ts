@@ -24,6 +24,8 @@ import { requiresCopilotAgentHost, IManagedSettingsService, isTemporaryDefaultTo
 import { localize } from '../../../../nls.js';
 import { ILocalChatAvailabilityService } from './localChatAvailability.js';
 
+export const SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID = 'workbench.action.chat.switchToAgentsLayout';
+
 export function managedPolicyRequiresAgentHostMessage(): string {
 	return localize('chat.managedPolicy.requireAgentHost', "Your organization requires the new Copilot experience. Move to Copilot to keep your conversation. If Copilot cannot start, try again or contact your administrator. Your original conversation is still available.");
 }

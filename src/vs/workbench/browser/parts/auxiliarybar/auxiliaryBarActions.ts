@@ -17,6 +17,7 @@ import { ServicesAccessor } from '../../../../platform/instantiation/common/inst
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { SwitchCompositeViewAction } from '../compositeBarActions.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 
 const maximizeIcon = registerIcon('auxiliarybar-maximize', Codicon.screenFull, localize('maximizeIcon', 'Icon to maximize the secondary side bar.'));
 const closeIcon = registerIcon('auxiliarybar-close', Codicon.close, localize('closeIcon', 'Icon to close the secondary side bar.'));
@@ -294,8 +295,13 @@ class ToggleMaximizedAuxiliaryBar extends Action2 {
 		});
 	}
 
-	run(accessor: ServicesAccessor) {
+	async run(accessor: ServicesAccessor) {
+		const switchToAgentsLayoutCommand = 'workbench.action.chat.switchToAgentsLayout';
+		const commandService = accessor.get(ICommandService);
 		const layoutService = accessor.get(IWorkbenchLayoutService);
+		if (CommandsRegistry.getCommand(switchToAgentsLayoutCommand) && await commandService.executeCommand<boolean>(switchToAgentsLayoutCommand)) {
+			return;
+		}
 
 		layoutService.toggleMaximizedAuxiliaryBar();
 	}

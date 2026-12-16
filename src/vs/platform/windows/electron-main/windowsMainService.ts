@@ -317,17 +317,30 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		this.handleChatRequest(openConfig, [window]);
 	}
 
-	async openAgentsWindow(openConfig: IOpenConfiguration, folderUri?: URI, reveal?: URI | 'new', source?: AgentsWindowOpenSource, folderUriIsDefault = false, draft?: IAgentsWindowDraft, onboardingSessionResource?: URI, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspace): Promise<ICodeWindow[]> {
+	async openAgentsWindow(openConfig: IOpenConfiguration, folderUri?: URI, reveal?: URI | 'new', source?: AgentsWindowOpenSource, folderUriIsDefault = false, draft?: IAgentsWindowDraft, onboardingSessionResource?: URI, revealRemoteAuthority?: string, workspace?: IAgentsWindowWorkspace, switchToAgentsLayout = false): Promise<ICodeWindow[]> {
 		this.logService.trace('windowsManager#openAgentsWindow');
 
 		const existingWindows = this.getWindows();
+		const editor = switchToAgentsLayout && typeof openConfig.contextWindowId === 'number' ? this.getWindowById(openConfig.contextWindowId) : undefined;
+		if (switchToAgentsLayout && (!editor || editor.config?.isSessionsWindow || editor.remoteAuthority || !isSingleFolderWorkspaceIdentifier(editor.openedWorkspace) || !this.isWindowStacksEnabled() || !this.getWindowStack(editor.id))) {
+			throw new Error('The editor is not available for a window stack layout switch.');
+		}
 		folderUri = await resolveAgentsWindowFolder(openConfig, folderUri, reveal === 'new' ? undefined : reveal, source, cli => this.doExtractPathsFromCLI(cli));
 
-		// Open in a new browser window with the agent sessions workspace
-		const windows = await this.open(await this.ensureAgentsWindow(openConfig));
+		// Don't focus an existing Agents window in its old stack before moving it.
+		const existingAgents = editor && existingWindows.find(window => window.config?.isSessionsWindow);
+		const windows = existingAgents ? [existingAgents] : await this.open(await this.ensureAgentsWindow(openConfig));
 
 		if (windows.length > 0) {
-			sendAgentsWindowOpenIntent(windows[0], existingWindows.includes(windows[0]), openConfig, { folderUri, reveal, revealRemoteAuthority, source, folderUriIsDefault, draft, onboardingSessionResource, workspace });
+			if (editor) {
+				const agents = windows[0];
+				this.editorLayoutWindows.set(agents, editor.id);
+				if (!this.getWindowStack(editor.id)?.agents?.inStack) {
+					this.windowStacks.moveToStack(agents, editor);
+				}
+				this.notifyWindowStacksChanged();
+			}
+			sendAgentsWindowOpenIntent(windows[0], existingWindows.includes(windows[0]), openConfig, { folderUri, reveal, revealRemoteAuthority, source, folderUriIsDefault, draft, onboardingSessionResource, workspace, switchToAgentsLayout });
 		}
 
 		return windows;
@@ -1962,6 +1975,8 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 	//#region Window Stacks
 
+	private readonly editorLayoutWindows = new WeakMap<ICodeWindow, number>();
+
 	private readonly _onDidChangeWindowStackEntries = this._register(new Emitter<void>());
 
 	/** When a window last opened, see {@link WINDOW_OPEN_ANIMATION_DURATION}. */
@@ -2143,7 +2158,26 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			return undefined;
 		}
 
-		return this.windowStacks.getStack(window, this.getWindows().find(window => window.config?.isSessionsWindow));
+		const stack = this.windowStacks.getStack(window, this.getWindows().find(window => window.config?.isSessionsWindow));
+		const editorLayoutWindowId = this.editorLayoutWindows.get(window);
+		return stack?.windows.some(entry => entry.windowId === editorLayoutWindowId) ? { ...stack, editorLayoutWindowId } : stack;
+	}
+
+	switchToEditorLayout(windowId: number, folder: URI, session?: URI): boolean {
+		const stack = this.getWindowStack(windowId);
+		const pairedEditor = stack?.agents?.active && stack.editorLayoutWindowId !== undefined ? this.getWindowById(stack.editorLayoutWindowId) : undefined;
+		if (!stack || !pairedEditor || pairedEditor.remoteAuthority || !isSingleFolderWorkspaceIdentifier(pairedEditor.openedWorkspace) || folder.scheme !== Schemas.file) {
+			return false;
+		}
+
+		// A window of the stack that is the folder's own shows it; otherwise the editor of the layout shows it in place,
+		// so that the bar of the stack only changes when the user adds a window to it
+		const ownWindow = stack.windows.map(entry => this.getWindowById(entry.windowId)).find(window => window && window !== pairedEditor && !window.remoteAuthority
+			&& isSingleFolderWorkspaceIdentifier(window.openedWorkspace) && extUriBiasedIgnorePathCase.isEqual(window.openedWorkspace.uri, folder));
+		const editor = ownWindow ?? pairedEditor;
+		editor.sendWhenReady('vscode:switchToEditorLayout', CancellationToken.None, folder.toString(), session?.toString());
+		editor.focus();
+		return true;
 	}
 
 	isHiddenInWindowStack(window: ICodeWindow): boolean {

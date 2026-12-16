@@ -393,10 +393,11 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 			context: OpenContext.API,
 			contextWindowId: windowId,
 			cli: this.environmentMainService.args,
-		}, options?.folderUri ? URI.revive(options.folderUri) : undefined, options?.reveal === 'new' ? 'new' : URI.revive(options?.reveal), options?.source, options?.folderUriIsDefault, options?.draft, options?.onboardingSessionResource ? URI.revive(options.onboardingSessionResource) : undefined, options?.revealRemoteAuthority, options?.workspace);
+		}, options?.folderUri ? URI.revive(options.folderUri) : undefined, options?.reveal === 'new' ? 'new' : URI.revive(options?.reveal), options?.source, options?.folderUriIsDefault, options?.draft, options?.onboardingSessionResource ? URI.revive(options.onboardingSessionResource) : undefined, options?.revealRemoteAuthority, options?.workspace, options?.switchToAgentsLayout);
 		if (windows.length > 0) {
-			// Transfer focus is a no-op on macOS while VS Code is hidden, e.g. when run from a system-wide keybinding
-			windows[0].focus({ mode: FocusMode.Force });
+			// A layout switch starts in a visible editor. Other Agents opens can come from
+			// a system-wide keybinding while the app is hidden and need app activation.
+			windows[0].focus({ mode: options?.switchToAgentsLayout ? FocusMode.Transfer : FocusMode.Force });
 		}
 	}
 
@@ -616,6 +617,10 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 	async getWindowStack(windowId: number | undefined): Promise<IWindowStack | undefined> {
 		return typeof windowId === 'number' ? this.windowsMainService.getWindowStack(windowId) : undefined;
+	}
+
+	async switchToEditorLayout(windowId: number | undefined, folder: UriComponents, session?: UriComponents): Promise<boolean> {
+		return typeof windowId === 'number' && this.windowsMainService.switchToEditorLayout(windowId, URI.revive(folder), URI.revive(session));
 	}
 
 	async revealWindowInStack(windowId: number | undefined, targetWindowId: number): Promise<void> {

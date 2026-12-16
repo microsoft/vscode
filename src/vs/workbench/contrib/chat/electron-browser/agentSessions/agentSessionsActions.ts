@@ -10,7 +10,7 @@ import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/ho
 import { IAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../../../editor/common/editorContextKeys.js';
@@ -33,7 +33,8 @@ import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isUntitledWorkspace, IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
-import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { EditorAreaFocusContext, IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../common/contextkeys.js';
+import { InWindowStackContext } from '../../../../services/windowStack/common/windowStack.js';
 import { ToggleTitleBarConfigAction } from '../../../../browser/parts/titlebar/titlebarActions.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
@@ -44,7 +45,7 @@ import { IChatSessionsService, isAgentHostTarget, isLocalAgentHostTarget, Sessio
 import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
 import { getChatSessionType, isUntitledChatSession } from '../../common/model/chatUri.js';
 import { ChatInputNotificationSeverity, IChatInputNotificationService } from '../../browser/widget/input/chatInputNotificationService.js';
-import { AGENTS_LAUNCHER_COMMAND_ID, AGENTS_LAUNCHER_COMMAND_METADATA, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_AGENTS_WINDOW_COMMAND_ID, ChatAgentLocation, ChatConfiguration, CopilotHarnessIntroductionMode, getCopilotHarnessIntroductionMode } from '../../common/constants.js';
+import { AGENTS_LAUNCHER_COMMAND_ID, AGENTS_LAUNCHER_COMMAND_METADATA, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_AGENTS_WINDOW_COMMAND_ID, ChatAgentLocation, ChatConfiguration, CopilotHarnessIntroductionMode, getCopilotHarnessIntroductionMode, SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID } from '../../common/constants.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logExperimentTrigger, logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
@@ -52,6 +53,10 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowWorkspace, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
+import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { ChatViewPane } from '../../browser/widgetHosts/viewPane/chatViewPane.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -401,24 +406,25 @@ export class OpenChatSessionInAgentsWindowAction extends Action2 {
 
 	static readonly ID = 'workbench.action.chat.openSessionInAgentsWindow';
 
-	constructor() {
+	constructor(private readonly switchLayout = false) {
+		const supportedChat = ContextKeyExpr.or(
+			ChatContextKeys.chatSessionType.isEqualTo(SessionType.CopilotCLI),
+			ChatContextKeys.chatSessionType.isEqualTo(SessionType.AgentHostCopilot),
+		);
 		super({
-			id: OpenChatSessionInAgentsWindowAction.ID,
-			title: localize2('openSessionInAgentsWindow', "Open in Agents Window"),
+			id: switchLayout ? SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID : OpenChatSessionInAgentsWindowAction.ID,
+			title: switchLayout ? localize2('switchToAgentsLayout', "Switch to Agents Layout") : localize2('openSessionInAgentsWindow', "Open in Agents Window"),
 			category: CHAT_CATEGORY,
 			precondition: OPEN_AGENTS_WINDOW_PRECONDITION,
 			f1: false,
-			menu: [{
+			menu: switchLayout ? undefined : [{
 				id: MenuId.ViewTitle,
 				group: '1_open',
 				order: 1,
 				when: ContextKeyExpr.and(
 					ContextKeyExpr.equals('view', ChatViewId),
 					OPEN_AGENTS_WINDOW_PRECONDITION,
-					ContextKeyExpr.or(
-						ChatContextKeys.chatSessionType.isEqualTo(SessionType.CopilotCLI),
-						ChatContextKeys.chatSessionType.isEqualTo(SessionType.AgentHostCopilot),
-					),
+					supportedChat,
 				),
 			}],
 		});
@@ -456,21 +462,109 @@ export class OpenChatSessionInAgentsWindowAction extends Action2 {
 		// A persisted session carries its own workspace; otherwise retain the folder for a cold open or explicit new-session reveal.
 		const draftOptions = commandOptions?.reveal === 'new' ? getDraftHandoffOptions(accessor, sessionResource, commandOptions.transferDraft === true, inputUri) : {};
 		const hasRealSession = sessionResource && !isUntitledChatSession(sessionResource) && commandOptions?.reveal !== 'new';
+		const widget = this.switchLayout && sessionResource ? (inputUri ? chatWidgetService.getWidgetByInputUri(inputUri) : chatWidgetService.getWidgetBySessionResource(sessionResource)) : undefined;
+		if (this.switchLayout && commandOptions?.reveal !== 'new' && (!hasRealSession || !widget || widget.scopedContextKeyService.contextMatchesRules(ChatContextKeys.inputHasSendableContent))) {
+			accessor.get(INotificationService).warn(localize('cannotSwitchToAgentsLayout', "Switch to Agents Layout is available for a saved chat without an unsent message."));
+			return;
+		}
 		const folderUri = getInvokingWorkspaceFolder(accessor) ?? workspaceContextService.getWorkspace().folders[0]?.uri;
 		const remote = sessionResource && hasRealSession ? getRemoteSessionHandoff(sessionResource, accessor.get(IWorkbenchEnvironmentService).remoteAuthority, folderUri) : undefined;
 		const windowWorkspace = !hasRealSession ? workspaceContextService.getWorkspace() : undefined;
 		// Only a workspace with a configuration file is sent, which needs the environment
 		const environmentService = windowWorkspace?.configuration ? accessor.get(IWorkbenchEnvironmentService) : undefined;
 		const workspace = environmentService && windowWorkspace?.configuration ? OpenWorkspaceInAgentsWindowAction.getMultiRootWorkspace(windowWorkspace, environmentService.remoteAuthority, isUntitledWorkspace(windowWorkspace.configuration, environmentService)) : undefined;
-		await nativeHostService.openAgentsWindow({
+		const options: IOpenAgentsWindowOptions = {
+			...(this.switchLayout ? { switchToAgentsLayout: true } : undefined),
 			folderUri: remote ? remote.folderUri : !hasRealSession && (draftOptions.draft || folderUri?.scheme === Schemas.file) ? folderUri?.toJSON() : undefined,
 			...(workspace ? { workspace } : undefined),
 			reveal: hasRealSession ? sessionResource?.toJSON() : commandOptions?.reveal,
 			revealRemoteAuthority: remote?.revealRemoteAuthority,
 			source,
 			...draftOptions,
-		});
+		};
+		if (!this.switchLayout) {
+			await nativeHostService.openAgentsWindow(options);
+			return;
+		}
+
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		const expanded = layoutService.setAuxiliaryBarMaximized(true);
+		try {
+			await nativeHostService.openAgentsWindow(options);
+		} finally {
+			// Restore the docked width and editor state in the original window, even if the handoff failed.
+			if (expanded) {
+				layoutService.setAuxiliaryBarMaximized(false);
+			}
+		}
 	}
+}
+
+export class SwitchToAgentsLayoutAction extends OpenChatSessionInAgentsWindowAction {
+	constructor() {
+		super(true);
+	}
+}
+
+interface IAgentsLayoutTarget {
+	readonly sessionResource: URI;
+	/** Whether the Agents layout starts a new session, with any draft, instead of showing this one. */
+	readonly newSession: boolean;
+}
+
+function getAgentsLayoutTarget(accessor: ServicesAccessor): IAgentsLayoutTarget | undefined {
+	const view = accessor.get(IViewsService).getActiveViewWithId<ChatViewPane>(ChatViewId);
+	const widget = view?.isBodyVisible() ? view.widget : undefined;
+	const viewModel = widget?.viewModel;
+	const sessionResource = viewModel?.sessionResource;
+	const workspace = accessor.get(IWorkspaceContextService).getWorkspace();
+	if (widget?.location !== ChatAgentLocation.Chat || !sessionResource || workspace.folders.length !== 1 || !widget.scopedContextKeyService.contextMatchesRules(ContextKeyExpr.and(
+		ChatContextKeys.enabled,
+		InWindowStackContext,
+		WorkbenchStateContext.isEqualTo('folder'),
+		RemoteNameContext.negate(),
+	))) {
+		return undefined;
+	}
+
+	// A chat without requests continues as a new session of this folder.
+	if (!viewModel.model.getRequests().length) {
+		return { sessionResource, newSession: true };
+	}
+	const sessionType = getChatSessionType(sessionResource);
+	return !isUntitledChatSession(sessionResource)
+		&& (sessionType === SessionType.CopilotCLI || sessionType === SessionType.AgentHostCopilot)
+		&& !widget.scopedContextKeyService.contextMatchesRules(ChatContextKeys.inputHasSendableContent)
+		? { sessionResource, newSession: false }
+		: undefined;
+}
+
+export function registerSwitchToAgentsLayoutCommand(): IDisposable {
+	let switching = false;
+	return CommandsRegistry.registerCommand(SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID, async accessor => {
+		if (switching) {
+			return true;
+		}
+
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		const viewDescriptorService = accessor.get(IViewDescriptorService);
+		if (layoutService.isAuxiliaryBarMaximized() || viewDescriptorService.getViewLocationById(ChatViewId) !== ViewContainerLocation.AuxiliaryBar) {
+			return false;
+		}
+		const target = getAgentsLayoutTarget(accessor);
+		if (!target) {
+			return false;
+		}
+
+		switching = true;
+		try {
+			const options = target.newSession ? { agentsWindowOpenSource: AgentsWindowOpenSource.ChatViewTitle, reveal: 'new' as const, transferDraft: true } : undefined;
+			await new SwitchToAgentsLayoutAction().run(accessor, ...(options ? [options] : []), target.sessionResource);
+			return true;
+		} finally {
+			switching = false;
+		}
+	});
 }
 
 /**

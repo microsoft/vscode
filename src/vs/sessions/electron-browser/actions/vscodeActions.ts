@@ -10,7 +10,7 @@ import { URI } from '../../../base/common/uri.js';
 import { Schemas } from '../../../base/common/network.js';
 import { ServicesAccessor } from '../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../editor/common/editorContextKeys.js';
-import { localize2 } from '../../../nls.js';
+import { localize, localize2 } from '../../../nls.js';
 import { Action2 } from '../../../platform/actions/common/actions.js';
 import { IRemoteAgentHostService } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentHostConnectionsService } from '../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -24,7 +24,8 @@ import { IsLinuxContext } from '../../../platform/contextkey/common/contextkeys.
 import { KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 import { EditorAreaFocusContext, IsAuxiliaryWindowContext, LayoutModeContext } from '../../../workbench/common/contextkeys.js';
-import { IsPhoneLayoutContext, SessionsWelcomeVisibleContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionHasWorkspaceContext, SessionsWelcomeVisibleContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
+import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { logSessionsInteraction } from '../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { AgentsWindowMenus } from '../../browser/agentsWindowMenus.js';
 import { resolveSessionCommandTarget } from '../../../workbench/contrib/sessions/browser/sessionCommandTarget.js';
@@ -34,7 +35,7 @@ import { OpenInVSCodeTitleBarWidget } from '../../browser/widget/openInVSCodeWid
 import { IActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { getEditorWindowSessionResource, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { getChatForEditorLayout, getEditorWindowSessionResource, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri, SwitchToEditorLayoutContext } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
 import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
@@ -43,10 +44,66 @@ import { INativeHostService } from '../../../platform/native/common/native.js';
 import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/common/window.js';
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
-import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IResolvedSessionWorkspaceFile, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
+import { IWorkbenchLayoutService, Parts } from '../../../workbench/services/layout/browser/layoutService.js';
+
+export class SwitchToEditorLayoutAction extends Action2 {
+	private switching = false;
+
+	constructor() {
+		const when = ContextKeyExpr.and(SwitchToEditorLayoutContext, SessionHasWorkspaceContext, IsAuxiliaryWindowContext.toNegated(), IsPhoneLayoutContext.negate());
+		super({
+			id: 'agents.switchToEditorLayout',
+			title: localize2('switchToEditorLayout', "Switch to Editor Layout"),
+			icon: Codicon.screenNormal,
+			precondition: when,
+			menu: { id: Menus.SessionBarToolbar, group: 'navigation', order: 20, when },
+		});
+	}
+
+	override async run(accessor: ServicesAccessor, context?: { readonly session: ISession; readonly chat?: IChat }): Promise<void> {
+		if (this.switching) {
+			return;
+		}
+
+		const notificationService = accessor.get(INotificationService);
+		const nativeHostService = accessor.get(INativeHostService);
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		const target = context?.session ? context : resolveSessionCommandTarget(accessor, []);
+		const session = target?.session;
+		const chat = target?.chat ?? session?.mainChat.get();
+		const isDraft = !isSessionCreated(session) || chat?.status.get() === SessionStatus.Untitled;
+		const resource = isDraft ? undefined : getChatForEditorLayout(accessor, getChatSessionToOpenInEditor(session, chat));
+		const folders = chat?.workspace.get()?.folders;
+		const folder = folders?.length === 1 ? folders[0].root : undefined;
+		const unavailable = localize('cannotSwitchToEditorLayout', "Cannot switch to Editor Layout for this session. Your chat is still open here.");
+		if (folder?.scheme !== Schemas.file || (!isDraft && !resource)) {
+			notificationService.warn(unavailable);
+			return;
+		}
+
+		const sidebarVisible = layoutService.isVisible(Parts.SIDEBAR_PART);
+		this.switching = true;
+		let switched = false;
+		try {
+			if (sidebarVisible) {
+				layoutService.setPartHidden(true, Parts.SIDEBAR_PART);
+			}
+			switched = await nativeHostService.switchToEditorLayout(folder, resource);
+		} finally {
+			this.switching = false;
+			if (sidebarVisible) {
+				layoutService.setPartHidden(false, Parts.SIDEBAR_PART);
+			}
+		}
+		if (!switched) {
+			notificationService.warn(unavailable);
+		}
+	}
+}
 
 export class OpenSessionInVSCodeAction extends Action2 {
 	static readonly ID = 'agents.openSessionInVSCode';

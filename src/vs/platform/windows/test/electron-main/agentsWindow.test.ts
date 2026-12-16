@@ -54,6 +54,15 @@ suite('Agents window reveal intent', () => {
 		}]);
 	});
 
+	test('a layout switch requests the sessions sidebar without replacing the session reveal', () => {
+		const harness = createHarness();
+		sendAgentsWindowOpenIntent(harness.window, true, { context: OpenContext.API, cli }, { reveal: session, switchToAgentsLayout: true });
+		assert.deepStrictEqual(harness.messages, [{
+			channel: 'vscode:selectAgentsFolder',
+			args: [undefined, session.toJSON(), AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined, undefined, true],
+		}]);
+	});
+
 	for (const context of [OpenContext.CLI, OpenContext.LINK]) {
 		test(`preserves workspace handoff when reusing a window from ${context}`, () => {
 			const harness = createHarness();

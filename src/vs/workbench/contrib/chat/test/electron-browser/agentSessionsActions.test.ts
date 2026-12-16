@@ -16,6 +16,7 @@ import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContext, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -29,19 +30,26 @@ import { AgentsWindowOpenSource } from '../../../../../platform/window/common/wi
 import { IWorkspaceContextService, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { CommandService } from '../../../../services/commands/common/commandService.js';
 import { IExtensionService, NullExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { InWindowStackContext } from '../../../../services/windowStack/common/windowStack.js';
+import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatViewId, IChatWidget, IChatWidgetService } from '../../browser/chat.js';
+import { ChatViewPane } from '../../browser/widgetHosts/viewPane/chatViewPane.js';
+import { ChatWidget } from '../../browser/widget/chatWidget.js';
 import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
 import { AgentsModeActive } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, ChatAgentLocation, ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../../common/constants.js';
-import { IChatViewModel } from '../../common/model/chatViewModel.js';
+import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, ChatAgentLocation, ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID } from '../../common/constants.js';
+import { ChatViewModel, IChatViewModel } from '../../common/model/chatViewModel.js';
+import { IChatModel, IChatRequestModel } from '../../common/model/chatModel.js';
 import { SessionType } from '../../common/chatSessionsService.js';
-import { OpenAgentsWindowAction, OpenChatSessionInAgentsWindowAction, OpenWorkspaceInAgentsContribution, OpenWorkspaceInAgentsWindowAction, OpenWorkspaceInAgentsWindowChatTitleAction, OpenWorkspaceInAgentsWindowTitleBarAction } from '../../electron-browser/agentSessions/agentSessionsActions.js';
+import { OpenAgentsWindowAction, OpenChatSessionInAgentsWindowAction, OpenWorkspaceInAgentsContribution, OpenWorkspaceInAgentsWindowAction, OpenWorkspaceInAgentsWindowChatTitleAction, OpenWorkspaceInAgentsWindowTitleBarAction, registerSwitchToAgentsLayoutCommand, SwitchToAgentsLayoutAction } from '../../electron-browser/agentSessions/agentSessionsActions.js';
 import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 class TestCommandService extends mock<ICommandService>() {
@@ -133,6 +141,75 @@ suite('Agents window launch enablement', () => {
 			afterFirstSession: [true, false],
 			inAgentsWindow: [false, false],
 		});
+	});
+
+	test('layout switch command does not add a separate toolbar action', () => {
+		assert.strictEqual(new SwitchToAgentsLayoutAction().desc.menu, undefined);
+	});
+
+	test('layout switch command reuses the expanded Chat control for a saved or empty chat', async () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		ChatContextKeys.inputHasSendableContent.bindTo(contextKeyService).set(false);
+		InWindowStackContext.bindTo(contextKeyService).set(true);
+		WorkbenchStateContext.bindTo(contextKeyService).set('folder');
+		RemoteNameContext.bindTo(contextKeyService).set('');
+		const sessionResource = URI.parse(`${SessionType.AgentHostCopilot}:/session`);
+		let requests = [upcastPartial<IChatRequestModel>({ id: 'existing-request' })];
+		const viewModel = upcastPartial<ChatViewModel>({
+			sessionResource,
+			model: upcastPartial<IChatModel>({ getRequests: () => requests }),
+		});
+		const widget = upcastPartial<ChatWidget>({
+			location: ChatAgentLocation.Chat,
+			viewContext: {},
+			viewModel,
+			scopedContextKeyService: contextKeyService,
+		});
+		const workspaceFolder = new WorkspaceFolder({ uri: URI.file('/workspace'), name: 'workspace', index: 0 });
+		const calls: (boolean | string)[] = [];
+		let rejectHandoff = false;
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.AgentEnabled]: true }));
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			getWidgetBySessionResource: () => widget,
+		}));
+		instantiationService.stub(INativeHostService, upcastPartial<INativeHostService>({
+			openAgentsWindow: async options => {
+				calls.push(`handoff ${options?.switchToAgentsLayout} ${typeof options?.reveal === 'string' ? options.reveal : 'session'} ${URI.revive(options?.folderUri)?.path}`);
+				if (rejectHandoff) {
+					throw new Error('Editor window is no longer available');
+				}
+			},
+		}));
+		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
+			isAuxiliaryBarMaximized: () => false,
+			setAuxiliaryBarMaximized: maximized => { calls.push(maximized); return true; },
+		}));
+		instantiationService.stub(IViewDescriptorService, upcastPartial<IViewDescriptorService>({ getViewLocationById: () => ViewContainerLocation.AuxiliaryBar }));
+		instantiationService.stub(IViewsService, {}, 'getActiveViewWithId', () => upcastPartial<ChatViewPane>({ widget, isBodyVisible: () => true }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => testIWorkspace({ id: 'workspace', folders: [workspaceFolder] }),
+		}));
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({
+			remoteAuthority: undefined,
+		}));
+		const registration = CommandsRegistry.getCommand(SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID) ? undefined : registerSwitchToAgentsLayoutCommand();
+		try {
+			const switchLayout = async () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(SWITCH_TO_AGENTS_LAYOUT_COMMAND_ID)!.handler(accessor));
+			const handled = await switchLayout();
+			requests = [];
+			const handledEmpty = await switchLayout();
+			rejectHandoff = true;
+			await assert.rejects(switchLayout, /Editor window is no longer available/);
+			assert.deepStrictEqual({ handled, handledEmpty, calls }, {
+				handled: true,
+				handledEmpty: true,
+				calls: [true, 'handoff true session undefined', false, true, 'handoff true new /workspace', false, true, 'handoff true new /workspace', false],
+			});
+		} finally {
+			registration?.dispose();
+		}
 	});
 
 	for (const scenario of scenarios) {

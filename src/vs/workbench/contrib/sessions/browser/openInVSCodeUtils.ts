@@ -25,8 +25,25 @@ import { IProgressService, ProgressLocation } from '../../../../platform/progres
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { canRequestAgentHostDevTunnelSignIn, getAgentHostDevTunnelErrorReason } from '../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
 import { ProtocolError } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IChatWidgetService } from '../../chat/browser/chat.js';
+import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
+import { SessionType } from '../../chat/common/chatSessionsService.js';
+import { HasEditorLayoutContext } from '../../../services/windowStack/common/windowStack.js';
 
 export { resolveRemoteAgentHostEntryAuthority, sshAuthorityString };
+
+export const SwitchToEditorLayoutContext = ContextKeyExpr.and(ChatContextKeys.enabled, HasEditorLayoutContext);
+
+/** Return the chat resource only if it can be revealed without leaving a draft behind. */
+export function getChatForEditorLayout(accessor: ServicesAccessor, resource: URI | undefined): URI | undefined {
+	if (!resource || (resource.scheme !== SessionType.CopilotCLI && resource.scheme !== SessionType.AgentHostCopilot) || !accessor.get(IContextKeyService).contextMatchesRules(ChatContextKeys.enabled)) {
+		return undefined;
+	}
+	const widget = accessor.get(IChatWidgetService).getWidgetBySessionResource(resource);
+	return widget?.scopedContextKeyService.contextMatchesRules(ChatContextKeys.inputHasSendableContent) ? undefined : resource;
+}
 
 export interface IDevContainerSourceWorkspace {
 	readonly folderUri: URI;

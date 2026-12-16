@@ -144,6 +144,7 @@ export class TestNativeHostService implements INativeHostService {
 	async focusWindow(options?: INativeHostOptions): Promise<void> { }
 	readonly onDidChangeWindowStacks = Event.None;
 	async getWindowStack(): Promise<IWindowStack | undefined> { return undefined; }
+	async switchToEditorLayout(): Promise<boolean> { return false; }
 	async revealWindowInStack(windowId: number): Promise<void> { }
 	async moveWindowToNewStack(windowId: number, position?: IPoint): Promise<void> { }
 	async moveWindowToStack(windowId: number, index?: number): Promise<void> { }

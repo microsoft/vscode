@@ -4,11 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IObservable } from '../../../../base/common/observable.js';
+import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IPoint } from '../../../../platform/window/common/window.js';
 import { IWindowStack } from '../../../../platform/window/common/windowStacks.js';
 
 export const IWindowStackService = createDecorator<IWindowStackService>('windowStackService');
+export const InWindowStackContext = new RawContextKey<boolean>('inWindowStack', false);
+export const HasEditorLayoutContext = new RawContextKey<boolean>('hasEditorLayout', false);
 
 /**
  * The window stack of this window, see `window.stackWindows`: the windows that share its window on screen, of which only

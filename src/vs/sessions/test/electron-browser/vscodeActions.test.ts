@@ -14,7 +14,9 @@ import { constObservable } from '../../../base/common/observable.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
+import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor, SwitchToEditorLayoutAction } from '../../electron-browser/actions/vscodeActions.js';
+import { IWorkbenchLayoutService, Parts } from '../../../workbench/services/layout/browser/layoutService.js';
+import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
@@ -62,7 +64,42 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
-		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); }, warn: message => { notifications.push(String(message)); } }));
+	});
+
+	test('switches editor layout with the chosen chat or folder, without opening a new window', async () => {
+		const folder = URI.file('/workspace');
+		const session = createSession('original', true, [folder], URI.parse('copilotcli:/original'));
+		const chat = { ...session.mainChat.get(), resource: URI.parse('copilotcli:/selected'), status: constObservable(SessionStatus.Completed) };
+		const calls: (string | { resource: URI | undefined; folder: URI })[] = [];
+		let editorAvailable = true;
+		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
+			isVisible: part => part === Parts.SIDEBAR_PART,
+			setPartHidden: (hidden, part) => { calls.push(`${part} hidden: ${hidden}`); },
+		}));
+		instantiationService.stub(IContextKeyService, upcastPartial<IContextKeyService>({ contextMatchesRules: () => true }));
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async switchToEditorLayout(folder: URI, resource?: URI): Promise<boolean> {
+				calls.push({ resource, folder });
+				return editorAvailable;
+			}
+		}());
+
+		const switchLayout = (session: ISession, chat?: IChat) => instantiationService.invokeFunction(accessor => new SwitchToEditorLayoutAction().run(accessor, { session, chat }));
+		await switchLayout(session, chat);
+		await switchLayout(createSession('draft', false, [folder]));
+		editorAvailable = false;
+		await switchLayout(session, chat);
+		await switchLayout(createSession('no-folder', false));
+
+		assert.deepStrictEqual({ calls, warnings: notifications.length }, {
+			calls: [
+				`${Parts.SIDEBAR_PART} hidden: true`, { resource: chat.resource, folder }, `${Parts.SIDEBAR_PART} hidden: false`,
+				`${Parts.SIDEBAR_PART} hidden: true`, { resource: undefined, folder }, `${Parts.SIDEBAR_PART} hidden: false`,
+				`${Parts.SIDEBAR_PART} hidden: true`, { resource: chat.resource, folder }, `${Parts.SIDEBAR_PART} hidden: false`,
+			],
+			warnings: 2,
+		});
 	});
 
 	test('shows return action only when there is no other main window', () => {

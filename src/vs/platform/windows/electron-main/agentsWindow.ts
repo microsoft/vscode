@@ -26,8 +26,7 @@ export function sendAgentsWindowOpenIntent(window: ICodeWindow, isExistingWindow
 		source, options.folderUriIsDefault ?? false, draft,
 		URI.revive(options.onboardingSessionResource)?.toJSON(),
 		options.revealRemoteAuthority,
-		// Only an intent with a workspace has the argument
-		...(options.workspace ? [options.workspace] : []));
+		...(options.switchToAgentsLayout ? [options.workspace, true] : options.workspace ? [options.workspace] : []));
 }
 
 export async function resolveAgentsWindowFolder(openConfig: IOpenConfiguration, folderUri: URI | undefined, sessionResource: URI | undefined, source: AgentsWindowOpenSource | undefined, extractPaths: (cli: NativeParsedArgs) => Promise<readonly { readonly workspace?: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier }[]>): Promise<URI | undefined> {

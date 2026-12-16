@@ -30,6 +30,10 @@ import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptor,
 import { ViewDescriptorService } from '../../../services/views/browser/viewDescriptorService.js';
 import { AuxiliaryBarPart } from '../../../browser/parts/auxiliarybar/auxiliaryBarPart.js';
 import { workbenchInstantiationService } from '../workbenchTestServices.js';
+import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { TestInstantiationService } from '../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 
 import '../../../browser/media/part.css';
 import '../../../contrib/modernUI/browser/media/padding.css';
@@ -241,6 +245,30 @@ suite('Auxiliary Bar - Maximize action', () => {
 			claim: { menu: false, maximize: false, toggle: false },
 			restoreWhileMaximized: { menu: true, maximize: false, toggle: true },
 		});
+	});
+
+	test('the existing maximize control lets Chat handle expansion before maximizing', async () => {
+		const calls: string[] = [];
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(commandId: string, ..._args: unknown[]): Promise<T | undefined> {
+				calls.push(commandId);
+				return true as T;
+			}
+		});
+		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({
+			toggleMaximizedAuxiliaryBar: () => calls.push('maximize'),
+		}));
+
+		const commandId = 'workbench.action.chat.switchToAgentsLayout';
+		const registration = CommandsRegistry.getCommand(commandId) ? undefined : CommandsRegistry.registerCommand(commandId, () => true);
+		try {
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('workbench.action.toggleMaximizedAuxiliaryBar')!.handler(accessor));
+		} finally {
+			registration?.dispose();
+		}
+
+		assert.deepStrictEqual(calls, [commandId]);
 	});
 });
 
