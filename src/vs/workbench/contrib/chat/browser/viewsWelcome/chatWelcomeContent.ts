@@ -15,9 +15,12 @@ export interface IChatWelcomeContentContext {
 }
 
 /**
- * Content in the center of an empty Chat, below its welcome message.
+ * Content in an empty Chat, either above or below its welcome message.
  */
 export interface IChatWelcomeContentContribution {
+	/** Where to render this content. Defaults to the centered area below the welcome message. */
+	readonly placement?: 'top';
+
 	/**
 	 * Renders into a container of one Chat and keeps it up to date until the
 	 * result is disposed. Leaves the container empty when there is nothing to show.

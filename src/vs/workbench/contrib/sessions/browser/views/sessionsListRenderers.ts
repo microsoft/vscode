@@ -3291,6 +3291,18 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 
 		this.updateChevron(template, collapsible, collapsed, this.isMutedHeader(element));
 
+		if (element.navigationItem) {
+			template.elementDisposables.add(autorun(reader => {
+				const active = this.customViewService.activeCustomView.read(reader)?.id === element.navigationItem?.viewId;
+				template.container.classList.toggle('active', active);
+				const row = template.container.closest('.monaco-list-row');
+				if (active) {
+					row?.setAttribute('aria-current', 'page');
+				} else {
+					row?.removeAttribute('aria-current');
+				}
+			}));
+		}
 		if (element.id === AUTOMATIONS_SECTION_ID) {
 			template.elementDisposables.add(markOnboardingTarget(template.container, 'sessions.automations.entry'));
 			DOM.clearNode(template.icon);
@@ -3332,7 +3344,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.rowConfig,
 			);
 		} else if (!element.pinnedCanvas) {
-			const defaultIcon = getSessionSectionIcon(element.id);
+			const defaultIcon = element.navigationItem?.icon ?? getSessionSectionIcon(element.id);
 			const appearance = isSessionGroupingSection(element.id) ? this.getAppearance(element.id) : undefined;
 			const { icon, emoji } = getSessionHeaderIcon(appearance?.icon, appearance ? defaultIcon ?? Codicon.folder : defaultIcon);
 			renderSessionHeaderIcon(

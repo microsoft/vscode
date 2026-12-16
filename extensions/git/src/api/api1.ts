@@ -620,6 +620,32 @@ export function registerAPICommands(extension: GitExtensionImpl): Disposable {
 		};
 	}));
 
+	// Returns only the timestamps and line counts of commits by the configured `user.email`, newest first.
+	disposables.push(commands.registerCommand('git.api.getAuthoredCommitStats', async (uri: string, maxEntries: number = 2000) => {
+		const repository = await extension.model?.openDetachedRepository(Uri.parse(uri).fsPath);
+
+		if (!repository) {
+			return null;
+		}
+
+		// Read the effective value so a globally configured email also applies.
+		const email = (await repository.config('get', '', 'user.email').catch(() => '')).trim();
+		if (!email) {
+			return null;
+		}
+
+		const commits = await repository.log({ author: email, shortStats: true, maxEntries });
+		return commits
+			// Merge commits would count the whole merged diff as the author's own lines.
+			.filter(commit => commit.parents.length <= 1 && commit.authorEmail?.toLowerCase() === email.toLowerCase())
+			.map(commit => ({
+				id: commit.hash,
+				timestamp: (commit.authorDate ?? commit.commitDate)?.getTime(),
+				insertions: commit.shortStat?.insertions ?? 0,
+				deletions: commit.shortStat?.deletions ?? 0
+			}));
+	}));
+
 	disposables.push(commands.registerCommand('git.api.getRemoteSources', (opts?: PickRemoteSourceOptions) => {
 		return commands.executeCommand('git-base.api.getRemoteSources', opts);
 	}));

@@ -290,6 +290,7 @@ export interface ISessionsListModelInput {
 	readonly pendingSessionMoves: { readonly size: number; has(key: string): boolean; values(): Iterable<IPendingSessionMoveInfo> };
 	readonly showNavigationShortcuts: boolean;
 	readonly showAutomations: boolean;
+	readonly navigationItems?: readonly ISessionSection[];
 	readonly showCustomizations: boolean;
 	readonly showsCanvasesSection: boolean;
 	readonly canvasesSection: ISessionSection | undefined;
@@ -1164,6 +1165,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			navigationSections.push(automationsSection);
 		} else {
 			children.push(renderSection(automationsSection));
+		}
+	}
+	for (const section of input.navigationItems ?? []) {
+		if (showNavigationShortcuts) {
+			navigationSections.push(section);
+		} else {
+			children.push(renderSection(section));
 		}
 	}
 	if (canvasesSection) {

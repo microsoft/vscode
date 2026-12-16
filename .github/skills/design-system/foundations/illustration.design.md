@@ -26,7 +26,7 @@ Use a simplified picture of VS Code when it explains a concept faster than text 
 | Lists, trees, toolbars, menus, hovers, notifications | No. Use Codicons. | Dense, repeated UI. |
 | Loading and progress | No. Use the progress indicator. | Progress already shows that work is happening. |
 
-Use [Codicons](iconography.design.md) for small control glyphs, not larger explanatory pictures.
+Use [Codicons](iconography.design.md) for small control glyphs, not larger explanatory pictures. Expressive brand moments, such as recaps, share cards, and reveal animations, follow [Creative visual identity](creative-visual-identity.design.md) instead.
 
 In an empty state, the title, sentence, and action carry the meaning. The screen must still work if the art is removed.
 

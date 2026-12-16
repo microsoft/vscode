@@ -40,6 +40,21 @@
 	overflow: hidden;
 	flex: 1;
 	position: relative; /* Allow absolute positioning of prompts */
+	box-sizing: border-box;
+}
+
+/* Content positioned at the top of an empty Chat, before the centered welcome message */
+.interactive-session .chat-welcome-top-content {
+	position: absolute;
+	inset-block-start: var(--vscode-spacing-size160);
+	inset-inline: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	box-sizing: border-box;
+	width: 100%;
+	padding: 0 var(--vscode-spacing-size160);
 }
 
 /* Container for ChatViewPane welcome view */

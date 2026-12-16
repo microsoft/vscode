@@ -1,0 +1,812 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Editor window host: the story's backdrop fills the whole pane. */
+.unwrapped-editor {
+	height: 100%;
+}
+
+.unwrapped-editor-scroll {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+
+.unwrapped-editor-content {
+	box-sizing: border-box;
+	margin: 0 auto;
+}
+
+/* The recap sits on a soft backdrop, like a small window on the website. */
+@property --unwrapped-accent {
+	syntax: '<color>';
+	inherits: true;
+	initial-value: transparent;
+}
+
+.unwrapped-view {
+	--unwrapped-backdrop: color-mix(in srgb, var(--vscode-editor-background) 62%, black);
+	--unwrapped-card-background: color-mix(in srgb, var(--vscode-editor-background) 96%, white);
+	--unwrapped-card-border: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	--unwrapped-shadow: var(--vscode-shadow-lg);
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	/* Safe, so the top of the card stays reachable when the view is shorter than the story and its controls. */
+	justify-content: safe center;
+	padding: var(--vscode-spacing-size200);
+	background: var(--unwrapped-backdrop);
+	color: var(--vscode-foreground);
+	overflow-x: hidden;
+	overflow-y: auto;
+	outline: none;
+}
+
+.vs .unwrapped-view {
+	--unwrapped-backdrop: color-mix(in srgb, var(--vscode-editor-background) 91%, black);
+	--unwrapped-card-background: color-mix(in srgb, var(--vscode-editor-background) 98%, black);
+}
+
+.hc-black .unwrapped-view,
+.hc-light .unwrapped-view {
+	--unwrapped-backdrop: var(--vscode-editor-background);
+	--unwrapped-card-background: var(--vscode-editor-background);
+	--unwrapped-card-border: var(--vscode-contrastBorder);
+	--unwrapped-shadow: none;
+}
+
+.unwrapped-view .unwrapped-stage {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size200);
+}
+
+.unwrapped-view .unwrapped-card-frame {
+	position: relative;
+	flex: none;
+}
+
+.unwrapped-view .unwrapped-card {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	overflow: hidden;
+	isolation: isolate;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--unwrapped-card-border);
+	border-radius: 18px;
+	background: var(--unwrapped-card-background);
+	box-shadow: var(--unwrapped-shadow);
+	cursor: pointer;
+	user-select: none;
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-card {
+	transition: --unwrapped-accent 700ms ease;
+}
+
+/* Reflections is a short seasonal moment, so each page gets a bold wash of its own color. */
+.unwrapped-view .unwrapped-tint {
+	position: absolute;
+	inset: 0;
+	background:
+		radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--unwrapped-accent) 24%, transparent), transparent 64%),
+		radial-gradient(110% 64% at 100% 100%, color-mix(in srgb, var(--unwrapped-accent) 15%, transparent), transparent 62%);
+	pointer-events: none;
+}
+
+.unwrapped-view .unwrapped-field {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+/* Progress at the very top and the product name under it, drawn on the card itself so it all reads as one surface. */
+.unwrapped-view .unwrapped-chrome {
+	position: absolute;
+	inset: 0 0 auto;
+	z-index: 3;
+	height: 52px;
+	pointer-events: none;
+}
+
+.unwrapped-view .unwrapped-segments {
+	position: absolute;
+	top: 12px;
+	right: 14px;
+	left: 14px;
+	display: flex;
+	gap: var(--vscode-spacing-size40);
+}
+
+.unwrapped-view .unwrapped-segments span {
+	flex: 1;
+	height: 2px;
+	overflow: hidden;
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+}
+
+/* The fill scales instead of growing in width, so a playing story never lays the card out again on every frame. */
+.unwrapped-view .unwrapped-segments i {
+	display: block;
+	width: 100%;
+	height: 100%;
+	background: var(--vscode-foreground);
+	transform: scaleX(0);
+	transform-origin: left center;
+}
+
+.unwrapped-view .unwrapped-segments span.done i {
+	transform: none;
+}
+
+.unwrapped-view .unwrapped-segments span.current.timed i {
+	animation-name: unwrapped-progress;
+	animation-timing-function: linear;
+	animation-fill-mode: forwards;
+}
+
+.unwrapped-view .unwrapped-card.paused .unwrapped-segments span.current.timed i {
+	animation-play-state: paused;
+}
+
+@keyframes unwrapped-progress {
+	from {
+		transform: scaleX(0);
+	}
+
+	to {
+		transform: scaleX(1);
+	}
+}
+
+.unwrapped-view .unwrapped-brand {
+	position: absolute;
+	top: 24px;
+	left: 18px;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.unwrapped-view .unwrapped-logo {
+	width: 16px;
+	height: 16px;
+}
+
+/* Keyboard focus moves to each page's title so screen readers announce it; the ring goes around the card, not the words. */
+.monaco-workbench .unwrapped-view .unwrapped-title:focus {
+	outline: none;
+}
+
+/* The same for the story itself: a click on the card focuses it, and the workbench's ring would frame the whole editor. */
+.monaco-workbench .unwrapped-view[tabindex]:focus {
+	outline: none;
+}
+
+.unwrapped-view:focus-visible .unwrapped-card,
+.unwrapped-view .unwrapped-card:has(.unwrapped-title:focus-visible) {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 3px;
+}
+
+/* Pages */
+
+.unwrapped-view .unwrapped-page-host,
+.unwrapped-view .unwrapped-page {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	pointer-events: none;
+}
+
+.unwrapped-view .unwrapped-page {
+	box-sizing: border-box;
+	padding: 64px 24px 28px;
+}
+
+.unwrapped-view .unwrapped-page :is(a, button, .unwrapped-action) {
+	pointer-events: auto;
+}
+
+.unwrapped-view .unwrapped-eyebrow {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	letter-spacing: 0.09em;
+	text-transform: uppercase;
+}
+
+.unwrapped-view .unwrapped-title {
+	margin: 8px 0 0;
+	color: var(--vscode-foreground);
+	font-size: 30px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.12;
+	letter-spacing: -0.01em;
+	outline: none;
+}
+
+.unwrapped-view .unwrapped-value {
+	margin: 10px 0 6px;
+	color: var(--unwrapped-accent);
+	font-size: 60px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1;
+	letter-spacing: -0.03em;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.unwrapped-view .unwrapped-caption {
+	max-width: 310px;
+	margin: 0;
+	color: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+	font-size: 15px;
+	line-height: 1.4;
+}
+
+.unwrapped-view .unwrapped-note {
+	margin: 8px 0 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.unwrapped-view .unwrapped-evidence {
+	display: grid;
+	gap: 8px;
+	margin: var(--vscode-spacing-size200) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-view .unwrapped-evidence li {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+
+.unwrapped-view .unwrapped-evidence strong {
+	color: var(--unwrapped-accent);
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-view .unwrapped-evidence span {
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-view .unwrapped-action {
+	margin-top: var(--vscode-spacing-size160);
+}
+
+.unwrapped-view .unwrapped-action .monaco-button {
+	width: auto;
+}
+
+.unwrapped-view .unwrapped-action-done {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* Ideas for next year: quiet links that say what each one is for. */
+.unwrapped-view .unwrapped-next {
+	display: grid;
+	gap: var(--vscode-spacing-size120);
+	margin: var(--vscode-spacing-size200) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-view .unwrapped-next a {
+	display: grid;
+	gap: var(--vscode-spacing-size20);
+	color: var(--vscode-descriptionForeground);
+	text-decoration: none;
+}
+
+.unwrapped-view .unwrapped-next strong {
+	color: var(--vscode-textLink-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-view .unwrapped-next a:hover strong {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.unwrapped-view .unwrapped-next a:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* A note from the team, in the space beside the stage. It changes with each page. */
+.unwrapped-view .unwrapped-stage {
+	position: relative;
+}
+
+/* With a quote showing, the card, its controls and the quote move left together so the group is centered. */
+.unwrapped-view.with-quote :is(.unwrapped-stage, .unwrapped-below) {
+	left: calc(-1 * var(--unwrapped-quote-shift, 0px));
+}
+
+.unwrapped-view .unwrapped-below {
+	position: relative;
+}
+
+.unwrapped-view .unwrapped-quote {
+	position: absolute;
+	top: 50%;
+	left: calc(100% + 32px);
+	transform: translateY(-50%);
+}
+
+.unwrapped-view .unwrapped-quote figure {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size160);
+	border-left: 2px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+}
+
+.unwrapped-view .unwrapped-quote-eyebrow {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	letter-spacing: 0.09em;
+	text-transform: uppercase;
+}
+
+.unwrapped-view .unwrapped-quote blockquote {
+	margin: var(--vscode-spacing-size80) 0 0;
+}
+
+.unwrapped-view .unwrapped-quote blockquote p {
+	margin: 0;
+	color: var(--vscode-foreground);
+	font-size: 17px;
+	line-height: 1.4;
+}
+
+.unwrapped-view .unwrapped-quote figcaption {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	margin-top: var(--vscode-spacing-size160);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-view .unwrapped-quote-avatar {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 48px;
+	height: 48px;
+	overflow: hidden;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 14%, transparent);
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+	color: var(--vscode-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-view .unwrapped-quote-avatar img {
+	width: 100%;
+	height: 100%;
+}
+
+.unwrapped-view .unwrapped-quote-who {
+	display: grid;
+	gap: var(--vscode-spacing-size20);
+	min-width: 0;
+}
+
+.unwrapped-view .unwrapped-quote figcaption strong {
+	color: var(--vscode-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.hc-black .unwrapped-view .unwrapped-quote figure,
+.hc-light .unwrapped-view .unwrapped-quote figure {
+	border-left-color: var(--vscode-contrastBorder);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-quote figure {
+	animation: unwrapped-quote-in 400ms ease-out both;
+}
+
+@keyframes unwrapped-quote-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+
+/* On the gift and the year, the words sit under the artwork, straight on the card. */
+.unwrapped-view .unwrapped-page:is(.gift, .intro) .unwrapped-text {
+	position: absolute;
+	right: 24px;
+	bottom: 30px;
+	left: 24px;
+}
+
+.unwrapped-view .unwrapped-page.gift .unwrapped-caption {
+	margin-top: 10px;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+/* The last page sits inside its frame of bits. */
+.unwrapped-view .unwrapped-page.finale .unwrapped-text {
+	position: absolute;
+	top: 90px;
+	right: 36px;
+	left: 36px;
+}
+
+.unwrapped-view .unwrapped-page.finale .unwrapped-title {
+	font-size: 40px;
+}
+
+.unwrapped-view .unwrapped-page.finale .unwrapped-caption {
+	margin-top: 8px;
+	color: var(--unwrapped-accent);
+	font-size: 17px;
+}
+
+.unwrapped-view .unwrapped-stats {
+	display: grid;
+	gap: var(--vscode-spacing-size120);
+	margin: var(--vscode-spacing-size280) 0 0;
+	font-size: 14px;
+}
+
+.unwrapped-view .unwrapped-stats div {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+
+/* Dotted leaders, like the tree of projects. */
+.unwrapped-view .unwrapped-stats dt {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	gap: 8px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-view .unwrapped-stats dt::after {
+	content: '';
+	flex: 1;
+	border-bottom: var(--vscode-strokeThickness) dotted color-mix(in srgb, var(--vscode-foreground) 30%, transparent);
+}
+
+.unwrapped-view .unwrapped-stats dd {
+	margin: 0;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-view .unwrapped-sign {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: var(--vscode-spacing-size280);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.unwrapped-view .unwrapped-sign .unwrapped-logo {
+	width: 18px;
+	height: 18px;
+}
+
+/* The bits move first, then each line of the page arrives a beat after the one before. A drumroll delays it all. */
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > * {
+	animation: unwrapped-enter 500ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 220ms);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(2) {
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 300ms);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(3) {
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 380ms);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(n + 4) {
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 460ms);
+}
+
+@keyframes unwrapped-enter {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+}
+
+/* Titles pop in a word at a time, with a little overshoot. */
+.unwrapped-view .unwrapped-word {
+	display: inline-block;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > .unwrapped-title {
+	animation: none;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-word {
+	animation: unwrapped-word 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 280ms + var(--unwrapped-word, 0) * 70ms);
+}
+
+@keyframes unwrapped-word {
+	from {
+		opacity: 0;
+		transform: translateY(0.45em) scale(0.6) rotate(-6deg);
+	}
+}
+
+/* A big number lands with a bounce once it has counted up. */
+.unwrapped-view .unwrapped-value > span {
+	display: inline-block;
+	transform-origin: left bottom;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-value.landed > span {
+	animation: unwrapped-land 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes unwrapped-land {
+	35% {
+		transform: translateY(-3px) scale(1.1);
+	}
+}
+
+/* A page's toy: a quiet button at the foot of the card that says what to try. */
+.unwrapped-view .unwrapped-toy {
+	position: absolute;
+	bottom: 8px;
+	left: 50%;
+	z-index: 3;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 20%, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-label1);
+	white-space: nowrap;
+	cursor: pointer;
+	transform: translateX(-50%);
+}
+
+.unwrapped-view .unwrapped-toy:hover {
+	color: var(--vscode-foreground);
+	background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+}
+
+.unwrapped-view .unwrapped-toy:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.unwrapped-view .unwrapped-toy[hidden] {
+	display: none;
+}
+
+/* Clicking Blobby, the toy or an arrow is play, not navigation, so only keyboard focus draws a ring. */
+.monaco-workbench .unwrapped-view :is(.unwrapped-blobby, .unwrapped-toy, .unwrapped-nav):focus:not(:focus-visible) {
+	outline: none;
+}
+
+/* While a detail shows under the pointer, it takes the toy's place. */
+.unwrapped-view .unwrapped-card.reading .unwrapped-toy {
+	visibility: hidden;
+}
+
+/* The toy's icon nudges twice when it appears, as an invitation, then rests. */
+.monaco-enable-motion .unwrapped-view .unwrapped-toy .codicon {
+	animation: unwrapped-nudge 3.2s ease-in-out 2;
+}
+
+@keyframes unwrapped-nudge {
+	0%,
+	82%,
+	100% {
+		transform: rotate(0);
+	}
+
+	88% {
+		transform: rotate(-14deg) scale(1.15);
+	}
+
+	94% {
+		transform: rotate(10deg) scale(1.1);
+	}
+}
+
+.unwrapped-view .unwrapped-readout {
+	position: absolute;
+	right: 18px;
+	bottom: 10px;
+	left: 18px;
+	z-index: 3;
+	min-height: 14px;
+	color: var(--vscode-foreground);
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--vscode-fontSize-body2);
+	text-align: center;
+	pointer-events: none;
+}
+
+.unwrapped-view .unwrapped-blobby {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 3;
+	padding: 0;
+	border: none;
+	background-color: transparent;
+	background-repeat: no-repeat;
+	image-rendering: pixelated;
+	cursor: pointer;
+}
+
+.unwrapped-view .unwrapped-blobby[hidden] {
+	display: none;
+}
+
+.unwrapped-view .unwrapped-blobby:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* Beside and below the card */
+
+.unwrapped-view .unwrapped-nav {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 40px;
+	height: 40px;
+	padding: 0;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 14%, transparent);
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.unwrapped-view .unwrapped-nav:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+}
+
+.unwrapped-view .unwrapped-nav:disabled {
+	opacity: 0.3;
+	cursor: default;
+}
+
+.unwrapped-view .unwrapped-nav:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.unwrapped-view .unwrapped-below {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	max-width: 680px;
+	margin-top: var(--vscode-spacing-size160);
+}
+
+.unwrapped-view .unwrapped-controls {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	min-height: 28px;
+}
+
+.unwrapped-view .unwrapped-controls .monaco-button {
+	width: auto;
+}
+
+.unwrapped-view .unwrapped-controls .monaco-button[hidden] {
+	display: none;
+}
+
+.unwrapped-view .unwrapped-middle {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.unwrapped-view .unwrapped-links {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	text-align: center;
+}
+
+.unwrapped-view .unwrapped-links:empty {
+	display: none;
+}
+
+.unwrapped-view .unwrapped-hint {
+	margin: 0;
+}
+
+.unwrapped-view .unwrapped-page-share {
+	display: flex;
+	gap: var(--vscode-spacing-size40);
+}
+
+.unwrapped-view .unwrapped-controls .monaco-button.unwrapped-icon-button {
+	padding: var(--vscode-spacing-size40);
+}
+
+.unwrapped-view .unwrapped-learn-more {
+	color: var(--vscode-textLink-foreground);
+}
+
+.unwrapped-view .unwrapped-about {
+	max-width: 560px;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.unwrapped-view .unwrapped-about summary {
+	text-align: center;
+	cursor: pointer;
+}
+
+.unwrapped-view .unwrapped-about h3 {
+	margin: var(--vscode-spacing-size160) 0 var(--vscode-spacing-size40);
+	color: var(--vscode-foreground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.unwrapped-view .unwrapped-about ul {
+	margin: 0;
+	padding-inline-start: var(--vscode-spacing-size160);
+}
+
+.unwrapped-view .unwrapped-about dd {
+	margin: 0 0 var(--vscode-spacing-size80);
+}
+
+.unwrapped-view .unwrapped-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* High contrast: a solid surface, without washes or blur. */
+.hc-black .unwrapped-view .unwrapped-tint,
+.hc-light .unwrapped-view .unwrapped-tint {
+	display: none;
+}
+
+.hc-black .unwrapped-view .unwrapped-nav,
+.hc-light .unwrapped-view .unwrapped-nav {
+	border-color: var(--vscode-contrastBorder);
+	background: none;
+}

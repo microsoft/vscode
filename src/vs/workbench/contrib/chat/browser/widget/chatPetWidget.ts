@@ -61,6 +61,8 @@ export interface IChatPetWidgetHost {
 	readonly movementBounds: HTMLElement;
 	/** Animation when arriving from a host with a different transition. Unset hosts move instantly. */
 	readonly transition?: 'fall' | 'teleport';
+	/** Multiplies the user's pet size while the pet is in this host without changing the preference. */
+	readonly scale?: number;
 	readonly model: IObservable<IChatModel | undefined>;
 	readonly hasInput: IObservable<boolean>;
 	readonly inputChanged: (listener: () => void) => IDisposable;
@@ -1752,7 +1754,7 @@ export class ChatPetWidget extends Disposable {
 			}
 			const serviceEnabled = this.chatPetService.enabled.read(reader);
 			const isWindowActive = windowActive.read(reader);
-			const scale = this.chatPetService.scale.read(reader);
+			const scale = this.chatPetService.scale.read(reader) * (this._host.read(reader).scale ?? 1);
 			if (scale !== this._scale) {
 				this._setScale(scale);
 			}
@@ -2798,17 +2800,18 @@ export class ChatPetWidget extends Disposable {
 			true,
 			() => this.commandService.executeCommand(CHAT_PET_CHANGE_COLOR_COMMAND_ID),
 		));
+		const preferredScale = this.chatPetService.scale.get();
 		const grow = actions.add(new Action('chat.pet.grow', localize('chatPet.grow.action', "Grow"), undefined, true, () => {
-			const scale = getChatPetScale(this._scale, CHAT_PET_SCALE_STEP);
+			const scale = getChatPetScale(preferredScale, CHAT_PET_SCALE_STEP);
 			this.chatPetService.setScale(scale);
 			status(localize('chatPet.grew', "VS Code pet size: {0} percent", Math.round(scale * 100)));
 		}));
-		const shrink = actions.add(new Action('chat.pet.shrink', localize('chatPet.shrink.action', "Shrink"), undefined, this._scale > CHAT_PET_MIN_SCALE, () => {
-			const scale = getChatPetScale(this._scale, -CHAT_PET_SCALE_STEP);
+		const shrink = actions.add(new Action('chat.pet.shrink', localize('chatPet.shrink.action', "Shrink"), undefined, preferredScale > CHAT_PET_MIN_SCALE, () => {
+			const scale = getChatPetScale(preferredScale, -CHAT_PET_SCALE_STEP);
 			this.chatPetService.setScale(scale);
 			status(localize('chatPet.shrank', "VS Code pet size: {0} percent", Math.round(scale * 100)));
 		}));
-		const resetSize = actions.add(new Action('chat.pet.resetSize', localize('chatPet.resetSize.action', "Reset Size"), undefined, this._scale !== CHAT_PET_DEFAULT_SCALE, () => {
+		const resetSize = actions.add(new Action('chat.pet.resetSize', localize('chatPet.resetSize.action', "Reset Size"), undefined, preferredScale !== CHAT_PET_DEFAULT_SCALE, () => {
 			this.chatPetService.resetScale();
 			status(localize('chatPet.sizeReset', "VS Code pet size: {0} percent", CHAT_PET_DEFAULT_SCALE * 100));
 		}));

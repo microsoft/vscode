@@ -14,6 +14,7 @@ import { RawContextKey } from '../../../../../platform/contextkey/common/context
 import { IChat, ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 import { IPinnedCanvas } from '../pinnedCanvases.js';
+import { ISessionsListNavigationItem } from './sessionsListNavigation.js';
 
 /** The section that lists pinned canvases and starts sessions with a new canvas. Its type keys its header actions. */
 export const CANVASES_SECTION_ID = 'canvases';
@@ -115,6 +116,7 @@ export enum SessionsSorting {
 
 export interface ISessionSection {
 	readonly id: string;
+	readonly navigationItem?: ISessionsListNavigationItem;
 	readonly collapseStateId?: string;
 	/** The collapse state when this section groups rows in the separate navigation list. */
 	readonly navigationCollapsed?: boolean;
