@@ -224,7 +224,7 @@ suite('chatSessionObserver', () => {
 			store.add(claim.bindAnswerBox(model, index, count));
 			return model;
 		};
-		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration, drafts };
+		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration, drafts, chatService };
 	}
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
@@ -529,23 +529,23 @@ suite('chatSessionObserver', () => {
 
 	test('input suggestions: a reload holds again the reply its composer held, also after a save before the host offers it as taken, and no other composer does', async () => {
 		const session = URI.parse('agent-host-copilotcli:/reload');
-		const { service, provide, provider, drafts } = suggestionHarness(session);
-		service.setSuggestion(session, { id: 'r1', text: 'Run the full suite.' });
+		const { service, provide, provider, drafts, chatService } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', sourceId: 'r1', text: 'Run the full suite.' });
 		const shown = (await provide())!;
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		const widget = { input: { boundSessionResource: session } } as unknown as IChatWidget;
 		const saved: Record<string, unknown> = {};
-		store.add(new ChatInputSuggestionTakeContrib(widget, service, drafts)).getInputState(saved);
+		store.add(new ChatInputSuggestionTakeContrib(widget, service, drafts, chatService)).getInputState(saved);
 		// Saved again before the host offers it, the take still waits for it.
 		const waitingHarness = suggestionHarness(session);
-		const waiting = store.add(new ChatInputSuggestionTakeContrib(widget, waitingHarness.service, waitingHarness.drafts));
+		const waiting = store.add(new ChatInputSuggestionTakeContrib(widget, waitingHarness.service, waitingHarness.drafts, waitingHarness.chatService));
 		waiting.setInputState(saved);
 		const savedAgain: Record<string, unknown> = {};
 		waiting.getInputState(savedAgain);
 		const sent = [savedAgain, {}].map(state => {
 			const reloaded = suggestionHarness(session);
-			store.add(new ChatInputSuggestionTakeContrib(widget, reloaded.service, reloaded.drafts)).setInputState(state);
-			reloaded.service.setSuggestion(session, toInputSuggestion({ id: 'r1', kind: 'reply', text: 'Run the full suite.', taken: true }));
+			store.add(new ChatInputSuggestionTakeContrib(widget, reloaded.service, reloaded.drafts, reloaded.chatService)).setInputState(state);
+			reloaded.service.setSuggestion(session, { ...toInputSuggestion({ id: 'r1', kind: 'reply', text: 'Run the full suite.', taken: true }), sourceId: 'r1' });
 			reloaded.accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite now', fromInput: true });
 			return reloaded.submissions[0]?.fromSuggestion?.id;
 		});
@@ -554,16 +554,48 @@ suite('chatSessionObserver', () => {
 
 	test('input suggestions: a reload holds again the steer its composer was editing, so its next send goes with it', () => {
 		const session = URI.parse('agent-host-copilotcli:/reload-steer');
-		const { service, drafts } = suggestionHarness(session);
+		const { service, drafts, chatService } = suggestionHarness(session);
 		const steer = { id: 's1', session, text: 'Run only the parser tests', label: 'Suggested', createdAt: 0, requestMetadata: { 'copilot.nextActionSuggestionId': 's1' } };
 		drafts.setSuggestedRequest(steer);
 		drafts.takeForEditing('s1');
 		const widget = { input: { boundSessionResource: session } } as unknown as IChatWidget;
 		const saved: Record<string, unknown> = {};
-		store.add(new ChatInputSuggestionTakeContrib(widget, service, drafts)).getInputState(saved);
+		store.add(new ChatInputSuggestionTakeContrib(widget, service, drafts, chatService)).getInputState(saved);
 		const reloaded = suggestionHarness(session);
-		store.add(new ChatInputSuggestionTakeContrib(widget, reloaded.service, reloaded.drafts)).setInputState(JSON.parse(JSON.stringify(saved)));
+		store.add(new ChatInputSuggestionTakeContrib(widget, reloaded.service, reloaded.drafts, reloaded.chatService)).setInputState(JSON.parse(JSON.stringify(saved)));
 		assert.deepStrictEqual(reloaded.drafts.editingSuggestedRequest(session), steer);
+	});
+
+	test('input suggestions: a recalled prompt history entry holds again only the very take it saved, while it can still be the input\'s', async () => {
+		const session = URI.parse('agent-host-copilotcli:/history');
+		const model: Pick<IChatModel, 'onDidChange'> & { lastRequest: IChatRequestModel | undefined } = { onDidChange: Event.None, lastRequest: undefined };
+		const { service, provide, provider, accepted, drafts, chatService } = suggestionHarness(session, model);
+		const contrib = store.add(new ChatInputSuggestionTakeContrib({ input: { boundSessionResource: session } } as unknown as IChatWidget, service, drafts, chatService));
+		const save = () => {
+			const state: Record<string, unknown> = {};
+			contrib.getInputState(state);
+			return state;
+		};
+		// A command saved to the history while the reply r1 was taken, then the reply sent.
+		service.setSuggestion(session, { id: 'r1', sourceId: 'r1', text: 'Run the tests' });
+		const item = (await provide())!;
+		provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		const withReply = save();
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the tests', fromInput: true });
+		// Another window takes the next reply.
+		service.setSuggestion(session, { id: 'r2', sourceId: 'r2', text: 'Run the tests again', taken: true });
+		contrib.setInputState(withReply);
+		const reply = service.getTakenSuggestion(session);
+		// One saved while a steer was being edited, then the steer sent, here or before a reload.
+		drafts.setSuggestedRequest({ id: 's1', session, text: 'Lint the docs', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s1');
+		const withSteer = save();
+		drafts.resolveSuggestedRequest('s1', 'sent');
+		contrib.setInputState(withSteer);
+		model.lastRequest = upcastPartial<IChatRequestModel>({ timestamp: Date.now() + 1 });
+		const reloaded = suggestionHarness(session, model);
+		store.add(new ChatInputSuggestionTakeContrib({ input: { boundSessionResource: session } } as unknown as IChatWidget, reloaded.service, reloaded.drafts, reloaded.chatService)).setInputState(withSteer);
+		assert.deepStrictEqual({ reply, steer: drafts.editingSuggestedRequest(session), afterReload: reloaded.drafts.editingSuggestedRequest(session) }, { reply: undefined, steer: undefined, afterReload: undefined });
 	});
 
 	test('input suggestions: a reply taken with Tab and then cleared shows again when the user asks for it', async () => {

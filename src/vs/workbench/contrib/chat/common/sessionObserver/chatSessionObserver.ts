@@ -23,6 +23,8 @@ export interface IChatInputSuggestionQuestionAnswer {
 
 export interface IChatInputSuggestion {
 	readonly id: string;
+	/** The suggestion's id where it comes from, the same in every window and after a reload. */
+	readonly sourceId?: string;
 	readonly text?: string;
 	/** The user took it with Tab before, as in a window since reloaded: it isn't offered again over an empty input. */
 	readonly taken?: boolean;
@@ -114,10 +116,10 @@ export interface IChatInputSuggestionService {
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	/** The id of the composer reply the user took with Tab and still holds. */
 	getTakenSuggestion(session: URI): string | undefined;
-	/** Holds again the reply a composer held when its input was saved, once the host offers it as taken. */
-	restoreTake(session: URI): void;
-	/** Whether the session's composer holds a take, or waits for the host to offer again one it held. */
-	holdsTake(session: URI): boolean;
+	/** Holds again the reply of `sourceId` a composer held when its input was saved, once the host offers that reply as taken. */
+	restoreTake(session: URI, sourceId: string): void;
+	/** The source id of the reply the session's composer holds, or waits for the host to offer again. */
+	getTakenSource(session: URI): string | undefined;
 	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
 	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;

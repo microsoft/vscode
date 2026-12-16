@@ -16,6 +16,8 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	private readonly byId = new Map<string, IChatSuggestedRequest>();
 	private readonly editing = new ResourceMap<IChatSuggestedRequest>();
 	private readonly shown = new Set<string>();
+	/** The ids resolved here, which no saved input brings back. */
+	private readonly resolved = new Set<string>();
 
 	private readonly _onDidChangeSuggestedRequests = this._register(new Emitter<URI>());
 	readonly onDidChangeSuggestedRequests = this._onDidChangeSuggestedRequests.event;
@@ -43,6 +45,10 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 		}
 		this.byId.delete(id);
 		this.shown.delete(id);
+		this.resolved.add(id);
+		if (this.resolved.size > 64) {
+			this.resolved.delete(this.resolved.values().next().value!);
+		}
 		if (this.editingSuggestedRequest(d.session)?.id === id) {
 			this.editing.delete(d.session);
 		}
@@ -92,7 +98,7 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	}
 
 	restoreEditing(draft: IChatSuggestedRequest): void {
-		if (!this.editing.has(draft.session) && !this.byId.has(draft.id)) {
+		if (!this.editing.has(draft.session) && !this.byId.has(draft.id) && !this.resolved.has(draft.id)) {
 			this.editing.set(draft.session, draft);
 			this._onDidChangeSuggestedRequests.fire(draft.session);
 		}

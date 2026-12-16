@@ -603,7 +603,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		// A chat the window doesn't show has a channel only while it runs: its steer marks the session and notifies.
 		const steer = this._aiFeaturesEnabled() ? entry.steer : undefined;
 
-		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
+		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id), sourceId: reply.id };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
 			entry.replyId = reply.id;
