@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError, type CancellationToken, type Disposable } from 'vscode';
+import { CancellationError, l10n, type CancellationToken, type Disposable } from 'vscode';
 import { hasKey, type NotebookSerializerWorkerResponse, type SerializedError } from './common';
 
 export function deepClone<T>(obj: T): T {
@@ -294,7 +294,9 @@ export class SerializationWorkerRequests<TWorker> {
 			return;
 		}
 		if (hasKey(response, { error: true })) {
-			void request.deferred.error(toError(response.error));
+			const error = response.error;
+			console.error('[IPynb] Worker serialization failed:', error.invalidOutputCellIndex === undefined ? error.name : `invalid error output JSON in cell ${error.invalidOutputCellIndex + 1}`);
+			void request.deferred.error(toError(error));
 		} else {
 			void request.deferred.complete(response.data);
 		}
@@ -304,12 +306,16 @@ export class SerializationWorkerRequests<TWorker> {
 		void this.take(id)?.deferred.error(error);
 	}
 
-	public rejectWorker(worker: TWorker, error: unknown): void {
+	public rejectWorker(worker: TWorker, reason: string): void {
+		const error = new Error(l10n.t("The notebook serializer stopped unexpectedly. Try saving again. If this keeps happening, turn off 'ipynb.experimental.serialization' in Settings and save again."));
+		let count = 0;
 		for (const [id, request] of this.requests) {
 			if (request.worker === worker) {
+				count++;
 				this.reject(id, error);
 			}
 		}
+		console.error(`[IPynb] Serializer worker ${reason}. Rejected ${count} pending requests.`);
 	}
 
 	public rejectAll(error: unknown): void {
@@ -328,7 +334,14 @@ export class SerializationWorkerRequests<TWorker> {
 	}
 }
 
+export function invalidOutputError(cellIndex: number): SyntaxError {
+	return new SyntaxError(l10n.t("Cell {0} has invalid error output. Copy any outputs you need from that cell, then use 'Clear Cell Outputs' and save again.", cellIndex + 1));
+}
+
 function toError(serialized: SerializedError): Error {
+	if (serialized.invalidOutputCellIndex !== undefined) {
+		return invalidOutputError(serialized.invalidOutputCellIndex);
+	}
 	const error = new Error(serialized.message);
 	error.name = serialized.name;
 	if (serialized.stack) {

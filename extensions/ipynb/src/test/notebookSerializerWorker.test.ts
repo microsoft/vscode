@@ -60,20 +60,22 @@ type NodeWorker = import('node:worker_threads').Worker;
 		});
 	}
 
-	test('Rejects when serialization throws in the worker, and later requests still succeed', async () => {
+	test('Identifies the cell with invalid error output and saves after clearing its outputs', async () => {
 		const invalidErrorOutput = new vscode.NotebookCellOutput([new vscode.NotebookCellOutputItem(new TextEncoder().encode('not json'), CellOutputMimeTypes.error)]);
-		await assert.rejects(serialize(createNotebook(invalidErrorOutput)), { name: 'SyntaxError' });
+		const notebook = createNotebook(invalidErrorOutput);
+		notebook.cells.unshift(new vscode.NotebookCellData(vscode.NotebookCellKind.Markup, '# Heading', 'markdown'));
+		await assert.rejects(serialize(notebook), { name: 'SyntaxError', message: /^Cell 2 .*Clear Cell Outputs.*save again\.$/ });
 
-		const valid = createNotebook();
-		assert.deepStrictEqual(await serialize(valid), expectedBytes(valid));
+		notebook.cells[1].outputs = [];
+		assert.deepStrictEqual(await serialize(notebook), expectedBytes(notebook));
 	});
 
 	test('Rejects pending requests when the worker exits, and later requests still succeed', async () => {
 		const valid = createNotebook();
 		const dropped = dropNextRequest();
-		const pending = serialize(valid);
+		const pending = assert.rejects(serialize(valid), /Try saving again.*ipynb\.experimental\.serialization/);
 		await (await dropped).terminate();
-		await assert.rejects(pending, /exited/);
+		await pending;
 
 		assert.deepStrictEqual(await serialize(valid), expectedBytes(valid));
 	});

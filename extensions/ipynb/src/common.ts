@@ -99,13 +99,18 @@ export function hasKey<T extends object, TKeys>(x: T, key: TKeys & MakeOptionalA
 	return true;
 }
 
-/**
- * An error that can be posted between a notebook serializer worker and the extension host.
- */
+export class InvalidErrorOutput extends SyntaxError {
+	constructor(readonly cellIndex: number) {
+		// JSON.parse errors can include notebook contents. Don't forward them to the logs.
+		super(`Invalid error output JSON in cell ${cellIndex + 1}`);
+	}
+}
+
 export interface SerializedError {
 	readonly name: string;
 	readonly message: string;
 	readonly stack?: string;
+	readonly invalidOutputCellIndex?: number;
 }
 
 /**
@@ -116,6 +121,9 @@ export type NotebookSerializerWorkerResponse =
 	| { readonly id: string; readonly error: SerializedError };
 
 export function toSerializedError(error: unknown): SerializedError {
+	if (error instanceof InvalidErrorOutput) {
+		return { name: error.name, message: error.message, stack: error.stack, invalidOutputCellIndex: error.cellIndex };
+	}
 	if (error instanceof Error) {
 		return { name: error.name, message: error.message, stack: error.stack };
 	}

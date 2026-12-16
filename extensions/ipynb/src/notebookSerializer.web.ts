@@ -57,24 +57,18 @@ export class NotebookSerializer extends NotebookSerializerBase {
 		worker.onmessage = (e) => this.requests.handleResponse(e.data as NotebookSerializerWorkerResponse);
 		// Web workers have no exit event and stay alive after an uncaught error, so treat
 		// any worker error as fatal and fail the requests that were sent to it.
-		worker.onerror = (err) => {
-			if (!this.disposed) {
-				console.error(`IPynb Notebook Serializer Worker errored unexpectedly`, err);
-			}
-			this.onWorkerFailed(worker, new Error(`IPynb Notebook Serializer Worker errored: ${err.message}`));
-		};
-		worker.onmessageerror = () => {
-			this.onWorkerFailed(worker, new Error('IPynb Notebook Serializer Worker sent a message that could not be deserialized'));
-		};
+		worker.onerror = error => this.onWorkerFailed(worker, `failed: ${error.message}`);
+		worker.onmessageerror = () => this.onWorkerFailed(worker, 'sent an unreadable message');
 		return worker;
 	}
 
-	private onWorkerFailed(worker: Worker, error: unknown) {
-		if (this.worker === worker) {
-			this.worker = undefined;
+	private onWorkerFailed(worker: Worker, reason: string) {
+		if (this.disposed || this.worker !== worker) {
+			return;
 		}
+		this.worker = undefined;
+		this.requests.rejectWorker(worker, reason);
 		worker.terminate();
-		this.requests.rejectWorker(worker, error);
 	}
 
 	private async serializeViaWorker(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {

@@ -60,27 +60,20 @@ export class NotebookSerializer extends NotebookSerializerBase {
 		const outputDir = getOutputDir(this.context);
 		const worker = new Worker(vscode.Uri.joinPath(this.context.extensionUri, outputDir, 'notebookSerializerWorker.js').fsPath, {});
 		this.worker = worker;
-		worker.on('exit', (exitCode) => {
-			if (!this.disposed) {
-				console.error(`IPynb Notebook Serializer Worker exited unexpectedly`, exitCode);
-			}
-			this.onWorkerFailed(worker, new Error(`IPynb Notebook Serializer Worker exited with code ${exitCode}`));
-		});
+		worker.on('exit', exitCode => this.onWorkerFailed(worker, `exited with code ${exitCode}`));
 		worker.on('message', (response: NotebookSerializerWorkerResponse) => this.requests.handleResponse(response));
-		worker.on('error', (err) => {
-			if (!this.disposed) {
-				console.error(`IPynb Notebook Serializer Worker errored unexpectedly`, err);
-			}
-			this.onWorkerFailed(worker, err);
-		});
+		worker.on('error', error => this.onWorkerFailed(worker, `failed (${error.name}): ${error.message}`));
+		worker.on('messageerror', () => this.onWorkerFailed(worker, 'sent an unreadable message'));
 		return worker;
 	}
 
-	private onWorkerFailed(worker: NodeWorker, error: unknown) {
-		if (this.worker === worker) {
-			this.worker = undefined;
+	private onWorkerFailed(worker: NodeWorker, reason: string) {
+		if (this.disposed || this.worker !== worker) {
+			return;
 		}
-		this.requests.rejectWorker(worker, error);
+		this.worker = undefined;
+		this.requests.rejectWorker(worker, reason);
+		void worker.terminate();
 	}
 
 	private async serializeViaWorker(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {

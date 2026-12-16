@@ -9,6 +9,8 @@ import * as vscode from 'vscode';
 import { getPreferredLanguage, jupyterNotebookModelToNotebookData } from './deserializers';
 import * as fnv from '@enonic/fnv-plus';
 import { serializeNotebookToString } from './serializers';
+import { InvalidErrorOutput } from './common';
+import { invalidOutputError } from './helper';
 
 export abstract class NotebookSerializerBase extends vscode.Disposable implements vscode.NotebookSerializer {
 	protected disposed: boolean = false;
@@ -81,8 +83,14 @@ export abstract class NotebookSerializerBase extends vscode.Disposable implement
 			return new Uint8Array(0);
 		}
 
-		const serialized = serializeNotebookToString(data);
-		return new TextEncoder().encode(serialized);
+		try {
+			return new TextEncoder().encode(serializeNotebookToString(data));
+		} catch (error) {
+			if (error instanceof InvalidErrorOutput) {
+				throw invalidOutputError(error.cellIndex);
+			}
+			throw error;
+		}
 	}
 
 }
