@@ -35,6 +35,7 @@ import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CopyPasteController } from '../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
 import { localize } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -66,7 +67,7 @@ import { checkModeOption } from '../../common/chat.js';
 import { IChatAgentAttachmentCapabilities, IChatAgentCommand, IChatAgentData, IChatAgentService, UserSelectedTools } from '../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, inChatEditingSessionContextKey, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
-import { IChatLayoutService } from '../../common/widget/chatLayoutService.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../common/widget/chatLayoutService.js';
 import { IChatModel, IChatModelInputState, IChatResponseModel, logChangesToStateModel } from '../../common/model/chatModel.js';
 import { isChatModelIdle } from '../../common/model/chatModelIdle.js';
 import { ChatMode, getModeNameForTelemetry, IChatMode } from '../../common/chatModes.js';
@@ -81,14 +82,17 @@ import { IChatSessionHistoryStatus } from '../../../../../platform/chat/common/c
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAgentHostPolicyContinuationService } from '../agentSessions/agentHost/agentHostPolicyContinuation.js';
 import { logLocalChatMigrationOffered, type LocalChatMigrationTrigger } from '../agentSessions/agentHost/localChatMigrationTelemetry.js';
-import { IChatSlashCommandService } from '../../common/participants/chatSlashCommands.js';
+import { IChatSlashCommandResult, IChatSlashCommandService } from '../../common/participants/chatSlashCommands.js';
 import { IChatTodoListService } from '../../common/tools/chatTodoListService.js';
 import { recoverAttachmentMentions } from '../../common/attachments/chatInlineAttachments.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId, IChatRequestTranscriptContextVariableEntry, IChatRequestVariableEntry, isPastedTextArtifact, isPromptFileVariableEntry, isPromptTextVariableEntry, isWorkspaceVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, IChatViewModelChangeEvent, isSuggestedRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
+import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IUndoRedoService, UndoRedoElementType, UndoRedoGroup } from '../../../../../platform/undoRedo/common/undoRedo.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage, ThinkingDisplayMode } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
@@ -97,7 +101,7 @@ import { ILanguageModelToolsService, isToolSet } from '../../common/tools/langua
 import { IHandOff, PromptHeader } from '../../common/promptSyntax/promptFileParser.js';
 import { IPromptsService, PromptsStorage } from '../../common/promptSyntax/service/promptsService.js';
 import { GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID, handleModeSwitch } from '../actions/chatActions.js';
-import { captureForkPromptSourceInput, IForkPromptSourceInput } from '../actions/chatForkActions.js';
+import { captureOptimisticInput, IChatOptimisticInput } from './input/chatOptimisticInput.js';
 import { ChatTreeItem, ChatViewPaneTarget, IChatAcceptInputOptions, IChatAccessibilityService, IChatBackgroundActivityPillSections, IChatCodeBlockInfo, IChatFileTreeInfo, IChatFindController, IChatListItemRendererOptions, IChatPasteTargetService, IChatRespondent, IChatWidget, IChatWidgetService, IChatWidgetViewContext, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions, IChatWidgetViewState, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
 import { ChatAttachmentModel } from '../attachments/chatAttachmentModel.js';
 import { IChatAttachmentResolveService } from '../attachments/chatAttachmentResolveService.js';
@@ -186,10 +190,11 @@ function isTransientChat(widget: IChatWidget): boolean {
 	return widget.location !== ChatAgentLocation.Chat || isInlineChat(widget) || isQuickChat(widget);
 }
 
-export function getImmediateSilentSlashCommandPart(parsedRequest: IParsedChatRequest): ChatRequestSlashCommandPart | undefined {
+/** @param options.anywhere Whether the command may follow other text, such as whitespace; by default it starts the request. */
+export function getImmediateSilentSlashCommandPart(parsedRequest: IParsedChatRequest, options?: { readonly anywhere?: boolean }): ChatRequestSlashCommandPart | undefined {
 	return parsedRequest.parts.find((part): part is ChatRequestSlashCommandPart =>
 		part instanceof ChatRequestSlashCommandPart
-		&& part.range.start === 0
+		&& (options?.anywhere || part.range.start === 0)
 		&& part.slashCommand.executeImmediately === true
 		&& part.slashCommand.silent === true
 	);
@@ -297,20 +302,6 @@ type ChatPromptRunClassification = {
 	extensionId?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Identifier of the extension that contributed the prompt, when applicable.' };
 	promptName?: { classification: 'PublicNonPersonalData'; purpose: 'FeatureInsight'; comment: 'Name of the core or extension-contributed prompt.' };
 	promptNameHash?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Hashed name of local or user prompt for privacy.' };
-};
-
-type ChatThinkingStyleUsageEvent = {
-	thinkingStyle: ThinkingDisplayMode;
-	location: ChatAgentLocation;
-	requestKind: 'submit' | 'rerun';
-};
-
-type ChatThinkingStyleUsageClassification = {
-	owner: 'justschen';
-	comment: 'Event fired when a chat request uses the configured thinking style rendering mode.';
-	thinkingStyle: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configured rendering mode for thinking content.' };
-	location: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The location where the request was made.' };
-	requestKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the request was a new submit or a rerun.' };
 };
 
 const supportsAllAttachments: Required<Omit<IChatAgentAttachmentCapabilities, 'terminalCommandPrefix'>> = {
@@ -444,6 +435,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	} | undefined;
 	private readonly transcriptProgressPart = this._register(new MutableDisposable<DisposableStore>());
 	private readonly transcriptProgressAction = observableValue<{ readonly label: string; readonly run: () => void } | undefined>(this, undefined);
+	private readonly _pendingOptimisticInputs = observableValue<readonly IChatOptimisticInput[]>(this, []);
+	/**
+	 * The progress label of the latest submission that this widget acknowledged before it settled, such as a
+	 * `/fork <prompt>`, while this widget shows the chat it was submitted in. See `IChatSlashCommandOptimisticInput`.
+	 */
+	readonly optimisticInputProgress: IObservable<string | undefined> = derived(this, reader => this._pendingOptimisticInputs.read(reader).at(-1)?.progressLabel);
 	private readonly backgroundActivityPillSections = observableValue<IChatBackgroundActivityPillSections | undefined>(this, undefined);
 	private transcriptProgressActive = false;
 	private readonly transcriptProgressActiveContext: IContextKey<boolean>;
@@ -523,7 +520,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private readonly chatSuggestNextWidget: ChatSuggestNextWidget;
 
 	private bodyDimension: dom.Dimension | undefined;
-	private maximumWidth = 950;
+	/** The size last passed to {@link layout}, before the maximum width is applied. */
+	private requestedLayoutDimension: dom.Dimension | undefined;
+	private maximumWidthOverride: number | undefined;
 	private visibleChangeCount = 0;
 	private requestInProgress: IContextKey<boolean>;
 	private hasActiveRequest: IContextKey<boolean>;
@@ -558,7 +557,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				}
 				const newDraft = current.findLast(draft => !announced.has(draft.id));
 				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
-					status(localize('chat.suggestedRequestAvailable', "Suggested draft available: {0}", newDraft.label));
+					status(newDraft.warning
+						? localize('chat.suggestedRequestAvailableWarning', "{0} draft available: {1}. {2}", newDraft.label, newDraft.text, newDraft.warning)
+						: localize('chat.suggestedRequestAvailableText', "{0} draft available: {1}", newDraft.label, newDraft.text));
 					for (const draft of current) {
 						announced.add(draft.id);
 					}
@@ -793,9 +794,17 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@IAgentHostPolicyContinuationService private readonly policyContinuationService: IAgentHostPolicyContinuationService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IChatSuggestedRequestService private readonly suggestedRequestService: IChatSuggestedRequestService,
+		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@IUndoRedoService private readonly undoRedoService: IUndoRedoService,
 	) {
 		super();
 		this.requestParser = instantiationService.createInstance(ChatRequestParser);
+		// The empty input names the key that asks Next Action Prediction for a suggestion, as it is bound now, once the chat has a session.
+		this._register(Event.any(
+			keybindingService.onDidUpdateKeybindings,
+			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(NextActionPredictionEnabledSettingId) || event.affectsConfiguration(NextActionPredictionSuggestOnRequestSettingId)),
+			Event.filter(contextKeyService.onDidChangeContext, event => event.affectsSome(new Set([ChatContextKeys.chatSessionIsEmpty.key]))),
+		)(() => this._applyInputPlaceholder()));
 		this._persistentContentHeight = viewOptions.persistentContentHeight ?? 0;
 		this.policyRequiresAgentHost = observableFromEvent(this, Event.any(
 			managedSettingsService.onDidChangeManagedSettings,
@@ -1337,7 +1346,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		this._register(this.chatSuggestNextWidget.onDidChangeHeight(() => {
 			if (this.bodyDimension) {
-				this.layout(this.bodyDimension.height, this.bodyDimension.width);
+				this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 			}
 		}));
 		this._register(this.chatSuggestNextWidget.onDidSelectPrompt(({ handoff, agentId, withAutopilot }) => {
@@ -1468,6 +1477,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.rerenderListIfConnected();
 		}));
 
+		// Update the maximum content width
+		this._register(autorun(reader => {
+			this.chatLayoutService.maxContentWidth.read(reader);
+			this.relayoutForMaximumWidth();
+		}));
+
 		this._register(Event.runAndSubscribe(this.editorOptions.onDidChange, () => this.onDidStyleChange()));
 
 		// Do initial render
@@ -1486,9 +1501,16 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}).filter(isDefined);
 
 		this._register(this.chatWidgetService.register(this));
+		this._register(this.observePromptAttachments());
 
+		if (!this.focusedInputDOM) {
+			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
+		}
+	}
+
+	private observePromptAttachments(): IDisposable {
 		const parsedInput = observableFromEvent(this.onDidChangeParsedInput, () => this.parsedInput);
-		this._register(autorun(r => {
+		return autorun(r => {
 			const input = parsedInput.read(r);
 
 			const newPromptAttachments = new Map<string, IChatRequestVariableEntry>();
@@ -1519,11 +1541,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 
 			this.attachmentModel.updateContext(oldPromptAttachments, newPromptAttachments.values());
-		}));
-
-		if (!this.focusedInputDOM) {
-			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
-		}
+		});
 	}
 
 	focusInput(): void {
@@ -2151,7 +2169,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// Trigger layout update
 		if (this.bodyDimension) {
-			this.layout(this.bodyDimension.height, this.bodyDimension.width);
+			this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 		}
 	}
 
@@ -3396,9 +3414,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.renderFollowups();
 			this.renderChatSuggestNextWidget();
 		}));
-		// Also when the selected agent's file changes its `argument-hint` in place.
+		// Also when the selected agent's file changes its `argument-hint` in place, or the sandbox toggles
+		// (`bindSandboxPlaceholder` leaves a placeholder that names the suggestion key alone).
 		store.add(autorun(reader => {
 			input.currentModeObs.read(reader).argumentHint?.read(reader);
+			input.sandboxToggleChecked.read(reader);
 			this._applyInputPlaceholder();
 		}));
 		if (!isInlineEdit) {
@@ -3914,6 +3934,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!this.viewModel) {
 			return;
 		}
+		const pendingProgress = this.optimisticInputProgress.get();
+		if (pendingProgress) {
+			// Takes precedence over the host's placeholder: the composer was just cleared for this submission.
+			this.inputEditor?.updateOptions({ placeholder: pendingProgress });
+			this._appliedInputPlaceholder = true;
+			return;
+		}
 		let placeholder: string | undefined;
 		if (this._respondent && isEqual(this._respondent.resource, this.viewModel.sessionResource)) {
 			placeholder = localize('chat.input.placeholder.respondent', "Chat with {0}", this._respondent.respondent.label);
@@ -3943,6 +3970,33 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 	}
 
+	/**
+	 * Acknowledges a submission that settles later: its draft clears at once, and while this widget shows the chat it was
+	 * submitted in, its progress shows until the returned disposable is disposed, or until this widget shows another chat,
+	 * such as a fork.
+	 */
+	private _trackOptimisticInput(optimisticInput: IChatOptimisticInput): IDisposable {
+		optimisticInput.acknowledge();
+		// A queued submission can start once this widget shows another chat.
+		if (this._store.isDisposed || !isEqual(this.viewModel?.sessionResource, optimisticInput.sessionResource)) {
+			return Disposable.None;
+		}
+		const store = new DisposableStore();
+		this._pendingOptimisticInputs.set([...this._pendingOptimisticInputs.get(), optimisticInput], undefined);
+		store.add(toDisposable(() => {
+			const pending = this._pendingOptimisticInputs.get();
+			const index = pending.indexOf(optimisticInput);
+			this._pendingOptimisticInputs.set(pending.filter((_, i) => i !== index), undefined);
+			if (!this._store.isDisposed) {
+				this._applyInputPlaceholder();
+			}
+		}));
+		store.add(Event.once(this.onDidChangeViewModel)(() => store.dispose()));
+		this._applyInputPlaceholder();
+		status(optimisticInput.progressLabel);
+		return store;
+	}
+
 	resetInputPlaceholder(): void {
 		this.viewModel?.resetInputPlaceholder();
 	}
@@ -3950,7 +4004,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	/** Shows `placeholder` in the input, unless the host supplies its own. */
 	private _updateInputPlaceholder(placeholder: string | undefined): void {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
-		this.inputEditor?.updateOptions({ placeholder: base && getSandboxPlaceholder(base, this.input.sandboxToggleChecked.get()) });
+		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
+			&& this.configurationService.getValue<boolean>(NextActionPredictionSuggestOnRequestSettingId) !== false && this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
+		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} to suggest)", base, key) : base;
+		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}
 
 	private clearEditedSuggestedRequest(input: ChatInputPart): void {
@@ -3960,9 +4017,52 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 	}
 
-	setInput(value = ''): void {
-		this.clearEditedSuggestedRequest(this.input);
-		this.input.setValue(value, false);
+	setInput(value = '', options?: { undoable: boolean }): void {
+		const input = this.input;
+		const model = options?.undoable ? input.inputEditor.getModel() : undefined;
+		this.clearEditedSuggestedRequest(input);
+		if (model?.getValueLength()) {
+			const editor = input.inputEditor;
+			const text = value.replace(/\r\n|\r|\n/g, model.getEOL());
+			if (model.getValueLength() !== text.length || model.getValue() !== text) {
+				model.pushStackElement();
+				const variables = this.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID);
+				const references = variables?.variables;
+				let group: UndoRedoGroup | undefined;
+				if (variables && references?.length) {
+					// Clear references before replacing text so matching substrings never inherit the draft's metadata.
+					group = new UndoRedoGroup();
+					const target = new WeakRef(variables);
+					const attachmentModel = new WeakRef(input.attachmentModel);
+					const referencedIds = new Set(references.filter(ref => ref.isAttachmentReference).map(ref => ref.id));
+					// Restore payloads without ranges: parsing each restored reference assigns its range and removes unreferenced ranges.
+					const attachments = input.attachmentModel.attachments
+						.filter(entry => entry.range && referencedIds.has(entry.id))
+						.map(entry => ({ ...entry, range: undefined }));
+					this.undoRedoService.pushElement({
+						type: UndoRedoElementType.Resource,
+						resource: model.uri,
+						label: localize('chat.replaceInput', "Replace Chat Input"),
+						code: 'chat.replaceInput',
+						undo: () => {
+							if (attachments.length) {
+								attachmentModel.deref()?.addContext(...attachments);
+							}
+							target.deref()?.setInputState({ [ChatDynamicVariableModel.ID]: references });
+						},
+						redo: () => target.deref()?.setInputState({}),
+					}, group);
+					variables.setInputState({});
+				}
+				// The editor can be temporarily read-only during chat preparation.
+				model.pushEditOperations(editor.getSelections(), [{ range: model.getFullModelRange(), text }],
+					() => [Selection.fromPositions(model.getFullModelRange().getEndPosition())], group);
+				model.pushStackElement();
+			}
+			editor.setPosition(model.getFullModelRange().getEndPosition());
+		} else {
+			input.setValue(value, false);
+		}
 		this.refreshParsedInput();
 	}
 
@@ -4125,12 +4225,25 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return this.input.getAttachedContext().asArray().map(attachment => attachment.id);
 	}
 
-	private _createForkPromptInputCleanup(query: string | undefined, options: IChatAcceptInputOptions | undefined): IForkPromptSourceInput | undefined {
+	/** Captures the draft of a submitted slash command that declares `optimisticInput` and applies to this submission. */
+	private _captureOptimisticInput(query: string | undefined, options: IChatAcceptInputOptions | undefined): IChatOptimisticInput | undefined {
 		// Only a submission of the composer's own draft can own it.
 		if (query || options?.preserveInput) {
 			return undefined;
 		}
-		return captureForkPromptSourceInput(this, this.chatService);
+		const sessionResource = this.viewModel?.sessionResource;
+		const commandPart = sessionResource && this.parsedInput.parts.find((part): part is ChatRequestSlashCommandPart => part instanceof ChatRequestSlashCommandPart);
+		const optimisticInput = commandPart?.slashCommand.optimisticInput;
+		// Only a silent command reports its outcome here; see `IChatSlashCommandOptimisticInput`.
+		if (!sessionResource || !commandPart || !optimisticInput || commandPart.slashCommand.silent !== true) {
+			return undefined;
+		}
+		// The argument is read only when asked for, so a submission that never applies leaves the draft alone.
+		const getInput = () => this.getInput();
+		if (optimisticInput.appliesTo && !optimisticInput.appliesTo({ sessionResource, get argument() { return getInput().slice(commandPart.range.endExclusive); } })) {
+			return undefined;
+		}
+		return captureOptimisticInput(this, this.chatService, this.chatWidgetService, optimisticInput.progressLabel);
 	}
 
 	private isInputSubmissionBlocked(): boolean {
@@ -4170,11 +4283,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (participant) {
 			return this.acceptParticipantInputInLocalChat(participant, query, options);
 		}
-		// A prompt-bearing fork is a host-owned create-and-send operation. Keep
-		// its captured source draft until its silent callback establishes whether
-		// creation/message acceptance succeeded; ordinary slash commands retain
-		// their existing eager-clear behavior.
-		let forkPromptSourceInput: IForkPromptSourceInput | undefined;
+		// A slash command with `optimisticInput`, such as a `/fork <prompt>`, settles
+		// elsewhere after this submission. Keep its captured draft until its silent
+		// callback establishes whether it completed; other submissions retain their
+		// existing eager-clear behavior.
+		let optimisticInput: IChatOptimisticInput | undefined;
 		const sessionResource = this.viewModel?.sessionResource;
 		const modeInfo = this.input.currentModeInfo;
 		const interaction = this.instantiationService.createInstance(ChatUserInteraction, {
@@ -4202,8 +4315,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				await stopDictationForEditor(this.inputEditor);
 			}
 			// Dictation may flush its final transcript while stopping. Snapshot the
-			// owned source only after that update, immediately before submission.
-			forkPromptSourceInput = this._createForkPromptInputCleanup(query, options);
+			// owned draft only after that update, immediately before submission.
+			optimisticInput = this._captureOptimisticInput(query, options);
 
 			if (this.viewModel) {
 				markChat(this.viewModel.sessionResource, ChatPerfMark.RequestStart);
@@ -4212,10 +4325,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				if (kind === 'queued') {
 					interaction.cancel('queued');
 				}
-			}, forkPromptSourceInput);
+			}, optimisticInput);
 			if (!response) {
-				// Nothing is still running the fork, so its outcome is settled.
-				forkPromptSourceInput?.dispose();
+				// Nothing is still running the command, so its outcome is settled.
+				optimisticInput?.dispose();
 				interaction.cancel('notDispatched');
 				return undefined;
 			}
@@ -4225,7 +4338,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 			return response;
 		} catch (error) {
-			forkPromptSourceInput?.dispose();
+			optimisticInput?.dispose();
 			interaction.cancel(isCancellationError(error) ? 'cancelled' : 'error');
 			throw error;
 		}
@@ -4248,29 +4361,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			...this.getSelectedModelRequestOptions(),
 			modeInfo: this.input.currentModeInfo,
 		};
-		const result = await this.chatService.resendRequest(lastRequest, options);
-		this.logThinkingStyleUsage('rerun');
-		return result;
-	}
-
-	private getConfiguredThinkingStyle(): ThinkingDisplayMode {
-		const thinkingStyle = this.configurationService.getValue<ThinkingDisplayMode>(ChatConfiguration.ThinkingStyle);
-		switch (thinkingStyle) {
-			case ThinkingDisplayMode.Collapsed:
-			case ThinkingDisplayMode.CollapsedPreview:
-			case ThinkingDisplayMode.FixedScrolling:
-				return thinkingStyle;
-			default:
-				return ThinkingDisplayMode.FixedScrolling;
-		}
-	}
-
-	private logThinkingStyleUsage(requestKind: ChatThinkingStyleUsageEvent['requestKind']): void {
-		this.telemetryService.publicLog2<ChatThinkingStyleUsageEvent, ChatThinkingStyleUsageClassification>('chat.thinkingStyleUsage', {
-			thinkingStyle: this.getConfiguredThinkingStyle(),
-			location: this.location,
-			requestKind,
-		});
+		await this.chatService.resendRequest(lastRequest, options);
 	}
 
 	private _cancelGoalSummary(): void {
@@ -4392,7 +4483,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return blocked;
 	}
 
-	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], forkPromptSourceInput?: IForkPromptSourceInput): Promise<IChatResponseModel | undefined> {
+	private async _acceptInput(query: { query: string } | undefined, options: IChatAcceptInputOptions = {}, onDidCreateResponse?: IChatSendRequestOptions['onDidCreateResponse'], optimisticInput?: IChatOptimisticInput): Promise<IChatResponseModel | undefined> {
 		if (this.isTranscriptProgressActive || this.isSubmissionBlockedByManagedSettingsRefresh()) {
 			return undefined;
 		}
@@ -4459,12 +4550,17 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				? []
 				: options?.enableImplicitContext === false ? this.input.getAttachedContext().asArray() : this.input.getAttachedAndImplicitContext().asArray(),
 		};
+		// While its chat is busy, such a command runs here, wherever it starts in the draft, until it settles. Its draft is acknowledged like a sent one.
+		const onWillExecuteImmediately = optimisticInput && (() => {
+			this.input.acceptInput(options.storeToHistory ?? isUserQuery, options.preserveFocus, true);
+			return this._trackOptimisticInput(optimisticInput);
+		});
 		const immediateCommandResult = !options.suggestedRequestId && this.viewModel.model.hasActiveRequest.get()
-			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions)
+			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions, onWillExecuteImmediately)
 			: undefined;
 		if (immediateCommandResult?.executed) {
-			if (forkPromptSourceInput) {
-				forkPromptSourceInput.clear();
+			if (optimisticInput) {
+				optimisticInput.complete();
 			} else if (!immediateCommandResult.preserveInput) {
 				this.setInput('');
 			}
@@ -4526,7 +4622,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		};
 
 		const attachedContext = this._getAttachedContextForConcurrentSlashCommand(options.preserveInput);
-		if (!options.suggestedRequestId && await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
+		if (!options.suggestedRequestId && await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, optimisticInput)) {
 			return;
 		}
 		const editingViewModel = this.viewModel;
@@ -4714,7 +4810,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
 				...(draft ? { metadata: draft.requestMetadata } : {}),
 				onDidCreateResponse,
-				onDidExecuteSlashCommand: forkPromptSourceInput?.clear,
+				onDidExecuteSlashCommand: optimisticInput?.complete,
 				...selectedModelRequestOptions,
 				location: this.location,
 				locationData: this._location.resolveData?.(),
@@ -4768,11 +4864,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 		}
 
-		this.logThinkingStyleUsage('submit');
-
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
-		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, forkPromptSourceInput ? true : options?.preserveInput);
+		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, optimisticInput ? true : options?.preserveInput);
 
 		if (!options.preserveInput) {
 			// A maintenance command is not the user's goal.
@@ -4780,22 +4874,39 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		const shouldUnlockQueueOrSteeringMessage = shouldUnlockChatPetQueueOrSteeringMessage(isUserQuery, options.queue);
-		const sent = await acceptAndAwaitSentRequest(result, () => {
-			if (!options.preserveInput) {
-				this._onDidAcceptRequest.fire({ sessionResource: submittedSessionResource, result });
+		let optimisticInputProgress: IDisposable | undefined;
+		let sent: ChatSendResultSent | undefined;
+		try {
+			sent = await acceptAndAwaitSentRequest(result, () => {
+				if (!options.preserveInput) {
+					this._onDidAcceptRequest.fire({ sessionResource: submittedSessionResource, result });
+				}
+				if (shouldUnlockQueueOrSteeringMessage) {
+					this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
+				}
+				// Acknowledge a sent submission at once: the draft clears now and comes back unless
+				// the command completes. A queued one keeps its draft, as it may run where it reports
+				// no outcome, such as in an agent host; while its chat is busy, it runs above instead.
+				if (optimisticInput && ChatSendResult.isSent(result)) {
+					optimisticInputProgress = this._trackOptimisticInput(optimisticInput);
+				}
+				options.onRequestAccepted?.();
+			});
+		} finally {
+			if (!sent) {
+				// A command that never ran, such as a discarded queued one: the caller releases its draft.
+				optimisticInputProgress?.dispose();
 			}
-			if (shouldUnlockQueueOrSteeringMessage) {
-				this.chatPetService.unlockAchievement(ChatPetAchievementIds.QueueOrSteeringMessage);
-			}
-			options.onRequestAccepted?.();
-		});
+		}
 		if (!sent) {
 			return;
 		}
-		if (forkPromptSourceInput) {
-			// The silent command settles after this method returns; its success
-			// callback clears the draft, and anything else retains it.
-			sent.data.responseCompletePromise.finally(() => forkPromptSourceInput.dispose());
+		if (optimisticInput) {
+			// The silent command settles after this method returns.
+			sent.data.responseCompletePromise.finally(() => {
+				optimisticInput.dispose();
+				optimisticInputProgress?.dispose();
+			});
 		}
 		if (isUserQuery) {
 			this.chatPetService.unlockAchievement(ChatPetAchievementIds.FirstChatMessage);
@@ -4844,7 +4955,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return preserveInput ? [] : this.input.getAttachedContext().asArray();
 	}
 
-	private async _executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, clearOwnedForkPromptInput?: () => void): Promise<boolean> {
+	private async _executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, optimisticInput?: IChatOptimisticInput): Promise<boolean> {
 		const viewModel = this.viewModel;
 		if (!viewModel?.model.hasActiveRequest.get()) {
 			return false;
@@ -4874,9 +4985,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			history.push({ role: ChatMessageRole.Assistant, content: [{ type: 'text', value: request.response.response.toString() }] });
 		}
 
-		if (!clearOwnedForkPromptInput) {
-			this.input.acceptInput(storeToHistory, preserveFocus);
-		}
+		// An owned draft is acknowledged like a sent one, and returns if the command throws.
+		this.input.acceptInput(storeToHistory, preserveFocus, optimisticInput ? true : undefined);
+		const progress = optimisticInput && this._trackOptimisticInput(optimisticInput);
 		const prompt = parsedRequest.text.slice(commandPart.range.endExclusive).trimStart();
 		try {
 			await this.chatSlashCommandService.executeCommand(
@@ -4890,9 +5001,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				requestOptions,
 				{ input },
 			);
-			clearOwnedForkPromptInput?.();
+			optimisticInput?.complete();
 			this.chatTipService.recordSlashCommandUsage(commandPart.slashCommand.command);
 		} finally {
+			progress?.dispose();
 			clearChatMarks(viewModel.sessionResource);
 		}
 		return true;
@@ -4918,7 +5030,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return resolved.flat();
 	}
 
-	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
+	/**
+	 * @param onWillExecuteOptimisticInput Given for a submission with optimistic input, which runs here wherever its
+	 * command starts in the draft: queued instead, it could run where it reports no outcome, such as in an agent host.
+	 */
+	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions, onWillExecuteOptimisticInput?: () => IDisposable): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
 		const viewModel = this.viewModel;
 		if (!viewModel) {
 			return { executed: false, preserveInput: false };
@@ -4930,7 +5046,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			forcedAgent: this._lockedAgent?.id ? this.chatAgentService.getAgent(this._lockedAgent.id) : undefined,
 			sessionType: getChatSessionType(viewModel.model.sessionResource)
 		});
-		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest);
+		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest, { anywhere: !!onWillExecuteOptimisticInput });
 		if (!commandPart) {
 			return { executed: false, preserveInput: false };
 		}
@@ -4945,17 +5061,23 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 
 		const command = commandPart.slashCommand.command;
-		const result = await this.chatSlashCommandService.executeCommand(
-			command,
-			input.slice(commandPart.range.endExclusive).trimStart(),
-			new Progress(() => { }),
-			history,
-			this.location,
-			viewModel.sessionResource,
-			CancellationToken.None,
-			requestOptions,
-			{ input: parsedRequest.text },
-		);
+		const execution = onWillExecuteOptimisticInput?.();
+		let result: IChatSlashCommandResult | void;
+		try {
+			result = await this.chatSlashCommandService.executeCommand(
+				command,
+				input.slice(commandPart.range.endExclusive).trimStart(),
+				new Progress(() => { }),
+				history,
+				this.location,
+				viewModel.sessionResource,
+				CancellationToken.None,
+				requestOptions,
+				{ input: parsedRequest.text },
+			);
+		} finally {
+			execution?.dispose();
+		}
 		this.chatTipService.recordSlashCommandUsage(command);
 		return { executed: true, preserveInput: result?.preserveInput === true };
 	}
@@ -5112,11 +5234,51 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputPartMaxHeightOverride = maxHeight;
 	}
 
-	setMaximumWidth(maximumWidth: number): void {
-		this.maximumWidth = maximumWidth;
+	/**
+	 * Overrides the maximum content width from `chat.maxContentWidth`. Pass `undefined` to follow the setting again.
+	 */
+	setMaximumWidth(maximumWidth: number | undefined): void {
+		this.maximumWidthOverride = maximumWidth;
+		this.updateMaximumWidthStyle();
+	}
+
+	private get maximumWidth(): number {
+		return this.maximumWidthOverride ?? this.chatLayoutService.maxContentWidth.get();
+	}
+
+	private relayoutForMaximumWidth(): void {
+		// Inline chat is not width capped.
+		if (this.viewOptions.renderStyle === 'minimal') {
+			return;
+		}
+		this.updateMaximumWidthStyle();
+		if (this._dynamicMessageLayoutData?.enabled) {
+			// A content-sized widget measures its width from its container, which the stylesheet caps, and fits its height to its content.
+			if (this.bodyDimension) {
+				this.doLayout(this.bodyDimension.height, this.container.offsetWidth);
+				this.layoutDynamicChatTreeItemMode();
+			}
+		} else if (this.requestedLayoutDimension) {
+			this.layout(this.requestedLayoutDimension.height, this.requestedLayoutDimension.width);
+		}
+	}
+
+	private updateMaximumWidthStyle(): void {
+		// Inline chat is not width capped, so it keeps the stylesheet default.
+		if (this.container && this.viewOptions.renderStyle !== 'minimal') {
+			this.container.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.maximumWidth));
+		}
 	}
 
 	layout(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
+		this.doLayout(height, width);
+	}
+
+	/**
+	 * Lays out the widget without recording the size as the host's, for relayouts with the already capped {@link bodyDimension}.
+	 */
+	private doLayout(height: number, width: number): void {
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth); // no min width of inline chat
 
 		this.bodyDimension = new dom.Dimension(width, height);
@@ -5147,6 +5309,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 * surfaces and must not call {@link ChatInputPart.layout}.
 	 */
 	layoutForInputHeight(height: number, width: number): void {
+		this.requestedLayoutDimension = new dom.Dimension(width, height);
 		width = Math.min(width, this.viewOptions.renderStyle === 'minimal' ? width : this.maximumWidth);
 		this.bodyDimension = new dom.Dimension(width, height);
 		this._layoutListForInputHeight();
@@ -5219,7 +5382,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				const inputPartHeight = this.input.height.get();
 				const chatSuggestNextWidgetHeight = this.chatSuggestNextWidget.height;
 				const newHeight = Math.min(renderHeight + diff, possibleMaxHeight - inputPartHeight - chatSuggestNextWidgetHeight);
-				this.layout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
+				this.doLayout(newHeight + inputPartHeight + chatSuggestNextWidgetHeight, width);
 			});
 		}));
 	}
@@ -5239,7 +5402,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			hasChanged = true;
 		}
 		if (hasChanged) {
-			this.layout(height, width);
+			this.doLayout(height, width);
 		}
 	}
 
@@ -5273,7 +5436,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			? this._dynamicMessageLayoutData.maxHeight
 			: messages.reduce((acc, message) => acc + message.currentRenderedHeight!, 0);
 
-		this.layout(
+		this.doLayout(
 			Math.min(
 				// we add an additional 18px in order to show that there is scrollable content
 				inputHeight + chatSuggestNextWidgetHeight + listHeight + (totalMessages.length > 2 ? 18 : 0),

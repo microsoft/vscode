@@ -21,6 +21,8 @@ import { StringDecoder } from 'string_decoder';
 // https://github.com/microsoft/vscode/issues/65693
 const MAX_CLI_LENGTH = 30000;
 
+const REFTABLE_HEAD_PLACEHOLDER = '.invalid';
+
 /**
  * A full Git object ID has 40 hexadecimal characters in a SHA-1 repository and 64 in a
  * SHA-256 repository. The 64 character alternative comes first so that a pattern in which
@@ -457,7 +459,8 @@ export class Git {
 	}
 
 	async clone(url: string, options: ICloneOptions, cancellationToken?: CancellationToken): Promise<string> {
-		const baseFolderName = options.targetName || decodeURI(url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
+		const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
+		const baseFolderName = options.targetName || (isUrl ? decodeURI(url) : url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
 		let folderName = baseFolderName;
 		let folderPath = path.join(options.parentPath, folderName);
 		let count = 1;
@@ -500,13 +503,15 @@ export class Git {
 		};
 
 		try {
-			const command = ['clone', url.includes(' ') ? encodeURI(url) : url, folderPath, '--progress'];
+			const command = ['clone', '--progress'];
 			if (options.recursive) {
 				command.push('--recursive');
 			}
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
+			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
+			command.push('--', source, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },
@@ -1123,11 +1128,11 @@ export function parseLsFiles(raw: string): LsFilesElement[] {
  */
 export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirContent: string): string {
 	// Remove '/.git' suffix
-	const worktreePath = gitdirContent.replace(/\/.git.*$/, '');
+	const worktreePath = gitdirContent.replace(/\/\.git$/, '');
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 
-const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
+const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(?:(WIP\s)?on\s([^:\n]+):\s)?(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
 
 function parseGitStashes(raw: string): Stash[] {
 	const result: Stash[] = [];
@@ -1145,7 +1150,7 @@ function parseGitStashes(raw: string): Stash[] {
 			hash,
 			parents: parents.split(' '),
 			index: parseInt(index),
-			branchName: branchName.trim(),
+			branchName: branchName?.trim(),
 			description: wip ? `WIP (${description.trim()})` : description.trim(),
 			authorDate: authorDate ? new Date(Number(authorDate) * 1000) : undefined,
 			commitDate: commitDate ? new Date(Number(commitDate) * 1000) : undefined,
@@ -2458,7 +2463,7 @@ export class Repository {
 
 		const limiter = new Limiter<IExecutionResult<string>>(5);
 		const promises: Promise<IExecutionResult<string>>[] = [];
-		const args = ['clean', '-f', '-q'];
+		const args = ['--literal-pathspecs', 'clean', '-f', '-q'];
 
 		for (const paths of groups) {
 			for (const chunk of splitInChunks(paths.map(p => this.sanitizeRelativePath(p)), MAX_CLI_LENGTH)) {
@@ -3075,7 +3080,7 @@ export class Repository {
 				// faster lookups, reads, and writes for repositories with any number of references. For
 				// backwards compatibility the `.git/HEAD` file contains `ref: refs/heads/.invalid`. More
 				// details are available at https://git-scm.com/docs/reftable
-				if (result.name === '.invalid') {
+				if (result.name === REFTABLE_HEAD_PLACEHOLDER) {
 					this._isUsingRefTable = true;
 					this.logger.warn(`[Git][getHEAD] Failed to parse HEAD file: Repository is using reftable format.`);
 				} else {
@@ -3220,7 +3225,40 @@ export class Repository {
 	}
 
 	async getWorktrees(): Promise<Worktree[]> {
-		return await this.getWorktreesFS();
+		const worktrees = await this.getWorktreesFS();
+		// getHEAD runs concurrently, so the first scan cannot rely on _isUsingRefTable.
+		if (!worktrees.some(worktree => worktree.ref === `refs/heads/${REFTABLE_HEAD_PLACEHOLDER}`)) {
+			return worktrees;
+		}
+
+		// Resolve all reftable HEADs in one call, keeping the worktree IDs and paths from disk.
+		const { stdout } = await this.exec(['worktree', 'list', '--porcelain', '-z']);
+		const heads = new Map<string, Pick<Worktree, 'ref' | 'detached'>>();
+		for (const [index, record] of stdout.split('\0\0').entries()) {
+			const fields = record.split('\0');
+			if (!record || fields.includes('bare')) {
+				continue;
+			}
+
+			const detached = fields.includes('detached');
+			const prefix = detached ? 'HEAD ' : 'branch ';
+			const ref = fields.find(field => field.startsWith(prefix))?.slice(prefix.length);
+			if (ref) {
+				// Git always lists the main worktree first, even when opened through a symlink.
+				const worktreePath = index === 0 ? worktrees[0].path : fields[0].slice('worktree '.length);
+				heads.set(path.normalize(worktreePath), { ref, detached });
+			}
+		}
+
+		return worktrees.flatMap(worktree => {
+			const head = heads.get(path.normalize(worktree.path));
+			if (!head) {
+				this.logger.warn(`[Git][getWorktrees] Could not resolve HEAD for worktree '${worktree.path}'.`);
+				return [];
+			}
+
+			return { ...worktree, ...head };
+		});
 	}
 
 	private async getWorktreesFS(): Promise<Worktree[]> {

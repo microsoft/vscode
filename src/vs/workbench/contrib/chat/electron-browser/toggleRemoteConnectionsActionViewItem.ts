@@ -24,11 +24,12 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IRemoteTunnelService } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { RemoteTunnelCommandIds } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
-import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, getSharingSwitchDetail, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
+import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, getSharingSwitchDetail, IRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState, setUpCopilot, TUNNEL_ACCESS_DOCS_URL } from './remoteConnectionsSharing.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { getManagedSupportUrl, IManagedSettingsService } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
@@ -101,6 +102,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
+		@ICommandService private readonly _commandService: ICommandService,
 	) {
 		super(undefined, action);
 
@@ -255,7 +257,25 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			widgetClassName: 'remote-connections-picker',
 			hideDefaultKeybindingTooltip: true,
 		};
-		if (this._sharing.gitHubEnvironmentsAvailability !== 'policyDisabled') {
+		const availability = this._sharing.gitHubEnvironmentsAvailability;
+		if (availability === 'copilotRequired') {
+			this._policyFooterSupportUrl = undefined;
+			const label = localize('remoteConnections.setUpCopilot', "Set Up Copilot");
+			return {
+				...options,
+				footerText: localize('remoteConnections.copilotRequiredFooter', "GitHub Environments requires GitHub Copilot. {0}", label),
+				footerAction: toAction({
+					id: 'remoteConnections.setUpCopilot',
+					label,
+					tooltip: localize('remoteConnections.setUpCopilotTooltip', "Set Up GitHub Copilot to Use GitHub Environments"),
+					run: async () => {
+						this._dropdown.hide();
+						await setUpCopilot(this._commandService);
+					},
+				}),
+			};
+		}
+		if (availability !== 'policyDisabled') {
 			this._policyFooterSupportUrl = undefined;
 			return options;
 		}
@@ -372,7 +392,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	private _getSharingSwitch(): IActionWidgetDropdownAction {
 		// Shows the state the last choice leads to, also from another surface, while it is being applied.
 		const shown = this._sharing.pendingMethod ?? this._sharing.activeMethod;
-		const label = localize('remoteConnections.shareThisComputer', "Share This Computer");
+		const label = localize('remoteConnections.accessFromYourDevices', "Access from Your Devices");
 		const detail = getSharingSwitchDetail(shown);
 		return {
 			// Not checkable, so the row reads as a menu item holding a switch rather than as a checkbox.
@@ -419,7 +439,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 					checked: active === 'githubEnvironment',
 					run: () => this._selectConnectionMethod('githubEnvironment'),
 				}),
-				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
+				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : environments === 'copilotRequired' ? Codicon.copilot : compact ? undefined : Codicon.github,
 				...explain(getGitHubEnvironmentsDetail(environments, this._sharing.gitHubEnvironmentsHostPolicy)),
 			});
 		}
@@ -536,8 +556,8 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 		} else {
 			const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 			lines.push(agentsUrl
-				? localize('tunnelHost.hover.idle', "Allow connections from other machines and {0}", `[${agentsUrl.replace(/https?:\/\//, '')}](${agentsUrl})`)
-				: localize('tunnelHost.hover.idle.noWebUrl', "Allow connections from other machines"));
+				? localize('tunnelHost.hover.idle', "Allow connections from your other machines and {0}", `[${agentsUrl.replace(/https?:\/\//, '')}](${agentsUrl})`)
+				: localize('tunnelHost.hover.idle.noWebUrl', "Allow connections from your other machines"));
 		}
 
 		lines.push(localize('tunnelHost.hover.method', "Connection method: Dev Tunnels"));
@@ -566,7 +586,7 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 		}
 		const agentsUrl = this._productService.webUrl ? `${this._productService.webUrl.replace(/\/$/, '')}/agents` : undefined;
 		return agentsUrl
-			? localize('tunnelHost.hover.idle.ariaLabel', "Allow connections from other machines and {0}", agentsUrl.replace(/https?:\/\//, ''))
-			: localize('tunnelHost.hover.idle.ariaLabel.noWebUrl', "Allow connections from other machines");
+			? localize('tunnelHost.hover.idle.ariaLabel', "Allow connections from your other machines and {0}", agentsUrl.replace(/https?:\/\//, ''))
+			: localize('tunnelHost.hover.idle.ariaLabel.noWebUrl', "Allow connections from your other machines");
 	}
 }

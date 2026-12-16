@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
@@ -22,8 +23,9 @@ import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetR
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CopyPasteController } from '../../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
 import { IBulkEditService } from '../../../../../../editor/browser/services/bulkEditService.js';
+import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import { DocumentPasteEditProvider } from '../../../../../../editor/common/languages.js';
-import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
+import { ITestCodeEditor, withAsyncTestCodeEditor, withTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
@@ -32,6 +34,13 @@ import { IConfigurationChangeEvent } from '../../../../../../platform/configurat
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { IUndoRedoService } from '../../../../../../platform/undoRedo/common/undoRedo.js';
+import { ISharedWebContentExtractorService } from '../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
+import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -51,7 +60,8 @@ import { SaveReason } from '../../../../../common/editor.js';
 import { IEditorService, ISaveAllEditorsOptions, ISaveEditorsResult } from '../../../../../services/editor/common/editorService.js';
 import { TestEditorService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IChatAttachmentResolveService } from '../../../browser/attachments/chatAttachmentResolveService.js';
-import { IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
+import { ChatAttachmentModel, IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
+import { ChatWidgetPasteTarget } from '../../../browser/attachments/chatWidgetPasteTarget.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService, IChatSubmitRequestResult } from '../../../browser/chatSubmitRequestHandlerService.js';
 import { IChatTipService } from '../../../browser/chatTipService.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
@@ -61,6 +71,7 @@ import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicator
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatViewPaneTarget, IChatAcceptInputOptions, IChatListItemRendererOptions, IChatScrollAnchor, IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions } from '../../../browser/chat.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
+import { createPastedTextArtifact } from '../../../browser/widget/input/editor/chatPasteProviders.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
@@ -80,7 +91,7 @@ import { IChatSlashCommandService } from '../../../common/participants/chatSlash
 import { IPromptsService, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
 import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
-import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
+import { ChatDynamicVariableModel, dynamicVariableDecorationType } from '../../../browser/attachments/chatDynamicVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
 import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
@@ -101,6 +112,128 @@ import '../../../../modernUI/browser/media/sidebarColors.css';
 suite('ChatWidget', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createInputWidget(editor: ITestCodeEditor, services: TestInstantiationService) {
+		const attachments = store.add(new ChatAttachmentModel(upcastPartial<IFileService>({}), upcastPartial<ISharedWebContentExtractorService>({}), upcastPartial<IChatAttachmentResolveService>({})));
+		const input: ChatInputPart = Object.create(ChatInputPart.prototype, {
+			_inputEditor: { value: editor },
+			attachmentModel: { value: attachments },
+		});
+		const contribs: ChatDynamicVariableModel[] = [];
+		const widget: ChatWidget = Object.create(ChatWidget.prototype, {
+			input: { value: input },
+			contribs: { value: contribs },
+			undoRedoService: { value: services.get(IUndoRedoService) },
+			onDidChangeActiveInputEditor: { value: Event.None },
+		});
+		store.add(services.get(ICodeEditorService).registerDecorationType('test', dynamicVariableDecorationType, {}));
+		const variables = store.add(new ChatDynamicVariableModel(widget, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path })));
+		contribs.push(variables);
+		return { widget, variables };
+	}
+
+	test('repeated prefills keep the draft one undo step away, separate from typing and resets', () => {
+		withTestCodeEditor('Unsent\r\ndraft', {}, (editor, _, services) => {
+			const { widget } = createInputWidget(editor, services);
+			widget.setInput('Create a skill\nfor ', { undoable: true });
+			widget.setInput('Create a skill\nfor ', { undoable: true });
+			editor.trigger('keyboard', 'type', { text: 'testing' });
+			const values = [editor.getValue()];
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			widget.setInput('Restored session');
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			assert.deepStrictEqual(values, ['Create a skill\r\nfor testing', 'Create a skill\r\nfor ', 'Unsent\r\ndraft', 'Restored session']);
+		});
+	});
+
+	test('a prefill does not inherit matching references and undo restores the original skill and file', () => {
+		withTestCodeEditor('/review #file', {}, (editor, _, services) => {
+			const { widget, variables } = createInputWidget(editor, services);
+			const skill: IDynamicVariable = { id: 'review', range: new Range(1, 1, 1, 8), data: { $mid: 'agentHostCompletion', kind: 'skill' } };
+			const file: IDynamicVariable = { id: 'file', range: new Range(1, 9, 1, 14), isFile: true, data: URI.file('/notes.md') };
+			variables.addReference(skill);
+			variables.addReference(file);
+			const prompt = 'Explain what /reviewer stands for.';
+			widget.setInput(prompt, { undoable: true });
+			const state = () => [editor.getValue(), variables.variables];
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, {
+				prefilled: [prompt, []],
+				undone: ['/review #file', [skill, file]],
+				redone: [prompt, []],
+			});
+		});
+	});
+
+	test('undoing a prefill without inline pills restores pasted contents as well as their mentions', () => {
+		const first = createPastedTextArtifact('First log\n', [], { minLength: 1 })!;
+		const second = createPastedTextArtifact('Second log\n', [first.attachment], { minLength: 1 })!;
+		const draft = `${first.referenceText} and ${second.referenceText}`;
+		withTestCodeEditor(draft, {}, (editor, _, services) => {
+			const { widget, variables } = createInputWidget(editor, services);
+			const onDidChangeParsedInput = store.add(new Emitter<void>());
+			Object.defineProperties(widget.input, {
+				currentModeKind: { value: ChatModeKind.Agent },
+				selectedToolsModel: { value: { entriesMap: constObservable(ToolAndToolSetEnablementMap.fromEntries([])) } },
+			});
+			Object.defineProperties(widget, {
+				viewOptions: { value: {} },
+				_viewModel: { value: { model: { sessionResource: URI.parse('chat-session:/session') } } },
+				_location: { value: { location: ChatAgentLocation.Chat } },
+				requestParser: { value: new ChatRequestParser(upcastPartial<IChatAgentService>({}), upcastPartial<IChatVariablesService>({}), upcastPartial<IChatSlashCommandService>({}), upcastPartial<IPromptsService>({})) },
+				_onDidChangeParsedInput: { value: onDidChangeParsedInput },
+				onDidChangeParsedInput: { value: onDidChangeParsedInput.event },
+			});
+			store.add(editor.onDidChangeModelContent(() => widget.refreshParsedInput()));
+			const observePromptAttachments = Reflect.get(ChatWidget.prototype, 'observePromptAttachments') as (this: ChatWidget) => IDisposable;
+			store.add(observePromptAttachments.call(widget));
+			const paste = new ChatWidgetPasteTarget(widget);
+			for (const { attachment, referenceText } of [first, second]) {
+				const start = draft.indexOf(referenceText) + 1;
+				paste.addInlineAttachment(attachment, referenceText, new Range(1, start, 1, start + referenceText.length));
+			}
+			const state = () => ({
+				text: editor.getValue(),
+				references: variables.variables,
+				attachments: widget.attachmentModel.attachments,
+			});
+			const original = state();
+			assert.deepStrictEqual(original.attachments.map(entry => entry.value), [first.attachment.value, second.attachment.value]);
+			widget.setInput('New prompt', { undoable: true });
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			const replacement = { text: 'New prompt', references: [], attachments: [] };
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, { prefilled: replacement, undone: original, redone: replacement });
+		});
+	});
+
+	test('a prefill during chat preparation restores the draft selection on undo and the end cursor on redo', () => {
+		withTestCodeEditor('Line one\nLine two', { readOnly: true }, (editor, _, services) => {
+			const { widget } = createInputWidget(editor, services);
+			editor.setSelection(new Range(1, 3, 2, 5));
+			widget.setInput('New prompt\n', { undoable: true });
+			editor.updateOptions({ readOnly: false });
+			const state = () => [editor.getValue(), editor.getSelection().toString()];
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, {
+				prefilled: ['New prompt\n', '[2,1 -> 2,1]'],
+				undone: ['Line one\nLine two', '[1,3 -> 2,5]'],
+				redone: ['New prompt\n', '[2,1 -> 2,1]'],
+			});
+		});
+	});
 
 	test('chat surface colors follow scoped side bar theme overrides', () => {
 		const root = dom.append(document.body, dom.$('.monaco-workbench.modern-ui'));
@@ -291,6 +424,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
 			chatSessionsService: upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }),
@@ -326,6 +460,33 @@ suite('ChatWidget', () => {
 			widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
 		}
 		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (sandbox enabled)', 'Chat with Copilot', 'Chat with Copilot (sandbox enabled)']);
+	});
+
+	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		let key = 'Ctrl+\'';
+		let empty = true;
+		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
+		Object.assign(widget, {
+			_lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ', agentHostProviderId: 'copilotcli' },
+			configurationService,
+			keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => upcastPartial<ResolvedKeybinding>({ getLabel: () => key }) }),
+			_sessionIsEmptyContextKey: { get: () => empty },
+		});
+		// A new chat has no session to ask until its first send.
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		// What the first send, a rebinding or a settings change triggers.
+		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
+		empty = false;
+		reapply();
+		key = 'Ctrl+Alt+\'';
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, false);
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, true);
+		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
+		reapply();
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
@@ -1307,6 +1468,7 @@ suite('ChatWidget', () => {
 			selectedLanguageModel: observableValue(`${name}.model`, undefined),
 			height: observableValue(`${name}.height`, 0),
 			currentModeObs: observableValue(`${name}.mode`, upcastPartial<ReturnType<ChatInputPart['currentModeObs']['get']>>({ id: 'agent', name: constObservable('Agent'), isBuiltin: true })),
+			sandboxToggleChecked: observableValue(`${name}.sandbox`, false),
 			currentModeInfo: upcastPartial<ChatInputPart['currentModeInfo']>({}),
 			dnd: upcastPartial<ChatInputPart['dnd']>({ setDisabledOverlay: () => { } }),
 			onDidLoadInputState: Event.None,
@@ -1371,6 +1533,7 @@ suite('ChatWidget', () => {
 			location: { value: ChatAgentLocation.Chat },
 			viewContext: { value: {} },
 			viewOptions: { value: {} },
+			optimisticInputProgress: { value: constObservable(undefined) },
 			instantiationService: { value: instantiationService },
 			chatPasteTargetService: { value: { registerTarget: () => Disposable.None } },
 			chatAgentService: { value: { onDidChangeAgents: onDidChangeAgents.event } },
@@ -1845,11 +2008,14 @@ suite('ChatWidget', () => {
 		]);
 	});
 
-	test('host can lift the default chat width cap', () => {
+	test('chat width follows chat.maxContentWidth unless the host overrides it', () => {
 		const inputWidths: number[] = [];
 		const layoutWidths: number[] = [];
+		const maxContentWidth = observableValue('maxContentWidth', 950);
+		const container = mainWindow.document.createElement('div');
 		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
-			maximumWidth: 950,
+			chatLayoutService: { maxContentWidth },
+			container,
 			viewOptions: {},
 			_location: { location: ChatAgentLocation.Chat },
 			chatSuggestNextWidget: { height: 0 },
@@ -1862,14 +2028,58 @@ suite('ChatWidget', () => {
 			_layoutListForInputHeight: () => { },
 			_onDidLayout: { fire: ({ width }: { width: number }) => layoutWidths.push(width) },
 		});
+		const cssMaxWidths: string[] = [];
+		const layoutWithStyle = (width: number) => {
+			widget.layout(600, width);
+			cssMaxWidths.push(container.style.getPropertyValue('--chat-max-content-width'));
+		};
 
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		maxContentWidth.set(1200, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(Number.POSITIVE_INFINITY, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(950, undefined);
 		widget.setMaximumWidth(Number.POSITIVE_INFINITY);
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
 
-		assert.deepStrictEqual({ inputWidths, layoutWidths }, {
-			inputWidths: [950, 1400],
-			layoutWidths: [950, 1400],
+		assert.deepStrictEqual({ inputWidths, layoutWidths, cssMaxWidths }, {
+			inputWidths: [950, 1200, 1400, 1400, 950],
+			layoutWidths: [950, 1200, 1400, 1400, 950],
+			cssMaxWidths: ['', '1200px', 'none', 'none', '950px'],
+		});
+	});
+
+	test('a content-sized chat follows a chat.maxContentWidth change at the width it gets and fits its content', () => {
+		const layouts: Array<[number, number] | 'fitContent'> = [];
+		const container = mainWindow.document.createElement('div');
+		// The stylesheet now caps the container at the new width.
+		Object.defineProperty(container, 'offsetWidth', { value: 400 });
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			chatLayoutService: { maxContentWidth: observableValue('maxContentWidth', 400) },
+			container,
+			viewOptions: {},
+			_location: { location: ChatAgentLocation.Chat },
+			chatSuggestNextWidget: { height: 0 },
+			inputPartDisposable: { value: { setMaxHeight: () => { }, layout: () => { } } },
+			_layoutListForInputHeight: () => { },
+			_onDidLayout: { fire: ({ width, height }: { width: number; height: number }) => layouts.push([width, height]) },
+			// Like Quick Chat after its sash was dragged and reset.
+			_dynamicMessageLayoutData: { numOfMessages: 2, maxHeight: 800, enabled: true },
+			bodyDimension: new dom.Dimension(600, 300),
+			requestedLayoutDimension: new dom.Dimension(600, 700),
+			layoutDynamicChatTreeItemMode: () => layouts.push('fitContent'),
+		});
+
+		(Reflect.get(ChatWidget.prototype, 'relayoutForMaximumWidth') as (this: ChatWidget) => void).call(widget);
+
+		assert.deepStrictEqual({ layouts, cssMaxWidth: container.style.getPropertyValue('--chat-max-content-width') }, {
+			layouts: [[400, 300], 'fitContent'],
+			cssMaxWidth: '400px',
 		});
 	});
 
@@ -3078,6 +3288,38 @@ suite('ChatWidget - acceptInput submission', () => {
 		}
 	});
 
+	test('an optimistic submission is acknowledged once sent, while a queued one keeps its draft until it settles', async () => {
+		// A queued submission may run where it reports no outcome, such as in an agent host.
+		const events: string[] = [];
+		const run = async (name: string, queuedOutcome?: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
+			const fixture = createSubmissionWidget(undefined, '/fork prompt');
+			const queued = new DeferredPromise<ChatSendResult>();
+			fixture.chatService.sendRequest.resolves(queuedOutcome ? { kind: 'queued', deferred: queued.p } : fixture.sent);
+			Object.defineProperties(fixture.widget, {
+				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
+				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
+			});
+			const sending = fixture.widget.acceptInput();
+			if (queuedOutcome) {
+				await timeout(0);
+				events.push(`${name}: dispatched`);
+				await queued.complete(queuedOutcome(fixture));
+			}
+			await sending;
+			await timeout(0);
+		};
+
+		await run('sent');
+		await run('queued, then dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
+		await run('queued, then sent', fixture => fixture.sent);
+
+		assert.deepStrictEqual(events, [
+			'sent: acknowledge', 'sent: release draft', 'sent: end progress',
+			'queued, then dropped: dispatched', 'queued, then dropped: release draft',
+			'queued, then sent: dispatched', 'queued, then sent: release draft',
+		]);
+	});
+
 	for (const phase of ['save', 'attachments'] as const) {
 		test(`validates the captured user input immediately before dispatch after ${phase}`, async () => {
 			const fixture = createSubmissionWidget(undefined, 'Original input');
@@ -3659,6 +3901,32 @@ suite('ChatWidget - acceptInput submission', () => {
 		await sent.complete(fixture.sent);
 		await steering;
 		assert.deepStrictEqual({ sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, , send] }) => send.metadata), editing }, { sends: [{ id: 'twice' }, { id: 'taken' }], editing: undefined });
+	});
+
+	test('a new suggested request is announced with its words, and its warning when it has one', () => {
+		const fixture = createSubmissionWidget();
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const domNode = mainWindow.document.body.appendChild(dom.$('div'));
+		domNode.appendChild(dom.$('input')).focus();
+		const aria = dom.$('.aria-container');
+		setARIAContainer(aria);
+		Object.defineProperties(fixture.widget, {
+			suggestedRequestService: { value: drafts },
+			scopedContextKeyService: { value: store.add(new MockContextKeyService()) },
+			viewModelDisposables: { value: store.add(new DisposableStore()) },
+			_visible: { value: observableValue('visible', true) },
+			domNode: { value: domNode },
+			onDidFocus: { value: Event.None },
+		});
+		const session = fixture.original.model.sessionResource;
+		(fixture.widget as unknown as { bindSuggestedRequests(viewModel: unknown, session: URI): void }).bindSuggestedRequests({ setSuggestedRequestSource: () => { }, model: { hasRequests: true } }, session);
+		const heard: string[] = [];
+		for (const draft of [{ id: 's1', text: 'Run only the parser tests' }, { id: 's2', text: 'Reply to Ana', warning: 'Relays someone else\'s instruction: check it before sending' }]) {
+			drafts.setSuggestedRequest({ ...draft, session, label: 'Suggested', createdAt: 0 });
+			heard.push(aria.textContent ?? '');
+		}
+		domNode.remove();
+		assert.deepStrictEqual(heard, ['Suggested draft available: Run only the parser tests', 'Suggested draft available: Reply to Ana. Relays someone else\'s instruction: check it before sending']);
 	});
 
 	test('a failed send does not report an accepted request', async () => {

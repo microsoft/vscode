@@ -154,6 +154,11 @@ interface IStaticChangesetRequest {
 	readonly strategy: ChangesetDiffStrategy;
 }
 
+interface IWorkingSetScope {
+	readonly sources: readonly ProtocolURI[];
+	readonly folders: readonly URI[] | undefined;
+}
+
 type BranchDiffResult =
 	| {
 		readonly kind: 'ready';
@@ -204,10 +209,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	private readonly _debouncedSessionDiffTimers = this._register(new DisposableMap<string>());
 	/** Per-chat debounce timers for mid-turn chat Session Changes aggregates. */
 	private readonly _debouncedChatSummaryTimers = this._register(new DisposableMap<string>());
-	/** Owners whose Working Set computation is queued but has not started. */
-	private readonly _queuedWorkingSets = new Set<ProtocolURI>();
-	/** Working Sets published since their owner was added, whose files mark the ones an agent is editing. */
-	private readonly _publishedWorkingSets = new Set<ProtocolURI>();
+	/** A queued refresh is limited to one resource, or covers the whole Working Set if undefined. */
+	private readonly _queuedWorkingSets = new Map<ProtocolURI, URI | undefined>();
+	/** The scope of each published Working Set, whose files mark the ones an agent is editing. */
+	private readonly _publishedWorkingSets = new Map<ProtocolURI, IWorkingSetScope>();
 	/** Chats whose Session Changes aggregate is queued but has not started computing. */
 	private readonly _queuedChatSummaries = new Set<ProtocolURI>();
 	/** Per-canonical-owner debounce timers for mid-turn Branch Changes computation. */
@@ -587,19 +592,25 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		this._scheduleStaticRecompute(chat, 'session', changedTurnId, false, clientContext, 'fileEditTracker');
 	}
 
-	refreshWorkingSetChangeset(owner: ProtocolURI): void {
-		if (!this._hasSubscription(owner, buildWorkingSetChangesetUri(owner)) || !this._hasWorkingDirectory(owner)) {
+	refreshWorkingSetChangeset(owner: ProtocolURI, resource?: URI): void {
+		const changesetUri = buildWorkingSetChangesetUri(owner);
+		if (!this._hasSubscription(owner, changesetUri) || !this._hasWorkingDirectory(owner)) {
 			return;
 		}
-		// A computation that has not started yet reads the latest edits once it does.
 		if (this._queuedWorkingSets.has(owner)) {
+			const queuedResource = this._queuedWorkingSets.get(owner);
+			if (queuedResource && (!resource || getFileEditResourceKey(queuedResource) !== getFileEditResourceKey(resource))) {
+				this._queuedWorkingSets.set(owner, undefined);
+			}
 			return;
 		}
-		this._queuedWorkingSets.add(owner);
-		this._markChangesetComputing(buildWorkingSetChangesetUri(owner));
+		const canReuse = !this._activeStaticComputes.has(changesetUri) && this._stateManager.getChangesetState(changesetUri)?.status === ChangesetStatus.Ready;
+		this._queuedWorkingSets.set(owner, canReuse ? resource : undefined);
+		this._markChangesetComputing(changesetUri);
 		void this._diffComputationSequencer.queue(`${owner}\u0000${ChangesetKind.WorkingSet}`, () => {
+			const queuedResource = this._queuedWorkingSets.get(owner);
 			this._queuedWorkingSets.delete(owner);
-			return this._computeWorkingSetChangeset(owner);
+			return this._computeWorkingSetChangeset(owner, queuedResource);
 		});
 	}
 
@@ -608,7 +619,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * edits as its Session Changes. Git can't tell which changes were accepted,
 	 * so the Working Set never uses it.
 	 */
-	private async _computeWorkingSetChangeset(owner: ProtocolURI): Promise<void> {
+	private async _computeWorkingSetChangeset(owner: ProtocolURI, resource: URI | undefined): Promise<void> {
 		if (this._isVirtualWorkspace(owner)) {
 			this._publishEmptyChangeset(owner, buildWorkingSetChangesetUri(owner));
 			return;
@@ -624,7 +635,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		try {
 			const tracked = computeDisposables.add(this.openTrackedSessionDatabases(owner));
 			const sources = tracked.sources.map(source => ({ sessionUri: source.storage, db: source.db }));
-			const files = await computeWorkingSetFiles(sources, this._diffComputeService, tracked.folderScope);
+			const scope: IWorkingSetScope = { sources: sources.map(source => source.sessionUri), folders: tracked.folderScope };
+			const previousScope = this._publishedWorkingSets.get(changesetUri);
+			const sameScope = previousScope && equals(scope.sources, previousScope.sources) && equals(scope.folders, previousScope.folders, (a, b) => extUriBiasedIgnorePathCase.isEqual(a, b));
+			const previousFiles = resource && sameScope
+				? this._stateManager.getChangesetState(changesetUri)?.files.map(file => file.nonce === undefined ? undefined : { diff: file.edit, nonce: file.nonce })
+				: undefined;
+			const incremental = resource && previousFiles?.every(isDefined) ? { resource, previousFiles } : undefined;
+			const files = await computeWorkingSetFiles(sources, this._diffComputeService, tracked.folderScope, incremental);
 			// A queued refresh may include a completed edit that these snapshots missed.
 			if (!this._store.isDisposed && !this._queuedWorkingSets.has(owner)) {
 				// Clients can echo a file's nonce to bind an operation to the changes they showed.
@@ -639,7 +657,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 							| (id && this._fileEditCoordinator.isEditing(URI.parse(id)) ? ChangesetFileStatus.Editing : 0),
 					};
 				});
-				this._publishedWorkingSets.add(changesetUri);
+				this._publishedWorkingSets.set(changesetUri, scope);
 			}
 		} catch (err) {
 			if (!this._store.isDisposed) {
@@ -660,11 +678,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	}
 
 	/** Recomputes the Working Sets that include the tracked edits of `owner`: its own and its session's. */
-	private _refreshWorkingSetChangesets(owner: ProtocolURI): void {
-		this.refreshWorkingSetChangeset(owner);
+	private _refreshWorkingSetChangesets(owner: ProtocolURI, resource?: URI): void {
+		this.refreshWorkingSetChangeset(owner, resource);
 		const session = this._containingSessionUri(owner);
 		if (session !== owner) {
-			this.refreshWorkingSetChangeset(session);
+			this.refreshWorkingSetChangeset(session, resource);
 		}
 	}
 
@@ -672,7 +690,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	private _publishWorkingSetEditing(resource: URI): void {
 		const editing = this._fileEditCoordinator.isEditing(resource);
 		const fileKey = getFileEditResourceKey(resource);
-		for (const changesetUri of this._publishedWorkingSets) {
+		for (const changesetUri of this._publishedWorkingSets.keys()) {
 			const state = this._stateManager.getChangesetState(changesetUri);
 			if (!state) {
 				this._publishedWorkingSets.delete(changesetUri);
@@ -1902,8 +1920,8 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		this._onTrackedEditsChanged(owner, turnIds);
 	}
 
-	onFileEditsAccepted(chat: ProtocolURI): void {
-		this._refreshWorkingSetChangesets(chat);
+	onFileEditsAccepted(chat: ProtocolURI, resource?: URI): void {
+		this._refreshWorkingSetChangesets(chat, resource);
 	}
 
 	private _onTrackedEditsChanged(owner: ProtocolURI, turnIds: readonly string[]): void {
@@ -2616,9 +2634,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				}
 			}
 
-			if (kind === ChangesetKind.Branch && !summaryInvalidated && summaryKind === ChangesetKind.Branch && summaryKind === getSummaryChangesetKind(this._stateManager.getSessionState(summarySession)?.config?.values)) {
+			// Isolation can resolve during the Git read, and a later refresh may reuse this diff without publishing again.
+			const currentSummaryKind = getSummaryChangesetKind(this._stateManager.getSessionState(summarySession)?.config?.values);
+			if (kind === ChangesetKind.Branch && currentSummaryKind === ChangesetKind.Branch) {
 				this._updateBranchSummary(summarySession);
-			} else if (!isAhpChatChannel(session) && !summaryInvalidated && kind === summaryKind && kind === getSummaryChangesetKind(this._stateManager.getSessionState(session)?.config?.values)) {
+			} else if (!isAhpChatChannel(session) && !summaryInvalidated && kind === summaryKind && kind === currentSummaryKind) {
 				const changesSummary = computeChangesSummaryFromLiveState(this._stateManager.getChangesetState(changesetUri));
 				if (changesSummary) {
 					this.persistChangesSummary(session, changesSummary);

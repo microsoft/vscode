@@ -2,7 +2,7 @@
   "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
+  "distro": "ddc287f891ce0fe7807436b961bc077eb8c06468",
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",
@@ -117,7 +117,7 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.12-preview.2",
+    "@microsoft/copilot-sdk": "2.0.15-preview.1",
     "@microsoft/dev-tunnels-connections": "^1.3.61",
     "@microsoft/dev-tunnels-contracts": "^1.3.61",
     "@microsoft/dev-tunnels-management": "^1.3.61",
@@ -128,7 +128,7 @@
     "@vscode/codicons": "^0.0.46-54",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
-    "@vscode/diff": "0.0.2-176",
+    "@vscode/diff": "0.0.2-184",
     "@vscode/fs-copyfile": "2.0.0",
     "@vscode/iconv-lite-umd": "0.7.1",
     "@vscode/native-watchdog": "^1.4.6",
@@ -138,7 +138,7 @@
     "@vscode/ripgrep-universal": "^1.18.0",
     "@vscode/sandbox-runtime": "0.0.1",
     "@vscode/spdlog": "^0.15.8",
-    "@vscode/sqlite3": "5.1.12-vscode",
+    "@vscode/sqlite3": "5.1.15-vscode",
     "@vscode/sudo-prompt": "9.3.2",
     "@vscode/tree-sitter-wasm": "^0.3.1",
     "@vscode/vscode-languagedetection": "1.0.23",
@@ -186,7 +186,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.304",
     "@anthropic-ai/sdk": "^0.82.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@openai/codex": "0.170.0",
+    "@openai/codex": "0.174.0",
     "@playwright/cli": "^0.1.22",
     "@playwright/test": "^1.61.1",
     "@types/chrome-remote-interface": "^0.33.0",
@@ -279,5 +279,5 @@
   "optionalDependencies": {
     "windows-foreground-love": "0.6.1"
   },
-  "copilotRuntimeVersion": "1.0.125-2"
+  "copilotRuntimeVersion": "1.0.128-1"
 }

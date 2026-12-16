@@ -219,8 +219,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13(tslib@2.8.1)
       '@microsoft/copilot-sdk':
-        specifier: 2.0.12-preview.2
-        version: 2.0.12-preview.2
+        specifier: 2.0.15-preview.1
+        version: 2.0.15-preview.1
       '@microsoft/dev-tunnels-connections':
         specifier: ^1.3.61
         version: 1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)
@@ -252,8 +252,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.5
       '@vscode/diff':
-        specifier: 0.0.2-176
-        version: 0.0.2-176
+        specifier: 0.0.2-184
+        version: 0.0.2-184
       '@vscode/fs-copyfile':
         specifier: 2.0.0
         version: 2.0.0
@@ -282,8 +282,8 @@ importers:
         specifier: ^0.15.8
         version: 0.15.8
       '@vscode/sqlite3':
-        specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        specifier: 5.1.15-vscode
+        version: 5.1.15-vscode
       '@vscode/sudo-prompt':
         specifier: 9.3.2
         version: 9.3.2
@@ -421,8 +421,8 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
       '@openai/codex':
-        specifier: 0.170.0
-        version: 0.170.0
+        specifier: 0.174.0
+        version: 0.174.0
       '@playwright/cli':
         specifier: ^0.1.22
         version: 0.1.22
@@ -1500,8 +1500,8 @@ importers:
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
       '@vscode/markdown-editor':
-        specifier: 0.0.2-198
-        version: 0.0.2-198
+        specifier: 0.0.2-204
+        version: 0.0.2-204
       '@vscode/observables':
         specifier: ^0.1.1-0
         version: 0.1.1-0
@@ -2140,8 +2140,8 @@ importers:
   test/scenario:
     dependencies:
       '@vscode/sqlite3':
-        specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        specifier: 5.1.15-vscode
+        version: 5.1.15-vscode
       minimist:
         specifier: ^1.2.8
         version: 1.2.8
@@ -2162,8 +2162,8 @@ importers:
         specifier: ^1.3.61
         version: 1.3.61
       '@vscode/sqlite3':
-        specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        specifier: 5.1.15-vscode
+        version: 5.1.15-vscode
       axios:
         specifier: ^1.20.0
         version: 1.20.0
@@ -3942,52 +3942,52 @@ packages:
   '@microsoft/applicationinsights-web-snippet@1.0.1':
     resolution: {integrity: sha512-2IHAOaLauc8qaAitvWS+U931T+ze+7MNWrDHY47IENP5y2UA0vqJDu67kWZDdpCN1fFC77sfgfB+HV7SrKshnQ==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.12-preview.2':
-    resolution: {integrity: sha512-AeKwM4fjnfiobSVOwTyfrWCzYxXCjemfbgzbEi2vmA0TLFHlVeaPOrLmFPhpoVrKwfFkYL6oqgRcxtT2qw7mqg==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-TSnbLzCUEV4GLFSOnUtMw+xF5KhNudQNqPAAs3jLpoWxQLnUe6Vp0YlDEhBxi7KcuYZ2q7wKFuDE6i3uUmAP8w==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.12-preview.2':
-    resolution: {integrity: sha512-mOGYRaz0b+QD50Zs8T3c6ntOvjc5cBK5+Ot4pa+zXqRTFtJVCNiuuZxkV6LifbyuwG1W4SJ/GxcEyWUiOlXx3w==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-HBeh206wGTqVpTfSZacNKjDJgqmrsBCbwmRzAu3qstGuRliecj++eAYllyI6BuuOgbPu4Q+8+QkT4bqX58KHRw==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.12-preview.2':
-    resolution: {integrity: sha512-S3gPpO+beNpDpa7CnwsVUPzJGYjGF4Q4gmZyHH7fygOD+OEAr+Uj6q1qTHN0c1YyJi8+UL3NT2ybFBztYlcpDw==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-mX2rMhvxLg7d2DCdGYC/NJ+5mtVFbmh2+Qjb+CRc8wjRkxMQnpGtAuNe7nsQ4r2qCTK0FY/k0qBbjWDKN1kfFQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.12-preview.2':
-    resolution: {integrity: sha512-eVG0EZJSx24yuz5epa9qAUgmgf4DFjSxiTdtegXhRp2ix9x+pjR+08oEbWMDK5xSDK7TRRexxs4PyhZ1R+0Anw==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-w5BY4xnIBmF62PtJmNZZdIfneroaBXaBLyABbQ6U9G1sgYxYqLtUA0qzKP1fYRs8Ve4KohOMYU+IVnHkr3y/tw==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.12-preview.2':
-    resolution: {integrity: sha512-UNA2QzHUIl7ImQeo+6gcdo3zcUjMZB1eMB7FkYCt2WEF3y2vWb75xDC44jt7NdNqm9NHqRSIrA4tA6vrWtDJmw==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-u8W9k0edGPNGO38xFltYxAScP1LF/Ko8uF7ZrcByAD8eT5JioESJmOhf7n4+yRc968rz+aSg0qGR/Ck8Zb7odg==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.12-preview.2':
-    resolution: {integrity: sha512-lJI+3F+R8aTp6uX9eAfJfHPcnZWne2o8dmBVsbJykstlaQpaTGNv/OrV5Wl+qIB54si1j4aQVsr7Umrc9u/PuQ==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-1X6CKTISQ7yNEjNW2p+CH+7l6I19J/PRYx4MShuP2CvypKYcZHkNUsF4tFNEC6o7sByCNpgJbGPp/t/SXxkRfg==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.12-preview.2':
-    resolution: {integrity: sha512-x53qbcwT6tIFFxPGY77m1gpRtrn7UmPPkLPCnKoDyeHSOvlYIe3v6WweU63CoRZ1/jUFi5UeqvYuMlwLQqiTPA==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-FKFc0mwSyqW8hoxFxWi+lZttAuZ7wjaVWmVoo/PEc5hIMw+2rMut+ibnarlKfhXpou2/HuOtJ2gRGX1N/YkI4A==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.12-preview.2':
-    resolution: {integrity: sha512-6NTBVtB/1q5ogEK/FTE4rZ/jVUj4Sa93fJXdR+2ka4nTJOA3iUlwhRY8oa1bWpBiDPW/eKrFZ2cxVIxwahIOtg==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-xlEr744Ck9vdbERg3dMj529JVOGiyvn4r9qSfKZF4ilhZygSoelK32Rn+pD9DHzYzJ8ba67OgcpuxQeXPfIPug==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.12-preview.2':
-    resolution: {integrity: sha512-9FcKQJsjefqZV6wsdqgt0FqxyMA2aZ1TiLI1CETXSdQVNPhrIxzjkkngPSPeV7kPCTzM1Q5pXM0u/cG7D/SOLQ==}
+  '@microsoft/copilot-sdk@2.0.15-preview.1':
+    resolution: {integrity: sha512-2lK5CpTVcsIEWW9CUK50jNDDpiLrg3Bu7PtjMt8Whodajemu6qhXTzJrT7XVYNExNmJtn1QQZhBuaGx8z8PMZA==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dev-tunnels-connections@1.3.61':
@@ -4227,43 +4227,43 @@ packages:
   '@octokit/types@9.3.2':
     resolution: {integrity: sha512-D4iHGTdAnEEVsB8fl95m1hiz7D5YiRdQ9b/OEb3BYRVwbLsGHcRVPz+u+BgRLNk0Q0/4iZCBqDN96j2XNxfXrA==}
 
-  '@openai/codex@0.170.0':
-    resolution: {integrity: sha512-dwoughgqjiik++CFaNkjQ5y6pJO6LUzu5P1z8Hy4LUeJ+aIYcX/QO1P5rOQnHmBG4agOM7Y+hc4LtVo/a4GFiw==}
+  '@openai/codex@0.174.0':
+    resolution: {integrity: sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==}
     engines: {node: '>=16'}
     hasBin: true
 
-  '@openai/codex@0.170.0-darwin-arm64':
-    resolution: {integrity: sha512-sQyOGJabAUTEWCKe1O6GNsE7NKnHCHSjzLrazfYUgw8OFsFDeAQGVEwzvpXTK1yW1hJiLLAMRzC/W2Vu7m9DwQ==}
+  '@openai/codex@0.174.0-darwin-arm64':
+    resolution: {integrity: sha512-ie0JZzv1LN9jfbD8qNHYFSFNKdcaupfzHyxlXEyIpmyImAOq3Hf5Gj0FvQybgPIj7whAbypDM7Ym8ykf2AVANA==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [darwin]
 
-  '@openai/codex@0.170.0-darwin-x64':
-    resolution: {integrity: sha512-lniwntVB9YaCQNNaTgpLxVvABkrnZDCO/UZf3z7POwH71ikkVNi7NxBrfl6aSIS9b3UBJKxjPlAm3qeIxINJVg==}
+  '@openai/codex@0.174.0-darwin-x64':
+    resolution: {integrity: sha512-1LyS4j3cZMJ3Hcad2z9nYWw+c/NXBQTlTfbKJJEXtK4scp3ukqBmo8Zy34GGNgm6k83HF9LYBmSxgt+nom6O5g==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [darwin]
 
-  '@openai/codex@0.170.0-linux-arm64':
-    resolution: {integrity: sha512-mJLm5eia/GcukCrRfVEnYVD5dOXGE7cmpd9dJ/ixkSiKifzDAPaGq83ZEmwVhk3PxbdTPUSLRpnXZQKbNS5HoA==}
+  '@openai/codex@0.174.0-linux-arm64':
+    resolution: {integrity: sha512-CtIXduWiXm0+Nx1W2KAb0dtgs7WFm5acm8Je/eVqLbVqLIqmRCGZh9kMlGo66Uq+55SudhPpwjSTIeFBe/cmzw==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [linux]
 
-  '@openai/codex@0.170.0-linux-x64':
-    resolution: {integrity: sha512-6cCZJaZL17tiTAvhd1Pirt8vsV1dP8CfG94+IHygUO4m24oYLQrIInJJLyKzcMv/uUonbu1dF2JmcXhA/s5bsg==}
+  '@openai/codex@0.174.0-linux-x64':
+    resolution: {integrity: sha512-QLkH+KleMFfkEZpVojdhbJkjSKpVi01CHu43KM8aeQ/prbp+6q1184cs061kFRdpSVI94xnKG85+iVfXAj0L8Q==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [linux]
 
-  '@openai/codex@0.170.0-win32-arm64':
-    resolution: {integrity: sha512-VSfDt/Y/RYqeT+9gCwmIO1kEj7bF7RYQdhanhMWQqWpZBdPLrF19z2z8JbL+Gt/amE7A1d/Rt2g/p44DLrDhFg==}
+  '@openai/codex@0.174.0-win32-arm64':
+    resolution: {integrity: sha512-m5z48pFiVAJVyi2ThBVr8r//uzGWCpa2zEFkFQH16Cw3dYhNySjQddfaVpp/3Qfslrc1o+52eSiN/eLppsVjEw==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [win32]
 
-  '@openai/codex@0.170.0-win32-x64':
-    resolution: {integrity: sha512-eNlCGvSTKMegqo1R0PPfAf0jOQp8OGfWH8WX2UyTtRN6E/YOecJnz4n1X9lIb02O8Zda/Lv6/WST7+8mufTVSw==}
+  '@openai/codex@0.174.0-win32-x64':
+    resolution: {integrity: sha512-mtEih+wFTZwiWqY+zpuf7PIknEDUUAob5s3Cr5uRu4YeNYUZr9kJrNEZGLmYLs23gUj4Xu4kja1MpKiEr7DlEQ==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
@@ -5529,8 +5529,8 @@ packages:
   '@vscode/diff@0.0.2-0':
     resolution: {integrity: sha512-gmwM9W6mLnqNxcCd0u9WTuL3JJjaAuicoNcPWNEbHFe8OS8SvdQ6q+txVQTwLT6ezUnXQ6e8sQwmjPSE384yxQ==}
 
-  '@vscode/diff@0.0.2-176':
-    resolution: {integrity: sha512-3XqtfKAesjjXJcAzMO50yuyIlL0jc8UZPCsX/2zhS6HjfCvT39NoODUHKnSMcmXiU2wIDWxMdf9/ANj9P76oIA==}
+  '@vscode/diff@0.0.2-184':
+    resolution: {integrity: sha512-nXo5j4nXkiXm/R48SzZ0bfiYD+Bg6cxFOr9U+n7jF4nMUlXHlrWUmk3r2JYwevN93lZG9/87D37ICp/LGAoWJA==}
 
   '@vscode/emmet-helper@2.11.0':
     resolution: {integrity: sha512-QLxjQR3imPZPQltfbWRnHU6JecWTF1QSWhx3GAKQpslx7y3Dp6sIIXhKjiUJ/BR9FX8PVthjr9PD6pNwOJfAzw==}
@@ -5586,8 +5586,8 @@ packages:
   '@vscode/l10n@0.0.18':
     resolution: {integrity: sha512-KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ==}
 
-  '@vscode/markdown-editor@0.0.2-198':
-    resolution: {integrity: sha512-QU52UshVbO4LeNDAX3gl06nIUkkDh5hah85FYI2dCqxFCRMxcQRsGPWODunH2q1mIfl4jCm9uQnSVfA7U4Ezrg==}
+  '@vscode/markdown-editor@0.0.2-204':
+    resolution: {integrity: sha512-LBfRn+Unwp/lMMJqWlYcL7DHPHhsDgyozSqGHgNnBMLRUZm2Gy+wb+VMOU+x9O565X7hh/URz1NXGZC672Nb2g==}
 
   '@vscode/markdown-it-katex@1.1.1':
     resolution: {integrity: sha512-3KTlbsRBPJQLE2YmLL7K6nunTlU+W9T5+FjfNdWuIUKgxSS6HWLQHaO3L4MkJi7z7MpIPpY+g4N+cWNBPE/MSA==}
@@ -5685,8 +5685,8 @@ packages:
   '@vscode/spdlog@0.15.8':
     resolution: {integrity: sha512-Jh8M6b2vJfBmQua9aAiYa9sdd/htw+/71b7GZlI3v2DGbsAXIYo7gIokrfx1/0XtQPTPoJ8RKtQ9hNSPlnfXUQ==}
 
-  '@vscode/sqlite3@5.1.12-vscode':
-    resolution: {integrity: sha512-WLTftbMtK3Ni0s+q46qtKJ2CFtA3YrS5N4GcrETDCxqNTQAvk1LlYlG3RwGE6vZLcUqPt3TCHobijYeNUhEQ9Q==}
+  '@vscode/sqlite3@5.1.15-vscode':
+    resolution: {integrity: sha512-yHDlMMBXhgs30WEY3dB0uNYQEbQGBSZ2i26wZwQJ8t7erEdgTuOt+LR42ebvl3ug8oINA5Fl383UhCGnVnjyag==}
 
   '@vscode/sudo-prompt@9.3.2':
     resolution: {integrity: sha512-gcXoCN00METUNFeQOFJ+C9xUI0DKB+0EGMVg7wbVYRHBw2Eq3fKisDZOkRdOz3kqXRKOENMfShPOmypw1/8nOw==}
@@ -14427,45 +14427,45 @@ snapshots:
 
   '@microsoft/applicationinsights-web-snippet@1.0.1': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.12-preview.2':
+  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.12-preview.2':
+  '@microsoft/copilot-sdk@2.0.15-preview.1':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-linux-x64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.12-preview.2
-      '@microsoft/copilot-sdk-win32-x64': 2.0.12-preview.2
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linux-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-win32-x64': 2.0.15-preview.1
 
   '@microsoft/dev-tunnels-connections@1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)':
     dependencies:
@@ -14769,31 +14769,31 @@ snapshots:
     dependencies:
       '@octokit/openapi-types': 18.1.1
 
-  '@openai/codex@0.170.0':
+  '@openai/codex@0.174.0':
     optionalDependencies:
-      '@openai/codex-darwin-arm64': '@openai/codex@0.170.0-darwin-arm64'
-      '@openai/codex-darwin-x64': '@openai/codex@0.170.0-darwin-x64'
-      '@openai/codex-linux-arm64': '@openai/codex@0.170.0-linux-arm64'
-      '@openai/codex-linux-x64': '@openai/codex@0.170.0-linux-x64'
-      '@openai/codex-win32-arm64': '@openai/codex@0.170.0-win32-arm64'
-      '@openai/codex-win32-x64': '@openai/codex@0.170.0-win32-x64'
+      '@openai/codex-darwin-arm64': '@openai/codex@0.174.0-darwin-arm64'
+      '@openai/codex-darwin-x64': '@openai/codex@0.174.0-darwin-x64'
+      '@openai/codex-linux-arm64': '@openai/codex@0.174.0-linux-arm64'
+      '@openai/codex-linux-x64': '@openai/codex@0.174.0-linux-x64'
+      '@openai/codex-win32-arm64': '@openai/codex@0.174.0-win32-arm64'
+      '@openai/codex-win32-x64': '@openai/codex@0.174.0-win32-x64'
 
-  '@openai/codex@0.170.0-darwin-arm64':
+  '@openai/codex@0.174.0-darwin-arm64':
     optional: true
 
-  '@openai/codex@0.170.0-darwin-x64':
+  '@openai/codex@0.174.0-darwin-x64':
     optional: true
 
-  '@openai/codex@0.170.0-linux-arm64':
+  '@openai/codex@0.174.0-linux-arm64':
     optional: true
 
-  '@openai/codex@0.170.0-linux-x64':
+  '@openai/codex@0.174.0-linux-x64':
     optional: true
 
-  '@openai/codex@0.170.0-win32-arm64':
+  '@openai/codex@0.174.0-win32-arm64':
     optional: true
 
-  '@openai/codex@0.170.0-win32-x64':
+  '@openai/codex@0.174.0-win32-x64':
     optional: true
 
   '@opentelemetry/api-logs@0.211.0':
@@ -15946,7 +15946,7 @@ snapshots:
 
   '@vscode/diff@0.0.2-0': {}
 
-  '@vscode/diff@0.0.2-176': {}
+  '@vscode/diff@0.0.2-184': {}
 
   '@vscode/emmet-helper@2.11.0':
     dependencies:
@@ -16073,7 +16073,7 @@ snapshots:
 
   '@vscode/l10n@0.0.18': {}
 
-  '@vscode/markdown-editor@0.0.2-198':
+  '@vscode/markdown-editor@0.0.2-204':
     dependencies:
       '@vscode/codicons': 0.0.46-36
       '@vscode/diff': 0.0.2-0
@@ -16191,7 +16191,7 @@ snapshots:
       mkdirp: 1.0.4
       node-addon-api: 7.1.0
 
-  '@vscode/sqlite3@5.1.12-vscode':
+  '@vscode/sqlite3@5.1.15-vscode':
     dependencies:
       node-addon-api: 8.9.2
       tar: 7.5.24

@@ -315,7 +315,7 @@ suite('RemotesEditor', () => {
 			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
 					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
-					label: 'Share with other devices', labelsOptions: true,
+					label: 'Access from your other devices', labelsOptions: true,
 					options: [['Off', 'Only this computer'], ['GitHub Environment', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
 					optionNames: ['Off: Only this computer', 'GitHub Environment: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
@@ -328,7 +328,7 @@ suite('RemotesEditor', () => {
 				accessible: [
 					'This computer',
 					'Sharing name: my-workstation',
-					'Share with other devices',
+					'Access from your other devices',
 					'Off: Only this computer',
 					'GitHub Environment: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
@@ -726,7 +726,7 @@ suite('RemotesEditor', () => {
 				after: { name: 'my-workstation', options: ['Off', 'GitHub Environments', 'Dev Tunnels (selected)'], status: 'Remote connections are on via Dev Tunnels.' },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				describedSection: false,
-				accessible: 'This computer\nSharing name: my-workstation\nRemote connections are on via Dev Tunnels.\nLocal sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.\nLearn More: https://aka.ms/vscode-agent-environments',
+				accessible: 'This computer\nSharing name: my-workstation\nRemote connections are on via Dev Tunnels.\nLocal sessions run directly here. Sharing lets you use this computer\'s agents and folders from your other devices. Files and tools stay here.\nLearn More: https://aka.ms/vscode-agent-environments',
 				optionNames: [
 					'Off: Sharing through this app is off. Agent tasks keep running on this computer.',
 					'GitHub Environments: Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
@@ -829,7 +829,7 @@ suite('RemotesEditor', () => {
 				return {
 					segmented: container.querySelectorAll('.remotes-segmented-this-computer').length,
 					described: container.querySelectorAll('.remotes-this-computer').length,
-					help: { allowConnections: content.includes('Allow Connections Here'), shareWithOtherDevices: content.includes('Share with other devices'), encryption: content.includes('encrypted') },
+					help: { allowConnections: content.includes('Allow Connections Here'), accessFromOtherDevices: content.includes('Access from your other devices'), encryption: content.includes('encrypted') },
 				};
 			};
 			const setDescribeMethods = async (enabled: boolean) => {
@@ -846,9 +846,9 @@ suite('RemotesEditor', () => {
 			const treatment = read();
 			await setDescribeMethods(false);
 			assert.deepStrictEqual({ control, treatment, restored: read() }, {
-				control: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
-				treatment: { segmented: 0, described: 1, help: { allowConnections: false, shareWithOtherDevices: true, encryption: false } },
-				restored: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
+				control: { segmented: 1, described: 0, help: { allowConnections: true, accessFromOtherDevices: false, encryption: false } },
+				treatment: { segmented: 0, described: 1, help: { allowConnections: false, accessFromOtherDevices: true, encryption: false } },
+				restored: { segmented: 1, described: 0, help: { allowConnections: true, accessFromOtherDevices: false, encryption: false } },
 			});
 		});
 	});
@@ -923,6 +923,7 @@ suite('RemotesEditor', () => {
 			// Another window stops sharing through the Dev Tunnel.
 			tunnel.fireStatus({ type: 'disconnected' });
 			const stopped = read();
+			const stoppedStatus = container.querySelector('.remotes-this-computer-status')?.textContent;
 			editor.setVisible(true);
 			const shown = read();
 			sharingSwitch.click();
@@ -936,14 +937,16 @@ suite('RemotesEditor', () => {
 			});
 			const githubDetail = 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.';
 			const devTunnelDetail = 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.';
-			const label = 'Share with other devices';
-			assert.deepStrictEqual({ sharedDevTunnel, stopped, shown, sharingEnvironment, methods: read() }, {
+			const label = 'Access from your other devices';
+			assert.deepStrictEqual({ sharedDevTunnel, stopped, stoppedStatus, shown, sharingEnvironment, methods: read() }, {
 				sharedDevTunnel: { switch: 'true', label, description: devTunnelDetail, focused: false, triggered: false },
 				stopped: { switch: 'false', label, description: githubDetail, focused: true, triggered: false },
+				// Only the described section has a status line.
+				stoppedStatus: describeMethods ? 'Turn on to use this computer\'s agents and folders from your other devices.' : undefined,
 				shown: { switch: 'false', label, description: githubDetail, focused: true, triggered: true },
 				sharingEnvironment: {
 					switch: 'true', label, description: githubDetail, focused: true, triggered: true,
-					accessible: [describeMethods ? 'Share with other devices: On' : 'Remote connections are on via GitHub Environments.', githubDetail],
+					accessible: [describeMethods ? 'Access from your other devices: On' : 'Remote connections are on via GitHub Environments.', githubDetail],
 				},
 				methods: { switchShown: false, descriptionShown: false, options: 'off, githubEnvironment, devTunnel', focused: 'githubEnvironment' },
 			});
