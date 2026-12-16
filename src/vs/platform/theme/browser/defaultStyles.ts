@@ -17,6 +17,7 @@ import { ISelectBoxStyles } from '../../../base/browser/ui/selectBox/selectBox.j
 import { Color } from '../../../base/common/color.js';
 import { IMenuStyles } from '../../../base/browser/ui/menu/menu.js';
 import { IRadioStyles } from '../../../base/browser/ui/radio/radio.js';
+import { menuSelectionBackground, menuSelectionForeground } from '../common/colors/menuColors.js';
 
 export type IStyleOverride<T> = {
 	[P in keyof T]?: ColorIdentifier | undefined;
@@ -244,8 +245,8 @@ export const defaultMenuStyles: IMenuStyles = {
 	borderColor: asCssVariableWithDefault(menuBorder, asCssVariable(editorWidgetBorder)),
 	foregroundColor: asCssVariable(menuForeground),
 	backgroundColor: asCssVariable(menuBackground),
-	selectionForegroundColor: asCssVariable(listHoverForeground),
-	selectionBackgroundColor: asCssVariable(listHoverBackground),
+	selectionForegroundColor: asCssVariableWithDefault(menuSelectionForeground, asCssVariable(menuForeground)),
+	selectionBackgroundColor: asCssVariable(menuSelectionBackground),
 	selectionBorderColor: asCssVariable(menuSelectionBorder),
 	separatorColor: asCssVariable(menuSeparatorBackground),
 	scrollbarShadow: asCssVariable(scrollbarShadow),
