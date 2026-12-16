@@ -45,16 +45,16 @@ function lines(...parts: (string | undefined)[]): string {
  * The night sky over the lake, woven from faint glyphs so no cell is empty: a haze that thickens toward the horizon,
  * soft clouds of stars, and a glow on the horizon behind the art. Light themes get a lighter, airier sky.
  */
-function paintSky(ctx: CanvasRenderingContext2D, frame: ILakeFrame, glow = 1): void {
+function paintSky(ctx: CanvasRenderingContext2D, frame: ILakeFrame, glow = 1, glowX = frame.grid.width / 2, density = 1): void {
 	const { grid, palette } = frame;
 	const { width } = grid;
 	const horizon = grid.horizonY;
 	const light = palette.light;
 	const hazeColor = lakeMix(palette.brand, palette.fg, light ? 0.45 : 0.25);
 	const haze = ctx.createLinearGradient(0, 0, 0, horizon);
-	haze.addColorStop(0, lakeInk(hazeColor, light ? 0.02 : 0.035));
-	haze.addColorStop(0.6, lakeInk(hazeColor, light ? 0.05 : 0.08));
-	haze.addColorStop(1, lakeInk(lakeMix(palette.brand, palette.fg, 0.5), light ? 0.14 : 0.22));
+	haze.addColorStop(0, lakeInk(hazeColor, (light ? 0.02 : 0.035) * density));
+	haze.addColorStop(0.6, lakeInk(hazeColor, (light ? 0.05 : 0.08) * density));
+	haze.addColorStop(1, lakeInk(lakeMix(palette.brand, palette.fg, 0.5), (light ? 0.14 : 0.22) * density));
 	ctx.fillStyle = haze;
 	ctx.fillRect(0, 0, width, horizon);
 	// Clouds of stars, placed the same way every time so the sky stays put from page to page.
@@ -91,17 +91,17 @@ function paintSky(ctx: CanvasRenderingContext2D, frame: ILakeFrame, glow = 1): v
 		ctx.restore();
 	}
 	if (glow > 0) {
-		const radius = width * 0.55;
-		const shine = ctx.createRadialGradient(width / 2, horizon, 0, width / 2, horizon, radius);
+		const radius = Math.min(width * 0.55, horizon * 3.2);
+		const shine = ctx.createRadialGradient(glowX, horizon, 0, glowX, horizon, radius);
 		shine.addColorStop(0, lakeInk(lakeMix(palette.brand, palette.fg, 0.2), (light ? 0.22 : 0.3) * glow));
 		shine.addColorStop(0.5, lakeInk(palette.brand, (light ? 0.08 : 0.12) * glow));
 		shine.addColorStop(1, lakeInk(palette.brand, 0));
 		ctx.fillStyle = shine;
 		ctx.save();
-		ctx.translate(width / 2, horizon);
+		ctx.translate(glowX, horizon);
 		ctx.scale(1, 0.62);
-		ctx.translate(-width / 2, -horizon);
-		ctx.fillRect(0, horizon - radius, width, radius);
+		ctx.translate(-glowX, -horizon);
+		ctx.fillRect(glowX - radius, horizon - radius, radius * 2, radius);
 		ctx.restore();
 	}
 }
@@ -131,14 +131,14 @@ function paintHills(ctx: CanvasRenderingContext2D, frame: ILakeFrame, height = 1
 }
 
 /** A full moon, with a soft halo. Light themes get a pale sun instead. */
-function paintMoon(ctx: CanvasRenderingContext2D, frame: ILakeFrame, x: number, y: number, radius: number, presence: number): void {
+function paintMoon(ctx: CanvasRenderingContext2D, frame: ILakeFrame, x: number, y: number, radius: number, presence: number, haloSize = 3.4): void {
 	const { palette } = frame;
 	const color = palette.light ? palette.gold : lakeMix(palette.fg, palette.gold, 0.2);
-	const halo = ctx.createRadialGradient(x, y, radius * 0.8, x, y, radius * 3.4);
+	const halo = ctx.createRadialGradient(x, y, radius * 0.8, x, y, radius * haloSize);
 	halo.addColorStop(0, lakeInk(color, 0.26 * presence));
 	halo.addColorStop(1, lakeInk(color, 0));
 	ctx.fillStyle = halo;
-	ctx.fillRect(x - radius * 3.4, y - radius * 3.4, radius * 6.8, radius * 6.8);
+	ctx.fillRect(x - radius * haloSize, y - radius * haloSize, radius * haloSize * 2, radius * haloSize * 2);
 	const disk = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.35, 0, x, y, radius);
 	disk.addColorStop(0, lakeInk(color, presence));
 	disk.addColorStop(1, lakeInk(color, 0.78 * presence));
@@ -176,26 +176,38 @@ function paintStars(overlay: LakeOverlay, frame: ILakeFrame, density: number): v
 	}
 }
 
+/**
+ * Where the moon hangs. Over the whole window it is centered above where the year rises, the same in the mirage, while
+ * the story loads and on its first page, so it never jumps. In the small invitation it sits to the right of the words.
+ */
+function moonAt(frame: ILakeFrame, kind: 'window' | 'banner'): { x: number; y: number; radius: number } {
+	const { grid } = frame;
+	if (kind === 'banner') {
+		// A short strip has only a few rows of sky, so the moon rises on the horizon, where its reflection reads best.
+		const radius = Math.max(grid.cellHeight * 2, Math.min(grid.horizonY * 0.62, grid.width * 0.09));
+		return { x: grid.width * 0.78, y: grid.horizonY - radius * 0.3, radius };
+	}
+	const radius = Math.max(grid.cellHeight * 2, Math.min(grid.width * 0.035, grid.horizonY * 0.08));
+	return { x: grid.width / 2, y: Math.max(64 + radius, grid.horizonY * 0.3), radius };
+}
+
+/** The moon's path of light across the water. */
+function moonLight(frame: ILakeFrame, kind: 'window' | 'banner'): { x: number; radius: number; strength: number } {
+	const { x, radius } = moonAt(frame, kind);
+	return { x, radius: radius * 1.3, strength: kind === 'banner' ? 1 : 0.85 };
+}
+
 /** The first page: the year in giant numerals hanging over the lake, rising out of the water as the story opens. */
 export function lakeOpeningScene(year: number): ILakeScene {
 	const text = String(year);
-	/** Where the moon hangs: centered over the numbers, between the top bar and their top. */
-	const moon = (frame: ILakeFrame) => {
-		const { grid } = frame;
-		const radius = Math.max(grid.cellHeight * 2, Math.min(grid.width * 0.035, grid.horizonY * 0.08));
-		return { x: grid.width / 2, y: Math.max(64 + radius, Math.min(frame.safeTop - radius * 0.4, grid.horizonY * 0.3)), radius };
-	};
 	return {
 		settle: 2200,
-		light(frame) {
-			const { radius, x } = moon(frame);
-			return { x, radius: radius * 1.3, strength: frame.reduced ? 0.85 : 0.85 * ease((frame.t - 300) / 1500) };
-		},
+		light: frame => moonLight(frame, 'window'),
 		paint(ctx, frame) {
 			const { grid, palette, t, clock, reduced } = frame;
 			paintSky(ctx, frame);
-			const { x: moonX, y: moonY, radius: moonRadius } = moon(frame);
-			paintMoon(ctx, frame, moonX, moonY + (reduced ? 0 : (1 - ease((t - 100) / 1600)) * moonRadius), moonRadius, reduced ? 1 : ease((t - 100) / 1400));
+			const moon = moonAt(frame, 'window');
+			paintMoon(ctx, frame, moon.x, moon.y, moon.radius, 1);
 			paintHills(ctx, frame, 0.9);
 			const room = Math.max(grid.cellHeight * 6, grid.horizonY - frame.safeTop - grid.cellHeight * 2.5);
 			ctx.font = `800 100px ${frame.font}`;
@@ -241,18 +253,42 @@ export function lakeOpeningScene(year: number): ILakeScene {
 	};
 }
 
-/** The calm lake people see while their history loads. */
-export function lakeLoadingScene(): ILakeScene {
+/**
+ * The calm, moonlit lake: the invitation in Chat, Welcome and Agents, the mirage that floods the window, and the story
+ * while it loads. The year rises out of this same water on the first page.
+ */
+export function lakeInvitationScene(kind: 'window' | 'banner' = 'window'): ILakeScene {
 	return {
 		settle: 0,
+		light: frame => moonLight(frame, kind),
 		paint(ctx, frame) {
-			paintSky(ctx, frame, 0.7 + 0.3 * Math.sin(frame.clock * 1.2));
-			paintHills(ctx, frame, 0.9);
+			const moon = moonAt(frame, kind);
+			// The small invitation is lit from under its moon, with a thicker haze, so it reads as a dense picture at its size.
+			paintSky(ctx, frame, kind === 'banner' ? 1.5 : 1, kind === 'banner' ? moon.x : undefined, kind === 'banner' ? 1.8 : 1);
+			paintMoon(ctx, frame, moon.x, moon.y, moon.radius, 1, kind === 'banner' ? 1.9 : 3.4);
+			paintHills(ctx, frame, kind === 'banner' ? 0.6 : 0.9);
+			if (kind === 'banner') {
+				// The words sit in the top left corner, so the sky fades out softly behind them.
+				const fade = ctx.createLinearGradient(0, 0, Math.min(frame.grid.width * 0.75, 300), 0);
+				fade.addColorStop(0, 'rgba(0, 0, 0, 0.9)');
+				fade.addColorStop(0.7, 'rgba(0, 0, 0, 0.6)');
+				fade.addColorStop(1, 'rgba(0, 0, 0, 0)');
+				ctx.save();
+				ctx.globalCompositeOperation = 'destination-out';
+				ctx.fillStyle = fade;
+				ctx.fillRect(0, 0, frame.grid.width, frame.grid.horizonY);
+				ctx.restore();
+			}
 		},
 		overlay(overlay, frame) {
-			paintStars(overlay, frame, 0.02);
+			paintStars(overlay, frame, kind === 'banner' ? 0.06 : 0.04);
 		},
 	};
+}
+
+/** The lake people see while their history loads. */
+export function lakeLoadingScene(): ILakeScene {
+	return lakeInvitationScene('window');
 }
 
 export interface ILakeYearOptions {

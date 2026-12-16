@@ -24,8 +24,8 @@ function ease(value: number): number {
 	return t * t * (3 - 2 * t);
 }
 
-/** Break the advancing edge into ripples, settling exactly on each of the three rectangles. */
-function waterline(width: number, height: number, fill: number, spread: number): string {
+/** Break the advancing edge into ripples, settling exactly on each of the three rectangles, placed at `left` and `top`. */
+function waterline(left: number, top: number, width: number, height: number, fill: number, spread: number): string {
 	const vertical = 32 * Math.sin(Math.PI * fill);
 	const horizontal = 48 * Math.sin(Math.PI * spread);
 	const edge: string[] = [];
@@ -34,10 +34,10 @@ function waterline(width: number, height: number, fill: number, spread: number):
 			const t = i / 36;
 			const wave = Math.sin(t * Math.PI) * (1 + 0.6 * Math.sin(17 * t + 7 * (fill + spread)) + 0.2 * Math.cos(39 * t));
 			switch (side) {
-				case 0: edge.push(`${width * t}px ${vertical * wave * 0.35}px`); break;
-				case 1: edge.push(`${width - horizontal * wave}px ${height * t}px`); break;
-				case 2: edge.push(`${width * (1 - t)}px ${height - vertical * wave}px`); break;
-				case 3: edge.push(`${horizontal * wave}px ${height * (1 - t)}px`); break;
+				case 0: edge.push(`${left + width * t}px ${top + vertical * wave * 0.35}px`); break;
+				case 1: edge.push(`${left + width - horizontal * wave}px ${top + height * t}px`); break;
+				case 2: edge.push(`${left + width * (1 - t)}px ${top + height - vertical * wave}px`); break;
+				case 3: edge.push(`${left + horizontal * wave}px ${top + height * (1 - t)}px`); break;
 			}
 		}
 	}
@@ -164,9 +164,11 @@ export class UnwrappedMirage extends Disposable {
 		const part = panel.getBoundingClientRect();
 		const full = overlay.getBoundingClientRect();
 		const motion = store.add(new DisposableStore());
-		const water = new UnwrappedWater(this.themeService.getColorTheme());
+		// The lake is laid out once for the whole window, the same lake the story opens on, and the flood reveals it.
+		const water = store.add(new UnwrappedWater(this.themeService.getColorTheme(), () => this.accessibilityService.isMotionReduced(), 'window'));
 		water.resize(full.width, full.height);
 		const scene = DOM.append(overlay, DOM.$('.unwrapped-mirage-scene', {}, water.canvas));
+		water.draw(targetWindow.performance.now());
 		const mark = DOM.append(overlay, DOM.$('img.unwrapped-water-logo', { src: logo.src, alt: '' }));
 		const haze = motion.add(new DisposableStore());
 		const distort = shimmer(panel, overlay, haze);
@@ -200,10 +202,8 @@ export class UnwrappedMirage extends Disposable {
 				haze.dispose();
 			}
 			scene.style.opacity = String(ease(elapsed / 200));
-			scene.style.transform = `translate(${left}px, ${top}px)`;
-			scene.style.clipPath = waterline(width, height, fill, spread);
+			scene.style.clipPath = waterline(left, top, width, height, fill, spread);
 			mark.style.transform = `translate(${left + badge.left - origin.left}px, ${top + badge.top - origin.top}px) scale(${1 + expansion * 0.5})`;
-			water.draw(now, undefined, { width, height, expansion });
 			if (spread < 1) {
 				frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, tick);
 			} else {

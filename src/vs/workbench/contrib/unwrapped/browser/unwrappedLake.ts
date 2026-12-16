@@ -6,6 +6,9 @@
 import * as DOM from '../../../../base/browser/dom.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { EDITOR_FONT_DEFAULTS } from '../../../../editor/common/config/fontInfo.js';
+import { buttonBackground, chartsBlue, chartsGreen, chartsOrange, chartsPurple, chartsRed, chartsYellow, descriptionForeground, foreground } from '../../../../platform/theme/common/colorRegistry.js';
+import { ColorScheme, isHighContrast } from '../../../../platform/theme/common/theme.js';
+import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
 
 /** A color as red, green and blue from 0 to 255. */
 export type LakeRgb = readonly [number, number, number];
@@ -58,6 +61,32 @@ export function lakeMix(a: LakeRgb, b: LakeRgb, t: number): LakeRgb {
 /** A canvas color with the given amount of ink. */
 export function lakeInk(color: LakeRgb, ink: number): string {
 	return `rgba(${Math.round(color[0])}, ${Math.round(color[1])}, ${Math.round(color[2])}, ${Math.max(0, Math.min(1, ink))})`;
+}
+
+/** The lake's colors, from the theme, so the invitation, the mirage and the story share one palette. */
+export function lakePalette(theme: IColorTheme): ILakePalette {
+	const color = (id: string, fallback: string) => lakeRgb(theme.getColor(id)?.toString(), lakeRgb(fallback));
+	const light = theme.type === ColorScheme.LIGHT || theme.type === ColorScheme.HIGH_CONTRAST_LIGHT;
+	const highContrast = isHighContrast(theme.type);
+	const fg = color(foreground, light ? '#3b3b3b' : '#cccccc');
+	const blue = color(chartsBlue, '#3794ff');
+	const brand = highContrast ? fg : color(buttonBackground, '#0078d4');
+	return {
+		fg,
+		muted: color(descriptionForeground, light ? '#717171' : '#9d9d9d'),
+		brand: light ? brand : lakeMix(brand, blue, 0.45),
+		blue: highContrast ? fg : blue,
+		// Light themes' yellow reads as olive, so gold becomes orange there.
+		gold: light ? color(chartsOrange, '#d18616') : lakeMix(color(chartsYellow, '#cca700'), color(chartsOrange, '#d18616'), 0.3),
+		purple: color(chartsPurple, '#b180d7'),
+		green: color(chartsGreen, '#89d185'),
+		orange: color(chartsOrange, '#d18616'),
+		red: color(chartsRed, '#f14c4c'),
+		water: lakeMix(blue, fg, light ? 0.2 : 0.3),
+		glint: lakeMix(fg, blue, light ? 0.5 : 0.15),
+		light,
+		highContrast,
+	};
 }
 
 /** The lake's grid: its cells, their size in CSS pixels, and the row where the water starts. */
@@ -560,6 +589,7 @@ export class UnwrappedLake extends Disposable {
 	private paletteValue: ILakePalette | undefined;
 	private visible = true;
 	private horizonFraction = 0.62;
+	private fontSize: number | undefined;
 	private readonly frame = this._register(new MutableDisposable());
 	private lastDraw = 0;
 	private dirty = true;
@@ -786,6 +816,11 @@ export class UnwrappedLake extends Disposable {
 		this.requestDraw();
 	}
 
+	/** The glyphs' size in CSS pixels, for small surfaces like the invitation. Leave out to pick one from the width. */
+	setFontSize(size: number | undefined): void {
+		this.fontSize = size;
+	}
+
 	/** Where the water starts, as a share of the height. */
 	setHorizon(fraction: number): void {
 		this.horizonFraction = fraction;
@@ -818,7 +853,7 @@ export class UnwrappedLake extends Disposable {
 		}
 		const dpr = this.window.devicePixelRatio || 1;
 		// Smaller screens get slightly larger glyphs, so a narrow panel is still a picture rather than noise.
-		const fontSize = width < 520 ? 10 : width > 1800 ? 9.5 : 9;
+		const fontSize = this.fontSize ?? (width < 520 ? 10 : width > 1800 ? 9.5 : 9);
 		if (!this.atlas || this.dpr !== dpr || this.atlas.cellHeight !== Math.max(6, Math.round(fontSize * lineHeight * dpr))) {
 			this.dpr = dpr;
 			this.atlas = this.buildAtlas(dpr, fontSize);

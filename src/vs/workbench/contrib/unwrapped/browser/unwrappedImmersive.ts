@@ -25,15 +25,13 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { buttonBackground, chartsBlue, chartsGreen, chartsOrange, chartsPurple, chartsRed, chartsYellow, descriptionForeground, foreground } from '../../../../platform/theme/common/colorRegistry.js';
-import { ColorScheme, isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { aggregateUnwrapped } from '../common/unwrapped.js';
 import { renderUnwrappedAbout } from './unwrappedAbout.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
-import { ILakeFrame, ILakePalette, ILakeRect, LakeOverlay, LakeRgb, UnwrappedLake, lakeMix, lakeRgb, lakeWipeSpeed } from './unwrappedLake.js';
+import { ILakeFrame, ILakeRect, LakeOverlay, LakeRgb, UnwrappedLake, lakePalette, lakeWipeSpeed } from './unwrappedLake.js';
 import { ILakeStoneResult, LakeStone } from './unwrappedLakeGames.js';
 import { IUnwrappedLakePage, lakeLoadingScene, unwrappedLakePages } from './unwrappedLakeScenes.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters } from './unwrappedPresentation.js';
@@ -307,30 +305,7 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	private applyTheme(): void {
-		const theme = this.themeService.getColorTheme();
-		const color = (id: string, fallback: string) => lakeRgb(theme.getColor(id)?.toString(), lakeRgb(fallback));
-		const light = theme.type === ColorScheme.LIGHT || theme.type === ColorScheme.HIGH_CONTRAST_LIGHT;
-		const highContrast = isHighContrast(theme.type);
-		const fg = color(foreground, light ? '#3b3b3b' : '#cccccc');
-		const blue = color(chartsBlue, '#3794ff');
-		const brand = highContrast ? fg : color(buttonBackground, '#0078d4');
-		const palette: ILakePalette = {
-			fg,
-			muted: color(descriptionForeground, light ? '#717171' : '#9d9d9d'),
-			brand: light ? brand : lakeMix(brand, blue, 0.45),
-			blue: highContrast ? fg : blue,
-			// Light themes' yellow reads as olive, so gold becomes orange there.
-			gold: light ? color(chartsOrange, '#d18616') : lakeMix(color(chartsYellow, '#cca700'), color(chartsOrange, '#d18616'), 0.3),
-			purple: color(chartsPurple, '#b180d7'),
-			green: color(chartsGreen, '#89d185'),
-			orange: color(chartsOrange, '#d18616'),
-			red: color(chartsRed, '#f14c4c'),
-			water: lakeMix(blue, fg, light ? 0.2 : 0.3),
-			glint: lakeMix(fg, blue, light ? 0.5 : 0.15),
-			light,
-			highContrast,
-		};
-		this.lake.setPalette(palette);
+		this.lake.setPalette(lakePalette(this.themeService.getColorTheme()));
 	}
 
 	private go(index: number, how: UnwrappedTurn, from?: { x: number; y: number }): void {

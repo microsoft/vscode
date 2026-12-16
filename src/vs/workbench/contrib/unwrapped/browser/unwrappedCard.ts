@@ -81,7 +81,7 @@ export class UnwrappedBanner extends Disposable {
 		@IAccessibilityService accessibilityService: IAccessibilityService,
 	) {
 		super();
-		const water = new UnwrappedWater(themeService.getColorTheme());
+		const water = this._register(new UnwrappedWater(themeService.getColorTheme(), () => accessibilityService.isMotionReduced(), 'banner'));
 		const logo = $<HTMLImageElement>('img.unwrapped-water-logo', { alt: '' });
 		logo.src = FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
 		const button = this.element = $<HTMLButtonElement>('button.unwrapped-water-banner', {
@@ -104,6 +104,7 @@ export class UnwrappedBanner extends Disposable {
 		};
 		const updateMotion = () => {
 			loop.clear();
+			water.setVisible(visible);
 			if (!visible) {
 				return;
 			}
