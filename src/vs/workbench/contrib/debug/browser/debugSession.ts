@@ -77,6 +77,9 @@ export class DebugSession implements IDebugSession {
 	private lastContinuedThreadId: number | undefined;
 	private repl: ReplModel;
 	private stoppedDetails: IRawStoppedDetails[] = [];
+	private readonly pendingStoppedDetails = new Set<IRawStoppedDetails>();
+	private readonly supersededStoppedThreadIds = new WeakMap<IRawStoppedDetails, Set<number>>();
+	private readonly supersededStoppedDetails = new WeakSet<IRawStoppedDetails>();
 	private readonly statusQueue = this.rawListeners.add(new ThreadStatusScheduler());
 
 	/** Test run this debug session was spawned by */
@@ -1017,17 +1020,21 @@ export class DebugSession implements IDebugSession {
 
 		const stoppedDetails = data.stoppedDetails;
 		if (stoppedDetails) {
+			const stoppedThreadIds = data.stoppedThreadIds && new Set(data.stoppedThreadIds);
 			// Set the availability of the threads' callstacks depending on
 			// whether the thread is stopped or not
 			if (stoppedDetails.allThreadsStopped) {
 				this.threads.forEach(thread => {
+					if (stoppedThreadIds && !stoppedThreadIds.has(thread.threadId)) {
+						return;
+					}
 					thread.stoppedDetails = thread.threadId === stoppedDetails.threadId ? stoppedDetails : { reason: thread.stoppedDetails?.reason };
 					thread.stopped = true;
 					thread.clearCallStack();
 				});
 			} else {
 				const thread = typeof stoppedDetails.threadId === 'number' ? this.threads.get(stoppedDetails.threadId) : undefined;
-				if (thread) {
+				if (thread && (!stoppedThreadIds || stoppedThreadIds.has(thread.threadId))) {
 					// One thread is stopped, only update that thread.
 					thread.stoppedDetails = stoppedDetails;
 					thread.clearCallStack();
@@ -1049,16 +1056,34 @@ export class DebugSession implements IDebugSession {
 	}
 
 	private async fetchThreads(stoppedDetails?: IRawStoppedDetails): Promise<void> {
-		if (this.raw) {
-			const response = await this.raw.threads();
-			if (response?.body && response.body.threads) {
-				this.model.rawUpdate({
-					sessionId: this.getId(),
-					threads: response.body.threads,
-					stoppedDetails
-				});
+		try {
+			if (this.raw) {
+				const response = await this.raw.threads();
+				if (response?.body && response.body.threads) {
+					const stoppedThreadIds = stoppedDetails ? this.getUnsupersededStoppedThreadIds(stoppedDetails, response.body.threads.map(thread => thread.id)) : undefined;
+					this.model.rawUpdate({
+						sessionId: this.getId(),
+						threads: response.body.threads,
+						stoppedDetails: stoppedThreadIds?.length ? stoppedDetails : undefined,
+						stoppedThreadIds
+					});
+				}
+			}
+		} finally {
+			if (stoppedDetails) {
+				this.pendingStoppedDetails.delete(stoppedDetails);
 			}
 		}
+	}
+
+	private getUnsupersededStoppedThreadIds(details: IRawStoppedDetails, threadIds: number[]): number[] {
+		if (this.supersededStoppedDetails.has(details)) {
+			return [];
+		}
+
+		const affectedThreadIds = details.allThreadsStopped ? threadIds : typeof details.threadId === 'number' ? [details.threadId] : [];
+		const supersededThreadIds = this.supersededStoppedThreadIds.get(details);
+		return affectedThreadIds.filter(threadId => !supersededThreadIds?.has(threadId));
 	}
 
 	initializeForTest(raw: RawDebugSession): void {
@@ -1136,6 +1161,18 @@ export class DebugSession implements IDebugSession {
 
 		this.rawListeners.add(this.raw.onDidContinued(async event => {
 			const allThreads = event.body.allThreadsContinued !== false;
+			for (const stoppedDetails of this.pendingStoppedDetails) {
+				if (allThreads) {
+					this.supersededStoppedDetails.add(stoppedDetails);
+				} else if (stoppedDetails.allThreadsStopped || stoppedDetails.threadId === event.body.threadId) {
+					let supersededThreadIds = this.supersededStoppedThreadIds.get(stoppedDetails);
+					if (!supersededThreadIds) {
+						supersededThreadIds = new Set<number>();
+						this.supersededStoppedThreadIds.set(stoppedDetails, supersededThreadIds);
+					}
+					supersededThreadIds.add(event.body.threadId);
+				}
+			}
 			this.stoppedDetails = allThreads ? [] : this.stoppedDetails.filter(sd => sd.threadId !== event.body.threadId);
 
 			let affectedThreads: number[] | Promise<number[]>;
@@ -1357,7 +1394,20 @@ export class DebugSession implements IDebugSession {
 
 	private async handleStop(event: IRawStoppedDetails) {
 		this.passFocusScheduler.cancel();
+		for (const stoppedDetails of this.pendingStoppedDetails) {
+			if (typeof event.threadId === 'number' && (stoppedDetails.allThreadsStopped || stoppedDetails.threadId === event.threadId)) {
+				let supersededThreadIds = this.supersededStoppedThreadIds.get(stoppedDetails);
+				if (!supersededThreadIds) {
+					supersededThreadIds = new Set<number>();
+					this.supersededStoppedThreadIds.set(stoppedDetails, supersededThreadIds);
+				}
+				supersededThreadIds.add(event.threadId);
+			} else if (event.allThreadsStopped && typeof event.threadId !== 'number') {
+				this.supersededStoppedDetails.add(stoppedDetails);
+			}
+		}
 		this.stoppedDetails.push(event);
+		this.pendingStoppedDetails.add(event);
 
 		// do this very eagerly if we have hitBreakpointIds, since it may take a
 		// moment for breakpoints to set and we want to do our best to not miss

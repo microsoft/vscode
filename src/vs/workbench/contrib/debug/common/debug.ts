@@ -146,6 +146,7 @@ export interface IRawModelUpdate {
 	sessionId: string;
 	threads: DebugProtocol.Thread[];
 	stoppedDetails?: IRawStoppedDetails;
+	stoppedThreadIds?: number[];
 }
 
 export interface IRawStoppedDetails {
