@@ -16,7 +16,7 @@ import { LanguageFeaturesService } from '../../../../../../editor/common/service
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
-import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
+import { ChatInputSuggestionService, ChatInputSuggestionTakeContrib } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
 import { toInputSuggestion } from '../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
@@ -524,6 +524,25 @@ suite('chatSessionObserver', () => {
 		const reloaded = suggestionHarness(session);
 		reloaded.service.setSuggestion(session, toInputSuggestion({ id: 'r1', kind: 'reply', text: 'Run the full suite.', taken: true }));
 		assert.deepStrictEqual([cleared, await reloaded.provide()], [undefined, undefined]);
+	});
+
+	test('input suggestions: a reload holds again the reply its composer held, once the host offers it as taken, and no other composer does', async () => {
+		const session = URI.parse('agent-host-copilotcli:/reload');
+		const { service, provide, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Run the full suite.' });
+		const shown = (await provide())!;
+		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		const widget = { input: { boundSessionResource: session } } as unknown as IChatWidget;
+		const saved: Record<string, unknown> = {};
+		store.add(new ChatInputSuggestionTakeContrib(widget, service)).getInputState(saved);
+		const sent = [saved, {}].map(state => {
+			const reloaded = suggestionHarness(session);
+			store.add(new ChatInputSuggestionTakeContrib(widget, reloaded.service)).setInputState(state);
+			reloaded.service.setSuggestion(session, toInputSuggestion({ id: 'r1', kind: 'reply', text: 'Run the full suite.', taken: true }));
+			reloaded.accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite now', fromInput: true });
+			return reloaded.submissions[0]?.fromSuggestion?.id;
+		});
+		assert.deepStrictEqual(sent, ['r1', undefined]);
 	});
 
 	test('input suggestions: a reply taken with Tab and then cleared shows again when the user asks for it', async () => {
