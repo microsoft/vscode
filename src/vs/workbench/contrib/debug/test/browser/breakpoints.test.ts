@@ -192,6 +192,7 @@ suite('Debug - Breakpoints', () => {
 		model.addBreakpoints(uri.file('/FinalFolder/d.js'), [{ lineNumber: 3 }]);
 		assert.strictEqual(model.getBreakpoints({ lineNumber: 3 })[0].originalUri.path, '/FinalFolder/d.js');
 		assert.deepStrictEqual(getBreakpointState(), [
+			{ path: '/FinalFolder/d.js', lineNumber: 3, condition: undefined, enabled: true, sameId: false },
 			{ path: '/FinalFolder/sub/b.js', lineNumber: 7, condition: undefined, enabled: true, sameId: true },
 			{ path: '/NewFolder/renamed.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
 			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
