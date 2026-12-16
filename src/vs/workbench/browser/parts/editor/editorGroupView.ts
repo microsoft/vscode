@@ -1738,7 +1738,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor])) {
+		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor], !internalOptions?.context)) {
 			return false;
 		}
 
@@ -1872,7 +1872,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		this.model.closeEditor(editor, internalOptions?.context);
 	}
 
-	private async handleCloseConfirmation(editors: EditorInput[]): Promise<boolean /* veto */> {
+	private async handleCloseConfirmation(editors: EditorInput[], waitForSave = false): Promise<boolean /* veto */> {
 		if (!editors.length) {
 			return false; // no veto
 		}
@@ -1883,7 +1883,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		// we check if a pending confirmation is currently showing and if so, join that
 		let handleCloseConfirmationPromise = this.mapEditorToPendingConfirmation.get(editor);
 		if (!handleCloseConfirmationPromise) {
-			handleCloseConfirmationPromise = this.doHandleCloseConfirmation(editor);
+			handleCloseConfirmationPromise = this.doHandleCloseConfirmation(editor, { waitForSave });
 			this.mapEditorToPendingConfirmation.set(editor, handleCloseConfirmationPromise);
 		}
 
@@ -1922,7 +1922,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		});
 	}
 
-	private async doHandleCloseConfirmation(editor: EditorInput, options?: { skipAutoSave: boolean }): Promise<boolean /* veto */> {
+	private async doHandleCloseConfirmation(editor: EditorInput, options: { skipAutoSave?: boolean; waitForSave?: boolean }): Promise<boolean /* veto */> {
 		if (!this.shouldConfirmClose(editor)) {
 			return false; // no veto
 		}
@@ -1940,6 +1940,18 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		if (this.isOpenedInOtherGroup(editor)) {
 			return false; // editor is still editable somewhere else
+		}
+
+		// Only wait on single closes: other editors in a batch may have already passed confirmation.
+		const pendingSave = options.waitForSave && !editor.closeHandler && editor.joinPendingSave();
+		if (pendingSave) {
+			await pendingSave;
+			if (!this.contains(editor, { strictEquals: true })) {
+				return true;
+			}
+			if (!this.shouldConfirmClose(editor)) {
+				return false;
+			}
 		}
 
 		// In some cases trigger save before opening the dialog depending
@@ -2081,7 +2093,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		const veto = await this.handleCloseConfirmation(editors.slice(0));
+		const veto = await this.handleCloseConfirmation(editors.slice(0), editors.length === 1);
 		if (veto) {
 			return false;
 		}

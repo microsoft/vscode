@@ -876,6 +876,32 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(group.isEmpty, true);
 	});
 
+	for (const stillDirty of [false, true]) {
+		test(`closeEditor waits for a pending save and ${stillDirty ? 'honors Cancel for remaining edits' : 'closes without prompting'}`, async () => {
+			const [part, instantiationService] = await createPart();
+			const accessor = instantiationService.createInstance(TestServiceAccessor);
+			let confirmations = 0;
+			accessor.fileDialogService.showSaveConfirm = async () => {
+				confirmations++;
+				return ConfirmResult.CANCEL;
+			};
+			const group = part.activeGroup;
+			const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+			input.dirty = true;
+			await group.openEditor(input);
+
+			const save = new DeferredPromise<void>();
+			input.joinPendingSave = async () => {
+				await save.p;
+				input.dirty = stillDirty;
+			};
+			const closing = stillDirty ? group.closeEditor(input) : group.closeEditors([input]);
+			await save.complete();
+
+			assert.deepStrictEqual({ closed: await closing, open: group.contains(input), confirmations }, { closed: !stillDirty, open: stillDirty, confirmations: stillDirty ? 1 : 0 });
+		});
+	}
+
 	test('closeEditor - dirty editor handling', async () => {
 		const [part, instantiationService] = await createPart();
 
