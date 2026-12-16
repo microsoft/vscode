@@ -39,6 +39,7 @@ Before presenting the UI as ready, inspect the affected surface against its prod
 - **Visual structure:** hierarchy, typography, spacing, alignment, and nested corners use the owning roles and component conventions.
 - **States and themes:** hover, keyboard focus, selection, and disabled states remain distinct and legible in the affected light, dark, and high-contrast treatments.
 - **Interaction:** keyboard users can reach and operate controls, scroll content, and leave the surface with appropriate focus restoration.
+- **Scrolling:** exercise overflow and verify the surface uses the [VS Code scrollbar](../ux-css-layout/SKILL.md#7-scrollable-content), including in nested scroll regions.
 
 Reuse relevant tests and fixtures, and report any unverified states. A source check alone does not establish rendered appearance or keyboard behavior.
 

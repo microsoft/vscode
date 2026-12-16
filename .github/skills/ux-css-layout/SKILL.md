@@ -125,6 +125,8 @@ grid.addView(newView, Sizing.Distribute, referenceView, Direction.Right);
 
 ## 7. Scrollable Content
 
+**Never show browser-native scrollbars in VS Code-owned UI.** Reuse the scrollbar supplied by the owning editor, list, tree, or other shared widget. For custom DOM content, use `DomScrollableElement` instead of letting `overflow: auto` or `overflow: scroll` render a native scrollbar. Do not restyle the native scrollbar as a substitute. This rule applies to the scrollbars users see, not to DOM scrolling used internally for focus or position synchronization.
+
 Three classes for different needs:
 
 | Class | When to Use |
@@ -140,8 +142,10 @@ const scrollable = new DomScrollableElement(contentNode, {
 });
 this._register(scrollable);
 container.appendChild(scrollable.getDomNode());
-scrollable.scanDomNode(); // call after content changes
+scrollable.scanDomNode(); // call after layout and content changes
 ```
+
+Check the surface with content that actually overflows. Verify that only the VS Code scrollbar appears and that wheel or trackpad input, thumb dragging, and [keyboard scrolling](../accessibility/SKILL.md#scrollable-regions) still work.
 
 Keep scroll handlers lightweight: batch layout reads before writes, coalesce duplicate measurements, and skip unchanged CSSOM writes. Cache numeric values rather than comparing rounded style strings. Validate both unchanged scrolling and resizing that changes appearance without changing the item count.
 
@@ -151,7 +155,7 @@ Verify actual scrollbar dragging and pointer acquisition after changing margins 
 
 ### Nested Scroll Regions
 
-An outer `DomScrollableElement` can consume wheel events intended for an inner `overflow-x: auto` region.
+An outer `DomScrollableElement` can consume wheel events intended for an inner horizontal scroll region, even if the inner region has its own VS Code scrollbar.
 
 - Reuse the feature's table/scroll wrapper and layout/disposal lifecycle. Verify horizontal trackpad gestures and Shift+wheel with simultaneous vertical overflow; vertical input must still scroll the intended parent.
 - Remeasure after content updates and resizing. Keep custom scrollbar state synchronized with focus-induced native scrolling.
