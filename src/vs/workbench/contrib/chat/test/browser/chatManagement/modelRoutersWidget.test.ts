@@ -207,7 +207,7 @@ suite('ModelRoutersWidget', () => {
 			search: isShown('.model-routers-search-container'),
 			all: rows(),
 		}, {
-			description: 'A model router picks the model for each chat from routes you write, such as Opus for building and Haiku for quick questions. A decision model reads your message and picks the route.',
+			description: 'A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.',
 			starts: [
 				'From Your Recent Chats. The agent reads your recent requests and suggests routes for the work you do.',
 				'Describe It. Say which model to use for which kind of work, in your own words.',

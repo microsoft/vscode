@@ -134,7 +134,7 @@ export class ModelRouterForm extends Disposable {
 		this.updateFileHint();
 
 		const descriptionField = this.appendField(this.element, localize('modelRouterForm.description', "Description"));
-		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Opus for features, Haiku for quick questions"), localize('modelRouterForm.description.aria', "Router description"), this._store, true, value => viewModel.getDescriptionProblem(value));
+		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Claude for features, GPT for reviews"), localize('modelRouterForm.description.aria', "Router description"), this._store, true, value => viewModel.getDescriptionProblem(value));
 		this.descriptionInput.value = existing?.router.description ?? '';
 		DOM.append(descriptionField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.description.hint', "Shown with the router in the model picker.")));
 

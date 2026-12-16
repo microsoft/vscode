@@ -421,7 +421,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
 
 		this.listPage = DOM.append(this.element, $('.model-routers-list'));
-		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize('modelRouters.description', "A model router picks the model for each chat from routes you write, such as Opus for building and Haiku for quick questions. A decision model reads your message and picks the route.");
+		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize('modelRouters.description', "A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.");
 
 		const createTitle = DOM.append(this.listPage, $('h3.model-routers-section-title', undefined, localize('modelRouters.createTitle', "Create a Router")));
 		createTitle.id = `model-routers-create-${ModelRoutersWidget.ids++}`;
