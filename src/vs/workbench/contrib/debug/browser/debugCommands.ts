@@ -21,7 +21,7 @@ import { IClipboardService } from '../../../../platform/clipboard/common/clipboa
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { InputFocusedContext, IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
+import { InputFocusedContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IExtensionHostDebugService } from '../../../../platform/debug/common/extensionHostDebug.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -784,12 +784,12 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
-// Claim F5 in the browser while debugging but not stopped, so it does not reload the page and end the session
+// Claim F5 while debugging unless a state-specific debug action takes precedence
 KeybindingsRegistry.registerKeybindingRule({
 	id: 'noop',
 	weight: KeybindingWeight.WorkbenchContrib,
 	primary: KeyCode.F5,
-	when: ContextKeyExpr.and(IsWebContext, CONTEXT_IN_DEBUG_MODE)
+	when: CONTEXT_IN_DEBUG_MODE
 });
 
 export const DEBUG_LAUNCHER_VISIBLE = ContextKeyExpr.and(
