@@ -31398,7 +31398,7 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('createChat fork with deferBacking defers runtime initialization until first send', async () => {
+		test('createChat fork with deferRuntime defers runtime initialization until first send', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });
 			afterTest(() => disposeAgent(agent));
@@ -31437,11 +31437,11 @@ suite('CopilotAgent', () => {
 
 			const chatUri = URI.parse(buildChatUri(session, 'peer-side-deferred'));
 			const result = await agent.chats.createChat(chatUri, exactChatContext(session, chatUri), {
-				deferBacking: true,
 				fork: {
 					source: URI.parse(buildDefaultChatUri(session)),
 					turnId: 't1',
 					independentQueue: true,
+					deferRuntime: true,
 				},
 				workingDirectories: [URI.file('/workspace')],
 			});

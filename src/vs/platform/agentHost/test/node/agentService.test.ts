@@ -35208,17 +35208,16 @@ suite('AgentService (node dispatcher)', () => {
 			assert.deepStrictEqual({
 				origin: state?.origin,
 				copiedTurns: state?.turns.length,
-				deferBacking: agent.lastCreateOptions?.deferBacking,
 				forkForwarded: agent.lastCreateOptions?.fork && {
 					source: agent.lastCreateOptions.fork.source.toString(),
 					turnId: agent.lastCreateOptions.fork.turnId,
 					independentQueue: agent.lastCreateOptions.fork.independentQueue,
+					deferRuntime: agent.lastCreateOptions.fork.deferRuntime,
 				},
 			}, {
 				origin: { kind: ChatOriginKind.SideChat, chat: defaultChatUri, turnId: 't1', selection },
 				copiedTurns: 0,
-				deferBacking: true,
-				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true },
+				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true, deferRuntime: true },
 			});
 		});
 

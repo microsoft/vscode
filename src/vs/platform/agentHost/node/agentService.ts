@@ -8362,14 +8362,13 @@ export class AgentService extends Disposable implements IAgentService {
 			peerChatOrigin = resolvedSideChat.origin;
 			createOptions = {
 				...normalizedProviderOptions,
-				// Defer provider runtime startup to the first send so the side chat surfaces immediately.
-				deferBacking: true,
 				...(resolvedSideChat.shouldFork
 					? {
 						fork: {
 							source: URI.parse(resolvedSideChat.sourceChat),
 							turnId: resolvedSideChat.anchorTurnId ?? sideChat.turnId,
 							independentQueue: true,
+							deferRuntime: true,
 						},
 					}
 					: {
@@ -11587,10 +11586,9 @@ export class AgentService extends Disposable implements IAgentService {
 		// A chat with its own agent is created with its own config, never the session's.
 		const placement = sessionPlacement && ownConfig !== undefined ? { ...sessionPlacement, config: Object.keys(ownConfig).length > 0 ? { ...ownConfig } : undefined } : sessionPlacement;
 		const isEphemeral = this._stateManager.isEphemeralSession(session.toString());
-		const convOptions: IAgentCreateChatOptions | undefined = (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || options?.deferBacking !== undefined || placement || isEphemeral)
+		const convOptions: IAgentCreateChatOptions | undefined = (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || placement || isEphemeral)
 			? {
 				...(isEphemeral ? { isEphemeral: true } : {}),
-				...(options?.deferBacking ? { deferBacking: true } : {}),
 				...(options?.title !== undefined ? { title: options.title } : {}),
 				...(options?.model !== undefined ? { model: options.model } : {}),
 				...(options?.workingDirectories !== undefined
