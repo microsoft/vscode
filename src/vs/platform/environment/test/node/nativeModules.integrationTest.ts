@@ -180,4 +180,20 @@ flakySuite('Native Modules (all platforms)', () => {
 		const result = windowsRegistry.GetStringRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', 'EditionID');
 		assert.ok(typeof result === 'string' || typeof result === 'undefined', testErrorMessage('@vscode/windows-registry'));
 	});
+
+	test('@vscode/browser-web-sso', async () => {
+		const browserWebSso = await import('@vscode/browser-web-sso');
+		const result = await browserWebSso.getProofOfPossessionCookies('https://login.microsoftonline.com/');
+		assert.ok(typeof result.hresult === 'number' && Array.isArray(result.cookies), testErrorMessage('@vscode/browser-web-sso'));
+	});
+});
+
+(!isMacintosh ? suite.skip : suite)('Native Modules (macOS)', () => {
+
+	test('@vscode/browser-web-sso', async () => {
+		const browserWebSso = await import('@vscode/browser-web-sso');
+		assert.ok(typeof browserWebSso.performSingleSignOnRequest === 'function', testErrorMessage('@vscode/browser-web-sso'));
+		assert.ok(Array.isArray(browserWebSso.readExtensibleSsoConfiguration().urls), testErrorMessage('@vscode/browser-web-sso'));
+		assert.ok(typeof browserWebSso.describeProcess().operatingSystemVersion === 'string', testErrorMessage('@vscode/browser-web-sso'));
+	});
 });

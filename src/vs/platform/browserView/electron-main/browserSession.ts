@@ -25,6 +25,8 @@ import { IInstantiationService } from '../../instantiation/common/instantiation.
 import { localize } from '../../../nls.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import { BrowserSessionSso } from './browserSessionSso.js';
+import { BrowserWebSso } from './browserWebSso.js';
 
 /**
  * Holds an Electron session along with its storage scope and unique browser
@@ -294,6 +296,7 @@ export class BrowserSession {
 	private readonly _permissions: BrowserSessionPermissions;
 	private _networkFilterEnabled = false;
 	private _sandboxNetworkRestrictions?: ISandboxNetworkRestrictions;
+	private _osWebSso: BrowserSessionSso | undefined;
 	sandboxSessionId?: string;
 
 	setSandboxNetworkRestrictions(sessionId: string, restrictions: ISandboxNetworkRestrictions): void {
@@ -348,6 +351,15 @@ export class BrowserSession {
 	/** Whether the file system of this session's remote network distinguishes paths by case (strict if unknown), or `undefined` for the local network, which follows the client. */
 	get isPathCaseSensitive(): boolean | undefined {
 		return this._network && (BrowserSession._remoteFileAccess.get(this._network.authority)?.caseSensitive ?? true);
+	}
+
+	/**
+	 * Starts adding operating system sign-in credentials to this session's sign-in requests. Sessions on a remote
+	 * network never receive them: their traffic leaves from another machine, which the credentials would present as
+	 * this device.
+	 */
+	enableOsWebSso(webSso: BrowserWebSso): void {
+		this._osWebSso ??= webSso.attachSession(this.electronSession, () => !this._network);
 	}
 
 	/** The options that select this session. */

@@ -15,3 +15,5 @@
 @vscode/windows-registry/*.txt
 @vscode/windows-registry/package.json
 !@vscode/windows-registry/dist/index.d.ts
+
+@vscode/browser-web-sso/**

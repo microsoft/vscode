@@ -155,6 +155,13 @@ vsda/**
 !vsda/rust/web/**
 !vsda/rust/bundler/**
 
+@vscode/browser-web-sso/build/**
+@vscode/browser-web-sso/src/**
+@vscode/browser-web-sso/binding.gyp
+@vscode/browser-web-sso/README.md
+@vscode/browser-web-sso/index.d.ts
+!@vscode/browser-web-sso/build/Release/vscode-browser-web-sso.node
+
 @vscode/policy-watcher/build/**
 @vscode/policy-watcher/.husky/**
 @vscode/policy-watcher/src/**

@@ -70,6 +70,8 @@ extensions/vscode-colorize-tests/test/colorize-fixtures/test.js
 extensions/vscode-colorize-tests/test/colorize-fixtures/test6916.js
 extensions/yaml/build/update-grammar.js
 gulpfile.mjs
+# Native addon entry point loaded directly by Electron, without TypeScript compilation.
+native/browser-web-sso/index.js
 remote/.pnpmfile.mjs
 scripts/chat-simulation/common/perf-scenarios.js
 scripts/chat-simulation/common/utils.js
