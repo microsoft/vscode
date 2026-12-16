@@ -151,6 +151,34 @@ suite('DebugSession - continued events', () => {
 		return { session, adapter };
 	}
 
+	function createControlledSession() {
+		const model = createMockDebugModel(ds);
+		const testSession = ds.add(createTestSession(model));
+		model.addSession(testSession);
+		const requests: DebugProtocol.Request[] = [];
+		const onRequest = ds.add(new Emitter<void>());
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				const request = message as DebugProtocol.Request;
+				if (request.command === 'threads' || request.command === 'stackTrace') {
+					requests.push(request);
+					onRequest.fire();
+				} else {
+					super.sendMessage(message);
+				}
+			}
+		});
+		testSession.initializeForTest(ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!)));
+		const nextRequest = async (command: string) => {
+			while (!requests.some(request => request.command === command)) {
+				await Event.toPromise(onRequest.event);
+			}
+			return requests.splice(requests.findIndex(request => request.command === command), 1)[0];
+		};
+		session = testSession;
+		return { session: testSession, model, adapter, nextRequest, threads: { threads: [{ id: 1, name: 'first' }, { id: 2, name: 'second' }] } };
+	}
+
 	for (const allThreadsContinued of [false, true]) {
 		test(`preserves a newer stop during ${allThreadsContinued ? 'all-thread' : 'single-thread'} continued cleanup`, async () => {
 			const { session, adapter } = createSession();
@@ -198,29 +226,7 @@ suite('DebugSession - continued events', () => {
 	});
 
 	test('a late threads response for a superseded stop keeps the newer call stack', async () => {
-		const model = createMockDebugModel(ds);
-		session = ds.add(createTestSession(model));
-		model.addSession(session);
-		const requests: DebugProtocol.Request[] = [];
-		const onRequest = ds.add(new Emitter<void>());
-		const adapter = ds.add(new class extends MockDebugAdapter {
-			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
-				const request = message as DebugProtocol.Request;
-				if (request.command === 'threads' || request.command === 'stackTrace') {
-					requests.push(request);
-					onRequest.fire();
-				} else {
-					super.sendMessage(message);
-				}
-			}
-		});
-		session.initializeForTest(ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!)));
-		const nextRequest = async (command: string) => {
-			while (!requests.some(r => r.command === command)) {
-				await Event.toPromise(onRequest.event);
-			}
-			return requests.splice(requests.findIndex(r => r.command === command), 1)[0];
-		};
+		const { session, adapter, nextRequest } = createControlledSession();
 		const threads = { threads: [{ id: 1, name: 'main' }] };
 
 		adapter.sendEventBody('stopped', { reason: 'step', threadId: 1, allThreadsStopped: true, preserveFocusHint: true });
@@ -235,6 +241,40 @@ suite('DebugSession - continued events', () => {
 		await stopped;
 
 		assert.deepStrictEqual(session.getThread(1)?.getCallStack().map(frame => frame.range.startLineNumber), [42]);
+	});
+
+	test('a partial continue retains an all-thread stop for unaffected threads', async () => {
+		const { session, model, adapter, nextRequest, threads } = createControlledSession();
+
+		adapter.sendEventBody('stopped', { reason: 'pause', threadId: 1, allThreadsStopped: true });
+		const stoppedThreads = await nextRequest('threads');
+
+		const continued = Event.toPromise(Event.filter(session.onDidChangeState, () => session.getThread(1)?.stopped === false));
+		adapter.sendEventBody('continued', { threadId: 1, allThreadsContinued: false });
+		adapter.sendResponseBody(await nextRequest('threads'), threads);
+		await continued;
+
+		const updated = Event.toPromise(model.onDidChangeCallStack);
+		adapter.sendResponseBody(stoppedThreads, threads);
+		await updated;
+
+		assert.deepStrictEqual(session.getAllThreads().map(thread => [thread.threadId, thread.stopped]), [[1, false], [2, true]]);
+	});
+
+	test('a later all-thread stop preserves earlier exception details on another thread', async () => {
+		const { session, adapter, nextRequest, threads } = createControlledSession();
+
+		adapter.sendEventBody('stopped', { reason: 'exception', text: 'first exception', threadId: 1, allThreadsStopped: true });
+		const exceptionThreads = await nextRequest('threads');
+		adapter.sendEventBody('stopped', { reason: 'breakpoint', threadId: 2, allThreadsStopped: true });
+		adapter.sendResponseBody(await nextRequest('threads'), threads);
+		const secondStackTrace = await nextRequest('stackTrace');
+		adapter.sendResponseBody(secondStackTrace, { stackFrames: [], totalFrames: 0 });
+
+		adapter.sendResponseBody(exceptionThreads, threads);
+		await nextRequest('stackTrace');
+
+		assert.deepStrictEqual(session.getThread(1)?.stoppedDetails, { reason: 'exception', text: 'first exception', threadId: 1, allThreadsStopped: true });
 	});
 
 	test('clears a stop without a thread ID when all threads continue', async () => {
