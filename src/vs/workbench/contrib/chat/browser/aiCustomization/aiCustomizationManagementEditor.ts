@@ -514,6 +514,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 	// Embedded connector detail view
 	private connectorDetailContainer: HTMLElement | undefined;
 	private embeddedConnectorDetail: EmbeddedConnectorDetail | undefined;
+	private connectorDetailScrollable: DomScrollableElement | undefined;
+	private readonly connectorDetailScrollUpdate = this._register(new MutableDisposable());
 	private connectorDetailBackButton: HTMLButtonElement | undefined;
 	private connectorDetailBackHover: IManagedHover | undefined;
 
@@ -4383,6 +4385,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 		this.scheduleDetailScrollableScan(this.marketplaceDetailScrollable, this.marketplaceDetailScrollUpdate);
 		this.scheduleDetailScrollableScan(this.mcpDetailScrollable, this.mcpDetailScrollUpdate);
 		this.scheduleDetailScrollableScan(this.pluginDetailScrollable, this.pluginDetailScrollUpdate);
+		this.scheduleDetailScrollableScan(this.connectorDetailScrollable, this.connectorDetailScrollUpdate);
 	}
 
 	override focus(): void {
@@ -6275,11 +6278,34 @@ export class AICustomizationManagementEditor extends EditorPane {
 		if (!this.connectorDetailContainer) {
 			return;
 		}
+		const detailBody = $('.connector-detail-editor-container');
+		this.connectorDetailScrollable = this.editorDisposables.add(new DomScrollableElement(detailBody, {
+			horizontal: ScrollbarVisibility.Hidden,
+			vertical: ScrollbarVisibility.Visible,
+			useShadows: false,
+		}));
+		const scrollableNode = this.connectorDetailScrollable.getDomNode();
+		scrollableNode.classList.add('connector-detail-editor-scrollable');
+		this.connectorDetailContainer.appendChild(scrollableNode);
+		const resizeObserver = this.editorDisposables.add(new DOM.DisposableResizeObserver(
+			'AICustomizationManagementEditor.connectorDetailScrollable',
+			() => this.scheduleDetailScrollableScan(this.connectorDetailScrollable, this.connectorDetailScrollUpdate),
+			DOM.getWindow(scrollableNode),
+		));
+		this.editorDisposables.add(resizeObserver.observe(scrollableNode));
+
 		this.embeddedConnectorDetail = this.editorDisposables.add(this.instantiationService.createInstance(
 			EmbeddedConnectorDetail,
-			this.connectorDetailContainer,
+			detailBody,
 			() => this.goBackFromConnectorDetail(),
 		));
+		this.editorDisposables.add(this.embeddedConnectorDetail.onDidChangeContent(() => {
+			this.scheduleDetailScrollableScan(this.connectorDetailScrollable, this.connectorDetailScrollUpdate);
+		}));
+		const connectorHeader = this.embeddedConnectorDetail.headerElement;
+		this.editorDisposables.add(DOM.addDisposableListener(detailBody, DOM.EventType.KEY_DOWN, event => {
+			this.scrollDetailWithKeyboard(new StandardKeyboardEvent(event), this.connectorDetailScrollable, connectorHeader);
+		}));
 		const backButton = DOM.append(this.embeddedConnectorDetail.leadingSlot, $<HTMLButtonElement>('button.editor-back-button'));
 		this.connectorDetailBackButton = backButton;
 		backButton.type = 'button';
@@ -6297,6 +6323,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 		this.viewMode = 'connectorDetail';
 		this.updateContentVisibility();
 		this.embeddedConnectorDetail.setInput(connector);
+		this.connectorDetailScrollable?.setScrollPosition({ scrollTop: 0 });
+		this.connectorDetailScrollable?.scanDomNode();
 		if (this.dimension) {
 			this.layout(this.dimension);
 		}
@@ -6383,45 +6411,49 @@ export class AICustomizationManagementEditor extends EditorPane {
 				this.goBackFromPluginDetail();
 				return;
 			}
-			const isArrowKey = keyboardEvent.keyCode === KeyCode.UpArrow || keyboardEvent.keyCode === KeyCode.DownArrow;
-			if (event.defaultPrevented || (isArrowKey && !isHeaderControl(pluginHeader, event.target)) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-				return;
-			}
-
-			const scrollable = this.pluginDetailScrollable;
-			if (!scrollable) {
-				return;
-			}
-			const { scrollTop } = scrollable.getScrollPosition();
-			const { height, scrollHeight } = scrollable.getScrollDimensions();
-			let nextScrollTop: number;
-			switch (keyboardEvent.keyCode) {
-				case KeyCode.UpArrow:
-					nextScrollTop = scrollTop - 40;
-					break;
-				case KeyCode.DownArrow:
-					nextScrollTop = scrollTop + 40;
-					break;
-				case KeyCode.PageUp:
-					nextScrollTop = scrollTop - height;
-					break;
-				case KeyCode.PageDown:
-					nextScrollTop = scrollTop + height;
-					break;
-				case KeyCode.Home:
-					nextScrollTop = 0;
-					break;
-				case KeyCode.End:
-					nextScrollTop = scrollHeight;
-					break;
-				default:
-					return;
-			}
-
-			scrollable.setScrollPosition({ scrollTop: nextScrollTop });
-			keyboardEvent.preventDefault();
-			keyboardEvent.stopPropagation();
+			this.scrollDetailWithKeyboard(keyboardEvent, this.pluginDetailScrollable, pluginHeader);
 		}));
+	}
+
+	/** Scrolls a detail page's custom scrollable with arrow (from header controls), page, Home and End keys. */
+	private scrollDetailWithKeyboard(keyboardEvent: StandardKeyboardEvent, scrollable: DomScrollableElement | undefined, header: HTMLElement): void {
+		const event = keyboardEvent.browserEvent;
+		const isArrowKey = keyboardEvent.keyCode === KeyCode.UpArrow || keyboardEvent.keyCode === KeyCode.DownArrow;
+		if (event.defaultPrevented || (isArrowKey && !isHeaderControl(header, event.target)) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+			return;
+		}
+		if (!scrollable) {
+			return;
+		}
+		const { scrollTop } = scrollable.getScrollPosition();
+		const { height, scrollHeight } = scrollable.getScrollDimensions();
+		let nextScrollTop: number;
+		switch (keyboardEvent.keyCode) {
+			case KeyCode.UpArrow:
+				nextScrollTop = scrollTop - 40;
+				break;
+			case KeyCode.DownArrow:
+				nextScrollTop = scrollTop + 40;
+				break;
+			case KeyCode.PageUp:
+				nextScrollTop = scrollTop - height;
+				break;
+			case KeyCode.PageDown:
+				nextScrollTop = scrollTop + height;
+				break;
+			case KeyCode.Home:
+				nextScrollTop = 0;
+				break;
+			case KeyCode.End:
+				nextScrollTop = scrollHeight;
+				break;
+			default:
+				return;
+		}
+
+		scrollable.setScrollPosition({ scrollTop: nextScrollTop });
+		keyboardEvent.preventDefault();
+		keyboardEvent.stopPropagation();
 	}
 
 	private async showEmbeddedPluginDetail(item: PluginDetailInput, origin: CustomizationDetailBaseOrigin = this.getCurrentDetailBaseOrigin(), preserveFocus?: boolean): Promise<void> {

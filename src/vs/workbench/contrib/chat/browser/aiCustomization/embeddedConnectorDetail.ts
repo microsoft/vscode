@@ -8,6 +8,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -65,6 +66,7 @@ function getPendingActionPresentation(action: ConnectorDetailAction): IPendingCo
 export class EmbeddedConnectorDetail extends Disposable {
 
 	private readonly root: HTMLElement;
+	private readonly headerEl: HTMLElement;
 	private readonly leadingSlotEl: HTMLElement;
 	private readonly nameEl: HTMLElement;
 	private readonly statusBadgeEl: HTMLElement;
@@ -85,6 +87,10 @@ export class EmbeddedConnectorDetail extends Disposable {
 	private primaryActionButton: Button | undefined;
 	private pendingAction: IPendingConnectorAction | undefined;
 	private narrowLayout = false;
+
+	private readonly _onDidChangeContent = this._register(new Emitter<void>());
+	/** Fires after the rendered content changes, so a containing scrollable can rescan its size. */
+	readonly onDidChangeContent: Event<void> = this._onDidChangeContent.event;
 
 	constructor(
 		parent: HTMLElement,
@@ -113,7 +119,8 @@ export class EmbeddedConnectorDetail extends Disposable {
 		));
 		this._register(resizeObserver.observe(this.root));
 
-		const header = DOM.append(this.root, $('.embedded-detail-header'));
+		this.headerEl = DOM.append(this.root, $('.embedded-detail-header'));
+		const header = this.headerEl;
 		this.leadingSlotEl = DOM.append(header, $('.embedded-detail-leading-slot'));
 		const headerText = DOM.append(header, $('.embedded-detail-header-text'));
 		const nameRow = DOM.append(headerText, $('.embedded-detail-name-row'));
@@ -149,6 +156,10 @@ export class EmbeddedConnectorDetail extends Disposable {
 
 	get leadingSlot(): HTMLElement {
 		return this.leadingSlotEl;
+	}
+
+	get headerElement(): HTMLElement {
+		return this.headerEl;
 	}
 
 	/** The header's primary (non-secondary) action, if one is shown. */
@@ -191,6 +202,11 @@ export class EmbeddedConnectorDetail extends Disposable {
 	}
 
 	private renderItem(): void {
+		this.renderContent();
+		this._onDidChangeContent.fire();
+	}
+
+	private renderContent(): void {
 		this.renderDisposables.clear();
 		const connector = this.current;
 		const hasItem = connector !== undefined;
