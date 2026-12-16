@@ -593,10 +593,15 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 
 	/** Override the tab's color scheme, or follow the view's default again when `undefined`. Engages emulation if not already active. */
 	setColorScheme(scheme: 'light' | 'dark' | undefined): void {
-		if (scheme) {
-			this.setVisible(true);
+		const model = this.editor.model;
+		if (!model) {
+			return;
 		}
-		void this.editor.model?.setColorScheme(scheme);
+		// Like `setUserAgent`, engage plain emulation rather than restoring the last device profile.
+		if (scheme && !model.device) {
+			void model.setDevice({});
+		}
+		void model.setColorScheme(scheme);
 	}
 
 	// -- Internal helpers ---------------------------------------------------
