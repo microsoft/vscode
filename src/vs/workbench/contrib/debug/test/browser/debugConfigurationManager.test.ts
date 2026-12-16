@@ -200,6 +200,18 @@ suite('debugConfigurationManager', () => {
 		assert.deepStrictEqual(_debugConfigurationManager.getAllConfigurations().map(({ name }) => name), ['valid']);
 	});
 
+	test('retains the provider extension for recent dynamic configurations', async () => {
+		await _debugConfigurationManager.selectConfiguration(undefined, 'dynamic configuration', undefined, {
+			type: configurationProviderType,
+			extensionId: 'publisher.extension'
+		});
+
+		assert.deepStrictEqual(
+			_debugConfigurationManager.getRecentDynamicConfigurations().map(({ name, type, extensionId }) => ({ name, type, extensionId })),
+			[{ name: 'dynamic configuration', type: configurationProviderType, extensionId: 'publisher.extension' }]
+		);
+	});
+
 	suite('configuration selection', () => {
 		const folderUri = URI.file('/project');
 		const workspaceUri = URI.file('/repro.code-workspace');
