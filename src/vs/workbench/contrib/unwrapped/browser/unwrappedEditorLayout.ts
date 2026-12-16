@@ -26,10 +26,10 @@ export function captureUnwrappedLayout(layout: IWorkbenchLayoutService, groups: 
 		const store = new DisposableStore();
 		immersiveGroups.add(group);
 		store.add(toDisposable(() => immersiveGroups.delete(group)));
-		store.add(input.onWillDispose(() => store.dispose()));
 		store.add(group.onWillDispose(() => store.dispose()));
-		store.add(group.onDidActiveEditorChange(() => {
-			if (group.activeEditor !== input) {
+		// Input disposal precedes showing the previous tab, which would immediately unmaximize Chat again.
+		store.add(group.onDidActiveEditorChange(event => {
+			if (event.editor !== input) {
 				store.dispose();
 			}
 		}));
@@ -53,7 +53,7 @@ export function captureUnwrappedLayout(layout: IWorkbenchLayoutService, groups: 
 			if (restoreSplit && part.hasMaximizedGroup()) {
 				part.toggleMaximizeGroup();
 			}
-			if (maximized && hidden.has(maximized)) {
+			if (maximized && hidden.has(maximized) && input.isDisposed()) {
 				if (maximized === Parts.AUXILIARYBAR_PART) {
 					layout.setAuxiliaryBarMaximized(true);
 				} else if (maximized === Parts.CHAT_PART) {

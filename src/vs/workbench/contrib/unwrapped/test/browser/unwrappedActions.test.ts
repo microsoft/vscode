@@ -22,6 +22,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { IActiveEditorChangeEvent } from '../../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
@@ -112,7 +113,8 @@ suite('VS Code Unwrapped opening', () => {
 		await setEnabled(true, unwrappedImmersiveSetting);
 		const services = store.add(new TestInstantiationService());
 		const input = store.add(UnwrappedEditorInput.instance);
-		const group = upcastPartial<IEditorGroup>({ activeEditor: input, onDidActiveEditorChange: Event.None, onWillDispose: Event.None });
+		const active = store.add(new Emitter<IActiveEditorChangeEvent>());
+		const group = upcastPartial<IEditorGroup>({ activeEditor: input, onDidActiveEditorChange: active.event, onWillDispose: Event.None });
 		const visible = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
 		let visibleAtSplitRestore: Set<Parts> | undefined;
 		let maximized = false;
@@ -129,10 +131,11 @@ suite('VS Code Unwrapped opening', () => {
 		const editor = Object.assign(sinon.createStubInstance(UnwrappedEditor), { group });
 		services.stub(IEditorService, { openEditor: sinon.stub().resolves(editor) });
 		const visibility = store.add(new Emitter<IPartVisibilityChangeEvent>());
+		const maximizeChat = sinon.stub().returns(true);
 		services.stub(IWorkbenchLayoutService, {
 			isVisible: id => visible.has(id),
 			setPartHidden: (hide, id) => hide ? visible.delete(id) : visible.add(id),
-			isAuxiliaryBarMaximized: () => false, isPanelMaximized: () => false, isEditorHiddenByChat: () => false,
+			isAuxiliaryBarMaximized: () => true, setAuxiliaryBarMaximized: maximizeChat,
 			hasChatPart: () => true, onDidChangeChatPartVisibility: Event.None, onDidChangePartVisibility: visibility.event,
 		});
 		await runOpenCommand(services, { entrance: 'mirage' });
@@ -140,9 +143,12 @@ suite('VS Code Unwrapped opening', () => {
 		visibility.fire({ partId: Parts.PANEL_PART, visible: true });
 		visibility.fire({ partId: Parts.PANEL_PART, visible: false });
 		input.dispose();
+		const early = maximizeChat.called;
+		active.fire({ editor: undefined });
 		const restored = new Set([Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
-		assert.deepStrictEqual({ during, maximized, visible, visibleAtSplitRestore }, {
+		assert.deepStrictEqual({ during, maximized, visible, visibleAtSplitRestore, early, maximizeChat: maximizeChat.args }, {
 			during: { maximized: true, visible: [] }, maximized: false, visible: restored, visibleAtSplitRestore: restored,
+			early: false, maximizeChat: [[true]],
 		});
 	});
 
