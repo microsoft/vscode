@@ -2940,6 +2940,15 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.strictEqual(s.claims(), 0, 'released once answered');
 		});
 
+		test('choosing the starred option takes the suggestion, in place of anything taken before, and choosing another takes nothing', () => {
+			const s = stubSuggestions({ selectedOptions: ['vitest'] });
+			createWidget(createPendingCarousel([{ ...runner(), submitOnOptionSelection: false }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			items()[0].click();
+			const other = [...s.interactions];
+			items()[1].click();
+			assert.deepStrictEqual({ other, starred: s.interactions }, { other: ['shown'], starred: ['shown', 'accepted'] });
+		});
+
 		test('reports each answer as the labels picked and the words given, for every answer shape, and never a password', () => {
 			const s = stubSuggestions({ questions: [{}, { selectedOptions: ['Vitest'] }, { selectedOptions: ['Reminders'], freeform: 'a weekly review' }, { freeform: 'Personal' }] });
 			createWidget(createPendingCarousel([
