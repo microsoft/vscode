@@ -55,8 +55,11 @@ function shimmer(panel: HTMLElement, overlay: HTMLElement, store: DisposableStor
 	overlay.appendChild(svg);
 	const previous = panel.style.filter;
 	panel.style.filter = `url("#${id}")`;
+	const applied = panel.style.filter;
 	store.add(toDisposable(() => {
-		panel.style.filter = previous;
+		if (panel.style.filter === applied) {
+			panel.style.filter = previous;
+		}
 		svg.remove();
 	}));
 	return elapsed => {

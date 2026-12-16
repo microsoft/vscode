@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../../../workbench/contrib/unwrapped/browser/unwrappedShared.contribution.js';
+import './media/unwrappedEntry.css';
 import * as DOM from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -105,19 +106,21 @@ class ImmersiveUnwrappedContribution extends Disposable {
 			if (!enabled.read(reader) || customViews.activeCustomView.read(reader)?.id !== UNWRAPPED_VIEW_ID) {
 				return;
 			}
-			// The custom-view host already covers the editor, session grid, secondary side bar and panel.
-			if (layout.isVisible(Parts.SIDEBAR_PART)) {
-				layout.setPartHidden(true, Parts.SIDEBAR_PART);
-				reader.store.add(toDisposable(() => layout.setPartHidden(false, Parts.SIDEBAR_PART)));
-			}
 			const host = layout.getContainer(mainWindow, Parts.CUSTOM_VIEW_GRID_PART);
 			if (host) {
+				host.classList.add('unwrapped-immersive-host');
+				reader.store.add(toDisposable(() => host.classList.remove('unwrapped-immersive-host')));
 				reader.store.add(DOM.addDisposableListener(host, DOM.EventType.KEY_DOWN, event => {
 					if (event.key === 'Escape' && !event.defaultPrevented) {
 						DOM.EventHelper.stop(event, true);
 						customViews.hideCustomView();
 					}
 				}));
+			}
+			// The custom-view host already covers the editor, session grid, secondary side bar and panel.
+			if (layout.isVisible(Parts.SIDEBAR_PART)) {
+				layout.setPartHidden(true, Parts.SIDEBAR_PART);
+				reader.store.add(toDisposable(() => layout.setPartHidden(false, Parts.SIDEBAR_PART)));
 			}
 		}));
 	}
