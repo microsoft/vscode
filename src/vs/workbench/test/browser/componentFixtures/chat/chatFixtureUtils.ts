@@ -198,7 +198,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.define(IMenuService, FixtureMenuService);
 	reg.define(IChatSuggestedRequestService, ChatSuggestedRequestService);
 	reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
-		override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, noteWords: () => { }, focusAnswer: () => { }, dispose: () => { } }; }
+		override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
 	}());
 	reg.define(ISessionChatPillVisibilityService, SessionChatPillVisibility);
 	reg.define(IChatSessionReviewPreferencesService, ChatSessionReviewPreferencesService);
