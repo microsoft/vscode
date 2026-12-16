@@ -14,7 +14,7 @@ import { IResolvedTextEditorModel, ITextModelService } from '../../../../../../e
 import { URI } from '../../../../../../base/common/uri.js';
 import { createTextModel as createTextModelWithText } from '../../../../../../editor/test/common/testTextModel.js';
 import { ITextModel } from '../../../../../../editor/common/model.js';
-import { DefaultLinesDiffComputer } from '../../../../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
+import { computeLinesDiff } from '../../../../../../editor/common/diff/linesDiffComputers.js';
 import { DiffAlgorithmName, IEditorWorkerService } from '../../../../../../editor/common/services/editorWorker.js';
 import { IDocumentDiffProviderOptions, IDocumentDiff } from '../../../../../../editor/common/diff/documentDiffProvider.js';
 import { getEditorPadding } from '../../../browser/diff/diffCellEditorOptions.js';
@@ -31,7 +31,6 @@ suite('NotebookDiff EditorHeightCalculator', () => {
 			const modified: URI = URI.parse('modified');
 			let originalModel: ITextModel;
 			let modifiedModel: ITextModel;
-			const diffComputer = new DefaultLinesDiffComputer();
 			let calculator: DiffEditorHeightCalculatorService;
 			const hideUnchangedRegions = suiteTitle.startsWith('Hide');
 			const configurationService = new TestConfigurationService({
@@ -63,7 +62,7 @@ suite('NotebookDiff EditorHeightCalculator', () => {
 					override async computeDiff(_original: URI, _modified: URI, options: IDocumentDiffProviderOptions, _algorithm: DiffAlgorithmName): Promise<IDocumentDiff | null> {
 						const originalLines = new Array(originalModel.getLineCount()).fill(0).map((_, i) => originalModel.getLineContent(i + 1));
 						const modifiedLines = new Array(modifiedModel.getLineCount()).fill(0).map((_, i) => modifiedModel.getLineContent(i + 1));
-						const result = diffComputer.computeDiff(originalLines, modifiedLines, options);
+						const result = await computeLinesDiff(originalLines, modifiedLines, options);
 						const identical = originalLines.join('') === modifiedLines.join('');
 
 						return {

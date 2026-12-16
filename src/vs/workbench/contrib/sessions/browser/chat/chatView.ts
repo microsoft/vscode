@@ -7,7 +7,7 @@ import { isLocalAgentHostProviderDisabledByPolicy } from '../../../../../platfor
 import './media/chatView.css';
 import { $, isHTMLElement, size } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -85,12 +85,29 @@ import { SessionComparisonResult } from './sessionComparisonResult.js';
 import { ISessionPickerVisibility, noSessionPickerVisibility } from '../../common/sessionPickerVisibility.js';
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
 import { IAgentsWindowDraft } from '../../../../../platform/window/common/window.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
 import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING } from '../../common/chatConstants.js';
 
 const SESSION_CHAT_RESPONSE_INTERNAL_HORIZONTAL_PADDING = 12;
 // 14px icon + 6px padding + 4px gap + breathing room. The percentage label expands over the editor on hover.
 export const EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE = 28;
+
+/** Set on a session chat whose session view background is translucent; `chatView.css` then keeps its transcript rows transparent. */
+export const TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS = 'translucent-session-view-background';
+
+/**
+ * Whether the session view background of the view's state, active or inactive, is translucent. The session view already
+ * paints it behind the transcript, so painting it again on the transcript rows would change the color, and a translucent
+ * color cannot give the rows the opaque background that subpixel antialiased text needs anyway.
+ */
+export function observeTranslucentSessionViewBackground(themeService: IThemeService, active: IObservable<boolean>): IObservable<boolean> {
+	// A signal rather than the theme: a color customization change updates the current theme in place and fires it again.
+	const themeChange = observableSignalFromEvent(themeService, themeService.onDidColorThemeChange);
+	return derived(reader => {
+		themeChange.read(reader);
+		const background = themeService.getColorTheme().getColor(active.read(reader) ? activeSessionViewBackground : inactiveSessionViewBackground);
+		return !!background && !background.isOpaque();
+	});
+}
 
 /**
  * Returns the total horizontal space the renderer must reserve for Sessions chat items.
@@ -571,8 +588,11 @@ export class ChatView extends AbstractChatView {
 		this.onDidSubmitRequest = Event.map(this._widget.onDidAcceptRequest, ({ sessionResource, result }) => ({
 			sessionResource, completion: getChatRequestOutcome(result),
 		}));
-		this._widget.setMaximumWidth(AGENTS_CENTERED_CONTENT_MAX_WIDTH);
 		this._widget.render(this._widgetContainer, undefined, this._isActiveObs);
+		const translucentBackground = observeTranslucentSessionViewBackground(this.themeService, this._isActiveObs);
+		this._register(autorun(reader => {
+			this.element.classList.toggle(TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS, translucentBackground.read(reader));
+		}));
 		const updateExperimentalComposerLayout = () => {
 			const enabled = !isPhoneLayout(this.layoutService);
 			usesExperimentalComposerLayout.set(enabled);
@@ -677,6 +697,19 @@ export class ChatView extends AbstractChatView {
 		this._register(this._widget.onDidChangeDraft(() => this._handleDraftInput()));
 		this._setupTranscriptPreparationProgress(chatModel);
 		this._setupInitialTranscriptContext(chatModel);
+		// A submission acknowledged before it settles, such as a `/fork <prompt>`, shows this leaf's progress bar until it settles.
+		let pendingSubmission: DeferredPromise<void> | undefined;
+		this._register(autorun(reader => {
+			const pending = this._widget.optimisticInputProgress.read(reader) !== undefined;
+			if (pending && !pendingSubmission) {
+				pendingSubmission = new DeferredPromise<void>();
+				this.showProgressWhile(pendingSubmission.p);
+			} else if (!pending && pendingSubmission) {
+				pendingSubmission.complete();
+				pendingSubmission = undefined;
+			}
+		}));
+		this._register(toDisposable(() => pendingSubmission?.complete()));
 
 		this._selectionSideChatController = this._register(scopedInstantiationService.createInstance(ResponseSelectionSideChatController, this._widget, isResponseSelectionSupported(), {
 			useActionMenu: () => true,
@@ -1549,7 +1582,7 @@ export class ChatView extends AbstractChatView {
 	override setPrimary(primary: boolean, split = false): void {
 		if (this._isSplit !== split) {
 			this._isSplit = split;
-			this._widget.setMaximumWidth(split ? Number.POSITIVE_INFINITY : AGENTS_CENTERED_CONTENT_MAX_WIDTH);
+			this._widget.setMaximumWidth(split ? Number.POSITIVE_INFINITY : undefined);
 			this._layoutChatWidget();
 		}
 		if (this._isPrimaryObs.get() === primary) {

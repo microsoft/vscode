@@ -765,6 +765,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 	layout(height?: number, width?: number): void {
 		this.tree.layout(height, width);
+		this.findController?.layout();
 	}
 
 	style(styles: IListStyles): void {
@@ -998,6 +999,13 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	setSelection(elements: T[], browserEvent?: UIEvent): void {
 		const nodes = elements.map(e => this.getDataNode(e));
 		this.tree.setSelection(nodes, browserEvent);
+	}
+
+	/**
+	 * Returns whether a rendered element can be selected, see {@link AbstractTree.isSelectable}.
+	 */
+	isSelectable(element: T): boolean {
+		return this.tree.isSelectable(this.getDataNode(element));
 	}
 
 	getSelection(): T[] {

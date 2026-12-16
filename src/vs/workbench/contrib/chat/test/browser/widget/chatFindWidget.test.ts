@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event as BaseEvent } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -46,6 +47,65 @@ suite('ChatFindWidget', () => {
 		const model = Reflect.get(widget, '_model') as ChatFindModel;
 		return { disposables, model, widget, container };
 	}
+
+	test('uses overlay corner radii only in the Agents window', async () => {
+		const agents = createWidget();
+		const agentsWorkbench = document.body.appendChild(document.createElement('div'));
+		agentsWorkbench.classList.add('monaco-workbench', 'agent-sessions-workbench');
+		agentsWorkbench.style.setProperty('--vscode-cornerRadius-large', '8px');
+		agents.container.classList.add('interactive-session');
+		agentsWorkbench.appendChild(agents.container);
+
+		const regular = createWidget();
+		const regularWorkbench = document.body.appendChild(document.createElement('div'));
+		regularWorkbench.classList.add('monaco-workbench');
+		regularWorkbench.style.setProperty('--vscode-cornerRadius-large', '8px');
+		regular.container.classList.add('interactive-session');
+		regularWorkbench.appendChild(regular.container);
+		store.add(toDisposable(() => {
+			agentsWorkbench.remove();
+			regularWorkbench.remove();
+		}));
+
+		agents.widget.show(undefined, false);
+		regular.widget.show(undefined, false);
+		const agentsFind = agents.widget.getDomNode().querySelector<HTMLElement>('.simple-find-part');
+		const regularFind = regular.widget.getDomNode().querySelector<HTMLElement>('.simple-find-part');
+		assert.ok(agentsFind);
+		assert.ok(regularFind);
+		const stylesheet = document.head.appendChild(document.createElement('link'));
+		stylesheet.rel = 'stylesheet';
+		stylesheet.href = new URL('../../../browser/widget/chatFind/chatFindWidget.css', import.meta.url).href;
+		const stylesheetLoaded = new Promise<void>((resolve, reject) => {
+			stylesheet.addEventListener('load', () => resolve(), { once: true });
+			stylesheet.addEventListener('error', () => reject(new Error(`Failed to load ${stylesheet.href}`)), { once: true });
+		});
+		store.add(toDisposable(() => stylesheet.remove()));
+		await stylesheetLoaded;
+		assert.deepStrictEqual({
+			agentsCorners: [
+				mainWindow.getComputedStyle(agentsFind).borderTopLeftRadius,
+				mainWindow.getComputedStyle(agentsFind).borderTopRightRadius,
+				mainWindow.getComputedStyle(agentsFind).borderBottomRightRadius,
+				mainWindow.getComputedStyle(agentsFind).borderBottomLeftRadius,
+			],
+			agentsOverflow: mainWindow.getComputedStyle(agentsFind).overflow,
+			regularCorners: [
+				mainWindow.getComputedStyle(regularFind).borderTopLeftRadius,
+				mainWindow.getComputedStyle(regularFind).borderTopRightRadius,
+				mainWindow.getComputedStyle(regularFind).borderBottomRightRadius,
+				mainWindow.getComputedStyle(regularFind).borderBottomLeftRadius,
+			],
+			regularOverflow: mainWindow.getComputedStyle(regularFind).overflow,
+		}, {
+			agentsCorners: ['8px', '8px', '8px', '8px'],
+			agentsOverflow: 'clip',
+			regularCorners: ['0px', '0px', '4px', '4px'],
+			regularOverflow: 'visible',
+		});
+		agents.disposables.dispose();
+		regular.disposables.dispose();
+	});
 
 	test('does not search intermediate IME composition text', async () => {
 		const { model, widget } = createWidget();

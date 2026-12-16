@@ -53,7 +53,7 @@ This supports added, deleted, modified, and no-op files without importing deskto
 - Lazy loading may defer file work, but visible file bodies must never be blank; unloaded or loading bodies need a stable placeholder that remains visible during native scrolling.
 - Prefetch can warm one near-boundary file's render data, but it should not mount DOM for that file and visible loads must keep priority over background work.
 - Loaded multi-file diff bodies flatten hunk headers and line rows into deterministic body entries, then render only the visible body range plus overscan.
-- Line changes are computed with `linesDiffComputers.getDefault()`.
+- Line changes are computed with `computeLinesDiff` (`@vscode/diff`).
 - The result is shaped into unified diff hunks with a small amount of surrounding context.
 - Syntax highlighting first tries Monaco tokenization through `tokenizeToString`.
 - When no tokenizer is available, a small regex tokenizer provides readable fallback colors.

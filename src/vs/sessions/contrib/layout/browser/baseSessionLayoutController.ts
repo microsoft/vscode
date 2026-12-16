@@ -188,6 +188,9 @@ export abstract class BaseLayoutController extends Disposable {
 
 	protected readonly activeSessionResourceObs;
 	protected readonly multipleSessionsVisibleObs;
+	/** Whether several chats are shown, not counting those of the panes a maximized pane hides. */
+	protected readonly multipleChatsShownObs;
+	/** Whether pane visibility is window-global because several chats are shown, or, in `chat`, a pane is maximized. */
 	protected readonly multipleChatsVisibleObs;
 
 	/**
@@ -371,7 +374,10 @@ export abstract class BaseLayoutController extends Disposable {
 		this.multipleSessionsVisibleObs = derived<boolean>(reader => {
 			return this._sessionsService.slotPanes.read(reader).length > 1;
 		});
-		this.multipleChatsVisibleObs = this._sessionsPartService.shownChatCount.map(count => count > 1);
+		this.multipleChatsShownObs = this._sessionsPartService.shownChatCount.map(count => count > 1);
+		this.multipleChatsVisibleObs = this._chatLayoutEnabled && this._layoutService.chatLayoutPresentation.configured === 'chat'
+			? derived<boolean>(reader => this.multipleChatsShownObs.read(reader) || this._sessionsPartService.isPaneMaximized.read(reader))
+			: this.multipleChatsShownObs;
 
 		this._register(autorun(reader => {
 			const panes = this._sessionsService.slotPanes.read(reader);
@@ -460,7 +466,8 @@ export abstract class BaseLayoutController extends Disposable {
 		this._register(this._layoutService.onDidChangePartVisibility(e => {
 			if (e.partId === Parts.CUSTOM_VIEW_GRID_PART && !e.visible) {
 				const shown = this._shownByMainWindow();
-				if (this._isPanelVisibilityPerSession) {
+				// Like the panel autorun, it leaves the bottom panel window-global while a maximized pane shows one chat.
+				if (this._isPanelVisibilityPerSession && !(this.multipleChatsVisibleObs.get() && !this.multipleChatsShownObs.get())) {
 					this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown) : undefined);
 				}
 				if (this._isPanelViewPerSession) {

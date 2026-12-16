@@ -687,20 +687,22 @@ suite('AgentPluginRepositoryService', () => {
 		assert.strictEqual(pullCount, 0);
 	});
 
-	test('does not refresh a repository pinned to a commit SHA', async () => {
-		let pullCount = 0;
-		const service = createService(async () => true, undefined, {
-			pull: async () => {
-				pullCount++;
-				return false;
-			},
+	for (const sha of ['a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2']) {
+		test(`does not refresh a repository pinned to a ${sha.length} character commit SHA`, async () => {
+			let pullCount = 0;
+			const service = createService(async () => true, undefined, {
+				pull: async () => {
+					pullCount++;
+					return false;
+				},
+			});
+			const plugin = createPlugin(`microsoft/vscode#${sha}`, 'plugins/myPlugin');
+
+			await service.ensureRepository(plugin.marketplaceReference, { refreshIfOlderThanMs: 0 });
+
+			assert.strictEqual(pullCount, 0);
 		});
-		const plugin = createPlugin('microsoft/vscode#a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0', 'plugins/myPlugin');
-
-		await service.ensureRepository(plugin.marketplaceReference, { refreshIfOlderThanMs: 0 });
-
-		assert.strictEqual(pullCount, 0);
-	});
+	}
 
 	test('does not refresh again after an explicit pull already updated the repository', async () => {
 		let pullCount = 0;

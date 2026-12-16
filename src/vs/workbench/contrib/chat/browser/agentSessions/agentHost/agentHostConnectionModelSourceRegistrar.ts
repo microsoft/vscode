@@ -9,7 +9,7 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import type { RootModelSourceRegisterRequestedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { ModelSourceRetentionPolicy, type ModelSource, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ModelSourceRetentionPolicy, type AgentInfo, type ModelSource, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -49,12 +49,26 @@ export interface IDesiredModelSource<TSource> {
 }
 
 export interface IConnectionModelSourceUpdate<TSource> {
-	/** The sources to register, or `undefined` until the user decides whether this host may have them. */
+	/** The sources to register, or `undefined` to leave the host's registrations as they are for now. */
 	readonly sources: readonly TSource[] | undefined;
-	/** Whether to remove every source of the format, because no window of the user may register any. */
+	/**
+	 * Whether no window of the user may register any source of the format. When it turns on, this window removes the
+	 * host's sources of the format once; sources other clients register afterwards, such as over Mission Control, stay.
+	 */
 	readonly removeAll: boolean;
 	/** Tells, by registration ID, the sources the user just removed from this window's configuration. */
 	readonly isRemoved?: (id: string) => boolean;
+}
+
+/** Whether an agent reads model sources of the format. */
+function agentAcceptsModelSourceFormat(agent: AgentInfo, format: string): boolean {
+	return !!agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === format);
+}
+
+/** Whether the host has an agent that reads model sources of the format, so a source registered with it is used. */
+export function acceptsModelSourceFormat(connection: IAgentConnection, format: string): boolean {
+	const root = connection.rootState.value;
+	return !!root && !(root instanceof Error) && root.agents.some(agent => agentAcceptsModelSourceFormat(agent, format));
 }
 
 /**
@@ -92,7 +106,10 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 	/** Root state replaces a source's objects when it changes, so a host definition's key is computed once. */
 	private readonly _hostDefinitionKeys = new WeakMap<object, string | undefined>();
 	private _sources: readonly TSource[] | undefined;
-	private _removeAll = false;
+	/** The latest `removeAll`, or `undefined` before the first update. */
+	private _removeAll: boolean | undefined;
+	/** `removeAll` turned on and the host's sources haven't been removed yet. */
+	private _removeAllPending = false;
 
 	constructor(
 		protected readonly _connection: IAgentConnection,
@@ -103,20 +120,27 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		this._register(this._connection.rootState.onDidChange(() => this._sync()));
 		// A snapshot follows connecting and every reconnect, when a client registers its sources again to be counted.
 		if (this._connection.rootState.onDidApplySnapshot) {
-			this._register(this._connection.rootState.onDidApplySnapshot(() => {
-				// A confirmed request whose source the snapshot lacks is registered again.
-				for (const id of this._contributed.keys()) {
-					this._inFlight.delete(id);
-				}
-				this._contributed.clear();
-				this._removedElsewhere.clear();
-				this._sync();
-			}));
+			this._register(this._connection.rootState.onDidApplySnapshot(() => this._resetContributions()));
 		}
+	}
+
+	/**
+	 * Registers every source again, to be counted as its contributor: after a reconnect, the host may no longer
+	 * count this window. A subclass calls this for a reconnect that brings no snapshot.
+	 */
+	protected _resetContributions(): void {
+		// A confirmed request whose source the host lacks is registered again.
+		for (const id of this._contributed.keys()) {
+			this._inFlight.delete(id);
+		}
+		this._contributed.clear();
+		this._removedElsewhere.clear();
+		this._sync();
 	}
 
 	update({ sources, removeAll, isRemoved }: IConnectionModelSourceUpdate<TSource>): void {
 		this._sources = sources;
+		this._removeAllPending = removeAll && (this._removeAllPending || this._removeAll === false);
 		this._removeAll = removeAll;
 		if (isRemoved) {
 			this._removeSources(isRemoved);
@@ -169,12 +193,13 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		}
 		for (const modelSource of root.modelSources ?? []) {
 			if (this._format.ownsId(modelSource.id) && isRemoved(modelSource.id)) {
-				this._remove(modelSource.id);
+				this._removeSource(modelSource.id);
 			}
 		}
 	}
 
-	private _remove(id: string): void {
+	/** Removes a source of this format from the host, for every client. */
+	protected _removeSource(id: string): void {
 		if (this._removing.has(id)) {
 			return;
 		}
@@ -209,10 +234,11 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 				this._removedElsewhere.add(id);
 			}
 		}
-		if (this._removeAll) {
+		if (this._removeAllPending) {
+			this._removeAllPending = false;
 			for (const id of current.keys()) {
 				if (this._format.ownsId(id)) {
-					this._remove(id);
+					this._removeSource(id);
 				}
 			}
 		}
@@ -278,7 +304,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		// The local host is shared by this user's windows, so its sources outlive the window that registered them.
 		const retention = this._connection.clientConnectionKind === AgentHostClientConnectionKind.Local ? ModelSourceRetentionPolicy.Host : ModelSourceRetentionPolicy.ContributingClient;
 		for (const agent of root.agents) {
-			if (!agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === format)) {
+			if (!agentAcceptsModelSourceFormat(agent, format)) {
 				continue;
 			}
 			for (const source of sources) {

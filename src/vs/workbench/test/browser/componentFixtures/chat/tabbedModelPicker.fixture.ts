@@ -273,6 +273,29 @@ const COPILOT_FUSION_MODELS = [COPILOT_FUSION_MODEL, ...RELAYED_MODELS.slice(1)]
 const COPILOT_FUSION_FULL_PRICE_MODELS = [{ ...COPILOT_FUSION_MODEL, metadata: { ...COPILOT_FUSION_MODEL.metadata, autoModelDiscountPercent: undefined } }, ...RELAYED_MODELS.slice(1)];
 const ALL_MODELS = [...COPILOT_ONLY_MODELS, ...OLLAMA_MODELS];
 
+/** A model router as the Copilot agent host lists it, with what it is for. */
+function createModelRouter(id: string, name: string, description: string, routes: readonly string[]): ILanguageModelChatMetadataAndIdentifier {
+	const model = createModel(`model-router:${id}`, name, { vendor: 'agent-host-copilotcli', isBYOK: true, modelGroupId: 'copilot' });
+	return {
+		...model,
+		metadata: {
+			...model.metadata, detail: 'Model router', tooltip: description,
+			detailsResource: URI.file(`/home/user/.agents/model-routers/${id}.model-router.yaml`),
+			modelRouterRoutes: routes.map(route => ({ model: route })),
+		},
+	};
+}
+const DAILY_DRIVER_ROUTER = createModelRouter('daily-driver', 'Daily Driver', 'Opus for features and bugs, Haiku for quick answers', ['Claude Opus 5.5', 'Claude Haiku 5.5']);
+const TEAM_DEMO_ROUTER = createModelRouter('team-demo', 'Team Demo', 'Plans on Opus, builds on Sonnet', ['Claude Opus 5.5', 'Claude Sonnet 5.5']);
+/** Copilot Fusion with the user's model routers, which are listed after it. */
+const COPILOT_FUSION_WITH_ROUTERS_MODELS = [...COPILOT_FUSION_MODELS, DAILY_DRIVER_ROUTER, TEAM_DEMO_ROUTER];
+/** More routers than Copilot Fusion lists before folding the rest away. */
+const COPILOT_FUSION_WITH_MANY_ROUTERS_MODELS = [
+	...COPILOT_FUSION_WITH_ROUTERS_MODELS,
+	createModelRouter('reviews', 'Reviews', 'A second opinion from another provider', ['GPT-6.1 Sol']),
+	createModelRouter('writing', 'Writing', 'Sonnet for docs and release notes', ['Claude Sonnet 5.5']),
+];
+
 const GB = 1024 ** 3;
 const MiB = 1024 ** 2;
 
@@ -493,6 +516,8 @@ interface IPickerFixtureOptions {
 	readonly openLocalModelDetails?: string;
 	/** The models a custom agent prefers or requires, which narrow the list and explain it in the footer. */
 	readonly agentModelPreferences?: IAgentModelPreferences;
+	/** Whether the chat can write a model router, which the picker then offers to start. */
+	readonly canCreateModelRouter?: boolean;
 }
 
 export async function renderPicker(context: ComponentFixtureContext, options: IPickerFixtureOptions = {}): Promise<void> {
@@ -592,6 +617,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 			};
 		},
 		onManageModels: () => { },
+		onCreateModelRouter: options.canCreateModelRouter ? () => { } : undefined,
 		onDidToggleOtherModels: () => { },
 		onDidSearch: () => { },
 		onConfigurationChanged: () => { },
@@ -989,6 +1015,25 @@ export default defineThemedFixtureGroup({ path: 'chat/input/tabbedModelPicker' }
 	PickerWithCopilotFusionRecommended: defineComponentFixture({
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderPicker(context, { models: COPILOT_FUSION_FULL_PRICE_MODELS, selectedModelId: 'agent-host-copilotcli/gpt-5-5', entitlement: ChatEntitlement.Pro }),
+	}),
+	/**
+	 * Copilot Fusion and the user's model routers, its custom versions, under a Fusion heading, then the row that
+	 * starts another. The routers are Fusion's siblings, not its children, so its discount does not look like theirs.
+	 */
+	PickerCopilotFusionWithRouters: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_ROUTERS_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	PickerCopilotFusionRouterSelected: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_ROUTERS_MODELS, selectedModelId: DAILY_DRIVER_ROUTER.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	/** Past the first two routers, the rest fold away behind More Routers. */
+	PickerCopilotFusionWithManyRouters: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_MANY_ROUTERS_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	/** With no routers yet, Copilot Fusion offers only to start one. */
+	PickerCopilotFusionWithoutRouters: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
 	}),
 	/** Copilot Fusion as the organization default, with a saved effort level: its discount and Org default badges leave room for the whole effort level button. */
 	PickerCopilotFusionOrgDefault: defineComponentFixture({

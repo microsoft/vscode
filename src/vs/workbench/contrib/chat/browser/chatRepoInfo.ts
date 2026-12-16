@@ -6,7 +6,7 @@
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { linesDiffComputers } from '../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../editor/common/diff/linesDiffComputers.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IFileService, FileOperationError, FileOperationResult } from '../../../../platform/files/common/files.js';
@@ -199,7 +199,7 @@ export async function generateUnifiedDiff(
 				}
 			}
 		} else {
-			const hunks = computeDiffHunks(originalLines, modifiedLines, originalEndsWithNewline, modifiedEndsWithNewline);
+			const hunks = await computeDiffHunks(originalLines, modifiedLines, originalEndsWithNewline, modifiedEndsWithNewline);
 			for (const hunk of hunks) {
 				diffLines.push(hunk);
 			}
@@ -215,17 +215,16 @@ export async function generateUnifiedDiff(
  * Computes unified diff hunks using VS Code's diff algorithm.
  * Merges adjacent/overlapping hunks to produce a valid patch.
  */
-function computeDiffHunks(
+async function computeDiffHunks(
 	originalLines: string[],
 	modifiedLines: string[],
 	originalEndsWithNewline: boolean,
 	modifiedEndsWithNewline: boolean
-): string[] {
+): Promise<string[]> {
 	const contextSize = 3;
 	const result: string[] = [];
 
-	const diffComputer = linesDiffComputers.getDefault();
-	const diffResult = diffComputer.computeDiff(originalLines, modifiedLines, {
+	const diffResult = await computeLinesDiff(originalLines, modifiedLines, {
 		ignoreTrimWhitespace: false,
 		maxComputationTimeMs: 1000,
 		computeMoves: false

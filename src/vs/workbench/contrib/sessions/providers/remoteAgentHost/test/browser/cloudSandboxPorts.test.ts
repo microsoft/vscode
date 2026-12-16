@@ -7,11 +7,12 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../../../base/common/event.js';
-import { observableValue } from '../../../../../../../base/common/observable.js';
+import { autorun, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
-import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxAddress, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxForwardedPort } from '../../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxAddress, CloudSandboxAuthenticationRequiredError, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxEnvironment, ICloudSandboxForwardedPort } from '../../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CloudSandboxPortRelayResult, ICloudSandboxPortRelayRequest, ICloudSandboxPortRelayService } from '../../../../../../../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { MutationUncertainError } from '../../../../../../../platform/github/common/missionControl/missionControlClient.js';
@@ -53,8 +54,16 @@ interface IPendingList {
 class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 	readonly calls: string[] = [];
 	readonly lists: IPendingList[] = [];
+	features: readonly string[] | undefined;
+	environmentResult = async (id: string): Promise<ICloudSandboxEnvironment> => ({ id, status: 'online', capabilities: { features: this.features } });
 	forwardResult = (port: number): Promise<ICloudSandboxForwardedPort> => Promise.resolve(forwarded(port));
 	stopResult = (_port: number): Promise<void> => Promise.resolve();
+	accessTokenResult = (): Promise<string | undefined> => Promise.resolve('test-token');
+
+	override getEnvironment(id: string): Promise<ICloudSandboxEnvironment> {
+		this.calls.push(`get ${id}`);
+		return this.environmentResult(id);
+	}
 
 	override listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]> {
 		this.calls.push(`list ${environmentId}`);
@@ -71,6 +80,11 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 	override async stopForwardingPort(environmentId: string, port: number): Promise<void> {
 		this.calls.push(`stop ${environmentId} ${port}`);
 		await this.stopResult(port);
+	}
+
+	override getForwardedPortAccessToken(environmentId: string, item: ICloudSandboxForwardedPort): Promise<string | undefined> {
+		this.calls.push(`verify ${environmentId} ${item.port}`);
+		return this.accessTokenResult();
 	}
 
 	takeCalls(): string[] {
@@ -93,7 +107,7 @@ class TestCloudSandboxApiService extends mock<ICloudSandboxApiService>() {
 suite('CloudSandboxPortsProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPorts(options?: { readonly enabled?: boolean; readonly userChoice?: boolean; readonly sandboxAttached?: boolean }) {
+	function createPorts(options?: { readonly enabled?: boolean; readonly userChoice?: boolean; readonly sandboxAttached?: boolean; readonly relay?: ICloudSandboxPortRelayService }) {
 		const api = new TestCloudSandboxApiService();
 		const task1 = taskSession('task-1');
 		const task2 = taskSession('task-2');
@@ -118,7 +132,7 @@ suite('CloudSandboxPortsProvider', () => {
 		}({ [CloudSandboxPortForwardingEnabledSettingId]: options?.enabled ?? true });
 		const telemetryService = new TestExperimentTriggerTelemetryService();
 		const resolveEnvironment = createCloudSandboxEnvironmentResolver(sessionsManagementService, providersService, {});
-		const portsProvider = store.add(new CloudSandboxPortsProvider(resolveEnvironment, api, configurationService, new NullLogService(), telemetryService));
+		const portsProvider = store.add(new CloudSandboxPortsProvider(resolveEnvironment, options?.relay, api, configurationService, new NullLogService(), telemetryService));
 		const current = observableValue<URI | undefined>('current', task1.resource);
 		const service = store.add(new SessionPortsService(current));
 		store.add(service.registerProvider(portsProvider));
@@ -329,6 +343,115 @@ suite('CloudSandboxPortsProvider', () => {
 			back: [3030],
 			busy: true,
 			calls: ['list env_1', 'list env_2', 'list env_1'],
+		});
+	});
+
+	test('reads desktop support only while observed and requires preview before offering control', async () => {
+		const { api, service } = createPorts({ relay: upcastPartial<ICloudSandboxPortRelayService>({}) });
+		const ports = service.current.get()!;
+		const before = api.takeCalls();
+		const changes: (string | undefined)[] = [];
+		const observer = store.add(autorun(reader => changes.push(ports.desktopSupport?.read(reader))));
+		await timeout(0);
+		for (const features of [['desktop-control'], ['desktop-preview'], ['desktop-control', 'desktop-preview'], []]) {
+			api.features = features;
+			ports.refresh();
+			await timeout(0);
+		}
+		observer.dispose();
+		api.takeCalls();
+		ports.refresh();
+		assert.deepStrictEqual({ before, changes, after: api.calls }, { before: ['list env_1'], changes: ['loading', undefined, 'loading', undefined, 'loading', 'preview', 'loading', 'control', 'loading', undefined], after: ['list env_1'] });
+	});
+
+	test('waits for fresh capabilities when ports change and distinguishes throttling from lost access', async () => {
+		const { api, service } = createPorts({ relay: upcastPartial<ICloudSandboxPortRelayService>({}) });
+		const ports = service.current.get()!;
+		api.features = ['desktop-preview'];
+		store.add(autorun(reader => ports.desktopSupport?.read(reader)));
+		await api.completeList([forwarded(6080)]);
+		const initial = ports.desktopSupport?.get();
+		const outcomes = [];
+		for (const error of [
+			new CloudSandboxRequestError(403, 'Limited', undefined, { code: 'rate_limit_exceeded' }),
+			new CloudSandboxRequestError(403, 'Wait', 5),
+			new CloudSandboxRequestError(403, 'Forbidden', 5, { code: 'resource_access_denied' }),
+		]) {
+			const environment = new DeferredPromise<ICloudSandboxEnvironment>();
+			api.environmentResult = () => environment.p;
+			ports.refresh();
+			await api.completeList([{ port: 6080, url: 'https://replacement.example.test' }]);
+			const pending = ports.desktopSupport?.get();
+			await environment.error(error);
+			await timeout(0);
+			outcomes.push([pending, ports.desktopSupport?.get()]);
+		}
+		assert.deepStrictEqual({ initial, outcomes }, { initial: 'preview', outcomes: [['loading', 'error'], ['loading', 'error'], ['loading', undefined]] });
+	});
+
+	test('opens WebSockets to forwarded ports through the relay with the credential for forwarded ports', async () => {
+		const requests: ICloudSandboxPortRelayRequest[] = [];
+		const closed: string[] = [];
+		let relayResult: CloudSandboxPortRelayResult = { kind: 'opened', id: 'relay-1', url: 'ws://127.0.0.1:1234/secret' };
+		const relay = upcastPartial<ICloudSandboxPortRelayService>({
+			open: async request => {
+				requests.push(request);
+				return relayResult;
+			},
+			close: async id => {
+				closed.push(id);
+			},
+		});
+		const { api, service } = createPorts({ relay });
+		const ports = service.current.get()!;
+		const item = { portsId: ports.id, port: 6080, url: 'https://12345678-1234-1234-1234-123456789abc--6080.test.adcproxy.io/' };
+		const open = async (target = item) => {
+			const result = await ports.openWebSocket!(target, ['binary'], CancellationToken.None);
+			if (result.kind !== 'done') {
+				return result.kind;
+			}
+			result.value.dispose();
+			return result.value.url;
+		};
+
+		const opened = await open();
+		relayResult = { kind: 'failed', reason: 'notFound', status: 404 };
+		const notForwarded = await open();
+		relayResult = { kind: 'failed', reason: 'notListening', status: 502 };
+		const notListening = await open();
+		relayResult = { kind: 'failed', reason: 'unauthorized', status: 401 };
+		const unauthorized = await open();
+		const otherPorts = await open({ ...item, portsId: 'env_2' });
+		const notHttps = await open({ ...item, url: 'http://sandbox-6080.example.test/vnc' });
+		const control = { ...item, port: 6081, url: item.url.replace('--6080', '--6081') };
+		api.takeCalls();
+		const differentMachine = (await ports.openWebSocket!({ ...control, url: control.url.replace('12345678-', '87654321-') }, ['binary'], CancellationToken.None, item)).kind;
+		const wrongPort = await open({ ...item, url: control.url });
+		const beforeVerification = [...api.calls];
+		api.accessTokenResult = async () => undefined;
+		const staleForward = (await ports.openWebSocket!(control, ['binary'], CancellationToken.None, item)).kind;
+		api.accessTokenResult = () => Promise.reject(new CloudSandboxAuthenticationRequiredError());
+		const signInRequired = await open();
+		const verificationFailures = [];
+		for (const error of [new CloudSandboxRequestError(401, 'Expired'), new CloudSandboxRequestError(403, 'Denied'), new CloudSandboxRequestError(403, 'Limited', 5), new CloudSandboxRequestError(404, 'Gone')]) {
+			api.accessTokenResult = async () => { throw error; };
+			verificationFailures.push(await open());
+		}
+		const withoutRelay = createPorts().service.current.get()!;
+
+		assert.deepStrictEqual({
+			results: { opened, notForwarded, notListening, unauthorized, otherPorts, notHttps, signInRequired },
+			requests,
+			closed,
+			differentMachine, wrongPort, beforeVerification, staleForward, verificationFailures,
+			withoutRelay: (await withoutRelay.openWebSocket!(item, ['binary'], CancellationToken.None)).kind,
+		}, {
+			results: { opened: 'ws://127.0.0.1:1234/secret', notForwarded: 'notForwarded', notListening: 'notListening', unauthorized: 'unauthorized', otherPorts: 'failed', notHttps: 'failed', signInRequired: 'signInRequired' },
+			requests: [1, 2, 3, 4].map(() => ({ url: item.url, port: 6080, accessToken: 'test-token', protocols: ['binary'] })),
+			closed: ['relay-1'],
+			differentMachine: 'failed', wrongPort: 'failed', beforeVerification: [], staleForward: 'notForwarded',
+			verificationFailures: ['signInRequired', 'unauthorized', 'failed', 'notForwarded'],
+			withoutRelay: 'unsupported',
 		});
 	});
 });

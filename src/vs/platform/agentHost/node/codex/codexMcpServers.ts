@@ -9,11 +9,7 @@ import { NKeyMap } from '../../../../base/common/map.js';
 import { McpServerStatus, type McpServerState } from '../../common/state/protocol/channels-session/state.js';
 import type { ISdkMcpServer } from '../shared/mcpCustomizationController.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
-import type { McpServerStartupState } from './protocol/generated/v2/McpServerStartupState.js';
-import type { McpServerStatus as CodexMcpServerStatus } from './protocol/generated/v2/McpServerStatus.js';
-import type { Resource } from './protocol/generated/Resource.js';
-import type { ResourceTemplate } from './protocol/generated/ResourceTemplate.js';
-import type { Tool } from './protocol/generated/Tool.js';
+import type { McpServerStartupState, McpServerStatus as CodexMcpServerStatus, Resource, ResourceTemplate, Tool } from './protocol/generated/codexProtocol.js';
 
 /**
  * Cached inventory entry for a single MCP server reported by the codex

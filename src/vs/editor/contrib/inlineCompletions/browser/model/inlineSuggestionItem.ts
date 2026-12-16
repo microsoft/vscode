@@ -17,7 +17,7 @@ import { StringText } from '../../../../common/core/text/abstractText.js';
 import { getPositionOffsetTransformerFromTextModel } from '../../../../common/core/text/getPositionOffsetTransformerFromTextModel.js';
 import { PositionOffsetTransformerBase } from '../../../../common/core/text/positionToOffset.js';
 import { TextLength } from '../../../../common/core/text/textLength.js';
-import { linesDiffComputers } from '../../../../common/diff/linesDiffComputers.js';
+import { computeLinesDiffIfLoaded } from '../../../../common/diff/linesDiffComputers.js';
 import { Command, IInlineCompletionHint, InlineCompletion, InlineCompletionEndOfLifeReason, InlineCompletionHintStyle, InlineCompletionTriggerKind, InlineCompletionWarning, PartialAcceptInfo } from '../../../../common/languages.js';
 import { ITextModel } from '../../../../common/model.js';
 import { TextModelText } from '../../../../common/model/textModelText.js';
@@ -416,7 +416,7 @@ export class InlineEditItem extends InlineSuggestionItemBase {
 		let action: InlineSuggestionAction | undefined;
 		let edits: SingleUpdatedNextEdit[] = [];
 		if (data.action?.kind === 'edit') {
-			const offsetEdit = shouldDiffEdit ? getDiffedStringEdit(textModel, data.action.range, data.action.insertText) : getStringEdit(textModel, data.action.range, data.action.insertText); // TODO compute async
+			const offsetEdit = (shouldDiffEdit ? getDiffedStringEdit(textModel, data.action.range, data.action.insertText) : undefined) ?? getStringEdit(textModel, data.action.range, data.action.insertText); // TODO compute async
 			const textEdit = TextEdit.fromStringEdit(offsetEdit, textModel);
 			const singleTextEdit = offsetEdit.isEmpty() ? new TextReplacement(new Range(1, 1, 1, 1), '') : textEdit.toReplacement(textModel); // FIXME: .toReplacement() can throw because offsetEdit is empty because we get an empty diff in getStringEdit after diffing
 
@@ -599,13 +599,15 @@ export class InlineEditItem extends InlineSuggestionItemBase {
 	}
 }
 
-function getDiffedStringEdit(textModel: TextModelValueReference, editRange: Range, replaceText: string): StringEdit {
+/**
+ * Splits the edit into the changes of its diff, or returns `undefined` while `@vscode/diff` is still loading.
+ */
+function getDiffedStringEdit(textModel: TextModelValueReference, editRange: Range, replaceText: string): StringEdit | undefined {
 	const eol = textModel.getEOL();
 	const editOriginalText = textModel.getValueOfRange(editRange);
 	const editReplaceText = replaceText.replace(/\r\n|\r|\n/g, eol);
 
-	const diffAlgorithm = linesDiffComputers.getDefault();
-	const lineDiffs = diffAlgorithm.computeDiff(
+	const lineDiffs = computeLinesDiffIfLoaded(
 		splitLines(editOriginalText),
 		splitLines(editReplaceText),
 		{
@@ -615,6 +617,9 @@ function getDiffedStringEdit(textModel: TextModelValueReference, editRange: Rang
 			maxComputationTimeMs: 50,
 		}
 	);
+	if (!lineDiffs) {
+		return undefined;
+	}
 
 	const innerChanges = lineDiffs.changes.flatMap(c => c.innerChanges ?? []);
 

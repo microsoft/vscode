@@ -19,7 +19,7 @@ import { AgentWorkbenchLayout } from '../../../../../workbench/services/sessions
 import { SESSIONS_LAYOUT_SCOPE_SETTING, ChatLayoutPresentation } from '../../../../common/chatLayout.js';
 import { SessionsLayoutContribution, SessionsSidePaneLayoutContribution } from '../../browser/sessions.layout.contribution.js';
 import { ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../../workbench/common/configuration.js';
-import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 
 // Capture registration before configuration tests reset the shared registry.
 const registeredProperties = { ...Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties() };
@@ -40,11 +40,12 @@ suite('Sessions chat layout configuration', () => {
 	});
 
 	test('registers opt-in window-scoped side-pane layout settings', () => {
-		assert.deepStrictEqual([SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_FLOATING_DETAILS_SETTING].map(key => {
+		assert.deepStrictEqual([SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING].map(key => {
 			const property = registeredProperties[key];
 			return { type: property.type, default: property.default, scope: property.scope, tags: property.tags };
 		}), [
 			{ type: 'string', default: 'right', scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
+			{ type: 'boolean', default: false, scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
 			{ type: 'boolean', default: false, scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
 		]);
 	});
@@ -57,19 +58,21 @@ suite('Sessions chat layout configuration', () => {
 			agentWorkbenchLayout: AgentWorkbenchLayout.Desktop,
 			setDetailsPosition: position => calls.push(position),
 			setAuxiliaryBarFloating: floating => calls.push(floating),
+			setAutoHideSessionsList: enabled => calls.push(`autoHide:${enabled}`),
 		});
 		const contribution = store.add(new SessionsSidePaneLayoutContribution(configuration, layout));
 		await configuration.setUserConfiguration(SESSIONS_DETAILS_POSITION_SETTING, 'left');
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
 		await configuration.setUserConfiguration(SESSIONS_DETAILS_POSITION_SETTING, 'bottom');
 		await configuration.setUserConfiguration(SESSIONS_FLOATING_DETAILS_SETTING, true);
+		await configuration.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, true);
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
 		contribution.dispose();
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
 		store.add(new SessionsSidePaneLayoutContribution(configuration, upcastPartial<IAgentWorkbenchLayoutService>({
 			...layout, agentWorkbenchLayout: AgentWorkbenchLayout.Mobile,
 		})));
-		assert.deepStrictEqual(calls, ['right', false, 'left', false, 'bottom', true]);
+		assert.deepStrictEqual(calls, ['right', false, 'autoHide:false', 'left', false, 'autoHide:false', 'bottom', true, 'autoHide:true']);
 	});
 
 	test('registers left, right, top, and bottom positions within the editor side panel', () => {

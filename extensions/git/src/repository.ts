@@ -3072,11 +3072,20 @@ export class Repository implements Disposable {
 		const limit = scopedConfig.get<number>('statusLimit', 10000);
 		const similarityThreshold = scopedConfig.get<number>('similarityThreshold', 50);
 
+		const isIndexLockedAtStart = await this.isIndexLocked();
 		const start = new Date().getTime();
 		const { status, statusLength, didHitLimit } = await this.repository.getStatus({ limit, ignoreSubmodules, similarityThreshold, untrackedChanges, cancellationToken });
 		const totalTime = new Date().getTime() - start;
 
-		this.isRepositoryHuge = didHitLimit ? { limit } : false;
+		// Another git operation, such as the checkout of `git worktree add`, can hold the index lock while git status runs:
+		// until it writes the index, every file shows up as changed. Such a result neither warns nor marks the repository
+		// as huge, which would ignore the file changes that refresh it once the operation is done.
+		const isLimitTransient = didHitLimit && (isIndexLockedAtStart || await this.isIndexLocked());
+		if (isLimitTransient) {
+			this.logger.info('[Repository][getStatus] Ignoring the status limit because another git operation held the index lock');
+		}
+
+		this.isRepositoryHuge = didHitLimit && !isLimitTransient ? { limit } : false;
 
 		if (didHitLimit) {
 			/* __GDPR__
@@ -3113,7 +3122,7 @@ export class Repository implements Disposable {
 		const shouldIgnore = config.get<boolean>('ignoreLimitWarning') === true;
 		const useIcons = !config.get<boolean>('decorations.enabled', true);
 
-		if (didHitLimit && !shouldIgnore && !this.didWarnAboutLimit) {
+		if (didHitLimit && !isLimitTransient && !shouldIgnore && !this.didWarnAboutLimit) {
 			const knownHugeFolderPaths = await this.findKnownHugeFolderPathsToIgnore();
 			const gitWarn = getSafeNotificationMessage(
 				l10n.t('The git repository at "{0}" has too many active changes, only a subset of Git features will be enabled.', this.repository.root),
@@ -3240,6 +3249,11 @@ export class Repository implements Disposable {
 		return new Promise<boolean>(resolve => fs.exists(cherryPickHeadPath, resolve));
 	}
 
+	private isIndexLocked(): Promise<boolean> {
+		const indexLockPath = path.join(this.repository.dotGit.path, 'index.lock');
+		return new Promise<boolean>(resolve => fs.exists(indexLockPath, resolve));
+	}
+
 	private async maybeAutoStash<T>(runOperation: () => Promise<T>): Promise<T> {
 		const config = workspace.getConfiguration('git', Uri.file(this.root));
 		const shouldAutoStash = config.get<boolean>('autoStash')
@@ -3270,14 +3284,17 @@ export class Repository implements Disposable {
 			return;
 		}
 
-		// A change to the repository root or to its git folder (e.g. the worktree being
-		// removed) must still run git status, so that a deleted repository gets disposed
-		if (this.isRepositoryHuge && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
+		// A checkout or re-clone can replace the index after a transient status hit the limit.
+		// Root and git folder changes still need to dispose removed worktrees.
+		const isIndexChange = uri.path.endsWith('/index') && pathEquals(path.dirname(uri.fsPath), this.dotGit.path);
+		if (this.isRepositoryHuge && !isIndexChange && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because repository is huge.');
 			return;
 		}
 
-		if (!this.operations.isIdle()) {
+		// Status and Refresh can have read the old index. Queue a follow-up once they finish.
+		const refreshAfterStatus = isIndexChange && (this.operations.isRunning(OperationKind.Status) || this.operations.isRunning(OperationKind.Refresh));
+		if (!refreshAfterStatus && !this.operations.isIdle()) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because an operation is running.');
 			return;
 		}

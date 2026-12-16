@@ -100,10 +100,9 @@ export interface IDocumentDiff {
 export type DiffFallbackReason = 'load' | 'compute' | 'invalid';
 
 /**
- * `wasm` and `ts` are the backends of `@vscode/diff`.
- * `builtin` is the built-in algorithm, only used if `@vscode/diff` cannot be loaded at all.
+ * `wasm` and `ts` are the backends of `@vscode/diff`, `legacy` is the legacy algorithm.
  */
-export type DiffBackend = 'wasm' | 'ts' | 'builtin' | 'legacy';
+export type DiffBackend = 'wasm' | 'ts' | 'legacy';
 
 
 export const nullDocumentDiff: IDocumentDiff = Object.freeze({

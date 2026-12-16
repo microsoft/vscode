@@ -14,7 +14,6 @@ import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSe
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -24,19 +23,15 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { CHAT_CATEGORY } from '../../../../workbench/contrib/chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { IAutomationDialogService } from '../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { IAutomationRunner } from '../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import '../../../../workbench/contrib/sessions/browser/automations/automations.contribution.js';
 import { AutomationTools } from '../../../../workbench/contrib/sessions/browser/automations/automationTools.js';
-import { AutomationDialogService } from './automationDialogService.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
-
-registerSingleton(IAutomationDialogService, AutomationDialogService, InstantiationType.Delayed);
 
 class AutomationToolsContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'sessions.contrib.automationTools';
@@ -187,8 +182,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			included: false,
+			tags: ['experimental'],
 			scope: ConfigurationScope.MACHINE,
-			description: localize('chat.automations.modal', "Opens Automations in an alternative modal catalogue. The default cards and history view is unchanged when disabled."),
+			description: localize('chat.automations.modal', "Changes the Automations layout to a modal, with Session history and Templates in a sidebar and your automations in a table you can sort and filter. Each row has Run Now and Edit, and the details beside the list show the latest run's status and results. When disabled, Automations uses the cards and history view."),
+			// Startup, so a changed assignment can't close an open modal and its form, or replace the cards view, mid-session.
+			// Changing the setting yourself still switches in place.
+			experiment: { mode: 'startup' },
 		},
 	},
 });

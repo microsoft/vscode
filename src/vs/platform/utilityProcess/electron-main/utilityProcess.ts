@@ -13,6 +13,8 @@ import { FileAccess } from '../../../base/common/network.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import Severity from '../../../base/common/severity.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+import { toAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
+import { ICodeWindow } from '../../window/electron-main/window.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { removeDangerousEnvVariables, restoreSnapExportedVariables } from '../../../base/common/processes.js';
 import { deepClone } from '../../../base/common/objects.js';
@@ -150,6 +152,18 @@ export interface IUtilityProcessInfo {
 	readonly name: string;
 }
 
+/**
+ * How crashes of a utility process are attributed to the window it belongs to.
+ */
+interface IWindowTelemetryAttribution {
+	readonly assignmentContext: string | undefined;
+	readonly isAgentsWindow: boolean;
+}
+
+function toWindowTelemetryAttribution(window: ICodeWindow): IWindowTelemetryAttribution {
+	return { assignmentContext: window.assignmentContext, isAgentsWindow: !!window.config?.isSessionsWindow };
+}
+
 export class UtilityProcess extends Disposable {
 
 	private static ID_COUNTER = 0;
@@ -220,6 +234,13 @@ export class UtilityProcess extends Disposable {
 		}
 
 		return true;
+	}
+
+	/**
+	 * The experiment attribution of the window the utility process belongs to, if any.
+	 */
+	protected getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
+		return undefined;
 	}
 
 	start(configuration: IUtilityProcessConfiguration): boolean {
@@ -352,6 +373,7 @@ export class UtilityProcess extends Disposable {
 					type: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The type of utility process to understand the origin of the crash better.' };
 					reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The reason of the utility process crash to understand the nature of the crash better.' };
 					code: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The exit code of the utility process to understand the nature of the crash better' };
+					isAgentsWindow: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the utility process belongs to an Agents window, to attribute its crashes to it.' };
 					owner: 'bpasero';
 					comment: 'Provides insight into reasons the utility process crashed.';
 				};
@@ -359,11 +381,15 @@ export class UtilityProcess extends Disposable {
 					type: string;
 					reason: string;
 					code: number;
+					isAgentsWindow: boolean;
 				};
+				const attribution = this.getWindowTelemetryAttribution();
 				this.telemetryService.publicLog2<UtilityProcessCrashEvent, UtilityProcessCrashClassification>('utilityprocesscrash', {
 					type: configuration.type,
 					reason: details.reason,
-					code: details.exitCode
+					code: details.exitCode,
+					isAgentsWindow: !!attribution?.isAgentsWindow,
+					...toAssignmentContextTelemetry(attribution?.assignmentContext)
 				});
 
 				// Event
@@ -465,6 +491,9 @@ export class UtilityProcess extends Disposable {
 
 export class WindowUtilityProcess extends UtilityProcess {
 
+	private responseWindow: ICodeWindow | undefined;
+	private responseWindowAttribution: IWindowTelemetryAttribution | undefined;
+
 	constructor(
 		@ILogService logService: ILogService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
@@ -472,6 +501,10 @@ export class WindowUtilityProcess extends UtilityProcess {
 		@ILifecycleMainService lifecycleMainService: ILifecycleMainService
 	) {
 		super(logService, telemetryService, lifecycleMainService);
+	}
+
+	protected override getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
+		return this.responseWindowAttribution ?? (this.responseWindow ? toWindowTelemetryAttribution(this.responseWindow) : undefined);
 	}
 
 	override start(configuration: IWindowUtilityProcessConfiguration): boolean {
@@ -489,6 +522,7 @@ export class WindowUtilityProcess extends UtilityProcess {
 		}
 
 		// Register to window events
+		this.responseWindow = responseWindow;
 		this.registerWindowListeners(responseWindow.win, configuration);
 
 		// Establish & exchange message ports
@@ -499,6 +533,17 @@ export class WindowUtilityProcess extends UtilityProcess {
 	}
 
 	private registerWindowListeners(window: BrowserWindow, configuration: IWindowUtilityProcessConfiguration): void {
+
+		// Once the window closes or loads another workbench, keep attributing
+		// crashes to the workbench that started the process.
+		const keepAttribution = () => {
+			if (this.responseWindow) {
+				this.responseWindowAttribution = toWindowTelemetryAttribution(this.responseWindow);
+				this.responseWindow = undefined;
+			}
+		};
+		this._register(Event.filter(this.lifecycleMainService.onWillLoadWindow, e => e.window.win === window)(keepAttribution));
+		this._register(Event.fromNodeEventEmitter(window, 'closed')(keepAttribution));
 
 		// If the lifecycle of the utility process is bound to the window,
 		// we terminate the process if the window closes or changes.

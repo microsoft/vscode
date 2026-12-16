@@ -18,7 +18,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { StructuralDiff, StructuralDiffClassification, StructuralDiffContext, StructuralDiffNode, StructuralDiffProvider, SymbolKind } from '../../../../../editor/common/languages.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -34,7 +34,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ISCMProvider, ISCMResource, ISCMResourceGroup } from '../../common/scm.js';
-import { SCMStructuralDiffElement, SCMStructuralDiffModel, getSCMStructuralDiffAriaLabel, getSCMStructuralDiffChange, getSCMStructuralDiffChangeAnnotation, getSCMStructuralDiffDescription, getSCMStructuralDiffLabel } from '../../common/scmStructuralDiff.js';
+import { SCMStructuralDiffElement, SCMStructuralDiffModel, SCMStructuralDiffNode, getSCMStructuralDiffAriaLabel, getSCMStructuralDiffChange, getSCMStructuralDiffChangeAnnotation, getSCMStructuralDiffDescription, getSCMStructuralDiffLabel, getSCMStructuralDiffTarget } from '../../common/scmStructuralDiff.js';
 
 class TestResource extends mock<ISCMResource>() {
 	constructor(
@@ -181,7 +181,7 @@ suite('SCM structural diff model', () => {
 		instantiationService.set(IEditorWorkerService, new class extends mock<IEditorWorkerService>() {
 			override async computeDiff(originalUri: URI, modifiedUri: URI, options: IDocumentDiffProviderOptions): Promise<IDocumentDiff> {
 				textDiffTimeBudgets.push(options.maxComputationTimeMs);
-				const result = linesDiffComputers.getDefault().computeDiff(resolver.getModel(originalUri).getLinesContent(), resolver.getModel(modifiedUri).getLinesContent(), options);
+				const result = await computeLinesDiff(resolver.getModel(originalUri).getLinesContent(), resolver.getModel(modifiedUri).getLinesContent(), options);
 				return { identical: false, quitEarly: textDiffTimedOut || result.hitTimeout, changes: result.changes, moves: result.moves };
 			}
 		});
@@ -527,6 +527,24 @@ suite('SCM structural diff model', () => {
 		assert.deepStrictEqual(calculator.children.map(method => method.deletedAt), [
 			Range.getStartPosition(provider.context.changes[0].modifiedRange),
 			new Position(2, 2),
+		]);
+	});
+
+	test('opens items at their first text change, within the item', async () => {
+		original.setValue('class Calculator {\n\trun() { return 1; }\n\tstop() { return 2; }\n}');
+		modified.setValue('class Calculator {\n\tstop() { return 3; }\n\tadded() { }\n}');
+		provider.result = createResultWithMethods(createMethod('run', 'run', 2, undefined), createMethod('stop', 'stop', 3, 2), createMethod('added', 'added', undefined, 3));
+		const elements = flatten(await model.getChildren(resource)).filter((element): element is SCMStructuralDiffNode => element.type === 'structuralDiff');
+		const target = (element: SCMStructuralDiffNode, sideBySide: boolean) => {
+			const { side, range } = getSCMStructuralDiffTarget(element, sideBySide);
+			return `${side} ${range}`;
+		};
+		// The class opens at the deletion of run, its first change. Inserted text starts in the line above added.
+		assert.deepStrictEqual(elements.map(element => [element.node.id, target(element, true), target(element, false)]), [
+			['class', 'modified [2,1 -> 2,1]', 'modified [2,1 -> 2,1]'],
+			['run', 'original [2,2 -> 2,2]', 'modified [2,1 -> 2,1]'],
+			['stop', 'modified [2,18 -> 2,18]', 'modified [2,18 -> 2,18]'],
+			['added', 'modified [3,2 -> 3,2]', 'modified [3,2 -> 3,2]'],
 		]);
 	});
 

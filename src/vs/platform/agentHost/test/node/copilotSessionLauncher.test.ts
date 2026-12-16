@@ -14,7 +14,7 @@ import { join } from '../../../../base/common/path.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isDeepStrictEqual } from 'util';
 import { useFakeTimers } from 'sinon';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -36,7 +36,7 @@ import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { TerminalSandboxEngine } from '../../../sandbox/common/terminalSandboxEngine.js';
 import { type ITelemetryService, TelemetryConfiguration, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
 import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
@@ -86,9 +86,9 @@ const disabledWorkflowTools = ['builtin:run_dynamic_workflow', 'builtin:dynamic_
 const alwaysDisabledTools = [...disabledWorkflowTools, 'builtin:semantic_code_search'];
 const defaultDisabledTools = [...alwaysDisabledTools, 'builtin:search_code_subagent'];
 const catalogInstallationFeatureFlags = { CATALOG_SEARCH: true, AGENT_FINDER_PLUGIN_INSTALL: true, AGENT_FINDER_SKILL_INSTALL: true };
-const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true };
+const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, HYDRAFUSION_HISTORY_SCORING: false };
 const emptyAgentCatalog: Pick<CopilotSession['rpc']['agent'], 'list'> = { list: async () => ({ agents: [] }) };
-function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -96,7 +96,7 @@ function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	});
 }
 
-function returningSession(session: CopilotSession, onConfiguration?: (config: ResumeSessionOptions | undefined, method: 'createSession' | 'resumeSession') => void): CopilotClient {
+function returningSession(session: CopilotSession, onConfiguration?: (config: CreateSessionOptions | ResumeSessionOptions | undefined, method: 'createSession' | 'resumeSession') => void): CopilotClient {
 	return {
 		createSession: async config => { onConfiguration?.(config, 'createSession'); reportManagedSettings(config); return session; },
 		resumeSession: async (_id, config) => { onConfiguration?.(config, 'resumeSession'); reportManagedSettings(config); return session; },
@@ -506,7 +506,8 @@ suite('CopilotSessionLauncher agent catalog readiness', () => {
 						catalog.complete({ agents: [] });
 					}
 					await outcome;
-					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options']);
+					// Then the sandbox, and Next Action Prediction's options.
+					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options', 'options']);
 				} finally {
 					if (!catalog.isSettled) {
 						catalog.complete({ agents: [] });
@@ -721,6 +722,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 		let disconnected = false;
 		let captured: ResumeSessionOptions | undefined;
 		const updates: Array<{ sandboxConfig?: NonNullable<ResumeSessionOptions['permissions']>['sandbox'] }> = [];
+		const nextActionPrediction: unknown[] = [];
 		const commands: string[] = [];
 		const raw = {
 			sessionId: 'sess-1',
@@ -728,6 +730,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			disconnect: async () => { disconnected = true; },
 			rpc: {
 				agent: emptyAgentCatalog,
+				nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } },
 				commands: {
 					invoke: async ({ input }: { input: string }) => {
 						commands.push(input);
@@ -736,6 +739,11 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				},
 				options: {
 					update: async (params: Parameters<CopilotSession['rpc']['options']['update']>[0]) => {
+						const requested = (params.execution as { nextActionPrediction?: unknown } | undefined)?.nextActionPrediction;
+						if (requested) {
+							nextActionPrediction.push(requested);
+							return { success: true };
+						}
 						const options = { sandboxConfig: params.permissions?.sandbox };
 						if (options.sandboxConfig && sandboxUpdateError) {
 							throw sandboxUpdateError;
@@ -841,7 +849,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				return launcher.launch(plan, runtime);
 			},
 		};
-		return { manager, configuration, owner, updates, commands, launcher: preparedLauncher, plan, runtime, sandbox, raw, logService, set sessionClosed(value: boolean) { sessionClosed = value; }, set sandboxUpdateError(error: Error | undefined) { sandboxUpdateError = error; }, get sandboxState() { return readSessionSandboxState(manager.getSessionState(owner)); }, get disconnected() { return disconnected; }, get captured() { return captured; } };
+		return { manager, configuration, owner, updates, nextActionPrediction, commands, launcher: preparedLauncher, plan, runtime, sandbox, raw, logService, set sessionClosed(value: boolean) { sessionClosed = value; }, set sandboxUpdateError(error: Error | undefined) { sandboxUpdateError = error; }, get sandboxState() { return readSessionSandboxState(manager.getSessionState(owner)); }, get disconnected() { return disconnected; }, get captured() { return captured; } };
 	}
 
 	test('a sandbox update failing after shutdown does not broadcast a policy conflict', async () => {
@@ -1169,6 +1177,23 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			}
 		});
 
+		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
+			const sent = [];
+			for (const configured of [{}, { [AgentHostNextActionPredictionEnabledConfigKey]: false }, { [AgentHostNextActionPredictionEnabledConfigKey]: true }, { [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }]) {
+				const fixture = setup(kind);
+				fixture.configuration.updateRootConfig(configured);
+				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
+				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
+			}
+			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true };
+			assert.deepStrictEqual(sent, [
+				{ opened: undefined, updated: [off], launched: off },
+				{ opened: undefined, updated: [off], launched: off },
+				{ opened: undefined, updated: [{ ...off, enabled: true }], launched: { ...off, enabled: true } },
+				{ opened: undefined, updated: [{ ...off, workIq: true, applySteers: true }], launched: { ...off, workIq: true, applySteers: true } },
+			]);
+		});
+
 		test(`${kind} passes the launch sandbox config when the SDK session opens and repeats it for older runtimes`, async () => {
 			const fixture = setup(kind);
 			fixture.configuration.updateSessionConfig(fixture.owner, { sandboxEnabled: 'on' });
@@ -1184,7 +1209,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			fixture.configuration.updateSessionConfig(fixture.owner, { sandboxEnabled: 'on' });
 			const client = fixture.plan.client;
 			const attempts: boolean[] = [];
-			const reject = <T>(config: ResumeSessionOptions | undefined, open: () => Promise<T>): Promise<T> => {
+			const reject = <T>(config: CreateSessionOptions | ResumeSessionOptions | undefined, open: () => Promise<T>): Promise<T> => {
 				const sandboxConfig = config?.permissions?.sandbox;
 				attempts.push(sandboxConfig !== undefined);
 				return sandboxConfig
@@ -1230,35 +1255,42 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			assert.deepStrictEqual({ calls, requested, unresolved: Object.hasOwn(fixture.captured ?? {}, 'permissionMode') }, { calls: ['policy', 'mode'], requested: 'assisted', unresolved: false });
 		});
 
-		test(`${kind} waits for slow managed settings before applying policy and starting the SDK session`, async () => {
-			const fixture = setup(kind);
-			const rpc = fixture.plan.client.rpc.managedSettings;
-			const result = await rpc.resolve({ clientName: 'vscode-agent-host' });
-			const gate = new DeferredPromise<typeof result>();
-			const started = new DeferredPromise<void>();
-			rpc.resolve = () => { started.complete(); return gate.p; };
-			const resolver = store.add(new CopilotManagedSettingsResolver(new NullLogService()));
-			const policies: typeof result.resolved[] = [];
-			const activity: (string | undefined)[] = [];
-			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-			try {
-				const launch = fixture.launcher.launch({ ...fixture.plan, managedSettingsResolver: resolver }, {
-					...testRuntime,
-					setApprovalPolicy: resolved => policies.push(resolved),
-					reportManagedSettingsActivity: value => activity.push(value),
-				});
-				await started.p;
-				await clock.tickAsync(4000);
-				assert.deepStrictEqual({ captured: fixture.captured, policies, activity }, { captured: undefined, policies: [], activity: ['Loading your organization\'s managed settings'] });
-				const restricted = { ...result.resolved, settings: { permissions: { deny: ['Shell'] } } };
-				gate.complete({ ...result, resolved: restricted });
-				store.add(await launch);
-				assert.deepStrictEqual({ created: !!fixture.captured, policies, activity }, { created: true, policies: [restricted], activity: ['Loading your organization\'s managed settings', undefined] });
-			} finally {
-				gate.complete(result);
-				clock.restore();
-			}
-		});
+		for (const shared of [true, false]) {
+			test(`${kind} waits for policy beyond the maximum helper timeout with the ${shared ? 'shared' : 'direct'} resolver`, async () => {
+				const fixture = setup(kind);
+				const rpc = fixture.plan.client.rpc.managedSettings;
+				const result = await rpc.resolve({ clientName: 'vscode-agent-host' });
+				const gate = new DeferredPromise<typeof result>();
+				const started = new DeferredPromise<void>();
+				rpc.resolve = () => { started.complete(); return gate.p; };
+				const resolver = shared ? store.add(new CopilotManagedSettingsResolver(new NullLogService())) : undefined;
+				const policies: typeof result.resolved[] = [];
+				const activity: (string | undefined)[] = [];
+				const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					const launch = fixture.launcher.launch({ ...fixture.plan, managedSettingsResolver: resolver }, {
+						...testRuntime,
+						setApprovalPolicy: resolved => policies.push(resolved),
+						reportManagedSettingsActivity: value => activity.push(value),
+					}).then(wrapper => ({ kind: 'resolved' as const, wrapper }), error => ({ kind: 'rejected' as const, error }));
+					await started.p;
+					await clock.tickAsync(30_000);
+					assert.deepStrictEqual({ captured: fixture.captured, policies, activity }, { captured: undefined, policies: [], activity: shared ? ['Loading your organization\'s managed settings'] : [] });
+					await clock.tickAsync(1000);
+					const restricted = { ...result.resolved, settings: { permissions: { deny: ['Shell'] } } };
+					gate.complete({ ...result, resolved: restricted });
+					const outcome = await launch;
+					if (outcome.kind === 'rejected') {
+						throw outcome.error;
+					}
+					store.add(outcome.wrapper);
+					assert.deepStrictEqual({ created: !!fixture.captured, policies, activity }, { created: true, policies: [restricted], activity: shared ? ['Loading your organization\'s managed settings', undefined] : [] });
+				} finally {
+					gate.complete(result);
+					clock.restore();
+				}
+			});
+		}
 
 		test(`${kind} sends sandbox environment credentials to the SDK and clears them on reset`, async () => {
 			const fixture = setup(kind);
@@ -1486,15 +1518,11 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			['message', new Error('Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 			['wrapped message', new Error('Request session.options.update failed with message: Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 		] as const) {
-			test(`${kind} ${kind === 'resume' ? 'rejects' : 'tolerates'} a ${format} sandbox conflict without publishing the rejected state`, async () => {
+			test(`${kind} tolerates a ${format} sandbox conflict without publishing the rejected state`, async () => {
 				const fixture = setup(kind, true, false, false, undefined, error);
 				fixture.configuration.setChatSandboxEnabled({ session: fixture.owner, chat: buildDefaultChatUri(fixture.owner) }, true);
 
-				if (kind === 'resume') {
-					await assert.rejects(() => fixture.launcher.launch(fixture.plan, fixture.runtime), error);
-				} else {
-					store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
-				}
+				store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 
 				assert.deepStrictEqual({
 					disconnected: fixture.disconnected,
@@ -1505,15 +1533,13 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 					warnings: fixture.logService.warnings,
 					loggedSuccess: fixture.logService.infos.some(message => message.includes('Applied SDK sandboxConfig')),
 				}, {
-					disconnected: kind === 'resume',
+					disconnected: false,
 					published: true,
-					conflict: kind === 'resume' ? undefined : error.message,
-					broadcast: kind === 'create',
+					conflict: error.message,
+					broadcast: true,
 					applied: [],
 					warnings: [{
-						message: kind === 'resume'
-							? '[Copilot:sess-1] Failed to apply SDK sandboxConfig'
-							: '[Copilot:sess-1] SDK sandboxConfig update conflicts with managed policy; continuing with the runtime\'s existing sandbox configuration',
+						message: '[Copilot:sess-1] SDK sandboxConfig update conflicts with managed policy; continuing with the runtime\'s existing sandbox configuration',
 						args: [error],
 					}],
 					loggedSuccess: false,
@@ -2111,14 +2137,15 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const cases = [
 				{ name: 'enabled', tools: [search], values: {} },
-				{ name: 'disabled', tools: [], values: {} },
+				{ name: 'no-client', tools: [], values: {} },
+				{ name: 'disabled', tools: [{ name: 'client_tool', inputSchema: { type: 'object' as const, properties: {} } }], values: {} },
 				{ name: 'filtered', tools: [search], values: { modelCapabilityOverrides: { '*': { excludedTools: ['custom:toolSearch'] } } } },
 				{ name: 'app-tool', tools: [withAgentToolOrigin(search, 'mcpApp')], values: {} },
 				{ name: 'unsupported-family', tools: [search], values: { modelCapabilityOverrides: { '*': { family: 'preview-model-x' } } } },
 			];
 			const results = [];
 			for (const scenario of cases) {
-				let captured: ResumeSessionOptions | undefined;
+				let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 				const active: Record<string, boolean | undefined> = {};
 				const client = returningSession(upcastPartial<CopilotSession>({
 					sessionId: 'default-model', on: () => () => { }, disconnect: async () => { },
@@ -2143,19 +2170,23 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ name: 'enabled', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
-				...['disabled', 'filtered', 'app-tool', 'unsupported-family'].map(name => ({
+				{ name: 'no-client', model: undefined, toolSearch: undefined, client: false, server: false, configured: false },
+				...['disabled', 'filtered', 'app-tool'].map(name => ({
 					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
 				})),
+				{ name: 'unsupported-family', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
 			]);
 		});
 
-		test(`defers a registered model source's tools only past the OpenAI-compatible limit, and omits Responses reasoning summaries, on ${kind}`, async () => {
+		test(`defers a registered model source's tools only past the OpenAI-compatible limit, omits Responses reasoning summaries, and asks an adaptively thinking model for high effort, on ${kind}`, async () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const provider = { name: 'modelsource~0123456789abcdef', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'key-1' };
 			const sourceModel = `${provider.name}/gpt-5`;
+			const adaptiveProvider = { name: 'modelsource~fedcba9876543210', type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com', apiKey: 'key-1' };
+			const adaptiveModel = `${adaptiveProvider.name}/claude`;
 			const results = [];
-			for (const model of [sourceModel, 'gpt-5']) {
-				let captured: ResumeSessionOptions | undefined;
+			for (const model of [sourceModel, adaptiveModel, 'gpt-5']) {
+				let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 				const client = returningSession(upcastPartial<CopilotSession>({
 					sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
 					rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
@@ -2165,21 +2196,25 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 					snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [search], plugins: [], mcpServers: {} },
 					activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 					githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
-					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] } : { providers: [], models: [] },
+					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] }
+						: selected === adaptiveModel ? { providers: [adaptiveProvider], models: [{ id: 'claude', provider: adaptiveProvider.name, modelId: 'claude', capabilities: { supports: { adaptive_thinking: 'required' as const } } }] }
+							: { providers: [], models: [] },
 				};
 				const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: model } } : { ...base, kind, fallback: { model: { id: model } } };
 				store.add(await createTestLauncher().launch(plan, testRuntime));
-				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary });
+				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary, reasoningEffort: captured?.inference?.reasoningEffort });
 			}
 			assert.deepStrictEqual(results, [
-				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none' },
-				{ model: 'gpt-5', toolSearch: { enabled: false }, reasoningSummary: undefined },
+				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none', reasoningEffort: undefined },
+				// A resumed session keeps its effort until the model is selected again.
+				{ model: adaptiveModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: undefined, reasoningEffort: kind === 'create' ? 'high' : undefined },
+				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined, reasoningEffort: undefined },
 			]);
 		});
 
 		test(`opens on a model source's model whose source is unavailable ${kind === 'resume' ? 'with a keyless placeholder' : 'unselected'}, on ${kind}`, async () => {
 			const sourceModel = 'modelsource~0123456789abcdef/org/model-1';
-			let captured: ResumeSessionOptions | undefined;
+			let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 			const client = returningSession(upcastPartial<CopilotSession>({
 				sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
 				rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
@@ -2212,7 +2247,7 @@ suite('CopilotSessionLauncher MCP skills', () => {
 		for (const enabled of [undefined, false, true]) {
 			test(`sets MCP_SKILLS to ${enabled ?? true} when ${enabled === undefined ? 'unset' : 'explicitly configured'} on ${kind}`, async () => {
 				const launcher = createTestLauncher(undefined, enabled === undefined ? {} : { [AgentHostMcpSkillsEnabledConfigKey]: enabled });
-				let captured: ResumeSessionOptions | undefined;
+				let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 				const client = returningSession(upcastPartial<CopilotSession>({
 					sessionId: 'skills-session', on: () => () => { }, disconnect: async () => { },
 					rpc: upcastPartial<CopilotSession['rpc']>({ agent: upcastPartial<CopilotSession['rpc']['agent']>(emptyAgentCatalog), options: { update: async () => ({ success: true }) } }),
@@ -2344,7 +2379,7 @@ suite('CopilotSessionLauncher Connectors', () => {
 				warnings: logService.warnings.map(warning => warning.message),
 			}, {
 				adopted: scenario !== 'disabled',
-				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
+				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
 				connectorCalls: scenario === 'disabled' ? []
 					: scenario === 'unsupported' ? ['capabilities']
 						: scenario === 'noAccount' ? ['capabilities', 'account']
@@ -2464,7 +2499,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 	for (const kind of ['create', 'resume'] as const) {
 		for (const virtual of [false, true]) {
 			test(`${kind} ${virtual ? 'uses editor-backed files and search without disk tools' : 'keeps local filesystem and search tools unchanged'}`, async () => {
-				let captured: ResumeSessionOptions | undefined;
+				let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 				const raw = {
 					sessionId: 'virtual-workspace', on: () => () => { }, disconnect: async () => { },
 					rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
@@ -2528,7 +2563,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 
 	for (const kind of ['create', 'resume', 'recover', 'recover-empty', 'create-selection-error', 'resume-selection-error'] as const) {
 		test(`${kind} selects native plugin agents without registering their definitions`, async () => {
-			let captured: ResumeSessionOptions | undefined;
+			let captured: CreateSessionOptions | ResumeSessionOptions | undefined;
 			const calls: string[] = [];
 			const selectionFails = kind.endsWith('-selection-error');
 			const planKind = kind.startsWith('create') ? 'create' : 'resume';
@@ -2549,7 +2584,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 					options: { update: async () => ({ success: true }) },
 				},
 			} as unknown as CopilotSession;
-			const initialize = (config: ResumeSessionOptions | undefined) => {
+			const initialize = (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 				captured = config;
 				assert.strictEqual(config?.agents?.selected, undefined);
 				reportManagedSettings(config);
@@ -2637,7 +2672,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 	}
 
 	test('filters missing plugin directories on create and resume but propagates inspection failures', async () => {
-		const configs: (ResumeSessionOptions | undefined)[] = [];
+		const configs: (CreateSessionOptions | ResumeSessionOptions | undefined)[] = [];
 		const logService = new CapturingLogService();
 		let denied = false;
 		const inspectionError = new FileOperationError('Access denied', FileOperationResult.FILE_PERMISSION_DENIED);
@@ -2703,7 +2738,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 		const client = {
 			createSession: async (config: CreateSessionOptions) => { configs.push(config); reportManagedSettings(config); return session; },
 			resumeSession: async (_id: string, config: ResumeSessionOptions) => { configs.push(config); reportManagedSettings(config); return session; },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const permissions: IAgentHostManagedSettingsPermissions = { disableBypassPermissionsMode: 'disable', deny: ['Shell'] };
 		const launcher = createTestLauncher(permissions, { [AgentHostMcpConnectorsEnabledConfigKey]: true, [AgentHostByokModelsEnabledConfigKey]: true, [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } });
@@ -2832,7 +2867,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				return session;
 			},
 			deleteSession: async () => { assert.fail('Unexpected deletion'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		};
 		const managedSettingsPermissions: IAgentHostManagedSettingsPermissions = {
 			disableBypassPermissionsMode: 'disable',
@@ -3073,7 +3108,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createLargeOutput: { maxSizeBytes: 20480 },
 				createManagedSettings: { permissions: managedSettingsPermissions },
 				createStrictModelEnforcement: undefined,
-				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				createStreaming: true,
 				createEnableSessionStore: true,
 				createRequestExtensions: true,
@@ -3109,7 +3144,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeLargeOutput: { maxSizeBytes: 20480 },
 				resumeManagedSettings: { permissions: managedSettingsPermissions },
 				resumeStrictModelEnforcement: undefined,
-				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				resumeStreaming: true,
 				resumeEnableSessionStore: true,
 				resumeRequestExtensions: true,
@@ -3239,7 +3274,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 					mcp: { discover: async () => ({ servers: [], errors: [] }) },
 					managedSettings: createUnmanagedCopilotSettings(),
 					account: new class extends mock<CopilotClient['rpc']['account']>() { },
-					sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) },
+					sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } },
 				},
 			};
 			const launcher = createTestLauncher(
@@ -3290,7 +3325,7 @@ suite('CopilotSessionLauncher local index', () => {
 
 	for (const localIndexEnabled of [undefined, false, true]) {
 		test(`honors local indexing on create and resume (${localIndexEnabled ?? 'default'}) but excludes ephemeral sessions`, async () => {
-			const configs: ResumeSessionOptions[] = [];
+			const configs: (CreateSessionOptions | ResumeSessionOptions)[] = [];
 			const session = {
 				sessionId: 'session-1',
 				on: () => () => { },
@@ -3340,7 +3375,14 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 
 	/** Creates and then resumes a session, and returns the ExP assignment each launch supplied. */
 	async function launchAssignments(rootValues: Record<string, unknown>): Promise<unknown[]> {
-		const configs: ResumeSessionOptions[] = [];
+		return (await launchConfigs(rootValues)).map(config => {
+			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
+			return experiments?.assignments;
+		});
+	}
+
+	async function launchConfigs(rootValues: Record<string, unknown>, internalAccount?: () => Promise<boolean>): Promise<(CreateSessionOptions | ResumeSessionOptions)[]> {
+		const configs: (CreateSessionOptions | ResumeSessionOptions)[] = [];
 		const session = {
 			sessionId: 'session-1',
 			on: () => () => { },
@@ -3371,16 +3413,41 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 			activeClientToolSet: new ActiveClientToolSet(),
 			shellManager: undefined,
 			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+			...(internalAccount !== undefined ? { internalAccount } : {}),
 		};
 
 		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
 		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
-
-		return configs.map(config => {
-			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
-			return experiments?.assignments;
-		});
+		return configs;
 	}
+
+	test('turns on Next Action Prediction\'s staff-only runtime flag only for an internal account with the setting on, and otherwise leaves it out', async () => {
+		const flag = async (enabled: boolean, internal?: boolean) => (await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled }, internal === undefined ? undefined : async () => internal)).map(config => Object.hasOwn(config.experiments?.flags ?? {}, 'NEXT_ACTION_PREDICTION') ? config.experiments?.flags?.NEXT_ACTION_PREDICTION : 'absent');
+		assert.deepStrictEqual({
+			internal: await flag(true, true),
+			external: await flag(true, false),
+			unknown: await flag(true),
+			off: await flag(false, true),
+		}, {
+			internal: [true, true],
+			external: ['absent', 'absent'],
+			unknown: ['absent', 'absent'],
+			off: ['absent', 'absent'],
+		});
+	});
+
+	test('a session launched before the internal account lookup answers waits for it and gets the staff-only flag, and never waits with the setting off', async () => {
+		const lookup = new DeferredPromise<boolean>();
+		let asked = 0;
+		const launching = launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: true }, () => { asked++; return lookup.p; });
+		await timeout(0);
+		const askedBeforeAnswer = asked;
+		await lookup.complete(true);
+		const flags = (await launching).map(config => config.experiments?.flags?.NEXT_ACTION_PREDICTION);
+		let askedWhileOff = 0;
+		await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: false }, () => { askedWhileOff++; return new Promise<boolean>(() => { }); });
+		assert.deepStrictEqual({ askedBeforeAnswer, flags, askedWhileOff }, { askedBeforeAnswer: 1, flags: [true, true], askedWhileOff: 0 });
+	});
 
 	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
 		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
@@ -3389,11 +3456,12 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		});
 	}
 
-	test('assigns the adaptive prompt cache arm on create and resume when the setting is on, with or without an assignment context', async () => {
-		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } }];
+	test('assigns the selected adaptive prompt cache arm on create and resume, with or without an assignment context', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select' } }];
 		assert.deepStrictEqual({
-			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true }),
-			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: ' ttl_select ' }),
+			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select', [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			empty: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: '  ' }),
 		}, {
 			withoutContext: [
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
@@ -3403,8 +3471,55 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 			],
+			empty: [undefined, undefined],
 		});
 	});
+
+	test('assigns the context management variant on create and resume, alongside other runtime parameters', async () => {
+		assert.deepStrictEqual({
+			variant: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: ' 300k ', [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			combined: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: 'control', [CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select_refresh' }),
+			empty: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: '  ' }),
+		}, {
+			variant: [
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
+			],
+			combined: [
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+			],
+			empty: [undefined, undefined],
+		});
+	});
+
+	test('assigns the Next Action Prediction rollout only when VS Code\'s experiment has a value, off as well as on', async () => {
+		const assigned = (value: boolean) => ({ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_next_action_prediction: value } }], AssignmentContext: '' });
+		assert.deepStrictEqual({
+			off: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'off' }),
+			on: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'on' }),
+			unset: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: '' }),
+		}, {
+			off: [assigned(false), assigned(false)],
+			on: [assigned(true), assigned(true)],
+			unset: [undefined, undefined],
+		});
+	});
+
+	test('assigns compaction at run end on create and resume only when the setting is on', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_compaction_at_run_end: true } }];
+		assert.deepStrictEqual({
+			on: await launchAssignments({ [CopilotCliConfigKey.CompactionAtRunEnd]: true }),
+			off: await launchAssignments({ [CopilotCliConfigKey.CompactionAtRunEnd]: false }),
+		}, {
+			on: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+			],
+			off: [undefined, undefined],
+		});
+	});
+
 });
 
 suite('CopilotSessionLauncher canvas config', () => {
@@ -3489,7 +3604,7 @@ suite('CopilotSessionLauncher canvas config', () => {
 				return session;
 			},
 			resumeSession: async () => { throw new Error('Unexpected resume'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const launcher = createTestLauncher(undefined, { [AgentHostCanvasesEnabledConfigKey]: true });
 		const plan: CopilotSessionLaunchPlan = {
@@ -3536,7 +3651,7 @@ suite('CopilotSessionLauncher canvas config', () => {
 				return session;
 			},
 			resumeSession: async () => { throw new Error('Unexpected resume'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		} as unknown as CopilotClient;
 		const launcher = createTestLauncher();
 		const plan: CopilotSessionLaunchPlan = {
@@ -3600,7 +3715,7 @@ suite('CopilotSessionLauncher resume fallback', () => {
 				throw new TestSdkError(message, code);
 			},
 			deleteSession: async () => { assert.fail('Unexpected deletion'); },
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 		};
 		return {
 			launcher: createTestLauncher(undefined, {}, logService, sessionOpenTelemetry),
@@ -3776,7 +3891,7 @@ suite('CopilotSessionLauncher execution subagent', () => {
 		let descriptorRequests = 0;
 		let disconnects = 0;
 		let clientToolConfiguration: ICopilotClientToolConfiguration | undefined;
-		const launchConfigurations: (ResumeSessionOptions | undefined)[] = [];
+		const launchConfigurations: (CreateSessionOptions | ResumeSessionOptions | undefined)[] = [];
 		const session = {
 			sessionId: 'execution-session',
 			on: () => () => { },
@@ -3968,7 +4083,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 			sessionId: 'session-1',
 			on: () => () => { },
 			disconnect: async () => { },
-			rpc: { agent: emptyAgentCatalog, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
+			rpc: { agent: emptyAgentCatalog, nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } }, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
 		} as unknown as CopilotSession;
 		const launcher = createTestLauncher();
 		const plan: CopilotSessionLaunchPlan = {
@@ -3987,7 +4102,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4032,7 +4147,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				sessionId: 'session-1',
 				on: () => () => { },
 				disconnect: async () => { },
-				rpc: { agent: emptyAgentCatalog, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
+				rpc: { agent: emptyAgentCatalog, nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } }, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
 			} as unknown as CopilotSession;
 			const launcher = createTestLauncher();
 			const model: ModelSelection = { id: 'gpt-5.6-sol', config: {} };
@@ -4054,6 +4169,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
+					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } },
 				]);
 			} finally {
 				wrapper.dispose();
@@ -4601,6 +4717,29 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual(changes.map(tools => isDeepStrictEqual(appliedConfiguration.sessionConfig, appliedConfiguration.resolve(tools).sessionConfig)), [true, true, false, false, false, true, false]);
 	});
 
+	test('translates custom-agent handoffs only when the feature is enabled', async () => {
+		const store = disposables.add(new DisposableStore());
+		const uri = URI.file('/workspace/.github/agents/planner.agent.md');
+		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
+			discoveredAgents: [toParsedAgent({ uri, name: 'Planner' })],
+			additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {},
+		};
+		const results = [];
+		for (const enabled of [undefined, false, true]) {
+			const config = await buildResumeConfig(createLauncher(store, {
+				[AgentHostHandoffsEnabledConfigKey]: enabled,
+			}, '---\nname: Planner\ntools: [read_file]\nhandoffs: [{ label: Implement, agent: agent, prompt: Implement the plan. }]\n---\nPlan.'), undefined, snapshot);
+			const agent = config.agents?.definitions?.find(agent => agent.name === getSdkCustomAgentName(uri));
+			assert.ok(agent);
+			results.push({ hasHandoffInstructions: agent.prompt.includes('## Handoffs'), tools: agent.tools });
+		}
+		assert.deepStrictEqual(results, [
+			{ hasHandoffInstructions: false, tools: ['read_file'] },
+			{ hasHandoffInstructions: false, tools: ['read_file'] },
+			{ hasHandoffInstructions: true, tools: ['read_file', 'request_agent_handoff'] },
+		]);
+	});
+
 	test('sends the hooks of custom agents only when every session folder is trusted', async () => {
 		const store = disposables.add(new DisposableStore());
 		const workspaceAgent = URI.file('/workspace/.github/agents/guard.agent.md');
@@ -4802,6 +4941,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			DETACH_LONG_LIVED_SERVICES: true,
 			copilot_swe_agent_memory_in_repo_store: false,
 			SECURITY_REVIEW_FINE_TUNED_MODEL: false,
+			CODE_REVIEW_PLUGIN: false,
 			...hydraFusionFeatureFlags,
 		};
 
@@ -4818,16 +4958,19 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('enables repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+	test('enables repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 		const store = disposables.add(new DisposableStore());
 		const defaultConfig = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
+		const optOut = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.IndexedSearch]: false }), { id: 'gpt-5' });
 		const legacyOptOut = await buildResumeConfig(createLauncher(store, { tgrep: false }), { id: 'gpt-5' });
 
 		assert.deepStrictEqual({
 			default: defaultConfig.experiments?.flags?.TGREP,
+			optOut: optOut.experiments?.flags?.TGREP,
 			legacyOptOut: legacyOptOut.experiments?.flags?.TGREP,
 		}, {
 			default: true,
+			optOut: false,
 			legacyOptOut: true,
 		});
 	});
@@ -4946,6 +5089,34 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual({
 			notOptedIn: await flag({}),
 			optedIn: await flag({ [CopilotCliConfigKey.SecurityReviewSecretDetection]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
+	test('sends the HydraFusion history scoring flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'hydrafusion' })).experiments?.flags?.HYDRAFUSION_HISTORY_SCORING;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.HydraFusionHistoryScoring]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
+	test('sends the code review agent flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'gpt-5' })).experiments?.flags?.CODE_REVIEW_PLUGIN;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.CodeReviewAgent]: true }),
 		}, {
 			notOptedIn: false,
 			optedIn: true,
@@ -5226,30 +5397,32 @@ suite('CopilotSessionLauncher resume config', () => {
 		store.dispose();
 	});
 
-	test('tool search gates on the forwarded toolSearch tool, model support, and the family alias', async () => {
+	test('tool search follows the forwarded toolSearch tool, whatever the model', async () => {
 		const store = new DisposableStore();
 		const snapshotWith = (tools: IActiveClientSnapshot['tools']) => ({ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} });
 		const searchSnapshot = snapshotWith([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]);
+		const otherToolSnapshot = snapshotWith([{ name: 'get_magic_word', description: 'Magic word', inputSchema: { type: 'object' as const, properties: {} } }]);
 		const toolSearchOf = async (values: SchemaValues<typeof copilotCliConfigSchema.definition>, model: ModelSelection, snapshot = searchSnapshot) =>
 			(await buildResumeConfig(createLauncher(store, values), model, snapshot)).tools?.search;
 
 		assert.deepStrictEqual(
 			[
-				// toolSearch turned off in Chat Customizations → disabled even on a supported model
+				// toolSearch turned off in Chat Customizations → disabled
+				await toolSearchOf({}, { id: 'claude-opus-4.8' }, otherToolSnapshot),
+				// no client tools at launch (e.g. a detached resume) → left to the runtime's default
 				await toolSearchOf({}, { id: 'claude-opus-4.8' }, snapshotWith([])),
-				// unsupported model → disabled even with toolSearch forwarded
+				// no client tools, but a model filter excludes tool search → disabled
+				await toolSearchOf({ modelCapabilityOverrides: { 'claude-opus-4.8': { excludedTools: [CLIENT_TOOL_SEARCH_REFERENCE_NAME] } } }, { id: 'claude-opus-4.8' }, snapshotWith([])),
+				// the runtime decides per request for the serving model, so a model the host does not know still
+				// enables it: `enabled: false` would also disable it for subagents on models that support it
 				await toolSearchOf({}, { id: 'preview-model-x' }),
-				// supported future Claude and GPT-6 families enable tool search directly
-				await toolSearchOf({}, { id: 'claude-opus-5.5' }),
+				await toolSearchOf({}, { id: 'gemini-4-hydrogen' }),
 				await toolSearchOf({}, { id: 'gpt-6-luna' }),
-				await toolSearchOf({}, { id: 'hydrafusion' }),
-				// a family alias makes an unsupported preview model tool-search-capable
-				await toolSearchOf({ modelCapabilityOverrides: { 'preview-model-x': { family: 'claude-opus-4.8' } } }, { id: 'preview-model-x' }),
 			],
 			[
 				{ enabled: false },
+				undefined,
 				{ enabled: false },
-				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
@@ -5382,7 +5555,7 @@ suite('CopilotSessionLauncher auto tier', () => {
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async config => {
 				capiCalls.push(config.github?.capi);
 				return session;
@@ -5520,11 +5693,9 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	const trusted = (...uris: URI[]): IAgentHostWorkspaceTrust => ({ enabled: true, trustedUris: uris.map(uri => uri.toString()) });
 
 	/**
-	 * Launches a session and returns, per SDK call, the `trustWorkingDirectory`
-	 * it was opened with (`'absent'` when the field is left out), plus the
-	 * grant the session wrapper recorded.
+	 * Records open-time options, any post-resume folder grant, and the grant the wrapper recorded.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean, grantAccepted = true): Promise<{ calls: string[]; recorded: string | undefined }> {
 		const calls: string[] = [];
 		const record = (config: CreateSessionOptions | undefined) => calls.push({
 			hostHooks: () => String(config?.hooks?.enableHostHooks),
@@ -5538,10 +5709,20 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			rpc: {
 				agent: emptyAgentCatalog,
 				options: { update: async () => ({ success: true }) },
+				permissions: {
+					folderTrust: {
+						addSessionTrusted: async ({ path }: { path: string }) => {
+							if (capture === 'trust') {
+								calls.push(`grant ${path}`);
+							}
+							return { success: grantAccepted };
+						},
+					},
+				},
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
-			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async config => {
 				record(config);
 				return session;
@@ -5600,12 +5781,18 @@ suite('CopilotSessionLauncher working directory trust', () => {
 		});
 	});
 
-	test('never grants trust on resume, but grants it when an empty session falls back to create', async () => {
+	test('grants only session trust after resuming a trusted folder, without blocking untrusted or refused resumes', async () => {
 		assert.deepStrictEqual({
-			resume: await trustFor('resume', trusted(folder)),
+			resumeTrusted: await trustFor('resume', trusted(folder)),
+			resumeUntrusted: await trustFor('resume', trusted(URI.file('/repos/other'))),
+			resumeScratch: await trustFor('resume', trusted(folder), { workspaceless: true }),
+			resumeRefused: await trustFor('resume', trusted(folder), undefined, 'trust', undefined, false),
 			fallback: await trustFor('fallback', trusted(folder)),
 		}, {
-			resume: { calls: ['absent'], recorded: undefined },
+			resumeTrusted: { calls: ['absent', `grant ${folder.fsPath}`], recorded: 'session' },
+			resumeUntrusted: { calls: ['absent'], recorded: undefined },
+			resumeScratch: { calls: ['absent'], recorded: undefined },
+			resumeRefused: { calls: ['absent', `grant ${folder.fsPath}`], recorded: undefined },
 			fallback: { calls: ['absent', 'session'], recorded: 'session' },
 		});
 	});

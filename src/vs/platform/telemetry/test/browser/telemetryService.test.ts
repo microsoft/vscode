@@ -13,6 +13,7 @@ import { TestConfigurationService } from '../../../configuration/test/common/tes
 import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
 import ErrorTelemetry from '../../browser/errorTelemetry.js';
+import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, toAssignmentContextTelemetry } from '../../common/assignmentContext.js';
 import { TelemetryConfiguration, TelemetryLevel } from '../../common/telemetry.js';
 import { ITelemetryServiceConfig, TelemetryService } from '../../common/telemetryService.js';
 import { ITelemetryAppender, NullAppender } from '../../common/telemetryUtils.js';
@@ -290,6 +291,28 @@ suite('TelemetryService', () => {
 		service.setCommonProperty('common.msftInternal', true);
 
 		assert.deepStrictEqual({ beforeSet, afterSet: service.msftInternal }, { beforeSet: undefined, afterSet: true });
+
+		service.dispose();
+	});
+
+	test('an event\'s own assignment context replaces the service-wide one', function () {
+		const testAppender = new TestTelemetryAppender();
+		const service = new TelemetryService({
+			appenders: [testAppender],
+		}, new TestConfigurationService(), TestProductService);
+
+		service.publicLog('eventWithoutAny', { value: 1, ...toAssignmentContextTelemetry(undefined) });
+		service.publicLog('eventOfWindow', { value: 2, ...toAssignmentContextTelemetry('window:1;') });
+		service.setExperimentProperty(ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, 'service:1;');
+		service.publicLog('eventOfService', { value: 3 });
+		service.publicLog('eventOfOtherWindow', { value: 4, ...toAssignmentContextTelemetry('window:2;') });
+
+		assert.deepStrictEqual(testAppender.events.map(event => ({ eventName: event.eventName, data: { ...event.data } })), [
+			{ eventName: 'eventWithoutAny', data: { value: 1 } },
+			{ eventName: 'eventOfWindow', data: { value: 2, [ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY]: 'window:1;' } },
+			{ eventName: 'eventOfService', data: { value: 3, [ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY]: 'service:1;' } },
+			{ eventName: 'eventOfOtherWindow', data: { value: 4, [ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY]: 'window:2;' } },
+		]);
 
 		service.dispose();
 	});

@@ -9,9 +9,7 @@ import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, IReader, ISettableObservable, ITransaction, autorun, derived, observableSignal, observableSignalFromEvent, observableValue, transaction, waitForState } from '../../../../base/common/observable.js';
 import { IDiffProviderFactoryService } from './diffProviderFactoryService.js';
 import { filterWithPrevious } from './utils.js';
-import { readHotReloadableExport } from '../../../../base/common/hotReloadHelpers.js';
 import { ISerializedLineRange, LineRange, LineRangeSet } from '../../../common/core/ranges/lineRange.js';
-import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import { IDocumentDiff } from '../../../common/diff/documentDiffProvider.js';
 import { MovedText } from '../../../common/diff/linesDiffComputer.js';
 import { DetailedLineRangeMapping, LineRangeMapping, RangeMapping } from '../../../common/diff/rangeMapping.js';
@@ -20,7 +18,6 @@ import { ITextModel } from '../../../common/model.js';
 import { TextEditInfo } from '../../../common/model/bracketPairsTextModelPart/bracketPairsTree/beforeEditPositionMapper.js';
 import { combineTextEditInfos } from '../../../common/model/bracketPairsTextModelPart/bracketPairsTree/combineTextEditInfos.js';
 import { DiffEditorOptions } from './diffEditorOptions.js';
-import { optimizeSequenceDiffs } from '../../../common/diff/defaultLinesDiffComputer/heuristicSequenceOptimizations.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { groupAdjacentBy } from '../../../../base/common/arrays.js';
 import { softAssert } from '../../../../base/common/assert.js';
@@ -273,9 +270,6 @@ export class DiffEditorViewModel extends Disposable implements IDiffEditorViewMo
 			contentChangedSignal.read(reader);
 			const documentDiffProvider = this._diffProvider.read(reader);
 			documentDiffProvider.onChangeSignal.read(reader);
-
-			readHotReloadableExport(DefaultLinesDiffComputer, reader);
-			readHotReloadableExport(optimizeSequenceDiffs, reader);
 
 			this._isDiffUpToDate.set(false, undefined);
 

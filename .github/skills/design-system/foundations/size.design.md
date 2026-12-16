@@ -2,8 +2,6 @@
 title: "Size"
 kind: "foundation"
 isDraft: true
-order: 10
-presentation: "foundations"
 ---
 
 # Size
@@ -12,7 +10,6 @@ presentation: "foundations"
 
 Keep actions recognizable by choosing icon dimensions for their context while preserving usable targets. This topic covers shared glyph sizes, not component, pane, or text sizing.
 
-<a id="size-glyphs"></a>
 ## Choose a glyph size
 
 Apply [Sameness signals sameness](principles.design.md#6-sameness-signals-sameness) by keeping equivalent icons at the same density. Reuse the component's existing icon and target treatment first.
@@ -26,12 +23,10 @@ Glyph size is not a hit target. A smaller icon must not shrink its component's i
 
 Compact CSS dimensions alone do not select the optically tuned glyph. Use the registered `*Compact` variant when available, and update any selectors that depend on the original glyph class. If no compact variant exists, retain the regular glyph at 12px. Follow [Codicon size guidance](../../../instructions/design-tokens.instructions.md#codicon-size) for dependent selectors.
 
-<a id="size-reference"></a>
 ## Size reference
 
 The specimens resolve base and compact dimensions from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). Use [Codicon definitions](../../../../src/vs/base/common/codicons.ts) to check which compact variants exist.
 
-<a id="size-guidance"></a>
 ## Build and review
 
 - Equivalent actions use the same icon density.
