@@ -948,6 +948,7 @@ export class TestEditorGroupsService implements IEditorGroupsService {
 	readonly onDidChangeGroupIndex: Event<IEditorGroup> = Event.None;
 	readonly onDidChangeGroupLabel: Event<IEditorGroup> = Event.None;
 	readonly onDidChangeGroupLocked: Event<IEditorGroup> = Event.None;
+	readonly onWillChangeGroupMaximized: Event<boolean> = Event.None;
 	readonly onDidChangeGroupMaximized: Event<boolean> = Event.None;
 	readonly onDidFocus: Event<void> = Event.None;
 	readonly onDidLayout: Event<IDimension> = Event.None;

@@ -113,7 +113,7 @@ suite('ContextView', () => {
 	});
 
 	test('hide() delays render disposal for close animations', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const container = $('.container');
 		container.classList.add('modern-ui', 'monaco-enable-motion');
 		const contextView = new ContextView(container, ContextViewDOMPosition.ABSOLUTE);
@@ -178,7 +178,7 @@ suite('ContextView', () => {
 			{ name: 'legacy motion', classes: 'monaco-enable-motion', animate: false },
 		]) {
 			test(`menu closing motion with ${name} in DOM position ${domPosition}`, () => {
-				const clock = sinon.useFakeTimers();
+				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				const container = $('.container');
 				container.classList.add(...classes.split(' '));
 				const contextView = store.add(new ContextView(container, domPosition));

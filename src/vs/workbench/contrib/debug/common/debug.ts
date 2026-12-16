@@ -841,6 +841,7 @@ export interface IDebugConfiguration {
 	showInlineBreakpointCandidates: boolean;
 	confirmOnExit: 'always' | 'never';
 	disassemblyView: {
+		closeOnEnd: boolean;
 		showSourceCode: boolean;
 	};
 	autoExpandLazyVariables: 'auto' | 'off' | 'on';

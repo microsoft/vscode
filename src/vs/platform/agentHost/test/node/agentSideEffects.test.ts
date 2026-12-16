@@ -6725,7 +6725,7 @@ suite('AgentSideEffects', () => {
 					pendingConfirmations: stateManager.getSessionState(defaultChatUri)?.activeTurn?.responseParts.filter(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.PendingConfirmation).length,
 				}, {
 					response: autoApproved
-						? { approved: true, context: { decisionSource: 'host_policy' } }
+						? { approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting } }
 						: { approved: false, context: { decisionSource: 'unattended_fallback', userNotAvailable: true } },
 					pendingConfirmations: 0,
 				});
@@ -7136,7 +7136,7 @@ suite('AgentSideEffects', () => {
 			sideEffects.handleAction(chatUri, confirmation, 'test-client', undefined, undefined, false, 7);
 
 			assert.deepStrictEqual(responses, [
-				['tc-peer-perm', true, { decisionSource: 'human_response', selectedOptionId: 'allow-session', origin: { clientId: 'test-client', clientSeq: 7 } }],
+				['tc-peer-perm', true, { decisionSource: 'human_response', selectedOptionId: 'allow-session', confirmed: ToolCallConfirmationReason.UserAction, origin: { clientId: 'test-client', clientSeq: 7 } }],
 			]);
 			assert.deepStrictEqual(stateManager.getSessionState(sessionUri.toString())?.config?.values[SessionConfigKey.Permissions], { allow: ['write'], deny: [] });
 		});
@@ -9815,7 +9815,7 @@ suite('AgentSideEffects', () => {
 				responses,
 				permissions: stateManager.getSessionState(sessionUri.toString())?.config?.values.permissions,
 			}, {
-				responses: [['sampling-1', true, { selectedOptionId: 'allow-sampling-always', origin: undefined }]],
+				responses: [['sampling-1', true, { selectedOptionId: 'allow-sampling-always', confirmed: ToolCallConfirmationReason.UserAction, origin: undefined }]],
 				permissions: undefined,
 			});
 		});
