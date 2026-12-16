@@ -114,12 +114,12 @@ suite('ChatAttachmentModel', () => {
 			provider,
 			events,
 			/** Moves a resource as the Explorer does, along with any `others`. */
-			move: async (source: string, target: string | URI, options?: { overwrite?: boolean; onWillMove?: () => void | Promise<void>; others?: [string, URI][] }) => {
+			move: async (source: string, target: string | URI, options?: { overwrite?: boolean; onWillMove?: () => void | Promise<void>; others?: [string | URI, URI][] }) => {
 				onWillMove = options?.onWillMove;
 				try {
 					await workingCopyFileService.move([
 						{ file: { source: file(source), target: URI.isUri(target) ? target : file(target) }, overwrite: options?.overwrite },
-						...(options?.others ?? []).map(([source, target]) => ({ file: { source: file(source), target } })),
+						...(options?.others ?? []).map(([source, target]) => ({ file: { source: URI.isUri(source) ? source : file(source), target }, overwrite: options?.overwrite })),
 					], CancellationToken.None);
 					return 'moved';
 				} catch {
@@ -277,6 +277,55 @@ suite('ChatAttachmentModel', () => {
 			attachments: ['file a.ts /a.ts (other:/a.ts)', 'file b.ts /b.ts (other:/b.ts)', 'file c.ts /ws/c.ts (file:///ws/c.ts)'],
 			watched: ['/ws/c.ts'],
 			otherCase: '/ws/moved/a.ts',
+		});
+	});
+
+	test('an attachment follows a move to another file system and the moves of the same operation that come after it', async () => {
+		const { model, fileService, move, state } = await createModel(['/ws/a.ts', '/ws/dir/x.ts', '/ws/dir/keep.ts']);
+		store.add(fileService.registerProvider('other', store.add(new InMemoryFileSystemProvider())));
+		const target = (path: string) => URI.from({ scheme: 'other', path });
+		await fileService.writeFile(target('/b.ts'), VSBuffer.fromString('b'));
+		await model.addFile(file('/ws/a.ts'));
+		await model.addFile(file('/ws/dir/x.ts'));
+		await model.addFile(file('/ws/dir/keep.ts'));
+
+		// The file is copied onto another one that is then renamed, and a file of the copied folder is renamed in it.
+		const results = [
+			await move('/ws/a.ts', target('/b.ts'), { overwrite: true, others: [[target('/b.ts'), target('/c.ts')]] }),
+			await move('/ws/dir', target('/dir'), { others: [[target('/dir/x.ts'), target('/dir/y.ts')]] }),
+		];
+
+		assert.deepStrictEqual({ results, ...state() }, {
+			results: ['moved', 'moved'],
+			attachments: ['file c.ts /c.ts (other:/c.ts)', 'file y.ts /dir/y.ts (other:/dir/y.ts)', 'file keep.ts /dir/keep.ts (other:/dir/keep.ts)'],
+			watched: [],
+		});
+	});
+
+	test('the moves of an operation that come after a move to another file system leave the moved file where that took it', async () => {
+		const { model, fileService, move, state } = await createModel(['/ws/a.ts', '/ws/c.ts', '/ws/src/d.ts', '/ws/src/e.ts', '/ws/f.ts']);
+		store.add(fileService.registerProvider('other', store.add(new InMemoryFileSystemProvider())));
+		const target = (path: string) => URI.from({ scheme: 'other', path });
+		await fileService.writeFile(target('/g.ts'), VSBuffer.fromString('g'));
+		await fileService.writeFile(target('/x.ts'), VSBuffer.fromString('x'));
+		await model.addFile(file('/ws/a.ts'));
+		await model.addFile(file('/ws/c.ts'));
+		await model.addFile(file('/ws/src/d.ts'));
+		await model.addFile(file('/ws/f.ts'));
+
+		const results = [
+			// Another file takes the place of the one that was moved away.
+			await move('/ws/a.ts', target('/b.ts'), { overwrite: true, others: [['/ws/c.ts', file('/ws/a.ts')]] }),
+			// The folder that the file was in is renamed.
+			await move('/ws/src/d.ts', target('/d.ts'), { others: [['/ws/src', file('/ws/archive')]] }),
+			// The file moves on to the first file system, and another file takes its place on the other one.
+			await move('/ws/f.ts', target('/g.ts'), { overwrite: true, others: [[target('/g.ts'), file('/ws/h.ts')], [target('/x.ts'), target('/g.ts')]] }),
+		];
+
+		assert.deepStrictEqual({ results, ...state() }, {
+			results: ['moved', 'moved', 'moved'],
+			attachments: ['file b.ts /b.ts (other:/b.ts)', 'file a.ts /ws/a.ts (file:///ws/a.ts)', 'file d.ts /d.ts (other:/d.ts)', 'file h.ts /ws/h.ts (file:///ws/h.ts)'],
+			watched: ['/ws/a.ts', '/ws/h.ts'],
 		});
 	});
 

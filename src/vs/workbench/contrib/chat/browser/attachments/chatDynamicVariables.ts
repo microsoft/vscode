@@ -17,7 +17,7 @@ import { Action2, registerAction2 } from '../../../../../platform/actions/common
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { moveFileDynamicVariable } from '../../common/attachments/chatAttachmentMove.js';
+import { getMovedFileId, moveFileDynamicVariable } from '../../common/attachments/chatAttachmentMove.js';
 import { IChatRequestVariableEntry, isImageVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatRequestVariableValue, IDynamicVariable, toAttachedContextDynamicVariable } from '../../common/attachments/chatVariables.js';
 import { IChatWidget } from '../chat.js';
@@ -275,6 +275,14 @@ export class ChatDynamicVariableModel extends Disposable implements IChatWidgetC
 	addReference(ref: IDynamicVariable, replaceCoveredReferences = false): void {
 		if (!isValidEditorRange(ref.range)) {
 			return;
+		}
+
+		if (ref.isFile || ref.isDirectory) {
+			// A file that was moved onto the resource is referred to by another id when that of the resource was taken.
+			const movedId = getMovedFileId(ref.id);
+			if (this._variables.some(existing => existing.id === movedId) || this.widget.input.attachmentModel.attachments.some(attachment => attachment.id === movedId)) {
+				ref = { ...ref, id: movedId };
+			}
 		}
 
 		const existingAttachment = this.widget.input.attachmentModel.attachments.find(attachment => attachment.id === ref.id && !attachment.range);

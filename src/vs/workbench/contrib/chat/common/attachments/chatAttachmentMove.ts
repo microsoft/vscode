@@ -23,6 +23,15 @@ export type ReservedIdPredicate = (id: string) => boolean;
 /** The prefix of the id of a file whose resource has a reserved id, see {@link ReservedIdPredicate}. */
 const movedFileIdPrefix = 'vscode.file/';
 
+/**
+ * The id of a file or folder that was moved to a resource whose id is
+ * reserved, from the id that attaching that resource gives it, so that
+ * referring to the resource again refers to what is there already.
+ */
+export function getMovedFileId(id: string): string {
+	return movedFileIdPrefix + id;
+}
+
 /** The id of an attachment or reference of `from` once it is at `to`, or the id that it has when that is not derived from its resource. */
 function getMovedId(id: string, from: URI, to: URI, isReservedId: ReservedIdPredicate | undefined): string {
 	const resourceId = id.startsWith(movedFileIdPrefix) ? id.substring(movedFileIdPrefix.length) : id;

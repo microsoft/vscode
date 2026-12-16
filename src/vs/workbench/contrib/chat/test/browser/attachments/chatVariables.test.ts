@@ -289,6 +289,25 @@ suite('ChatDynamicVariableModel', () => {
 		assert.deepStrictEqual(model.variables, [toAttachedContextDynamicVariable(attachments[0], new Range(1, 1, 1, 11))]);
 	});
 
+	test('another reference to a file that was moved onto the path of a removed image refers to the same file', () => {
+		const { model, onDidMoveResource } = createDynamicVariableModel('#file:logo.png #file:logo.png #file:other.png');
+		const source = URI.file('/ws/src/logo.png');
+		const target = URI.file('/ws/dst/logo.png');
+		const other = URI.file('/ws/other.png');
+		model.addReference({ id: source.toString(), isFile: true, range: new Range(1, 1, 1, 15), data: source });
+		// The snapshot of an image at the target, which undo can restore, keeps the id of the target.
+		onDidMoveResource.fire({
+			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
+			renamed: new Map(),
+			isReservedId: id => id === target.toString(),
+		});
+
+		model.addReference({ id: target.toString(), isFile: true, range: new Range(1, 16, 1, 30), data: target });
+		model.addReference({ id: other.toString(), isFile: true, range: new Range(1, 31, 1, 46), data: other });
+
+		assert.deepStrictEqual(model.variables.map(reference => reference.id), ['vscode.file/file:///ws/dst/logo.png', 'vscode.file/file:///ws/dst/logo.png', 'file:///ws/other.png']);
+	});
+
 	test('references to a file that was moved refer to where it is now', () => {
 		const { model, attachments, onDidMoveResource } = createDynamicVariableModel('#file:a.ts #file:a.ts:1-2 #attachment:a.ts #file:b.ts');
 		const source = URI.file('/ws/a.ts');

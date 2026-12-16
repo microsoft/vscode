@@ -50,12 +50,6 @@ interface IPendingMove {
 	readonly filesBySource: ReadonlyMap<string, readonly IMovedFile[]>;
 	/** The files that the file service reported as moved so far. */
 	readonly completed: Set<IMovedFile>;
-	/**
-	 * The files that the file service reported as copied so far, as it does for
-	 * a move to another file system, which deletes the source afterwards, with
-	 * whether what was copied is a folder.
-	 */
-	readonly copied: Map<IMovedFile, boolean>;
 	/** The attachments that were reported as deleted, by id, with the resource that the report is about. */
 	readonly deleted: Map<string, URI>;
 }
@@ -92,14 +86,11 @@ export class ChatAttachmentModel extends Disposable {
 	) {
 		super();
 
-		// Only a move that succeeded reports where it took the resource.
+		// Only a move that succeeded reports where it took the resource. A move to another file system is
+		// reported as a copy once it deleted its source, which only the operation that asked for the move tells from one.
 		this._register(this.fileService.onDidRunOperation(e => {
-			if (e.isOperation(FileOperation.MOVE)) {
+			if (e.isOperation(FileOperation.MOVE) || (e.isOperation(FileOperation.COPY) && this._getPendingFiles(e.resource, e.target.resource).length)) {
 				this._moveResource(e.resource, e.target.resource, e.target.isDirectory);
-			} else if (e.isOperation(FileOperation.COPY)) {
-				for (const { move, file } of this._getPendingFiles(e.resource, e.target.resource)) {
-					move.copied.set(file, e.target.isDirectory);
-				}
 			}
 		}));
 		// The file watchers can report the source of a move as deleted before the move reports its target.
@@ -107,7 +98,7 @@ export class ChatAttachmentModel extends Disposable {
 			if (e.operation === FileOperation.MOVE) {
 				const files = e.files.flatMap(({ source, target }) => source ? [{ source, target }] : []);
 				const filesBySource = groupByMap(files, file => this.uriIdentityService.extUri.getComparisonKey(file.source));
-				this._pendingMoves.set(e.correlationId, { files, filesBySource, completed: new Set(), copied: new Map(), deleted: new Map() });
+				this._pendingMoves.set(e.correlationId, { files, filesBySource, completed: new Set(), deleted: new Map() });
 			}
 		}));
 		this._register(workingCopyFileService.onDidRunWorkingCopyFileOperation(e => this._endPendingMove(e.correlationId, true).then(undefined, onUnexpectedError)));
@@ -150,16 +141,10 @@ export class ChatAttachmentModel extends Disposable {
 			return;
 		}
 		try {
-			// A move to another file system is reported as a copy, which only the operation tells from one:
-			// it moved the file when it succeeded, or when it failed after the copy took the place of its source.
 			for (const file of move.files) {
-				if (move.completed.has(file) || !(succeeded || (move.copied.has(file) && !await this.fileService.exists(file.source)))) {
-					continue;
+				if (succeeded && !move.completed.has(file)) {
+					this._moveResource(file.source, file.target);
 				}
-				if (this._store.isDisposed) {
-					return;
-				}
-				this._moveResource(file.source, file.target, move.copied.get(file));
 			}
 		} finally {
 			// Deletions are held back until every file of the move is where it ended up.
