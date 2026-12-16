@@ -7,8 +7,9 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
-import { Event } from '../../../../../base/common/event.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
@@ -19,9 +20,10 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
-import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
+import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import '../../browser/unwrapped.contribution.js';
 import { OPEN_UNWRAPPED_COMMAND_ID, renderUnwrappedCard } from '../../browser/unwrappedCard.js';
 import { UnwrappedEditor, UnwrappedEditorInput } from '../../browser/unwrappedEditor.js';
@@ -36,9 +38,9 @@ suite('VS Code Unwrapped opening', () => {
 	});
 	teardown(() => sinon.restore());
 
-	function runOpenCommand(instantiationService: TestInstantiationService) {
+	function runOpenCommand(instantiationService: TestInstantiationService, options?: { entrance: 'mirage' }) {
 		instantiationService.stub(IConfigurationService, configurationService);
-		return instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_UNWRAPPED_COMMAND_ID)!.handler);
+		return instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_UNWRAPPED_COMMAND_ID)!.handler, options);
 	}
 
 	async function setEnabled(enabled: boolean, setting = unwrappedEnabledSetting) {
@@ -85,6 +87,37 @@ suite('VS Code Unwrapped opening', () => {
 		await runOpenCommand(instantiationService);
 
 		assert.strictEqual(setPartHidden.callCount, 0);
+	});
+
+	test('mirage restores split editors and only the parts it still owns when the story closes', async () => {
+		await setEnabled(true, unwrappedImmersiveSetting);
+		const services = store.add(new TestInstantiationService());
+		const input = store.add(UnwrappedEditorInput.instance);
+		const group = upcastPartial<IEditorGroup>({ activeEditor: input, onDidActiveEditorChange: Event.None, onWillDispose: Event.None });
+		let maximized = false;
+		const part = upcastPartial<IEditorPart>({
+			count: 2, hasMaximizedGroup: () => maximized, onDidChangeGroupMaximized: Event.None,
+			toggleMaximizeGroup: () => maximized = !maximized,
+		});
+		services.stub(IEditorGroupsService, { mainPart: part, getPart: () => part });
+		const editor = Object.assign(sinon.createStubInstance(UnwrappedEditor), { group });
+		services.stub(IEditorService, { openEditor: sinon.stub().resolves(editor) });
+		const visibility = store.add(new Emitter<IPartVisibilityChangeEvent>());
+		const visible = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
+		services.stub(IWorkbenchLayoutService, {
+			isVisible: id => visible.has(id),
+			setPartHidden: (hide, id) => hide ? visible.delete(id) : visible.add(id),
+			isAuxiliaryBarMaximized: () => false, isPanelMaximized: () => false, isEditorHiddenByChat: () => false,
+			hasChatPart: () => true, onDidChangeChatPartVisibility: Event.None, onDidChangePartVisibility: visibility.event,
+		});
+		await runOpenCommand(services, { entrance: 'mirage' });
+		const during = { maximized, visible: [...visible] };
+		visibility.fire({ partId: Parts.PANEL_PART, visible: true });
+		visibility.fire({ partId: Parts.PANEL_PART, visible: false });
+		input.dispose();
+		assert.deepStrictEqual({ during, maximized, visible }, {
+			during: { maximized: true, visible: [] }, maximized: false, visible: new Set([Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]),
+		});
 	});
 
 	test('does not open an editor when Unwrapped is disabled', async () => {
@@ -162,6 +195,7 @@ suite('VS Code Unwrapped opening', () => {
 		services.stub(IThemeService, { getColorTheme: () => new TestColorTheme(), onDidColorThemeChange: Event.None });
 		services.stub(IAccessibilityService, new TestAccessibilityService());
 		const container = mainWindow.document.createElement('div');
+		services.stub(IWorkbenchLayoutService, { getContainer: () => container });
 		const neighbor = container.appendChild(mainWindow.document.createElement('p'));
 		store.add(renderUnwrappedCard(container, commands, configurationService, services, () => { }));
 		await setEnabled(true, unwrappedImmersiveSetting);
@@ -175,5 +209,32 @@ suite('VS Code Unwrapped opening', () => {
 			legacy: container.firstElementChild?.classList.contains('welcome-unwrapped-card'),
 			neighbor: neighbor.previousElementSibling === container.firstElementChild,
 		}, { calls: [[OPEN_UNWRAPPED_COMMAND_ID, { entrance: 'mirage' }]], legacy: true, neighbor: true });
+	});
+
+	test('disposing during a double activation cancels the flood and restores the host filter', async () => {
+		await setEnabled(true, unwrappedImmersiveSetting);
+		const root = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => root.remove()));
+		const panel = root.appendChild(mainWindow.document.createElement('div'));
+		panel.className = 'part';
+		panel.style.filter = 'contrast(1.2)';
+		const services = store.add(new TestInstantiationService());
+		const executeCommand = sinon.stub().resolves();
+		const commands = services.stub(ICommandService, { executeCommand });
+		services.stub(IWorkbenchLayoutService, { getContainer: () => root });
+		services.stub(IThemeService, { getColorTheme: () => new TestColorTheme(), onDidColorThemeChange: Event.None });
+		services.stub(IAccessibilityService, new class extends TestAccessibilityService {
+			override isMotionReduced() { return false; }
+		});
+		const card = store.add(renderUnwrappedCard(panel, commands, configurationService, services, () => { }));
+		const banner = panel.firstElementChild;
+		assert.ok(banner instanceof mainWindow.HTMLButtonElement);
+		banner.click();
+		banner.click();
+		const during = root.childElementCount;
+		card.dispose();
+		await Promise.resolve();
+		assert.deepStrictEqual({ during, after: root.childElementCount, filter: panel.style.filter, calls: executeCommand.callCount },
+			{ during: 2, after: 1, filter: 'contrast(1.2)', calls: 0 });
 	});
 });

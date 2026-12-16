@@ -95,8 +95,10 @@ export class UnwrappedWater {
 		}
 	}
 
-	draw(time: number, pointer?: { x: number; y: number }): void {
-		const { context, width, height } = this;
+	draw(time: number, pointer?: { x: number; y: number }, frame?: { width: number; height: number; expansion: number }): void {
+		const { context } = this;
+		const width = frame?.width ?? this.width;
+		const height = frame?.height ?? this.height;
 		if (!context || !width || !height) {
 			return;
 		}
@@ -107,18 +109,20 @@ export class UnwrappedWater {
 		const h = Math.ceil(cellHeight * ratio);
 		const dark = isDark(this.theme.type);
 		const contrast = isHighContrast(this.theme.type);
-		const narrow = width < 248;
-		const horizon = Math.round(height * (narrow ? 0.65 : 0.55) / cellHeight) * cellHeight;
-		const sun = width * (narrow ? 0.8 : 0.78);
-		const radius = Math.min(height * (narrow ? 0.17 : 0.24), width * 0.14);
+		const expansion = frame?.expansion ?? 0;
+		const narrow = clamp((274 - width) / 30, 0, 1) * (1 - expansion);
+		const horizon = Math.round(height * (0.55 + 0.1 * narrow) / cellHeight) * cellHeight;
+		const sun = width * (0.78 + narrow * 0.02 - expansion * 0.28);
+		const radius = Math.min(height * (0.24 - narrow * 0.07 - expansion * 0.09), width * 0.14);
 		const seconds = time / 1000;
 
 		for (let column = 0; column * cellWidth < width; column++) {
 			const x = (column + 0.5) * cellWidth;
 			const dx = x - sun;
 			const shore = Math.min(1, Math.abs(dx) / (radius * 2.8));
-			const far = height * shore * (0.15 + 0.085 * Math.sin(x / 39) + 0.04 * Math.sin(x / 13) + 0.045 * grain(column, 2));
-			const near = height * shore * (0.045 + 0.04 * Math.sin(x / 28) + 0.025 * grain(column, 3));
+			const ridge = x / (1 + 2 * expansion);
+			const far = height * shore * (0.15 + 0.085 * Math.sin(ridge / 39) + 0.04 * Math.sin(ridge / 13) + 0.045 * grain(column, 2));
+			const near = height * shore * (0.045 + 0.04 * Math.sin(ridge / 28) + 0.025 * grain(column, 3));
 			for (let row = 0; row * cellHeight < height; row++) {
 				const y = (row + 0.5) * cellHeight;
 				const dy = y - horizon;
@@ -155,7 +159,7 @@ export class UnwrappedWater {
 				}
 				const value = clamp(light * (dark ? 1 : 0.87), 0, 1);
 				const glyph = dy === cellHeight / 2 ? sky.length + water.indexOf('=') : Math.round(value * (sky.length - 1)) + (dy < 0 ? 0 : sky.length);
-				const behindCopy = clamp((220 - x) / 52, 0, 1) * clamp(((narrow ? 48 : 78) - y) / (narrow ? 10 : 24), 0, 1);
+				const behindCopy = clamp((220 - x) / 52, 0, 1) * clamp((78 - 30 * narrow - y) / (24 - 14 * narrow), 0, 1) * (1 - expansion);
 				context.globalAlpha = (0.36 + 0.64 * value) * (1 - behindCopy * (contrast ? 1 : 0.88));
 				context.drawImage(this.atlas, glyph * w, ink * h, w, h, Math.round(column * cellWidth * ratio), Math.round(row * cellHeight * ratio), w, h);
 			}

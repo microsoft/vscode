@@ -21,6 +21,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { affectsUnwrappedEnabled, isUnwrappedEnabled, isUnwrappedImmersive, unwrappedImmersiveSetting } from '../common/unwrappedConfiguration.js';
+import { UnwrappedMirage } from './unwrappedMirage.js';
 import { UnwrappedWater } from './unwrappedWater.js';
 
 export const OPEN_UNWRAPPED_COMMAND_ID = 'workbench.action.openReflections';
@@ -77,7 +78,7 @@ export class UnwrappedBanner extends Disposable {
 	constructor(
 		container: HTMLElement,
 		commandId: string,
-		@ICommandService commandService: ICommandService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@IThemeService themeService: IThemeService,
 		@IAccessibilityService accessibilityService: IAccessibilityService,
 	) {
@@ -93,10 +94,7 @@ export class UnwrappedBanner extends Disposable {
 		));
 		container.prepend(button);
 		this._register(toDisposable(() => button.remove()));
-		this._register(addDisposableListener(button, EventType.CLICK, event => {
-			event.stopPropagation();
-			commandService.executeCommand(commandId, { entrance: 'mirage' }).catch(onUnexpectedError);
-		}));
+		this._register(instantiationService.createInstance(UnwrappedMirage, button, logo, commandId));
 
 		const targetWindow = getWindow(button);
 		const loop = this._register(new MutableDisposable());
