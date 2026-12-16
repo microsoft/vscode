@@ -1395,6 +1395,19 @@ suite('ChatPlanReviewPart', () => {
 			]);
 		});
 
+		test('an action picked with feedback asks for changes, so it doesn\'t follow a suggested approval', async () => {
+			const s = suggesting('approve');
+			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true, actions: [{ id: 'interactive', label: 'Implement Plan', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }] }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
+			(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
+			await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === 'Implement with Autopilot')!.run();
+			await tick();
+			assert.deepStrictEqual({ submits: s.submits, feedback: lastSubmitResult?.feedback }, { submits: [[['Implement with Autopilot'], false]], feedback: 'Split step two' });
+		});
+
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
 			const s = suggesting('reject');
 			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);

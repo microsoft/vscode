@@ -880,7 +880,8 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
 			const starred = this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined);
 			// Another action that runs the plan follows a suggested approval too: any but one the suggestion takes another in place of.
-			const followed = !starred && this.suggestedAnswer?.decision === 'approve' && (action.id === undefined || !this.suggestedAnswer.approveInstead?.[action.id]);
+			// With feedback the action asks for changes instead, and runs nothing.
+			const followed = !starred && !textareaFeedback && this.suggestedAnswer?.decision === 'approve' && (action.id === undefined || !this.suggestedAnswer.approveInstead?.[action.id]);
 			this.reportDecision([action.label], textareaFeedback, starred, followed);
 			this._options.onSubmit({
 				action: action.label,
