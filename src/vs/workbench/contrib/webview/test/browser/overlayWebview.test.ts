@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { $, append, getWindow } from '../../../../../base/browser/dom.js';
 import { cloneGlobalStylesheets, createStyleSheet } from '../../../../../base/browser/domStylesheets.js';
+import { StandardWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -48,6 +49,26 @@ suite('OverlayWebview', () => {
 			bottom: element.classList.contains('webview-overlay-outer-bottom'),
 		};
 	}
+
+	test('delegates a workbench wheel tick on the iframe exactly once, but not ticks inside it', () => {
+		const root = append(document.body, $('div'));
+		store.add(toDisposable(() => root.remove()));
+		const overlay = createOverlay(root);
+		const iframe = append(overlay.container, document.createElement('iframe'));
+		const reported: number[] = [];
+		store.add(overlay.onDidWheel(e => {
+			const wheel = new StandardWheelEvent({ ...e, preventDefault() { }, stopPropagation() { } });
+			reported.push(wheel.deltaY);
+		}));
+
+		iframe.contentDocument!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+		assert.deepStrictEqual(reported, []);
+
+		const tick = new WheelEvent('wheel', { bubbles: true, deltaY: 100 });
+		Object.defineProperty(tick, 'wheelDeltaY', { value: -120 });
+		iframe.dispatchEvent(tick);
+		assert.deepStrictEqual(reported, [-1]);
+	});
 
 	test('keeps overlay classes synchronized with the current anchor part', async () => {
 		const root = document.createElement('div');
