@@ -76,7 +76,7 @@ import { getDynamicVariablesForWidget, getSelectedToolAndToolSetsForWidget } fro
 import { ChatWidgetPasteTarget } from '../attachments/chatWidgetPasteTarget.js';
 import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatLocationData, IChatSendRequestOptions, IChatService, isChatFollowup } from '../../common/chatService/chatService.js';
 import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
-import { getAgentHostProviderForTelemetry, IChatSessionsService, isAgentHostTarget, localChatSessionType } from '../../common/chatSessionsService.js';
+import { getAgentHostProviderForTelemetry, IChatSessionsService, isAgentHostTarget, localChatSessionType, ResolvedChatSessionsExtensionPoint } from '../../common/chatSessionsService.js';
 import { IChatSessionHistoryStatus } from '../../../../../platform/chat/common/chatSessionHistory.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAgentHostPolicyContinuationService } from '../agentSessions/agentHost/agentHostPolicyContinuation.js';
@@ -207,6 +207,14 @@ export function shouldShowChatWelcome(itemCount: number | undefined, hasTranscri
 
 export function shouldShowChatTip(itemCount: number | undefined, hasTranscriptOverlay: boolean, isLoading: boolean): boolean {
 	return !isLoading && shouldShowChatWelcome(itemCount, hasTranscriptOverlay) === true;
+}
+
+function getSessionInputPlaceholder(respondent: IChatRespondent | undefined, contribution: ResolvedChatSessionsExtensionPoint | undefined, lockedAgent?: { displayName: string; name: string }): string | undefined {
+	if (respondent) {
+		return localize('chat.input.placeholder.respondent', "Chat with {0}", respondent.label);
+	}
+	const agent = lockedAgent ?? contribution;
+	return contribution?.inputPlaceholder || (agent && localize('chat.input.placeholder.lockedToAgent', "Chat with {0}", agent.displayName || agent.name));
 }
 
 export async function saveAllBeforeChatSend(configurationService: IConfigurationService, editorService: IEditorService): Promise<void> {
@@ -3779,8 +3787,18 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return store;
 	}
 
-	setLoading(isLoading: boolean): void {
+	setLoading(isLoading: boolean, resource?: URI, respondent?: IChatRespondent): void {
 		this._isLoading = isLoading;
+		// Preview the incoming chat's prompt without changing the agent lock or model pool before binding.
+		if (!this.viewModel) {
+			const sessionType = resource && getChatSessionType(resource);
+			const contribution = sessionType && sessionType !== localChatSessionType ? this.chatSessionsService.getChatSessionContribution(sessionType) : undefined;
+			const placeholder = getSessionInputPlaceholder(respondent, contribution);
+			if (placeholder || this._appliedInputPlaceholder) {
+				this._updateInputPlaceholder(placeholder, contribution?.agentHostProviderId);
+				this._appliedInputPlaceholder = !!placeholder;
+			}
+		}
 		this.renderGettingStartedTipIfNeeded();
 	}
 
@@ -3935,13 +3953,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this._appliedInputPlaceholder = true;
 			return;
 		}
-		let placeholder: string | undefined;
-		if (this._respondent && isEqual(this._respondent.resource, this.viewModel.sessionResource)) {
-			placeholder = localize('chat.input.placeholder.respondent', "Chat with {0}", this._respondent.respondent.label);
-		} else if (this._lockedAgent) {
-			placeholder = this.chatSessionsService.getChatSessionContribution(this._lockedAgent.id)?.inputPlaceholder
-				|| localize('chat.input.placeholder.lockedToAgent', "Chat with {0}", this._lockedAgent.displayName || this._lockedAgent.name);
-		}
 		// The selected agent's own hint (`argument-hint`) is more specific; it is not the session's, so it stays out of the view model.
 		const argumentHint = this.input.currentModeObs.get().argumentHint?.get();
 		if (argumentHint) {
@@ -3950,6 +3961,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			return;
 		}
 		// Routed through `_updateInputPlaceholder`, so a host-supplied placeholder still wins.
+		const respondent = this._respondent && isEqual(this._respondent.resource, this.viewModel.sessionResource) ? this._respondent.respondent : undefined;
+		const contribution = this._lockedAgent && this.chatSessionsService.getChatSessionContribution(this._lockedAgent.id);
+		const placeholder = getSessionInputPlaceholder(respondent, contribution, this._lockedAgent);
 		if (placeholder) {
 			this.viewModel.setInputPlaceholder(placeholder);
 			this._updateInputPlaceholder(placeholder);
@@ -3996,9 +4010,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	/** Shows `placeholder` in the input, unless the host supplies its own. */
-	private _updateInputPlaceholder(placeholder: string | undefined): void {
+	private _updateInputPlaceholder(placeholder: string | undefined, agentHostProviderId = this.viewModel && this._lockedAgent?.agentHostProviderId): void {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
-		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
+		const key = base && isCopilotAgentHostProvider(agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
 			&& this.configurationService.getValue<boolean>(NextActionPredictionSuggestOnRequestSettingId) !== false && this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
 		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} to suggest)", base, key) : base;
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
