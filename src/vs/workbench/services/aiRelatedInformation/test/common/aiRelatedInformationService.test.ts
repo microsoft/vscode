@@ -72,6 +72,7 @@ suite('AiRelatedInformationService', () => {
 	test('should return empty array on timeout', async () => {
 		const clock = sinon.useFakeTimers({
 			shouldAdvanceTime: true,
+			toFake: ['setTimeout', 'clearTimeout'],
 		});
 		const provider: IAiRelatedInformationProvider = {
 			provideAiRelatedInformation: () => new Promise((resolve) => {

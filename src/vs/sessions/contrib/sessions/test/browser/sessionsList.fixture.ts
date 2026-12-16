@@ -7,7 +7,7 @@ import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSetting
 import { ONBOARDING_TARGET_ATTR } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { SpotlightOverlay } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightOverlay.js';
 import { ComponentFixtureContext, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionEnvironment, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { getTestSessionResource, getTestWorkspaceFile } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -40,6 +40,21 @@ const NESTED_CHAT_SESSION: ISessionsListFixtureSession = {
 		{ id: 'task-b', title: 'Task B', minutesAgo: 43 },
 	],
 };
+/** An unread session whose unread nested chats show nested status, followed by a read session. */
+const NESTED_STATUS_HIERARCHY_SESSIONS: readonly ISessionsListFixtureSession[] = [
+	{
+		id: 'follow-ups',
+		title: 'Harvest follow-ups',
+		workspace: 'vscode',
+		minutesAgo: 2,
+		isRead: false,
+		chats: [
+			{ id: 'menu', title: 'New Group menu', minutesAgo: 5, isRead: false },
+			{ id: 'picker', title: 'Color picker focus', minutesAgo: 9, isRead: false },
+		],
+	},
+	{ id: 'selection', title: 'Preserve session selection', workspace: 'vscode', minutesAgo: 30 },
+];
 /** Two sessions whose nested chats form separate hierarchies, followed by a session without chats. */
 const NESTED_CHAT_HIERARCHY_SESSIONS: readonly ISessionsListFixtureSession[] = [
 	NESTED_CHAT_SESSION,
@@ -1232,6 +1247,15 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	}, {
 		labels: { kind: 'screenshot', blocksCi: true },
 		expectedVisualDescriptions: ['A compact expanded session shows its active child as an indented leaf connected to the parent by the hierarchy guide. Only the hovered parent shows Pin and Mark as Done actions and its collapse twistie. Its done child is not nested under it but is its own unindented row in the expanded Done section, with its completed archive icon and no hierarchy guide.'],
+	}),
+	SessionsList_CompactNestedStatusHierarchy: defineSessionsListFixture({
+		sessions: NESTED_STATUS_HIERARCHY_SESSIONS,
+		view: { compact: true, nestedStatus: true, width: 340 },
+		interaction: { hovered: { session: 'follow-ups' } },
+		settings: { [SESSIONS_LIST_INDENT_ITEMS_SETTING]: true, [SESSIONS_LIST_NESTED_STATUS_SETTING]: true },
+	}, {
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['With nested status in the compact view, the unread nested chats of the hovered Harvest follow-ups session start clearly to the right of its title, connected by the hierarchy guide. The unread dots of the parent, which shows its row actions, and of its nested chats line up at the end of their rows.'],
 	}),
 	SessionsList_CompactNestedChatsCollapsed: defineSessionsListFixture({
 		sessions: [ARCHIVED_CHAT_SESSION],

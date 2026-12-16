@@ -4,10 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../base/browser/dom.js';
+import { $, isActiveElement } from '../../../../base/browser/dom.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGroupId } from '../../../../base/browser/ui/list/list.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { timeout } from '../../../../base/common/async.js';
+import { Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IListService, WorkbenchList, WorkbenchObjectTree } from '../../../../platform/list/browser/listService.js';
@@ -35,6 +39,36 @@ suite('List commands', () => {
 		instantiationService.stub(IListService, listService);
 		const runCommand = (commandId: string) => instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
 		return { instantiationService, listService, runCommand };
+	}
+
+	for (const [command, start, scrollTop] of [['list.focusPageDown', 1, 0], ['list.focusPageUp', 4, 80]] as const) {
+		test(`${command} does not restore explicitly cleared focus (#353401)`, async () => {
+			const { instantiationService, listService, runCommand } = createServices();
+			const container = mainWindow.document.body.appendChild($('div'));
+			store.add(toDisposable(() => container.remove()));
+			const input = container.appendChild($('input'));
+			const list = store.add(instantiationService.createInstance(WorkbenchList<number>, 'test', container.appendChild($('div')), delegate, [renderer], { accessibilityProvider, selectionNavigation: true }));
+			listService.lastFocusedList = list;
+			list.layout(40);
+			list.splice(0, 0, [0, 1, 2, 3, 4, 5]);
+			list.scrollTop = scrollTop;
+			list.setFocus([start]);
+			list.setSelection([start]);
+			list.domFocus();
+			let opened = false;
+			store.add(list.onDidOpen(() => opened = true));
+
+			const cleared = Event.toPromise(list.onDidChangeFocus);
+			runCommand(command);
+			await cleared;
+			list.setFocus([]);
+			input.focus();
+			await timeout(0);
+
+			assert.deepStrictEqual({ focus: list.getFocus(), selection: list.getSelection(), opened, inputFocused: isActiveElement(input) }, {
+				focus: [], selection: [start], opened: false, inputFocused: true
+			});
+		});
 	}
 
 	test('Shift+Arrow starts a new tree selection when the focus moved away from the selection', () => {

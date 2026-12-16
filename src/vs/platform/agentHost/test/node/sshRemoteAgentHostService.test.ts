@@ -1815,7 +1815,10 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 				{ stdout: 'Linux\n', code: 0 },
 				{ stdout: 'x86_64\n', code: 0 },
 				{ stdout: '', code: 1 },               // test -x → missing
-				{ stdout: '', code: 0 },               // mkdir+mktemp+curl|tar+mv+chmod+rm
+				{ stdout: '', code: 0 },               // mkdir temporary directory
+				{ stdout: '', code: 0 },               // curl or wget download
+				{ stdout: '', code: 0 },               // tar+mv+chmod
+				{ stdout: '', code: 0 },               // rm temporary directory
 				{ stdout: '1.0.0\n', code: 0 },       // <cliBin> --version validation
 				{ stdout: '', code: 0 },               // cleanup (after successful install)
 				{ stdout: oneStandaloneEndpoints(), code: 0 }, // agent endpoints
@@ -1825,12 +1828,12 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 			await pinnedService.connect(makeConfig({ sshConfigHost: 'myhost' }));
 
 			const execCalls = pinnedService.mockClients[0].execCalls;
-			const installCall = execCalls.find(c => c.includes('curl'));
-			assert.ok(installCall, `should have run curl install; saw: ${JSON.stringify(execCalls)}`);
-			assert.ok(installCall!.includes(`commit:${commit}`),
-				`install URL should be commit-pinned; got: ${installCall}`);
-			assert.ok(installCall!.includes(`mv `) && installCall!.includes(cliBin),
-				`install should atomic-mv into commit-keyed path; got: ${installCall}`);
+			const downloadCall = execCalls.find(c => c.includes('curl'));
+			assert.ok(downloadCall, `should have run curl download; saw: ${JSON.stringify(execCalls)}`);
+			assert.ok(downloadCall!.includes(`commit:${commit}`),
+				`download URL should be commit-pinned; got: ${downloadCall}`);
+			assert.ok(execCalls.some(c => c.includes('tar xzf') && c.includes(`mv `) && c.includes(cliBin)),
+				`install should mv into commit-keyed path; saw: ${JSON.stringify(execCalls)}`);
 		});
 
 		test('falls back to any usable CLI when commit-pinned download fails', async () => {
@@ -1839,7 +1842,9 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 				{ stdout: 'Linux\n', code: 0 },
 				{ stdout: 'x86_64\n', code: 0 },
 				{ stdout: '', code: 1 },               // test -x → missing
-				{ stdout: '', code: 7 },               // install fails (curl exit 7)
+				{ stdout: '', code: 0 },               // mkdir temporary directory
+				{ stdout: '', code: 7 },               // download fails (curl exit 7)
+				{ stdout: '', code: 0 },               // rm temporary directory
 				{ stdout: `${fallbackBin}\n`, code: 0 }, // fallback finder lists old commit-keyed
 				{ stdout: '1.0.0\n', code: 0 },       // fallback --version succeeds
 				{ stdout: oneStandaloneEndpoints(), code: 0 }, // agent endpoints
@@ -1862,7 +1867,9 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 				{ stdout: 'Linux\n', code: 0 },
 				{ stdout: 'x86_64\n', code: 0 },
 				{ stdout: '', code: 1 },               // test -x → missing
-				{ stdout: '', code: 7 },               // install fails
+				{ stdout: '', code: 0 },               // mkdir temporary directory
+				{ stdout: '', code: 7 },               // download fails
+				{ stdout: '', code: 0 },               // rm temporary directory
 				{ stdout: '', code: 0 },               // fallback finder returns nothing
 			];
 

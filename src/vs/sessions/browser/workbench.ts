@@ -46,7 +46,7 @@ import { setBaseLayerHoverDelegate } from '../../base/browser/ui/hover/hoverDele
 import { Registry } from '../../platform/registry/common/platform.js';
 import { IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../workbench/common/contributions.js';
 import { IEditorFactoryRegistry, EditorExtensions, IEditorWillOpenEvent } from '../../workbench/common/editor.js';
-import { alert, setARIAContainer } from '../../base/browser/ui/aria/aria.js';
+import { alert, setARIAContainer, status } from '../../base/browser/ui/aria/aria.js';
 import { localize } from '../../nls.js';
 import { FontMeasurements } from '../../editor/browser/config/fontMeasurements.js';
 import { createBareFontInfoFromRawSettings } from '../../editor/common/config/fontInfoFromSettings.js';
@@ -168,6 +168,8 @@ interface IPartSizesState {
 	editor?: number;
 	auxiliaryBarHeight?: number;
 	panel?: number;
+	/** The chat's share of the width it shares with the side pane, as the user last set it while the Sessions list auto-hid. */
+	sidePaneChatShare?: number;
 }
 
 /** Opaque per-transition capture returned by `Workbench._prepareSideBarResize`. */
@@ -196,6 +198,12 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	setAuxiliaryBarFloating(floating: boolean): void;
 	readonly onDidChangeAuxiliaryBarFloating: Event<boolean>;
 
+	/**
+	 * Sets whether a user opening the side pane hides the Sessions list and widens the side pane.
+	 * A Sessions list hidden this way shows again when the side pane closes, even after this is turned off.
+	 */
+	setAutoHideSessionsList(enabled: boolean): void;
+
 	isEditorMaximized(): boolean;
 	setEditorMaximized(maximized: boolean): void;
 	isEditorPaneVisible(): boolean;
@@ -220,6 +228,13 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 
 	/** Hides the side pane as one semantic transition. */
 	hideSidePane(): void;
+
+	/**
+	 * Toggles the Sessions list as a user action and returns whether it is now visible. While the Sessions list
+	 * auto-hides for the side pane, showing it closes the side pane, and hiding it again reopens a side pane that
+	 * showing it closed.
+	 */
+	toggleSessionsList(): boolean;
 
 	captureSidePaneComposition(): ISidePaneState;
 
@@ -523,6 +538,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected _hasAppliedInitialEditorSplit = false;
 	private _sidePaneStateBeforeHide: ISidePaneState | undefined;
 	private _restoreSidePaneEditorMaximizedOnShow = false;
+	protected _autoHideSessionsList = false;
+	/** Whether the Sessions list is hidden only because the side pane opened, so it shows again when the side pane closes. */
+	private _sidebarHiddenForSidePane = false;
+	private _updatingSidebarForSidePane = false;
+	/** Whether the side pane is closed only because the user showed the Sessions list, so it reopens when the list hides again. */
+	private _sidePaneHiddenForSidebar = false;
+	private _togglingSessionsList = false;
 	protected readonly _defaultSidePaneState: ISidePaneState = { editor: true, auxiliaryBar: true };
 
 	private readonly restoredPromise = new DeferredPromise<void>();
@@ -878,7 +900,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 	}
 
-	private _loadPartVisibility(storageService: IStorageService): { editor?: boolean; auxiliaryBar?: boolean; sidebar?: boolean; panel?: boolean } {
+	private _loadPartVisibility(storageService: IStorageService): { editor?: boolean; auxiliaryBar?: boolean; sidebar?: boolean; sidebarHiddenForSidePane?: boolean; panel?: boolean } {
 		if (this.layoutPolicy.viewportClass.get() === 'phone') {
 			return {};
 		}
@@ -914,6 +936,12 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		this.partVisibility.editor = savedPartVisibility.editor ?? this.partVisibility.editor;
 		this.partVisibility.auxiliaryBar = savedPartVisibility.auxiliaryBar ?? this.partVisibility.auxiliaryBar;
 		this.partVisibility.sidebar = savedPartVisibility.sidebar ?? this.partVisibility.sidebar;
+		this._sidebarHiddenForSidePane = savedPartVisibility.sidebarHiddenForSidePane === true && !this.partVisibility.sidebar;
+		if (this._sidebarHiddenForSidePane && !this.partVisibility.editor && !this.partVisibility.auxiliaryBar) {
+			// The side pane that hid the Sessions list was closed without showing it again.
+			this.partVisibility.sidebar = true;
+			this._sidebarHiddenForSidePane = false;
+		}
 		// The desktop layout governs the bottom panel at the workbench level
 		// (like the side pane), so its visibility is restored here. The mobile
 		// layout remembers the panel per session and never persists it here.
@@ -931,6 +959,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			editor: this.partVisibility.editor,
 			auxiliaryBar: this.partVisibility.auxiliaryBar,
 			sidebar: this.partVisibility.sidebar,
+			sidebarHiddenForSidePane: this._sidebarHiddenForSidePane || undefined,
 			// Only the desktop layout persists panel visibility at the workbench
 			// level; the mobile layout tracks it per session instead.
 			panel: this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop ? this.partVisibility.panel : undefined,
@@ -984,6 +1013,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			editor: editorWidth,
 			auxiliaryBarHeight: this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop ? this.getDockedAuxiliaryBarHeight() : undefined,
 			panel: this._persistedGridViewSize(this.panelPartView, 'height', this._effectiveVisible(Parts.PANEL_PART)),
+			sidePaneChatShare: this._savedPartSizes.sidePaneChatShare,
 		};
 
 		this.storageService.store(Workbench._PART_SIZES_KEY, JSON.stringify(sizes), StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -1455,6 +1485,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			}
 			disposed = true;
 			this._editorPartAutoVisibilitySuppressionCount--;
+			// Programmatic changes may pass through a closed side pane, so only the settled state shows the Sessions list.
+			this._showSidebarIfSidePaneClosed();
 		});
 	}
 
@@ -2622,6 +2654,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const stateBeforeToggle = this._getSidePaneState();
 		const editorWasMaximized = this.isEditorMaximized();
 		this._onWillToggleSidePane.fire();
+		let revealedWithoutEditor = false;
 		try {
 			// Exit maximize before toggling so any restored parts are included in the
 			// visibility transition rather than reappearing after the side pane hides.
@@ -2652,6 +2685,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 				// Reveal calls above explicitly skip notification; notify once after the
 				// complete editor/aux composition has settled.
 				this._onSidePaneRevealed();
+				revealedWithoutEditor = !this.partVisibility.editor;
 			}
 			if (visible) {
 				const restoreEditorMaximized = this._restoreSidePaneEditorMaximizedOnShow;
@@ -2662,6 +2696,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			}
 		} finally {
 			this._onDidToggleSidePane.fire({ before: stateBeforeToggle, after: this._getSidePaneState() });
+		}
+		if (revealedWithoutEditor && this.partVisibility.editor && !this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+			// Listeners can reopen the focused chat's own composition, revealing editor content after the Details-only reveal.
+			this._sizeRevealedSidePane();
 		}
 
 		const visible = this.isSidePaneVisible();
@@ -2709,6 +2747,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private setSideBarHidden(hidden: boolean): void {
 		if (this.partVisibility.sidebar === !hidden) {
 			return;
+		}
+
+		// Any other change hands the Sessions list back to the user.
+		if (!this._updatingSidebarForSidePane) {
+			this._sidebarHiddenForSidePane = false;
+		}
+		if (!this._togglingSessionsList) {
+			this._sidePaneHiddenForSidebar = false;
 		}
 
 		const resizeContext = this._prepareSideBarResize(hidden);
@@ -2791,6 +2837,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (!hidden && sidePaneWasClosed && !skipSidePaneReveal) {
 			this._onSidePaneRevealed();
 		}
+		if (hidden) {
+			this._showSidebarIfSidePaneClosed();
+		}
 	}
 
 	/**
@@ -2846,6 +2895,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (!hidden && sidePaneWasClosed && !skipSidePaneReveal) {
 			this._onSidePaneRevealed();
 		}
+		if (hidden) {
+			this._showSidebarIfSidePaneClosed();
+		}
 	}
 
 	/**
@@ -2853,8 +2905,111 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	 * fully hidden to visible.
 	 */
 	protected _onSidePaneRevealed(): void {
+		this._sidePaneHiddenForSidebar = false;
+		this._hideSidebarForRevealedSidePane();
 		this._onDidRevealSidePane.fire();
 	}
+
+	setAutoHideSessionsList(enabled: boolean): void {
+		this._autoHideSessionsList = enabled;
+	}
+
+	toggleSessionsList(): boolean {
+		const visible = !this.partVisibility.sidebar;
+		const linked = this._isSessionsListLinkedToSidePane();
+		const sidePaneVisible = this.isSidePaneVisible();
+		this._togglingSessionsList = true;
+		try {
+			this.setSideBarHidden(!visible);
+		} finally {
+			this._togglingSessionsList = false;
+		}
+		if (!linked) {
+			return visible;
+		}
+		if (visible && sidePaneVisible) {
+			this.toggleSidePane();
+			this._sidePaneHiddenForSidebar = !this.isSidePaneVisible();
+			if (this._sidePaneHiddenForSidebar) {
+				status(localize('sidePaneHiddenForSessionsList', "Side panel closed while the Sessions list is shown"));
+			}
+		} else if (!visible && this._sidePaneHiddenForSidebar && !sidePaneVisible) {
+			this._sidePaneHiddenForSidebar = false;
+			if (this.toggleSidePane()) {
+				// Closing this side pane shows the Sessions list again, as when the user opened it.
+				this._sidebarHiddenForSidePane = true;
+				this._savePartVisibility();
+				status(localize('sidePaneShownForHiddenSessionsList', "Side panel reopened"));
+			}
+		}
+		return visible;
+	}
+
+	/** Whether toggling the Sessions list and opening the side pane hide each other, as `sessions.sidePane.autoHideSessionsList` sets. */
+	private _isSessionsListLinkedToSidePane(): boolean {
+		return this._autoHideSessionsList
+			&& this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop
+			&& this.isRestored()
+			&& !!this.workbenchGrid
+			&& !this._editorMaximized
+			&& !this.partVisibility.customViewGrid
+			&& this.layoutPolicy.viewportClass.get() !== 'phone';
+	}
+
+	/**
+	 * Makes room for a side pane the user opened: hides the Sessions list and lets the layout
+	 * size the side pane. Session-switch restores, which suppress editor auto-visibility, do not
+	 * hide the Sessions list.
+	 */
+	private _hideSidebarForRevealedSidePane(): void {
+		if (!this._isSessionsListLinkedToSidePane() || this._isEditorPartAutoVisibilitySuppressed) {
+			return;
+		}
+		if (this.partVisibility.sidebar) {
+			const sidebarHadFocus = this.hasFocus(Parts.SIDEBAR_PART);
+			this._sidebarHiddenForSidePane = true;
+			this._setSideBarHiddenForSidePane(true);
+			if (sidebarHadFocus) {
+				if (this.partVisibility.editor) {
+					this.focusPart(Parts.EDITOR_PART, mainWindow);
+				} else {
+					this.focusPart(Parts.AUXILIARYBAR_PART);
+				}
+			}
+			status(localize('sessionsListHiddenForSidePane', "Sessions list hidden while the side panel is open"));
+		}
+		this._sizeRevealedSidePane();
+	}
+
+	/**
+	 * Shows the Sessions list again once the side pane that hid it is fully closed, also by a
+	 * session switch: switching never reopens a closed side pane, so the list would stay hidden.
+	 */
+	private _showSidebarIfSidePaneClosed(): void {
+		if (!this._sidebarHiddenForSidePane
+			|| this._isEditorPartAutoVisibilitySuppressed
+			|| this.partVisibility.editor
+			|| this.partVisibility.auxiliaryBar
+			|| !this.workbenchGrid
+			|| this.layoutPolicy.viewportClass.get() === 'phone') {
+			return;
+		}
+		this._sidebarHiddenForSidePane = false;
+		this._setSideBarHiddenForSidePane(false);
+		status(localize('sessionsListShownForClosedSidePane', "Sessions list shown"));
+	}
+
+	private _setSideBarHiddenForSidePane(hidden: boolean): void {
+		this._updatingSidebarForSidePane = true;
+		try {
+			this.setSideBarHidden(hidden);
+		} finally {
+			this._updatingSidebarForSidePane = false;
+		}
+	}
+
+	/** Sizes a side pane the user opened while the Sessions list auto-hides for it. */
+	protected _sizeRevealedSidePane(): void { }
 
 	/**
 	 * Sizes the editor part when it is first revealed from a hidden state, so it
