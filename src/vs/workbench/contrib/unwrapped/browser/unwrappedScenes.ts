@@ -1542,6 +1542,25 @@ export function unwrappedSnakeScene(options: IUnwrappedSnakeOptions, layout: IUn
 					game.turn(direction);
 				}
 			},
+			point(c, r) {
+				if (mode !== 'play') {
+					return;
+				}
+				// Turn toward the click, along whichever way it is further, going around the edge when that is shorter.
+				const wrap = (d: number, size: number) => Math.abs(d) > size / 2 ? d - Math.sign(d) * size : d;
+				const head = game.head;
+				const dx = wrap(Math.max(0, Math.min(unwrappedSnakeColumns - 1, c - left)) - head.x, unwrappedSnakeColumns);
+				const dy = wrap(Math.max(0, Math.min(unwrappedSnakeRows - 1, Math.round((r - boardTop) / 2))) - head.y, unwrappedSnakeRows);
+				const across = { x: Math.sign(dx), y: 0 };
+				const along = { x: 0, y: Math.sign(dy) };
+				// Months sit two rows apart, so a row of the board is further away than a date.
+				const [first, second] = Math.abs(dx) * unwrappedCellWidth >= Math.abs(dy) * 2 * unwrappedCellHeight ? [across, along] : [along, across];
+				for (const direction of [first, second]) {
+					if ((direction.x || direction.y) && game.turn(direction)) {
+						return;
+					}
+				}
+			},
 			stop() {
 				if (mode !== 'play') {
 					return;

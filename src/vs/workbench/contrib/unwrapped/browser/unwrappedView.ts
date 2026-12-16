@@ -1171,8 +1171,10 @@ export class UnwrappedView extends AbstractCustomView {
 			}
 			const page = this.pages[this.index];
 			const point = toCard(e);
-			if (this.current?.scene.game?.capturesKeys && !this.isReduced()) {
-				// A click during a game never turns the page out from under it.
+			const game = this.current?.scene.game;
+			if (game?.capturesKeys && !this.isReduced()) {
+				// A click during a game steers it, and never turns the page out from under it.
+				game.point?.(Math.floor(point.x / unwrappedCellWidth), Math.floor(point.y / unwrappedCellHeight));
 				return;
 			}
 			const toy = this.current?.scene.toy;

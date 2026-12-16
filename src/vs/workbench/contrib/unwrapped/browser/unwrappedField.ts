@@ -61,6 +61,8 @@ export interface IUnwrappedGame {
 	/** Whether the game wants the arrow keys and clicks right now. */
 	readonly capturesKeys: boolean;
 	steer(direction: IUnwrappedPoint): void;
+	/** Steers toward a cell that was clicked or tapped, for people playing without a keyboard. */
+	point?(c: number, r: number): void;
 	/** Ends a game early, as Escape does. */
 	stop(): void;
 }
