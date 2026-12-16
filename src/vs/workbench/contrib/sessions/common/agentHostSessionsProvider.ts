@@ -548,6 +548,13 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	readonly onDidChangeCustomizations: Event<ISession | void>;
 
 	/**
+	 * Fires with an unsent draft once it is deleted, whatever deletes it: a composer or Automation draft that is discarded
+	 * or replaced, a send that fails, or a connection that drops. A draft that graduates into the session it committed is
+	 * reported as a replaced session instead.
+	 */
+	readonly onDidDeleteNewSession: Event<ISession>;
+
+	/**
 	 * Returns the full set of customizations.
 	 */
 	getCustomizations(sessionId: string): readonly Customization[];

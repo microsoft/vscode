@@ -3802,6 +3802,23 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(provider.getSessionConfig(session.sessionId, session.mainChat.get().resource), { schema: { type: 'object', properties: {} }, values: { isolation: 'worktree' } });
 	});
 
+	test('reports each unsent draft it deletes, also one a lost connection drops, once', () => {
+		const provider = createProvider(disposables, connection, { isWebPlatform: true });
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const create = () => provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id).sessionId;
+		const discarded = create();
+		const cleared = create();
+		const dropped = create();
+
+		provider.deleteNewSession(discarded);
+		provider.deleteNewSession(discarded);
+		provider.clearSessionConfig(cleared);
+		provider.clearConnection();
+
+		assert.deepStrictEqual(deleted, [discarded, cleared, dropped]);
+	});
+
 	test('createNewSession clears session config when resolving config is unavailable', async () => {
 		connection.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, connection, { isWebPlatform: true });
