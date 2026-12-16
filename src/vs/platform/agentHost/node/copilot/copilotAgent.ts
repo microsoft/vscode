@@ -1634,6 +1634,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Reflects the restricted-telemetry entitlement from `/copilot_internal/user`. */
 	private _restrictedTelemetryEnabled = false;
+	/** Whether `/copilot_internal/user` reported the current GitHub account as internal; false until it answers. */
+	private _internalAccount = false;
 	private readonly _onDidChangeRestrictedTelemetry = this._register(new Emitter<void>());
 	readonly onDidChangeRestrictedTelemetry = this._onDidChangeRestrictedTelemetry.event;
 
@@ -2213,7 +2215,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** The credentials a session launched for a chat signs in with: the Microsoft account when one is selected and the chat has no scoped GitHub credential. */
-	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext'> {
+	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext' | 'internalAccount'> {
 		const scoped = chat && this._scopedClients.get(chat.toString());
 		if (scoped?.credentials.usesScopedCredential) {
 			return { githubCredentials: scoped.credentials };
@@ -2229,6 +2231,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
 				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
 				: credentials,
+			internalAccount: this._internalAccount,
 		};
 	}
 
@@ -5085,6 +5088,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _applyRestrictedTelemetry(context: IRestrictedTelemetryContext | undefined): void {
+		this._internalAccount = context?.isInternal === true;
 		const rtEnabled = context?.restrictedTelemetryEnabled === true;
 		if (rtEnabled !== this._restrictedTelemetryEnabled) {
 			this._restrictedTelemetryEnabled = rtEnabled;
