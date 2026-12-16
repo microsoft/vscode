@@ -830,6 +830,27 @@ suite('AgentHostModelSourceRegistrar', () => {
 			assert.deepStrictEqual([modelSources(), connection.actions.map(action => action.type)], [[], [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved]]);
 		});
 
+		test('disconnect also withdraws a re-registration published while the relay cannot seal credentials', () => runWithFakedTimers({ startTime: 0 }, async () => {
+			const { registrar, configurationService, connection, modelSources, root } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl, sealsModelSourceKeys: true, publishAfterConfirming: true, models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			await timeout(0);
+			connection.publishPending();
+			root.snapshot();
+			await timeout(0);
+			registrar.disconnectGateway(connection, config.name);
+			connection.sealsModelSourceKeys = false;
+			root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 1 });
+			connection.publishPending();
+			await timeout(60_001);
+			connection.sealsModelSourceKeys = true;
+			root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
+			assert.deepStrictEqual([modelSources(), connection.keys, connection.actions.map(action => action.type)], [[], [], [
+				ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested,
+				ActionType.RootModelSourceRemoved, ActionType.RootModelSourceRemoved,
+			]]);
+		}));
+
 		test('withdraws disabled gateways when sealing returns without restoring approval', async () => {
 			const { registrar, connection, configurationService, root, modelSources, setEnabled } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl, sealsModelSourceKeys: true, models: [], microsoft: microsoft() });
 			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
@@ -858,6 +879,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			root.report({ kind: ModelSourceStatus.Ready }, { id, accountId });
 			const original = auth.sessionOf('work');
 			auth.changeSessions({ removed: [{ ...original, id: 'unrelated' }] });
+			auth.changeSessions({ removed: [{ ...original, scopes: ['unrelated'] }] });
 			await timeout(1000);
 			connection.acceptCredential = false;
 			auth.changeSessions({ removed: [original], added: [auth.sessionOf('work')] });
@@ -870,6 +892,23 @@ suite('AgentHostModelSourceRegistrar', () => {
 				[id], [microsoftToken('work', 0), microsoftToken('work', 1), microsoftToken('work', 2)],
 			]);
 		}));
+
+		test('signing in again can replace a session in separate events without losing the gateway', async () => {
+			const { registrar, configurationService, connection, modelSources, authentication: auth } = createRegistrar({ models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			const [gateway] = registrar.getGateways();
+			await registrar.connectGateway(connection, gateway);
+			const original = auth.sessionOf('work');
+			const replacement = { ...original, id: 'replacement' };
+			auth.authenticationService.createSession = async () => {
+				auth.changeSessions({ removed: [original] });
+				auth.changeSessions({ added: [replacement] });
+				return replacement;
+			};
+			await registrar.connectGateway(connection, gateway);
+			auth.changeSessions({ removed: [{ ...replacement, scopes: [] }] });
+			assert.deepStrictEqual([modelSources(), connection.actions.map(action => action.type)], [[], [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved]]);
+		});
 
 		test('disconnect never removes a different registration with a colliding source ID', async () => {
 			const { registrar, configurationService, connection, modelSources, root } = createRegistrar({ models: [], microsoft: microsoft() });
@@ -959,6 +998,34 @@ suite('AgentHostModelSourceRegistrar', () => {
 			user.accounts.shift();
 			await timeout(360_001);
 			assert.deepStrictEqual([connection.keys.length, modelSources().map(source => source.id)], [1, [id]]);
+		}));
+
+		test('a provider dropping a session during silent refresh leaves the source for explicit sign-in', () => runWithFakedTimers({ startTime: 0 }, async () => {
+			const { registrar, configurationService, connection, modelSources, root, authentication: auth } = createRegistrar({ models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			const [gateway] = registrar.getGateways();
+			await registrar.connectGateway(connection, gateway);
+			await timeout(0);
+			const { id } = modelSources()[0];
+			root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required }, { id });
+			await timeout(0);
+			const accountId = connection.keys[0].accountId;
+			root.report({ kind: ModelSourceStatus.Ready }, { id, accountId });
+			const original = auth.sessionOf('work');
+			auth.authenticationService.getSessions = async () => {
+				auth.changeSessions({ removed: [original] });
+				return [];
+			};
+			await timeout(360_001);
+			assert.deepStrictEqual(modelSources().map(source => source.id), [id]);
+			auth.authenticationService.getSessions = async () => [original];
+			root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Expired }, { id, accountId });
+			await timeout(0);
+			await registrar.connectGateway(connection, gateway);
+			await timeout(0);
+			assert.deepStrictEqual([connection.keys.map(key => key.token), connection.actions.map(action => action.type)], [
+				[microsoftToken('work', 0), microsoftToken('work', 360)], [ActionType.RootModelSourceRegisterRequested],
+			]);
 		}));
 
 		test('disconnecting withdraws a temporary local source without changing configured groups', async () => {
