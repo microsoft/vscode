@@ -518,20 +518,6 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 				} else {
 					descriptionElement.textContent = body.description;
 				}
-				if (this._delegate?.placement !== 'transcript') {
-					const observer = this._contentDisposables.add(new dom.DisposableResizeObserver('ChatInputNotificationWidget.description', () => {
-						if (descriptionElement.scrollHeight > descriptionElement.clientHeight) {
-							descriptionElement.tabIndex = 0;
-							descriptionElement.setAttribute('role', 'group');
-							descriptionElement.ariaLabel = localize('notificationDetails', "Notification details");
-						} else {
-							descriptionElement.removeAttribute('tabindex');
-							descriptionElement.removeAttribute('role');
-							descriptionElement.removeAttribute('aria-label');
-						}
-					}, dom.getWindow(descriptionElement)));
-					this._contentDisposables.add(observer.observe(descriptionElement));
-				}
 			}
 
 			if (actions.length > 0) {

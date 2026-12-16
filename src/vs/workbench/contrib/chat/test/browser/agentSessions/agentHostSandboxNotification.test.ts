@@ -7,9 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { stub, restore } from 'sinon';
-import { h } from '../../../../../../base/browser/dom.js';
 import { renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
-import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -2378,7 +2376,7 @@ suite('AgentHostSandboxNotification', () => {
 	};
 	const requiredUnavailable = {
 		message: 'Sandboxing is required by your organization but isn\'t available on this machine',
-		description: `Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. ${unavailableReason}`,
+		description: undefined,
 		actions: ['Troubleshooting Guide'],
 	};
 
@@ -2872,41 +2870,28 @@ suite('AgentHostSandboxNotification', () => {
 			]);
 		});
 
-		test('a long managed sandbox warning leaves room for chat and keeps its actions visible across resizes', async () => {
+		test('shows only the required sandbox warning header and actions until Repair opens the review', async () => {
 			const subscription = store.add(new TestSubscription());
-			subscription.setValue(['Missing sandbox dependency: slirp4netns. '.repeat(15)], true, false);
+			subscription.setValue([unavailableReason], true, false);
 			const service = new NotificationService();
 			createNotification(resource, subscription, service);
-			const widget = renderWarning(service);
-			const { root: pane, slot } = h('.monaco-workbench', [
-				h('.interactive-session', [h('.interactive-input-part', [h('.chat-input-notification-container@slot')])]),
-			]);
-			pane.style.cssText = 'height: 636px; --vscode-fontSize-label1: 12px; --vscode-fontSize-label2: 11px; --vscode-spacing-size120: 12px; --vscode-spacing-size80: 8px;';
-			widget.attachTo(slot);
-			mainWindow.document.body.append(pane);
-			const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-			try {
-				const description = pane.querySelector<HTMLElement>('.chat-input-notification-description')!;
-				const buttons = [...pane.querySelectorAll<HTMLElement>('.chat-input-notification-action-button')];
-				assert.deepStrictEqual(buttons.map(button => button.textContent), ['Repair', 'Troubleshooting Guide']);
-				for (const width of [247, 950, 247]) {
-					pane.style.width = `${width}px`;
-					await nextFrame();
-					await nextFrame();
-					const bounds = widget.domNode.getBoundingClientRect();
-					assert.ok(bounds.height < pane.clientHeight / 2, `Warning takes ${bounds.height}px at ${width}px wide`);
-					assert.deepStrictEqual({
-						scrolls: description.scrollHeight > description.clientHeight,
-						focusable: description.tabIndex === 0,
-						actionsVisible: buttons.every(button => {
-							const rect = button.getBoundingClientRect();
-							return button.tabIndex === 0 && rect.height > 0 && rect.bottom <= bounds.bottom && rect.right <= bounds.right;
-						}),
-					}, { scrolls: width === 247, focusable: width === 247, actionsVisible: true });
-				}
-			} finally {
-				pane.remove();
-			}
+			const initial = snapshotWarning(service);
+			await invokeAction(service, 'Repair');
+			const review = snapshotWarning(service);
+			await invokeAction(service, 'Cancel');
+
+			const warning = [{ ...requiredUnavailable, actions: ['Repair', 'Troubleshooting Guide'] }];
+			const host = isWeb ? 'custom-host' : 'this machine';
+			assert.deepStrictEqual({ initial, review, afterCancel: snapshotWarning(service), commands: sandboxCommands }, {
+				initial: warning,
+				review: [{
+					message: 'Sandboxing needs these packages: slirp4netns',
+					description: `Install runs this command in a terminal on ${host}. Enter your password there if asked.\n` + '```sh\nsudo sh -c \'apt-get install -y slirp4netns\'\n```\n',
+					actions: ['Install', 'Cancel'],
+				}],
+				afterCancel: warning,
+				commands: [],
+			});
 		});
 
 		test('is offered while the repair setting is unset', async () => {

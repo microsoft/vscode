@@ -124,13 +124,6 @@
 	flex: 1 1 auto;
 }
 
-/* Scroll only the details above the input. Transcript notices scroll with the conversation. */
-.chat-input-notification-container .chat-input-notification-description {
-	max-height: 6lh;
-	overflow-y: auto;
-	scrollbar-width: thin;
-}
-
 /* Actions container */
 .chat-input-notification-widget .chat-input-notification-actions {
 	display: flex;

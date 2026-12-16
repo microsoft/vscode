@@ -755,7 +755,7 @@ export class AgentHostSandboxNotification extends Disposable {
 						: localize('agentHost.sandboxMissingDependencies', "Sandboxing isn't set up on this machine")
 					: localize('agentHost.sandboxMayNotWorkAsExpected', "Sandboxing might not work as expected")),
 			description: requiredButUnavailable
-				? localize('agentHost.sandboxRequiredUnavailableDetail', "Terminal commands can't run until this machine meets the sandbox requirements or your admin changes the policy. {0}", reasons[0])
+				? undefined
 				: canRepair
 					? localize('agentHost.sandboxRepairDetail', "Terminal commands can't run in the sandbox until this is fixed. Repair checks what's missing and shows you each change before it makes it.")
 					: reasons?.[0],
