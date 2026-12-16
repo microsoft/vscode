@@ -485,14 +485,23 @@ function renderPopupScrollbar(popup: HTMLElement, viewport: HTMLElement, content
 	// The scrollable element hides the overflow, which would stop the viewport from scrolling natively.
 	viewport.style.overflow = 'auto';
 	popup.appendChild(scrollbar.getDomNode());
-	store.add(addDisposableListener(viewport, EventType.SCROLL, () => scrollbar.setScrollPosition({ scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop })));
-	// The content changes size with the weeks of the month shown and the exact time field, and the viewport with the window.
 	// The scrollbars keep the position the browser scrolled to, which a smaller size may have reduced.
-	const resizeObserver = store.add(new DisposableResizeObserver('ScheduledChatTimePicker.scrollable', () => {
+	const scan = () => {
 		const { scrollLeft, scrollTop } = viewport;
 		scrollbar.scanDomNode();
 		scrollbar.setScrollPosition({ scrollLeft, scrollTop });
-	}, getWindow(popup)));
+	};
+	store.add(addDisposableListener(viewport, EventType.SCROLL, () => {
+		const { width, scrollWidth, height, scrollHeight } = scrollbar.getScrollDimensions();
+		// Focus can scroll into content that grew in this frame, before the resize observer has measured it.
+		if (viewport.scrollLeft - (scrollWidth - width) > 1 || viewport.scrollTop - (scrollHeight - height) > 1) {
+			scan();
+		} else {
+			scrollbar.setScrollPosition({ scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop });
+		}
+	}));
+	// The content changes size with the weeks of the month shown and the exact time field, and the viewport with the window.
+	const resizeObserver = store.add(new DisposableResizeObserver('ScheduledChatTimePicker.scrollable', scan, getWindow(popup)));
 	store.add(resizeObserver.observe(viewport));
 	store.add(resizeObserver.observe(content));
 	scrollbar.scanDomNode();

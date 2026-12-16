@@ -390,8 +390,11 @@ suite('Scheduled chat time picker', () => {
 		assert.deepStrictEqual({ position, date: await result }, { position: { x: 40, y: 300, width: 200, height: 24 }, date: undefined });
 	});
 
-	/** Resolves once the browser has laid out and reported resizes, which takes up to two frames. */
-	const nextFrames = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+	/** Resolves after the next frame has laid out and reported resizes, which happens after its animation frame callbacks. */
+	const nextFrame = async () => {
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		await timeout(0);
+	};
 
 	test('an anchored calendar taller than its window scrolls with the workbench\'s scrollbar, which follows the button that takes the focus', async () => {
 		const fixture = createAnchored();
@@ -400,7 +403,6 @@ suite('Scheduled chat time picker', () => {
 			const popup = fixture.popup;
 			// As in a window too short for the calendar.
 			popup.style.maxHeight = '160px';
-			await nextFrames();
 			const select = popup.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!;
 			const scrolled = new Promise<HTMLElement>(resolve => store.add(addDisposableListener(popup, EventType.SCROLL, event => {
 				if (isHTMLElement(event.target)) {
@@ -410,7 +412,7 @@ suite('Scheduled chat time picker', () => {
 			select.focus();
 			const scroller = await scrolled;
 			// The calendar's own scroll listener runs after this capturing one.
-			await nextFrames();
+			await timeout(0);
 			const slider = popup.querySelector<HTMLElement>('.scheduled-chat-time-scrollbar > .scrollbar.vertical > .slider');
 			const view = scroller.getBoundingClientRect();
 			const button = select.getBoundingClientRect();
@@ -419,8 +421,9 @@ suite('Scheduled chat time picker', () => {
 				revealed: button.top >= view.top && button.bottom <= view.bottom,
 				scrollsNatively: mainWindow.getComputedStyle(scroller).overflowY,
 				nativeScrollbarWidth: scroller.offsetWidth - scroller.clientWidth,
+				nativeScrollbarPainted: mainWindow.getComputedStyle(scroller).getPropertyValue('scrollbar-width') !== 'none',
 				sliderMoved: !!slider && parseFloat(slider.style.top) > 0,
-			}, { focused: true, revealed: true, scrollsNatively: 'auto', nativeScrollbarWidth: 0, sliderMoved: true });
+			}, { focused: true, revealed: true, scrollsNatively: 'auto', nativeScrollbarWidth: 0, nativeScrollbarPainted: false, sliderMoved: true });
 		} finally {
 			fixture.contextView.hideContextView();
 			await result;
@@ -452,20 +455,25 @@ suite('Scheduled chat time picker', () => {
 				horizontal: bar('horizontal'),
 				vertical: bar('vertical'),
 			});
-			// Content wider and taller than the calendar, such as a long label at a large font size.
+			// The scrollbars first measure the calendar overflowing the short popup.
+			await nextFrame();
+			// Content grows and is scrolled into in the same frame, as when focus moves into a field that just appeared,
+			// before the scrollbars measure it. The content is wider and taller than the calendar, such as a long label
+			// at a large font size.
 			const large = content.appendChild($('div'));
 			large.style.cssText = 'width: 800px; height: 800px';
-			await nextFrames();
 			const scrolled = new Promise<void>(resolve => store.add(addDisposableListener(viewport, EventType.SCROLL, () => resolve())));
 			viewport.scrollLeft = viewport.scrollWidth;
 			viewport.scrollTop = viewport.scrollHeight;
 			await scrolled;
+			// The calendar measures the new size later in the same frame.
+			await timeout(0);
 			const scrolledToEnd = state();
 			large.style.width = '600px';
-			await nextFrames();
+			await nextFrame();
 			const narrowed = state();
 			large.remove();
-			await nextFrames();
+			await nextFrame();
 			const removed = state();
 			assert.deepStrictEqual({
 				scrolledToEnd: { scrolled: scrolledToEnd.left > 0 && scrolledToEnd.top > 0, atEnd: scrolledToEnd.atEnd, horizontalAtEnd: scrolledToEnd.horizontal.atEnd, verticalAtEnd: scrolledToEnd.vertical.atEnd },
