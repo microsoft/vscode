@@ -14,7 +14,7 @@ import { join } from '../../../../base/common/path.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isDeepStrictEqual } from 'util';
 import { useFakeTimers } from 'sinon';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -3381,7 +3381,7 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		});
 	}
 
-	async function launchConfigs(rootValues: Record<string, unknown>, internalAccount?: boolean): Promise<(CreateSessionOptions | ResumeSessionOptions)[]> {
+	async function launchConfigs(rootValues: Record<string, unknown>, internalAccount?: () => Promise<boolean>): Promise<(CreateSessionOptions | ResumeSessionOptions)[]> {
 		const configs: (CreateSessionOptions | ResumeSessionOptions)[] = [];
 		const session = {
 			sessionId: 'session-1',
@@ -3422,7 +3422,7 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 	}
 
 	test('turns on Next Action Prediction\'s staff-only runtime flag only for an internal account with the setting on, and otherwise leaves it out', async () => {
-		const flag = async (enabled: boolean, internalAccount?: boolean) => (await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled }, internalAccount)).map(config => Object.hasOwn(config.experiments?.flags ?? {}, 'NEXT_ACTION_PREDICTION') ? config.experiments?.flags?.NEXT_ACTION_PREDICTION : 'absent');
+		const flag = async (enabled: boolean, internal?: boolean) => (await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled }, internal === undefined ? undefined : async () => internal)).map(config => Object.hasOwn(config.experiments?.flags ?? {}, 'NEXT_ACTION_PREDICTION') ? config.experiments?.flags?.NEXT_ACTION_PREDICTION : 'absent');
 		assert.deepStrictEqual({
 			internal: await flag(true, true),
 			external: await flag(true, false),
@@ -3434,6 +3434,19 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 			unknown: ['absent', 'absent'],
 			off: ['absent', 'absent'],
 		});
+	});
+
+	test('a session launched before the internal account lookup answers waits for it and gets the staff-only flag, and never waits with the setting off', async () => {
+		const lookup = new DeferredPromise<boolean>();
+		let asked = 0;
+		const launching = launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: true }, () => { asked++; return lookup.p; });
+		await timeout(0);
+		const askedBeforeAnswer = asked;
+		await lookup.complete(true);
+		const flags = (await launching).map(config => config.experiments?.flags?.NEXT_ACTION_PREDICTION);
+		let askedWhileOff = 0;
+		await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: false }, () => { askedWhileOff++; return new Promise<boolean>(() => { }); });
+		assert.deepStrictEqual({ askedBeforeAnswer, flags, askedWhileOff }, { askedBeforeAnswer: 1, flags: [true, true], askedWhileOff: 0 });
 	});
 
 	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {

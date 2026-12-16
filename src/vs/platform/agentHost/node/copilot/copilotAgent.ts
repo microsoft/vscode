@@ -70,7 +70,7 @@ import { IAgentHostAuthenticationService } from '../agentHostAuthenticationServi
 import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
-import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { toCopilotRuntimeOpenSslErrorInfo } from './copilotRuntimeOpenSsl.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
@@ -1634,8 +1634,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Reflects the restricted-telemetry entitlement from `/copilot_internal/user`. */
 	private _restrictedTelemetryEnabled = false;
-	/** Whether `/copilot_internal/user` reported the current GitHub account as internal; false until it answers. */
-	private _internalAccount = false;
 	private readonly _onDidChangeRestrictedTelemetry = this._register(new Emitter<void>());
 	readonly onDidChangeRestrictedTelemetry = this._onDidChangeRestrictedTelemetry.event;
 
@@ -2231,7 +2229,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
 				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
 				: credentials,
-			internalAccount: this._internalAccount,
+			internalAccount: () => this._resolveInternalAccount(credentials.token),
 		};
 	}
 
@@ -5087,8 +5085,23 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	/**
+	 * Whether `/copilot_internal/user` reports the account of `githubToken` as internal. Joins the lookup in flight, so a
+	 * session launched before it answers waits for it, as long as managed settings may take. False if it fails or times out.
+	 */
+	private async _resolveInternalAccount(githubToken: string | undefined): Promise<boolean> {
+		if (!githubToken) {
+			return false;
+		}
+		try {
+			return (await raceTimeout(this._copilotApiService.resolveRestrictedTelemetryContext(githubToken), COPILOT_MANAGED_SETTINGS_TIMEOUT_MS))?.isInternal === true;
+		} catch (error) {
+			this._logService.debug(`[Copilot] Internal account lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
 	private _applyRestrictedTelemetry(context: IRestrictedTelemetryContext | undefined): void {
-		this._internalAccount = context?.isInternal === true;
 		const rtEnabled = context?.restrictedTelemetryEnabled === true;
 		if (rtEnabled !== this._restrictedTelemetryEnabled) {
 			this._restrictedTelemetryEnabled = rtEnabled;

@@ -530,8 +530,8 @@ interface ICopilotSessionLaunchBase {
 	readonly activeClientToolSet: ActiveClientToolSet;
 	readonly shellManager: ShellManager | undefined;
 	readonly githubCredentials: CopilotGitHubSessionCredentials;
-	/** Whether `/copilot_internal/user` reported the GitHub account of {@link githubCredentials} as internal, as of the launch. */
-	readonly internalAccount?: boolean;
+	/** Whether `/copilot_internal/user` reports the GitHub account of {@link githubCredentials} as internal, once it answers. */
+	readonly internalAccount?: () => Promise<boolean>;
 	/** The Microsoft account the session signs in with instead of {@link githubCredentials}; the SDK takes no such credential when opening a session. */
 	readonly accountContext?: Extract<CopilotAccountContext, { kind: 'ready' }>;
 	/** Receives launch stage timing for the turn that triggered this launch, if any. */
@@ -1722,6 +1722,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
 		const indexedSearchEnabled = plan.workspace?.kind !== 'virtual' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
+		const nextActionPredictionStaffFlag = this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey) === true && await plan.internalAccount?.() === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1758,7 +1759,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			// Next Action Prediction's runtime flag is on only for staff, and an SDK host never applies staff mode, so the VS Code
 			// setting turns it on for an internal account. Left out otherwise, so a user's own runtime opt-in still applies.
 			// The runtime's ExP value still wins over it.
-			...(plan.internalAccount && this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey) === true ? { NEXT_ACTION_PREDICTION: true } : {}),
+			...(nextActionPredictionStaffFlag ? { NEXT_ACTION_PREDICTION: true } : {}),
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
 			// Sends recent user messages to CAPI so HydraFusion scores short follow-ups in context. The runtime
