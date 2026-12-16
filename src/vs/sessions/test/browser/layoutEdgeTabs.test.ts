@@ -76,9 +76,24 @@ suite('Sessions - Layout edge tabs', () => {
 			[Parts.SIDEBAR_PART, createPart(0, 280)],
 			[Parts.SESSIONS_PART, createPart(280, 420)],
 			[Parts.EDITOR_PART, createPart(700, 300)],
+			[Parts.AUXILIARYBAR_PART, createPart(850, 150)],
 		]);
 		const state = { sessionsListVisible: true, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneMaximized: false, sidePaneWidth: 'wide' as SidePaneWidth | undefined };
 		const calls: string[] = [];
+		const resizeObservers = new Set<TestResizeObserver>();
+		class TestResizeObserver implements ResizeObserver {
+			private readonly targets = new Set<Element>();
+			constructor(private readonly callback: ResizeObserverCallback) { resizeObservers.add(this); }
+			observe(target: Element): void { this.targets.add(target); }
+			unobserve(target: Element): void { this.targets.delete(target); }
+			disconnect(): void { this.targets.clear(); }
+			resize(target: Element): void {
+				if (this.targets.has(target)) {
+					this.callback([], this);
+				}
+			}
+		}
+		const resize = (target: Element) => resizeObservers.forEach(observer => observer.resize(target));
 
 		const layoutService = new class extends mock<IAgentWorkbenchLayoutService>() {
 			override readonly viewportClass = constObservable<ViewportClass>('desktop');
@@ -122,9 +137,9 @@ suite('Sessions - Layout edge tabs', () => {
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
 		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container));
+		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container, TestResizeObserver));
 		const [leftTab, rightTab] = container.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab');
-		return { tabs, parts, state, calls, configurationService, leftTab, rightTab };
+		return { tabs, parts, state, calls, configurationService, leftTab, rightTab, resize };
 	}
 
 	const segmentSelector = '.action-label';
@@ -211,5 +226,26 @@ suite('Sessions - Layout edge tabs', () => {
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
 			MAXIMIZE_EDITOR_AREA_COMMAND_ID,
 		]);
+	});
+	test('updates the swap when the Details docked beside the side pane content resize', async () => {
+		const { state, parts, rightTab, resize } = createTabs();
+		const segments = () => [...rightTab.querySelectorAll(segmentSelector)].map(segment => segment.getAttribute('aria-label'));
+		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+		const before = segments();
+		// Wider Details leave no room for the two widths, without resizing the side pane.
+		state.sidePaneWidth = undefined;
+		resize(parts.get(Parts.AUXILIARYBAR_PART)!);
+		await nextFrame();
+		const wideDetails = segments();
+		state.sidePaneWidth = 'narrow';
+		resize(parts.get(Parts.AUXILIARYBAR_PART)!);
+		await nextFrame();
+
+		assert.deepStrictEqual({ before, wideDetails, narrowDetails: segments() }, {
+			before: ['Maximize Side Panel', 'Widen Chat', 'Close Side Panel'],
+			wideDetails: ['Maximize Side Panel', 'Close Side Panel'],
+			narrowDetails: ['Maximize Side Panel', 'Widen Side Panel', 'Close Side Panel'],
+		});
 	});
 });

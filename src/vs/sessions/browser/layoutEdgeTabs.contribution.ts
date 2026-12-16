@@ -184,6 +184,8 @@ export class LayoutEdgeTabs extends Disposable {
 
 	constructor(
 		private readonly container: HTMLElement,
+		/** Replaces the window's `ResizeObserver`, such as in tests. */
+		resizeObserverCtor: typeof ResizeObserver | undefined,
 		@IAgentWorkbenchLayoutService private readonly layoutService: IAgentWorkbenchLayoutService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -224,9 +226,10 @@ export class LayoutEdgeTabs extends Disposable {
 			this.renderedTabs = undefined;
 			scheduleLayout();
 		}));
-		// Dragging a sash resizes the parts beside it without laying out the window.
-		const resizeObserver = this._register(new DisposableResizeObserver('LayoutEdgeTabs', scheduleLayout, getWindow(container)));
-		for (const part of [Parts.SIDEBAR_PART, Parts.SESSIONS_PART, Parts.EDITOR_PART]) {
+		// Dragging a sash resizes the parts beside it without laying out the window. Details docked beside the side
+		// pane's editor content take a share of its width, which decides whether the widths can swap.
+		const resizeObserver = this._register(new DisposableResizeObserver('LayoutEdgeTabs', scheduleLayout, getWindow(container), { resizeObserverCtor }));
+		for (const part of [Parts.SIDEBAR_PART, Parts.SESSIONS_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART]) {
 			const partContainer = layoutService.getContainer(mainWindow, part);
 			if (partContainer) {
 				this._register(resizeObserver.observe(partContainer));
@@ -417,7 +420,7 @@ class LayoutEdgeTabsContribution extends Disposable implements IWorkbenchContrib
 			if (configurationService.getValue(SESSIONS_LAYOUT_EDGE_TABS_SETTING) !== true) {
 				tabs.clear();
 			} else if (!tabs.value) {
-				tabs.value = instantiationService.createInstance(LayoutEdgeTabs, layoutService.mainContainer);
+				tabs.value = instantiationService.createInstance(LayoutEdgeTabs, layoutService.mainContainer, undefined);
 			}
 		};
 		update();
