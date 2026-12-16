@@ -388,6 +388,62 @@ suite('Splitview', () => {
 		assert.deepStrictEqual([view1.size, view3.size], [100, 100]);
 	});
 
+	test('automatic distribution shares a wide minimum across the other views regardless of position (#186611)', () => {
+		const layouts = [0, 1, 2].map(wideIndex => {
+			const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+			const wide = store.add(new PathIndependentTestView(500, Number.POSITIVE_INFINITY));
+			const first = store.add(new PathIndependentTestView(220, Number.POSITIVE_INFINITY));
+			const second = store.add(new PathIndependentTestView(220, Number.POSITIVE_INFINITY));
+			splitview.layout(1151);
+			splitview.addView(first, 1151);
+			splitview.addView(wide, Sizing.Distribute, wideIndex === 0 ? 0 : 1);
+			splitview.addView(second, Sizing.Auto(wideIndex === 0 ? 1 : 0), wideIndex === 2 ? 1 : 2);
+
+			return [wide.size, first.size, second.size, splitview.contentSize];
+		});
+
+		assert.deepStrictEqual(layouts, [[500, 325, 326, 1151], [500, 325, 326, 1151], [500, 325, 326, 1151]]);
+	});
+
+	test('distribution recomputes the share when another minimum binds and a cap stops binding', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1300);
+		const views = [[500, Infinity], [310, Infinity], [100, 280], [100, Infinity]].map(([min, max]) => store.add(new TestView(min, max)));
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [500, 310, 245, 245]);
+	});
+
+	test('distribution shares space left by a capped view within one pixel even at fractional sizes', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1001.5);
+		const views = [Infinity, 200, Infinity].map(max => store.add(new TestView(100, max)));
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [400.5, 200, 401]);
+	});
+
+	test('distribution exhausts higher priority before sharing a deficit among peers', () => {
+		const splitview = store.add(new SplitView(container));
+		splitview.layout(1500);
+		const views = [
+			store.add(new TestView(500, Infinity)),
+			store.add(new TestView(250, Infinity, LayoutPriority.High)),
+			store.add(new TestView(100, Infinity)),
+			store.add(new TestView(100, Infinity)),
+			store.add(new TestView(100, Infinity, LayoutPriority.Low)),
+		];
+		for (const view of views) {
+			splitview.addView(view, Sizing.Distribute);
+		}
+
+		assert.deepStrictEqual(views.map(view => view.size), [500, 250, 225, 225, 300]);
+	});
+
 	for (const orientation of [Orientation.HORIZONTAL, Orientation.VERTICAL]) {
 		for (const sizing of [Sizing.Distribute, Sizing.Auto(0)]) {
 			test(`${sizing.type} sizing only lays out final sizes when adding and removing views (${orientation})`, () => {
