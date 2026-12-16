@@ -1501,9 +1501,16 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}).filter(isDefined);
 
 		this._register(this.chatWidgetService.register(this));
+		this._register(this.observePromptAttachments());
 
+		if (!this.focusedInputDOM) {
+			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
+		}
+	}
+
+	private observePromptAttachments(): IDisposable {
 		const parsedInput = observableFromEvent(this.onDidChangeParsedInput, () => this.parsedInput);
-		this._register(autorun(r => {
+		return autorun(r => {
 			const input = parsedInput.read(r);
 
 			const newPromptAttachments = new Map<string, IChatRequestVariableEntry>();
@@ -1534,11 +1541,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 
 			this.attachmentModel.updateContext(oldPromptAttachments, newPromptAttachments.values());
-		}));
-
-		if (!this.focusedInputDOM) {
-			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
-		}
+		});
 	}
 
 	focusInput(): void {
@@ -4030,12 +4033,23 @@ export class ChatWidget extends Disposable implements IChatWidget {
 					// Clear references before replacing text so matching substrings never inherit the draft's metadata.
 					group = new UndoRedoGroup();
 					const target = new WeakRef(variables);
+					const attachmentModel = new WeakRef(input.attachmentModel);
+					const referencedIds = new Set(references.filter(ref => ref.isAttachmentReference).map(ref => ref.id));
+					// Restore payloads without ranges: parsing each restored reference assigns its range and removes unreferenced ranges.
+					const attachments = input.attachmentModel.attachments
+						.filter(entry => entry.range && referencedIds.has(entry.id))
+						.map(entry => ({ ...entry, range: undefined }));
 					this.undoRedoService.pushElement({
 						type: UndoRedoElementType.Resource,
 						resource: model.uri,
 						label: localize('chat.replaceInput', "Replace Chat Input"),
 						code: 'chat.replaceInput',
-						undo: () => target.deref()?.setInputState({ [ChatDynamicVariableModel.ID]: references }),
+						undo: () => {
+							if (attachments.length) {
+								attachmentModel.deref()?.addContext(...attachments);
+							}
+							target.deref()?.setInputState({ [ChatDynamicVariableModel.ID]: references });
+						},
 						redo: () => target.deref()?.setInputState({}),
 					}, group);
 					variables.setInputState({});

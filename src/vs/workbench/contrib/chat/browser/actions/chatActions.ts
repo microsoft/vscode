@@ -549,6 +549,11 @@ abstract class OpenChatGlobalAction extends Action2 {
 			chatWidget.input.showScrollbarUntilAccept();
 			chatWidget.setInput(partialQuery, { undoable: true });
 			if (pendingAttachments.length) {
+				// Remove the draft's pills before addContext deduplicates against the attachments they own.
+				const inlineAttachments = chatWidget.input.inlineAttachments;
+				if (inlineAttachments && pendingAttachments.some(entry => inlineAttachments.isShownInline(entry))) {
+					inlineAttachments.flushPendingChanges();
+				}
 				chatWidget.attachmentModel.addContext(...pendingAttachments);
 			}
 		} else if (opts?.query) {

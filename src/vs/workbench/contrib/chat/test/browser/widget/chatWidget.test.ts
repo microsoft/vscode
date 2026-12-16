@@ -36,7 +36,9 @@ import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEd
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { IUndoRedoService } from '../../../../../../platform/undoRedo/common/undoRedo.js';
+import { ISharedWebContentExtractorService } from '../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -58,7 +60,8 @@ import { SaveReason } from '../../../../../common/editor.js';
 import { IEditorService, ISaveAllEditorsOptions, ISaveEditorsResult } from '../../../../../services/editor/common/editorService.js';
 import { TestEditorService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IChatAttachmentResolveService } from '../../../browser/attachments/chatAttachmentResolveService.js';
-import { IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
+import { ChatAttachmentModel, IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
+import { ChatWidgetPasteTarget } from '../../../browser/attachments/chatWidgetPasteTarget.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService, IChatSubmitRequestResult } from '../../../browser/chatSubmitRequestHandlerService.js';
 import { IChatTipService } from '../../../browser/chatTipService.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
@@ -68,6 +71,7 @@ import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicator
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatViewPaneTarget, IChatAcceptInputOptions, IChatListItemRendererOptions, IChatScrollAnchor, IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions } from '../../../browser/chat.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
+import { createPastedTextArtifact } from '../../../browser/widget/input/editor/chatPasteProviders.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
@@ -110,9 +114,10 @@ suite('ChatWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createInputWidget(editor: ITestCodeEditor, services: TestInstantiationService) {
+		const attachments = store.add(new ChatAttachmentModel(upcastPartial<IFileService>({}), upcastPartial<ISharedWebContentExtractorService>({}), upcastPartial<IChatAttachmentResolveService>({})));
 		const input: ChatInputPart = Object.create(ChatInputPart.prototype, {
-			inputEditor: { value: editor },
-			attachmentModel: { value: { attachments: [], onDidChange: Event.None } },
+			_inputEditor: { value: editor },
+			attachmentModel: { value: attachments },
 		});
 		const contribs: ChatDynamicVariableModel[] = [];
 		const widget: ChatWidget = Object.create(ChatWidget.prototype, {
@@ -120,7 +125,6 @@ suite('ChatWidget', () => {
 			contribs: { value: contribs },
 			undoRedoService: { value: services.get(IUndoRedoService) },
 			onDidChangeActiveInputEditor: { value: Event.None },
-			refreshParsedInput: { value: () => { } },
 		});
 		store.add(services.get(ICodeEditorService).registerDecorationType('test', dynamicVariableDecorationType, {}));
 		const variables = store.add(new ChatDynamicVariableModel(widget, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path })));
@@ -165,6 +169,50 @@ suite('ChatWidget', () => {
 				undone: ['/review #file', [skill, file]],
 				redone: [prompt, []],
 			});
+		});
+	});
+
+	test('undoing a prefill without inline pills restores pasted contents as well as their mentions', () => {
+		const first = createPastedTextArtifact('First log\n', [], { minLength: 1 })!;
+		const second = createPastedTextArtifact('Second log\n', [first.attachment], { minLength: 1 })!;
+		const draft = `${first.referenceText} and ${second.referenceText}`;
+		withTestCodeEditor(draft, {}, (editor, _, services) => {
+			const { widget, variables } = createInputWidget(editor, services);
+			const onDidChangeParsedInput = store.add(new Emitter<void>());
+			Object.defineProperties(widget.input, {
+				currentModeKind: { value: ChatModeKind.Agent },
+				selectedToolsModel: { value: { entriesMap: constObservable(ToolAndToolSetEnablementMap.fromEntries([])) } },
+			});
+			Object.defineProperties(widget, {
+				viewOptions: { value: {} },
+				_viewModel: { value: { model: { sessionResource: URI.parse('chat-session:/session') } } },
+				_location: { value: { location: ChatAgentLocation.Chat } },
+				requestParser: { value: new ChatRequestParser(upcastPartial<IChatAgentService>({}), upcastPartial<IChatVariablesService>({}), upcastPartial<IChatSlashCommandService>({}), upcastPartial<IPromptsService>({})) },
+				_onDidChangeParsedInput: { value: onDidChangeParsedInput },
+				onDidChangeParsedInput: { value: onDidChangeParsedInput.event },
+			});
+			store.add(editor.onDidChangeModelContent(() => widget.refreshParsedInput()));
+			const observePromptAttachments = Reflect.get(ChatWidget.prototype, 'observePromptAttachments') as (this: ChatWidget) => IDisposable;
+			store.add(observePromptAttachments.call(widget));
+			const paste = new ChatWidgetPasteTarget(widget);
+			for (const { attachment, referenceText } of [first, second]) {
+				const start = draft.indexOf(referenceText) + 1;
+				paste.addInlineAttachment(attachment, referenceText, new Range(1, start, 1, start + referenceText.length));
+			}
+			const state = () => ({
+				text: editor.getValue(),
+				references: variables.variables,
+				attachments: widget.attachmentModel.attachments,
+			});
+			const original = state();
+			assert.deepStrictEqual(original.attachments.map(entry => entry.value), [first.attachment.value, second.attachment.value]);
+			widget.setInput('New prompt', { undoable: true });
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			const replacement = { text: 'New prompt', references: [], attachments: [] };
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, { prefilled: replacement, undone: original, redone: replacement });
 		});
 	});
 
