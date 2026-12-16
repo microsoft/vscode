@@ -537,14 +537,14 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 	}
 
 	/** Reset emulation overrides to defaults while keeping the toolbar open. */
-	async resetAll(): Promise<void> {
+	resetAll(): void {
 		const model = this.editor.model;
 		if (!model) {
 			return;
 		}
-		const reset = Promise.all([model.setDevice({}), model.setColorScheme(undefined)]);
+		void model.setDevice({});
+		void model.setColorScheme(undefined);
 		this.setScale(undefined);
-		await reset;
 	}
 
 	/** Set the user agent on the current device. Empty / undefined = default. Engages emulation if not already active. */
@@ -586,14 +586,15 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		void model.setDevice({ ...(device ?? {}), mobile: !device?.mobile });
 	}
 
-	async toggleColorScheme(): Promise<void> {
+	/** Flip the tab's color scheme; flipping back to the window default clears the override. */
+	toggleColorScheme(): void {
 		const model = this.editor.model;
 		if (!model) {
 			return;
 		}
 		const { dark, defaultDark } = model.colorScheme;
 		const next = !dark;
-		await model.setColorScheme(next === defaultDark ? undefined : next ? 'dark' : 'light');
+		void model.setColorScheme(next === defaultDark ? undefined : next ? 'dark' : 'light');
 	}
 
 	// -- Internal helpers ---------------------------------------------------
@@ -813,9 +814,9 @@ class ToggleBrowserDarkColorSchemeAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): Promise<void> {
+	override run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): void {
 		if (browserEditor instanceof BrowserEditor) {
-			await browserEditor.getContribution(BrowserEditorEmulationSupport)?.toggleColorScheme();
+			browserEditor.getContribution(BrowserEditorEmulationSupport)?.toggleColorScheme();
 		}
 	}
 }
@@ -957,9 +958,9 @@ class ResetBrowserEmulationAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): Promise<void> {
+	override run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): void {
 		if (browserEditor instanceof BrowserEditor) {
-			await browserEditor.getContribution(BrowserEditorEmulationSupport)?.resetAll();
+			browserEditor.getContribution(BrowserEditorEmulationSupport)?.resetAll();
 		}
 	}
 }
