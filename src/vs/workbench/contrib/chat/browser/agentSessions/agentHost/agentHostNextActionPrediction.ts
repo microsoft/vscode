@@ -34,9 +34,6 @@ import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.j
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
-const SUBMISSION_ATTRIBUTION_MS = 10_000;
-
-const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
 /** Next Action Prediction runs only in the windows that ship its setting: VS Code and the Agents window, not the phone's. */
 export function shipsAgentHostNextActionPrediction(): boolean {
@@ -164,14 +161,6 @@ function sessionRun(summary: Pick<Partial<SessionSummary>, 'status' | 'defaultCh
 	};
 }
 
-interface ISubmission {
-	readonly entry: ChatEntry;
-	readonly resource: URI;
-	readonly text: string;
-	readonly take: INextActionSuggestionTake;
-	readonly at: number;
-}
-
 /** Next Action Prediction for the chats of one agent host connection, owned by its Copilot session handler. */
 export class AgentHostNextActionPrediction extends Disposable {
 	/** Draft IDs are window-wide, and another host can have the same chat URIs. */
@@ -183,7 +172,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 	private readonly _reported = new Set<string>();
 	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
-	private readonly _submissions: ISubmission[] = [];
+	/** The take each composer send carries, by the chat request it became, until its turn starts. */
+	private readonly _takesByRequest = new Map<string, { readonly entry: ChatEntry; readonly take: INextActionSuggestionTake }>();
 	/** Each chat's channel, by chat: while the window shows the chat or it runs. */
 	private readonly _channels = this._register(new DisposableMap<string, IChatChannel>());
 	/** What each session runs, while the host has channels. */
@@ -226,8 +216,11 @@ export class AgentHostNextActionPrediction extends Disposable {
 				return;
 			}
 			const id = !reply?.answers ? fromSuggestion : undefined;
-			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
+			if (id && s.requestId !== undefined) {
+				this._takesByRequest.set(s.requestId, { entry, take: { id } });
+				if (this._takesByRequest.size > 64) {
+					this._takesByRequest.delete(this._takesByRequest.keys().next().value!);
+				}
 			}
 		}));
 		this._register(this._drafts.onDidChangeSuggestedRequestState(({ draft, state }) => {
@@ -271,7 +264,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
 				if (aiChanged && !this._aiFeaturesEnabled()) {
 					this._presenceScheduler.cancel();
-					this._submissions.length = 0;
+					this._takesByRequest.clear();
 					this._attention.clear();
 				}
 				for (const entry of this._entries.values()) {
@@ -718,21 +711,19 @@ export class AgentHostNextActionPrediction extends Disposable {
 		channel.subscription.dispatch({ type: NextActionPredictionActionType.InteractionReported, report });
 	}
 
-	attributionFor(resource: URI, text: string, fromInput = false): INextActionSuggestionTake | undefined {
+	/** The take a turn or a queued message carries: the composer send's, by its chat request, or for a message the composer queues, the take it holds. */
+	attributionFor(resource: URI, requestId: string, fromInput = false): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
-		}
-		const now = Date.now();
-		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
-			this._submissions.shift();
 		}
 		const entry = this._entryForResource(resource);
 		if (!entry) {
 			return undefined;
 		}
-		const recorded = this._submissions.findIndex(s => s.entry === entry && isEqual(s.resource, resource) && norm(s.text) === norm(text));
-		if (recorded >= 0) {
-			return this._submissions.splice(recorded, 1)[0].take;
+		const recorded = this._takesByRequest.get(requestId);
+		if (recorded?.entry === entry) {
+			this._takesByRequest.delete(requestId);
+			return recorded.take;
 		}
 		// A message the composer queues is attributed before its send is accepted: with the take the composer holds.
 		const taken = fromInput ? this._suggestions.getTakenSuggestion(resource) : undefined;

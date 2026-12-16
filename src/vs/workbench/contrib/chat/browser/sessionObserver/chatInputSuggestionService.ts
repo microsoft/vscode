@@ -6,7 +6,7 @@
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet, ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -19,6 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
+import { IChatAddRequestEvent, IChatChangeEvent, IChatRequestModel } from '../../common/model/chatModel.js';
 import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequest, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { IChatWidgetContrib } from '../widget/chatWidget.js';
@@ -200,7 +201,27 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const taken = this.taken.get(session);
 			this.restoring.delete(session);
 			const fromSuggestion: IChatRequestSubmission['fromSuggestion'] = taken !== undefined && this.taken.delete(session) ? { id: taken } : undefined;
-			this._onDidSubmitRequest.fire({ session, text, kind, ...(fromSuggestion ? { fromSuggestion } : {}) });
+			const model = kind === 'send' && fromSuggestion ? chatService.getSession(session) : undefined;
+			// Its turn is linked to it by the chat request the send adds, whenever that starts and whatever its words become.
+			const isItsRequest = (request: IChatRequestModel | undefined): request is IChatRequestModel => !!request && request.message.text === text && !this.linkedRequests.has(request.id);
+			const link = (request: IChatRequestModel) => {
+				this.requestLinks.deleteAndDispose(session);
+				this.linkedRequests.add(request.id);
+				if (this.linkedRequests.size > 64) {
+					this.linkedRequests.delete(this.linkedRequests.values().next().value!);
+				}
+				this._onDidSubmitRequest.fire({ session, requestId: request.id, text, kind, fromSuggestion });
+			};
+			// A direct send adds its request before the chat service accepts it, and one it holds back adds it later.
+			if (model && isItsRequest(model.lastRequest)) {
+				link(model.lastRequest);
+			} else if (model) {
+				const added = Event.filter(model.onDidChange, (change: IChatChangeEvent): change is IChatAddRequestEvent => change.kind === 'addRequest' && !change.replacedRequest && isItsRequest(change.request));
+				this.requestLinks.set(session, Event.once(added)(({ request }) => link(request)));
+			} else {
+				this.requestLinks.deleteAndDispose(session);
+				this._onDidSubmitRequest.fire({ session, text, kind, ...(fromSuggestion ? { fromSuggestion } : {}) });
+			}
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
 				this.clearShown(session);
@@ -230,6 +251,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	private readonly widgetListeners = this._register(new DisposableMap<IChatWidget>());
 	/** The composer reply each session's user took with Tab: a send from the composer is credited to it, also after it is withdrawn. */
 	private readonly taken = new ResourceMap<string>();
+	/** The composer send that waits for the chat request it adds, by session, until a newer send. */
+	private readonly requestLinks = this._register(new DisposableResourceMap());
+	/** The chat requests composer sends were linked to, so that no later send links to one again. */
+	private readonly linkedRequests = new Set<string>();
 	/** The sessions whose composer held a take when its input was saved, until the host offers a reply again. */
 	private readonly restoring = new ResourceSet();
 

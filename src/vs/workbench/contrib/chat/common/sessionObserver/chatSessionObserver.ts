@@ -86,6 +86,7 @@ export interface IChatInputSuggestionEvent {
 
 export interface IChatRequestSubmission {
 	readonly session: URI;
+	/** The question or review an answer completes, or the chat request a send with a take became. */
 	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';

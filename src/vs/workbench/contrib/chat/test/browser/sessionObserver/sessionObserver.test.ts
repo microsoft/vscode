@@ -28,6 +28,7 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
 import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessionObserver.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import type { IChatChangeEvent, IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
@@ -193,7 +194,7 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(service.getSuggestion(session), undefined);
 	});
 
-	function suggestionHarness(session: URI) {
+	function suggestionHarness(session: URI, model?: Pick<IChatModel, 'onDidChange' | 'lastRequest'>) {
 		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-2' })));
 		const widget = {
 			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, getInput: () => input.getValue(),
@@ -201,7 +202,7 @@ suite('chatSessionObserver', () => {
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
-		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
+		const chatService = { onDidAcceptRequest: accepted.event, getSession: () => model } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
 		const configuration = new TestConfigurationService();
 		const drafts = store.add(new ChatSuggestedRequestService());
@@ -631,7 +632,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const features = new LanguageFeaturesService();
 		const service = store.add(new ChatInputSuggestionService(features, { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
-			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
+			{ onDidAcceptRequest: accepted.event, getSession: () => undefined } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
@@ -710,6 +711,32 @@ suite('chatSessionObserver', () => {
 		configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === NextActionPredictionEnabledSettingId, affectedKeys: new Set([NextActionPredictionEnabledSettingId]), change: { keys: [NextActionPredictionEnabledSettingId], overrides: [] }, source: ConfigurationTarget.USER });
 		send();
 		assert.deepStrictEqual({ rejected: states.filter(s => s.state === 'rejected'), editing, unshown: drafts.editingSuggestedRequest(unshown), sent: submissions.map(s => s.fromSuggestion?.id) }, { rejected: [], editing: undefined, unshown: undefined, sent: ['r1', undefined, undefined] });
+	});
+
+	test('input suggestions: a send with a take goes with the chat request it added, or else the next one of its words, and never one linked before', async () => {
+		const session = URI.parse('agent-host-copilot:/link');
+		const changes = store.add(new Emitter<IChatChangeEvent>());
+		const model: Pick<IChatModel, 'onDidChange'> & { lastRequest: IChatRequestModel | undefined } = { onDidChange: changes.event, lastRequest: undefined };
+		const { service, provide, provider, accepted, submissions } = suggestionHarness(session, model);
+		const add = (id: string, text: string) => {
+			model.lastRequest = upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] } });
+			changes.fire(upcastPartial<IChatChangeEvent>({ kind: 'addRequest', request: model.lastRequest }));
+		};
+		const takeAndSend = async (id: string) => {
+			service.setSuggestion(session, { id, text: 'Run the tests' });
+			const item = (await provide())!;
+			provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+			accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the tests', fromInput: true });
+		};
+		// As the chat service sends at once: it adds the request, then accepts the send.
+		add('request-1', 'Run the tests');
+		await takeAndSend('r1');
+		// The same words again before their own request comes: not the request linked already, nor one of other words.
+		await takeAndSend('r2');
+		const waiting = submissions.length;
+		add('other', 'Sent by a command');
+		add('request-2', 'Run the tests');
+		assert.deepStrictEqual({ waiting, submissions: submissions.map(s => [s.requestId, s.fromSuggestion?.id]) }, { waiting: 1, submissions: [['request-1', 'r1'], ['request-2', 'r2']] });
 	});
 
 	test('input suggestions: an untaken send never goes with the reply, even exactly its words', () => {

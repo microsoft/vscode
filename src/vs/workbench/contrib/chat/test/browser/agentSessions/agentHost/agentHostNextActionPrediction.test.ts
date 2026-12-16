@@ -421,9 +421,22 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again', true), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests again', kind: 'send', fromSuggestion: { id: local } });
 			suggestions.taken.delete(resource);
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests again'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'x'), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'x'), undefined);
 		});
+
+		test('a composer send\'s take goes with the turn of the chat request it became, however late it starts and whatever its words, and no other turn takes it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resource, feeder, suggestions, push, fire } = setup();
+			push([suggestion('r', { text: 'Run the tests' })]);
+			fire({ state: 'accepted' });
+			const id = suggestions.getSuggestion(resource)!.id;
+			suggestions.submit.fire({ session: resource, requestId: 'request-1', text: 'Run the tests', kind: 'send', fromSuggestion: { id } });
+			// A queued or steering one carries its take on its pending message instead: a command that queues the same words later takes nothing.
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'queue', fromSuggestion: { id } });
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'steer', fromSuggestion: { id } });
+			await timeout(11_000);
+			assert.deepStrictEqual([feeder.attributionFor(resource, 'sent-by-a-command'), feeder.attributionFor(resource, 'queued-by-a-command'), feeder.attributionFor(resource, 'request-1'), feeder.attributionFor(resource, 'request-1')], [undefined, undefined, { id: 'r' }, undefined]);
+		}));
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
 			const { resource, feeder, reports, drafts, notifications, push, attention } = setup();
