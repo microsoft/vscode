@@ -9,7 +9,7 @@ import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { IAuthorizationServerMetadata, IAuthorizationTokenResponse } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -41,12 +41,8 @@ suite('TokenStore', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createStore(initialTokens: IAuthorizationToken[]): TokenStore {
-		const persistence = {
-			onDidChange: disposables.add(new Emitter<IAuthorizationToken[]>()).event,
-			get: async () => initialTokens,
-			set: async () => { }
-		};
-		return disposables.add(new TokenStore(persistence, initialTokens, new NullLogger()));
+		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() { }();
+		return disposables.add(new TokenStore('provider', proxy, Event.None, initialTokens, new NullLogger()));
 	}
 
 	// Regression for the MCP sign-in loop: an explicit empty `token.scope` must derive empty session scopes, not the granted scopes from the JWT claims, else empty-scope lookups never match their own session.

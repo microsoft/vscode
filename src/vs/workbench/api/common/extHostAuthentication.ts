@@ -561,15 +561,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			.filter(e => e.authProviderId === this.id && e.clientId === _clientId)
 			.map(e => e.tokens)
 		);
-		this._tokenStore = this._disposable.add(new TokenStore(
-			{
-				onDidChange: scopedEvent,
-				get: async () => await _proxy.$getSessionsForDynamicAuthProvider(this.id, this.clientId) ?? [],
-				set: (tokens) => _proxy.$setSessionsForDynamicAuthProvider(this.id, this.clientId, tokens),
-			},
-			initialTokens,
-			this._logger
-		));
+		this._tokenStore = this._disposable.add(new TokenStore(this.id, _proxy, scopedEvent, initialTokens, this._logger));
 		// This provider is not an extension, but it needs what the lock of an extension does: one
 		// holder at a time across all windows. No extension can have this identifier.
 		this._lock = extensionLocks.createLock(new ExtensionIdentifier(`${DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX}${this.id}`));
@@ -662,7 +654,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	private async _refreshExpiringSessions(sortedScopes: readonly string[], scopeStr: string, lockToken: vscode.CancellationToken): Promise<boolean> {
 		// Another window may have refreshed the tokens while this one waited for the lock. Many servers
 		// let a refresh token work only once, so this window must not use the one it knew before it waited.
-		await this._tokenStore.reload();
+		await this._tokenStore.reload(this._clientId);
 
 		const newTokens: IAuthorizationToken[] = [];
 		const removedTokens: IAuthorizationToken[] = [];
@@ -699,7 +691,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first.
 		// The tokens are also stored when this window lost the lock during the last request. If the
 		// refresh token works only once, the new tokens are the only ones that work.
-		await this._tokenStore.update({ added: newTokens, removed: removedTokens });
+		await this._tokenStore.update(this._clientId, { added: newTokens, removed: removedTokens });
 		if (isLockLost) {
 			throw new CancellationError();
 		}
@@ -763,7 +755,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 		// Store session for later retrieval
 		const newToken: IAuthorizationToken = { ...token, created_at: Date.now() };
-		await this._lock.withLock(() => this._tokenStore.update({ added: [newToken], removed: [] }));
+		await this._lock.withLock(() => this._tokenStore.update(this._clientId, { added: [newToken], removed: [] }));
 		const session = this._tokenStore.sessions.find(t => t.accessToken === token.access_token)!;
 		this._logger.info(`Created ${token.refresh_token ? 'refreshable' : 'non-refreshable'} session for scopes: ${token.scope}${token.expires_in ? ` that expires in ${token.expires_in} seconds` : ''}`);
 		return session;
@@ -777,9 +769,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			return;
 		}
 		const removedCount = await this._lock.withLock(async () => {
-			await this._tokenStore.reload();
+			await this._tokenStore.reload(this._clientId);
 			const tokens = this._getStoredSessions(session).map(session => this._tokenStore.getToken(session)).filter(isDefined);
-			await this._tokenStore.update({ added: [], removed: tokens });
+			await this._tokenStore.update(this._clientId, { added: [], removed: tokens });
 			return tokens.length;
 		});
 		if (!removedCount) {
@@ -1058,7 +1050,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	 */
 	protected async _registerNewClient(): Promise<void> {
 		await this._generateNewClientId();
-		await this._lock.withLock(() => this._tokenStore.update({ added: this._tokenStore.tokens, removed: [] }));
+		await this._lock.withLock(() => this._tokenStore.update(this._clientId, { added: this._tokenStore.tokens, removed: [] }));
 	}
 
 	protected async _generateNewClientId(): Promise<void> {
@@ -1109,24 +1101,9 @@ function isTokenExpiring(token: IAuthorizationToken, now: number): boolean {
 }
 
 /**
- * Where the tokens of a provider are stored. Every window of the application reads and writes
- * the same place.
+ * The tokens of one provider, as this window knows them. The tokens are stored per client id,
+ * and every window of the application reads and writes the same stored tokens.
  */
-export interface ITokenPersistence {
-	/**
-	 * Fires with the stored tokens some time after they have changed, in any window.
-	 */
-	readonly onDidChange: Event<IAuthorizationToken[]>;
-	/**
-	 * @returns The tokens that are stored right now.
-	 */
-	get(): Promise<IAuthorizationToken[]>;
-	/**
-	 * @returns A promise that resolves once the tokens are stored and every window can read them.
-	 */
-	set(tokens: IAuthorizationToken[]): Promise<void>;
-}
-
 export class TokenStore implements Disposable {
 	private readonly _tokensObservable: ISettableObservable<IAuthorizationToken[]>;
 	private readonly _sessionsObservable: IObservable<vscode.AuthenticationSession[]>;
@@ -1136,8 +1113,13 @@ export class TokenStore implements Disposable {
 
 	private readonly _disposable: DisposableStore;
 
+	/**
+	 * @param onDidChangeStoredTokens Fires with the stored tokens some time after they have changed, in any window.
+	 */
 	constructor(
-		private readonly _persistence: ITokenPersistence,
+		private readonly _providerId: string,
+		private readonly _proxy: Pick<Proxied<MainThreadAuthenticationShape>, '$getSessionsForDynamicAuthProvider' | '$setSessionsForDynamicAuthProvider'>,
+		onDidChangeStoredTokens: Event<IAuthorizationToken[]>,
 		initialTokens: IAuthorizationToken[],
 		private readonly _logger: ILogger
 	) {
@@ -1148,7 +1130,7 @@ export class TokenStore implements Disposable {
 			(reader) => this._tokensObservable.read(reader).map(t => this._getSessionFromToken(t))
 		);
 		this._disposable.add(this._registerChangeEventAutorun());
-		this._disposable.add(this._persistence.onDidChange((tokens) => this._tokensObservable.set(tokens, undefined)));
+		this._disposable.add(onDidChangeStoredTokens((tokens) => this._tokensObservable.set(tokens, undefined)));
 	}
 
 	get tokens(): IAuthorizationToken[] {
@@ -1171,23 +1153,27 @@ export class TokenStore implements Disposable {
 	}
 
 	/**
-	 * Replaces the tokens this store knows with the ones that are stored. The store learns of a
-	 * change in another window through an event that comes some time after the change.
+	 * Replaces the tokens this store knows with the ones that are stored for the client id. The
+	 * store learns of a change in another window through an event that comes some time after the change.
 	 */
-	async reload(): Promise<void> {
-		this._tokensObservable.set(await this._persistence.get(), undefined);
+	async reload(clientId: string): Promise<void> {
+		this._tokensObservable.set(await this._getStoredTokens(clientId), undefined);
+	}
+
+	private async _getStoredTokens(clientId: string): Promise<IAuthorizationToken[]> {
+		return await this._proxy.$getSessionsForDynamicAuthProvider(this._providerId, clientId) ?? [];
 	}
 
 	/**
-	 * Applies the change to the tokens that are stored right now, and stores the result. The
-	 * caller makes sure that no other window changes the stored tokens meanwhile.
+	 * Applies the change to the tokens that are stored for the client id right now, and stores the
+	 * result. The caller makes sure that no other window changes the stored tokens meanwhile.
 	 */
-	async update({ added, removed }: { added: IAuthorizationToken[]; removed: IAuthorizationToken[] }): Promise<void> {
+	async update(clientId: string, { added, removed }: { added: IAuthorizationToken[]; removed: IAuthorizationToken[] }): Promise<void> {
 		if (!added.length && !removed.length) {
 			return;
 		}
 		this._logger.trace(`Updating tokens: added ${added.length}, removed ${removed.length}`);
-		const currentTokens = [...await this._persistence.get()];
+		const currentTokens = [...await this._getStoredTokens(clientId)];
 		for (const token of removed) {
 			const index = currentTokens.findIndex(t => t.access_token === token.access_token);
 			if (index !== -1) {
@@ -1203,7 +1189,7 @@ export class TokenStore implements Disposable {
 			}
 		}
 		try {
-			await this._persistence.set(currentTokens);
+			await this._proxy.$setSessionsForDynamicAuthProvider(this._providerId, clientId, currentTokens);
 		} catch (error) {
 			// The refresh token that was exchanged may not work again, so this window keeps
 			// the new tokens. It has them until it reads the stored tokens again.
