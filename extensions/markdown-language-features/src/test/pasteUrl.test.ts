@@ -144,6 +144,14 @@ suite('createEditAddingLinksForUriList', () => {
 			assert.strictEqual(edit?.edits?.[0].snippet.value, '[${1:text}](https://www.example.com/cat.png)');
 		});
 
+		test('Should escape snippet syntax in the path and title of a video or audio file', () => {
+			const video = createInsertUriListEdit(makeTestDoc(''), [new vscode.Range(0, 0, 0, 0)], UriList.from('https://www.example.com/clip$1}.mp4'));
+			assert.strictEqual(video?.edits?.[0].snippet.value, '<video controls src="https://www.example.com/clip\\$1\\}.mp4" title="${1:Title}"></video>');
+
+			const audio = createInsertUriListEdit(makeTestDoc('Costs $5 {a}'), [new vscode.Range(0, 0, 0, 12)], UriList.from('https://www.example.com/sound.mp3'));
+			assert.strictEqual(audio?.edits?.[0].snippet.value, '<audio controls src="https://www.example.com/sound.mp3" title="${2:Costs \\$5 {a\\}}"></audio>');
+		});
+
 		test('Should be able to override insert style to use images', () => {
 			const edit = createInsertUriListEdit(makeTestDoc(''), [new vscode.Range(0, 0, 0, 0)], UriList.from('https://www.example.com/'), {
 				linkKindHint: imageEditKind,
