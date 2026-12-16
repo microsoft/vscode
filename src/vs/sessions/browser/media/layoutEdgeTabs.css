@@ -74,8 +74,3 @@
 .monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon {
 	font-size: var(--vscode-codiconFontSize-compact);
 }
-
-/* Two overlapping chevrons read as a double chevron. */
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon + .codicon {
-	margin-left: -7px;
-}
