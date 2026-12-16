@@ -48,12 +48,13 @@ suite('SearchEditor', () => {
 				return { openFilesToScan: new ResourceSet(), completeData: Promise.resolve(empty), allScannedFiles: Promise.resolve(new ResourceSet()) };
 			}
 		}());
-		const started = new DeferredPromise<void>();
-		const results = new DeferredPromise<ISearchComplete>();
+		const createSearch = () => ({ started: new DeferredPromise<void>(), results: new DeferredPromise<ISearchComplete>() });
+		const first = createSearch();
+		const second = createSearch();
 		let searches = 0;
 		services.stub(ISearchService, new class extends mock<ISearchService>() {
 			override textSearchSplitSyncAsync() {
-				searches++;
+				const { started, results } = searches++ === 0 ? first : second;
 				started.complete();
 				return { syncResults: empty, asyncResults: results.p };
 			}
@@ -70,26 +71,36 @@ suite('SearchEditor', () => {
 		store.add(toDisposable(() => host.remove()));
 		const pane = store.add(services.createInstance(SearchEditor, new TestEditorGroupView(1)));
 		pane.create(host);
-		const input = store.add(services.invokeFunction(getOrMakeSearchEditorInput, { from: 'rawData', resultsContents: '', config: { query: 'forecast' } }));
-		const open = () => pane.setInput(input, { preserveFocus: true }, { newInGroup: true }, CancellationToken.None);
-		await open();
+		const createInput = (query: string) => store.add(services.invokeFunction(getOrMakeSearchEditorInput, { from: 'rawData', resultsContents: '', config: { query } }));
+		const forecast = createInput('forecast');
+		const alerts = createInput('alerts');
+		const open = (input: typeof forecast) => pane.setInput(input, { preserveFocus: true }, { newInGroup: true }, CancellationToken.None);
+		await open(forecast);
 		const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
 		const search = pane.triggerSearch();
-		await Promise.race([started.p, search]);
+		await Promise.race([first.started.p, search]);
+		const forecastOperation = forecast.model.ongoingSearchOperation;
 		pane.clearInput();
 		clock.tick(200);
-		await open();
-		pane.clearInput();
+		await open(forecast);
+		await open(alerts);
+		const otherSearch = pane.triggerSearch();
+		await Promise.race([second.started.p, otherSearch]);
+		const alertsOperation = alerts.model.ongoingSearchOperation;
 		clock.tick(400);
-		await open();
-		pane.clearInput();
-		await results.complete(empty);
+		await open(forecast);
+		await open(alerts);
+		await first.results.complete(empty);
 		await search;
-		await open();
+		await second.results.complete(empty);
+		await otherSearch;
+		await open(forecast);
+		const delaysFor = (operation: typeof forecastOperation) => progress.filter(report => report.promise === operation).map(report => report.delay);
 		assert.deepStrictEqual({
 			searches,
-			delays: progress.map(report => report.delay),
-			sameSearch: progress.every(report => report.promise === progress[0].promise),
-		}, { searches: 1, delays: [500, 300, 0], sameSearch: true });
+			reports: progress.length,
+			forecast: delaysFor(forecastOperation),
+			alerts: delaysFor(alertsOperation),
+		}, { searches: 2, reports: 5, forecast: [500, 300, 0], alerts: [500, 100] });
 	});
 });

@@ -4999,6 +4999,32 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			}, { changes: oldSummary, persisted: oldSummary, files: [], replacementState: undefined });
 		});
 
+		test('switching to worktree isolation during a branch diff publishes its counts even when the turn end reuses it', async () => {
+			const diffStarted = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const { git, calls } = createCountingBranchGitService({ fingerprint: 'tree-1', diffStarted, holdFirstDiff: release.p });
+			const workingDirectories = ['file:///repo'];
+			const { svc, stateManager } = build({ workingDirectories, isolation: 'folder', git, checkpoint: NULL_CHECKPOINT_SERVICE });
+			const owner = buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(workingDirectories));
+
+			svc.refreshBranchChangeset(sessionStr);
+			await diffStarted.p;
+			stateManager.dispatchServerAction(sessionStr, { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.Isolation]: 'worktree' } });
+			await release.complete();
+			await svc.whenStaticComputed(owner, 'branch');
+			const beforeTurnEnd = stateManager.getSessionSummary(sessionStr)?.changes;
+			svc.onTurnComplete(buildDefaultChatUri(sessionStr), 'turn-1');
+			await svc.whenStaticComputed(owner, 'branch');
+			await svc.whenStaticComputed(sessionStr, 'session');
+
+			const expected = { additions: 1, deletions: 0, files: 1 };
+			assert.deepStrictEqual({
+				beforeTurnEnd,
+				afterTurnEnd: stateManager.getSessionSummary(sessionStr)?.changes,
+				diffs: calls.filter(call => call === 'computeSessionFileDiffs').length,
+			}, { beforeTurnEnd: expected, afterTurnEnd: expected, diffs: 1 });
+		});
+
 		for (const transition of ['restored', 'changed', 'roundtrip']) {
 			test(`a ${transition} summary source rejects an in-flight result from the old source`, async () => {
 				const started = new DeferredPromise<void>();

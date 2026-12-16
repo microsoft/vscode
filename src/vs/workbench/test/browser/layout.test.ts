@@ -11,19 +11,21 @@ import { mainWindow } from '../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { toDisposable } from '../../../base/common/lifecycle.js';
+import { DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString, ZenModeSettings } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { Extensions as ViewExtensions, IViewDescriptor, IViewsRegistry, ViewContainer, ViewContainerLocation } from '../../common/views.js';
 import { ZenModeLineNumbers } from '../../browser/zenModeLineNumbers.js';
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../services/editor/common/editorService.js';
+import { IConfigurationChangeEvent } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestNotificationService } from '../../../platform/notification/test/common/testNotificationService.js';
 import { IActiveCodeEditor, ICodeEditor } from '../../../editor/browser/editorBrowser.js';
 import { EditorType } from '../../../editor/common/editorCommon.js';
 import { IEditorOptions } from '../../../editor/common/config/editorOptions.js';
@@ -1949,6 +1951,92 @@ suite('Workbench layout chat part', () => {
 
 			assert.deepStrictEqual({ stateApplied: await restore(true), noState: await restore(false) }, { stateApplied: 'workbench.view.search', noState: 'extensionViewContainer' });
 		});
+	});
+});
+
+suite('Workbench layout Zen Mode centering', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createLayout(centered: boolean, centerLayout = false) {
+		const zenMode = { centerLayout, fullScreen: false };
+		const configurationService = new TestConfigurationService({ zenMode });
+		const runtime = new Map<string, unknown>();
+		const layout = store.add(new class extends Layout {
+			override isVisible() { return false; }
+			override focus() { }
+			override isMainEditorLayoutCentered() { return centered; }
+			override centerMainEditorLayout(active: boolean) { centered = active; }
+		}(mainWindow.document.body));
+		Object.assign(layout, {
+			configurationService,
+			notificationService: new TestNotificationService(),
+			state: { runtime: { zenMode: { transitionDisposables: store.add(new DisposableMap()) } } },
+			stateModel: {
+				getRuntimeValue: (key: { name: string; defaultValue: unknown }) => runtime.get(key.name) ?? structuredClone(key.defaultValue),
+				setRuntimeValue: (key: { name: string }, value: unknown) => runtime.set(key.name, value),
+			},
+			editorGroupService: { partOptions: {} },
+			zenModeLineNumbers: { restore() { } },
+			setPanelHidden() { },
+			setAuxiliaryBarHidden() { },
+			setSideBarHidden() { },
+			setActivityBarHidden() { },
+			setStatusBarHidden() { },
+		});
+		const changeSetting = (enabled: boolean) => {
+			zenMode.centerLayout = enabled;
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ZenModeSettings.CENTER_LAYOUT }));
+			return layout.isMainEditorLayoutCentered();
+		};
+		return { layout, changeSetting, runtime };
+	}
+
+	test('restores the original width after enabling centering while in Zen Mode', () => {
+		const { layout, changeSetting } = createLayout(false);
+		layout.toggleZenMode(true);
+		const inZenMode = [changeSetting(true), changeSetting(false), changeSetting(true)];
+		layout.toggleZenMode(true);
+		assert.deepStrictEqual({ inZenMode, after: layout.isMainEditorLayoutCentered() }, { inZenMode: [true, false, true], after: false });
+	});
+
+	test('restores a previously centered editor after disabling centering while in Zen Mode', () => {
+		const { layout, changeSetting } = createLayout(true);
+		layout.toggleZenMode(true);
+		const inZenMode = [changeSetting(true), changeSetting(false)];
+		layout.toggleZenMode(true);
+		assert.deepStrictEqual({ inZenMode, after: layout.isMainEditorLayoutCentered() }, { inZenMode: [true, false], after: true });
+	});
+
+	test('restores centering after live changes in a Zen Mode session saved before the original layout was tracked', () => {
+		function restore(transitionedToCenteredEditorLayout: boolean) {
+			const { layout, changeSetting, runtime } = createLayout(true, true);
+			runtime.set('zenMode.exitInfo', { transitionedToCenteredEditorLayout, wasVisible: {} });
+			layout.toggleZenMode(true, true);
+			changeSetting(false);
+			changeSetting(true);
+			layout.toggleZenMode(true);
+			return layout.isMainEditorLayoutCentered();
+		}
+
+		assert.deepStrictEqual({ alreadyCentered: restore(false), centeredByZen: restore(true) }, { alreadyCentered: true, centeredByZen: false });
+	});
+
+	test('a manual toggle does not replace the pre-Zen layout when the setting changes', () => {
+		const { layout, changeSetting } = createLayout(false);
+		layout.toggleZenMode(true);
+		layout.centerMainEditorLayout(true);
+		changeSetting(true);
+		changeSetting(false);
+		layout.toggleZenMode(true);
+		assert.strictEqual(layout.isMainEditorLayoutCentered(), false);
+	});
+
+	test('keeps manual centering when Zen Mode did not change the layout', () => {
+		const { layout } = createLayout(false);
+		layout.toggleZenMode(true);
+		layout.centerMainEditorLayout(true);
+		layout.toggleZenMode(true);
+		assert.strictEqual(layout.isMainEditorLayoutCentered(), true);
 	});
 });
 
