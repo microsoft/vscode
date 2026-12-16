@@ -831,8 +831,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			sideBarPinnedViewContainers: state.sideBarPinnedViewContainers,
 			panelPinnedViewContainers: state.panelPinnedViewContainers,
 			auxiliaryBarPinnedViewContainers: state.auxiliaryBarPinnedViewContainers,
-			viewStates: state.viewStates,
 		}, this.captureState()));
+
+		// The state of the views compares once the parts have their sizes, as the views resize with the parts, which changes the window's
+		// own state also when it has the state of the layout: the sizes that the layout has for the views then apply again
+		this.applyState(getChangedParts({ viewStates: state.viewStates }, this.captureState()));
 	}
 
 	/**

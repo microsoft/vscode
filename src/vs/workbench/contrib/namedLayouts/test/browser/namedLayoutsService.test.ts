@@ -176,6 +176,8 @@ suite('NamedLayoutsService', () => {
 		const window = {
 			parts: restore?.parts ?? partsState(true, Position.BOTTOM),
 			partsApplied: 0,
+			/** What changes as the parts apply, such as the sizes of the views, which resize with the parts. */
+			onPartsApplied: undefined as (() => void) | undefined,
 			missingViewContainers: new Set(restore?.missingViewContainers),
 			/** The parts of the view containers that are not in the primary side bar by default. */
 			viewContainerLocations: new Map<string, ViewContainerLocation>([['terminal', ViewContainerLocation.Panel]]),
@@ -380,6 +382,7 @@ suite('NamedLayoutsService', () => {
 					auxiliaryBar: showViewContainer(state.auxiliaryBar, window.parts.auxiliaryBar, ViewContainerLocation.AuxiliaryBar),
 				};
 				window.partsApplied++;
+				window.onPartsApplied?.();
 			},
 			toggleZenMode,
 			isZenModeActive: () => window.zenMode,
@@ -1285,6 +1288,19 @@ suite('NamedLayoutsService', () => {
 			enabled: { explorer: explorerViews('outline', 'timeline') },
 			// View containers that move as the window gets its own view locations change the window's own state of the views
 			given: ['own view states', 'own view locations', 'own view states'],
+		});
+	});
+
+	test('a window that starts with a named layout active applies the state of the views of the layout once the parts of the layout applied, as the views resize with the parts, also when the window has the state of the layout', async () => {
+		const explorerSized = (size: number): IViewStates => ({ explorer: { global: [], workspace: { outline: { collapsed: false, isHidden: false, size } } } });
+		const { service, window } = createWindow({ layout: { name: 'Review', ...partsState(false, Position.RIGHT), viewStates: explorerSized(300) }, windowViewStates: explorerSized(300) });
+		// The parts that the window restored differ from those of the layout, which another window changed, and the views resize as the parts apply
+		window.onPartsApplied = () => window.windowViewStates = explorerSized(250);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ own: window.windowViewStates, applied: window.viewStatesApplied }, {
+			own: explorerSized(300),
+			applied: [{ viewStates: explorerSized(300), partsApplied: 1 }, { viewStates: explorerSized(300), partsApplied: 1 }],
 		});
 	});
 
