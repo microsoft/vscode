@@ -62,6 +62,7 @@ export class BrowserViewEmulator extends Disposable {
 			this._onDidChangeColorScheme.fire(this.colorScheme);
 		}));
 
+		// Intercept external CDP emulation commands and fold them into the device profile and color scheme so there is a single source of truth.
 		this._register(this.browser.debugger.registerCommandInterceptor((method, params, session) => this._intercept(method, params, session)));
 	}
 
