@@ -878,7 +878,12 @@ registerAction2(class extends Action2 {
 			id: 'debug.toggleHexValueFormat',
 			title: localize('toggleHexValueFormat', "Show Values as Hexadecimal"),
 			toggled: CONTEXT_VALUE_FORMAT_HEX,
-			menu: [MenuId.DebugVariablesContext, MenuId.DebugWatchContext].map(id => ({ id, group: 'z_commands', order: 300, when: CONTEXT_VALUE_FORMATTING_SUPPORTED }))
+			menu: {
+				id: MenuId.ViewTitleContext,
+				group: '3_configure',
+				order: 10,
+				when: ContextKeyExpr.and(ContextKeyExpr.equals('view', VARIABLES_VIEW_ID), CONTEXT_VALUE_FORMATTING_SUPPORTED)
+			}
 		});
 	}
 
