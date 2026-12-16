@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, resolveBrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
@@ -388,7 +388,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					view.emulator.setBaseUserAgent(config.userAgent);
 				}
 				if (didColorSchemeChange) {
-					view.emulator.setDefaultColorScheme(resolveColorScheme(view.defaultColorScheme ?? config.colorScheme, !!config.isDarkColorTheme));
+					view.emulator.setDefaultColorScheme(resolveBrowserViewColorScheme(view.defaultColorScheme ?? config.colorScheme, !!config.isDarkColorTheme));
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -483,7 +483,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
 		view.defaultColorScheme = colorScheme;
-		view.emulator.setDefaultColorScheme(resolveColorScheme(colorScheme ?? windowConfiguration?.colorScheme, !!windowConfiguration?.isDarkColorTheme));
+		view.emulator.setDefaultColorScheme(resolveBrowserViewColorScheme(colorScheme ?? windowConfiguration?.colorScheme, !!windowConfiguration?.isDarkColorTheme));
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);
@@ -766,16 +766,6 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			y: viewBounds.y + params.y,
 			sourceType: params.menuSourceType
 		});
-	}
-}
-
-/** The scheme a view reports for `scheme`, or `undefined` to follow the native theme. */
-function resolveColorScheme(scheme: BrowserViewColorScheme | undefined, isDark: boolean): 'light' | 'dark' | undefined {
-	switch (scheme) {
-		case 'theme': return isDark ? 'dark' : 'light';
-		case 'light':
-		case 'dark': return scheme;
-		default: return undefined;
 	}
 }
 
