@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError, l10n, type CancellationToken, type Disposable } from 'vscode';
+import { CancellationError, l10n, type CancellationToken, type Disposable, type NotebookData } from 'vscode';
 import { hasKey, type NotebookSerializerWorkerResponse, type SerializedError } from './common';
 
 export function deepClone<T>(obj: T): T {
@@ -266,65 +266,85 @@ export class DeferredPromise<T> {
 	}
 }
 
-interface PendingSerializationRequest<TWorker> {
-	readonly worker: TWorker;
+interface PendingSerializationRequest {
+	data: NotebookData | undefined;
 	readonly deferred: DeferredPromise<Uint8Array>;
 	readonly cancellationListener: Disposable;
 }
 
-/**
- * Tracks the serialization requests sent to notebook serializer workers, so that every request
- * settles when its worker responds, fails or exits, or when the request is canceled.
- */
-export class SerializationWorkerRequests<TWorker> {
-	private readonly requests = new Map<string, PendingSerializationRequest<TWorker>>();
+interface SerializationWorker {
+	postMessage(message: { id: string; data: NotebookData }): void;
+	terminate(): void;
+}
 
-	public add(worker: TWorker, token: CancellationToken): { readonly id: string; readonly result: Promise<Uint8Array> } {
+/**
+ * A worker serializes synchronously. Keep queued snapshots here until it is ready
+ * so superseded saves can be canceled before they are cloned and sent.
+ */
+export class SerializationWorkerRequests {
+	private readonly requests = new Map<string, PendingSerializationRequest>();
+	private activeId: string | undefined;
+
+	constructor(private readonly worker: SerializationWorker) { }
+
+	public serialize(data: NotebookData, token: CancellationToken): Promise<Uint8Array> {
 		const id = generateUuid();
 		const deferred = new DeferredPromise<Uint8Array>();
-		const cancellationListener = token.onCancellationRequested(() => this.reject(id, new CancellationError()));
-		this.requests.set(id, { worker, deferred, cancellationListener });
-		return { id, result: deferred.p };
+		const cancellationListener = token.onCancellationRequested(() => {
+			void this.take(id)?.deferred.cancel();
+		});
+		this.requests.set(id, { data, deferred, cancellationListener });
+		this.dispatch();
+		return deferred.p;
+	}
+
+	private dispatch(): void {
+		if (this.activeId !== undefined) {
+			return;
+		}
+		for (const [id, request] of this.requests) {
+			if (request.data) {
+				try {
+					this.worker.postMessage({ id, data: request.data });
+					request.data = undefined;
+					this.activeId = id;
+					return;
+				} catch (error) {
+					void this.take(id)?.deferred.error(error);
+				}
+			}
+		}
 	}
 
 	public handleResponse(response: NotebookSerializerWorkerResponse): void {
-		// Responses for requests that were already canceled or rejected are ignored.
-		const request = this.take(response.id);
-		if (!request) {
+		if (response.id !== this.activeId) {
 			return;
 		}
-		if (hasKey(response, { error: true })) {
-			const error = response.error;
-			console.error('[IPynb] Worker serialization failed:', error.invalidOutputCellIndex === undefined ? error.name : `invalid error output JSON in cell ${error.invalidOutputCellIndex + 1}`);
-			void request.deferred.error(toError(error));
-		} else {
-			void request.deferred.complete(response.data);
-		}
-	}
-
-	public reject(id: string, error: unknown): void {
-		void this.take(id)?.deferred.error(error);
-	}
-
-	public rejectWorker(worker: TWorker, reason: string): void {
-		const error = new Error(l10n.t("The notebook serializer stopped unexpectedly. Try saving again. If this keeps happening, turn off 'ipynb.experimental.serialization' in Settings and save again."));
-		let count = 0;
-		for (const [id, request] of this.requests) {
-			if (request.worker === worker) {
-				count++;
-				this.reject(id, error);
+		// A canceled request still occupies the worker until its response arrives.
+		this.activeId = undefined;
+		const request = this.take(response.id);
+		if (request) {
+			if (hasKey(response, { error: true })) {
+				const error = response.error;
+				console.error('[IPynb] Worker serialization failed:', error.invalidOutputCellIndex === undefined ? error.name : `invalid error output JSON in cell ${error.invalidOutputCellIndex + 1}`);
+				void request.deferred.error(toError(error));
+			} else {
+				void request.deferred.complete(response.data);
 			}
 		}
-		console.error(`[IPynb] Serializer worker ${reason}. Rejected ${count} pending requests.`);
+		this.dispatch();
 	}
 
-	public rejectAll(error: unknown): void {
+	public dispose(reason?: string): void {
+		const error = reason ? workerFailure(reason, this.requests.size) : new CancellationError();
+		this.activeId = undefined;
 		for (const id of this.requests.keys()) {
-			this.reject(id, error);
+			void this.take(id)?.deferred.error(error);
 		}
+		void this.worker.terminate();
 	}
 
-	private take(id: string): PendingSerializationRequest<TWorker> | undefined {
+	private take(id: string): PendingSerializationRequest | undefined {
 		const request = this.requests.get(id);
 		if (request) {
 			this.requests.delete(id);
@@ -332,6 +352,11 @@ export class SerializationWorkerRequests<TWorker> {
 		}
 		return request;
 	}
+}
+
+export function workerFailure(reason: string, requestCount: number): Error {
+	console.error(`[IPynb] Serializer worker ${reason}. Pending requests: ${requestCount}.`);
+	return new Error(l10n.t("The notebook serializer stopped unexpectedly. Try saving again. If this keeps happening, turn off 'ipynb.experimental.serialization' in Settings and save again."));
 }
 
 export function invalidOutputError(cellIndex: number): SyntaxError {

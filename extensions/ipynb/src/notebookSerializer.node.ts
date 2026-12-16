@@ -8,90 +8,28 @@ import type { NotebookSerializerWorkerResponse } from './common';
 import { SerializationWorkerRequests } from './helper';
 import { NotebookSerializerBase } from './notebookSerializer';
 
-type NodeWorker = import('node:worker_threads').Worker;
-
 export class NotebookSerializer extends NotebookSerializerBase {
-	private experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
-	private worker?: NodeWorker;
-	private readonly requests = new SerializationWorkerRequests<NodeWorker>();
-
-	constructor(context: vscode.ExtensionContext) {
+	constructor(context: vscode.ExtensionContext, private readonly workerCtor?: typeof import('node:worker_threads').Worker) {
 		super(context);
-		context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('ipynb.experimental.serialization')) {
-				this.experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
-			}
-		}));
 	}
 
-	override dispose() {
-		this.requests.rejectAll(new Error('IPynb Notebook Serializer disposed'));
-		try {
-			void this.worker?.terminate();
-		} catch {
-			//
-		}
-		super.dispose();
-	}
-
-	public override async serializeNotebook(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
-		if (this.disposed) {
-			return new Uint8Array(0);
-		}
-
-		if (this.experimentalSave) {
-			return this.serializeViaWorker(data, token);
-		}
-
-		return super.serializeNotebook(data, token);
-	}
-
-	private async startWorker() {
-		if (this.disposed) {
-			throw new Error('Serializer disposed');
-		}
-		if (this.worker) {
-			return this.worker;
-		}
-		const { Worker } = await import('node:worker_threads');
-		if (this.worker) {
-			return this.worker;
+	protected override async startWorker(): Promise<SerializationWorkerRequests> {
+		const Worker = this.workerCtor ?? (await import('node:worker_threads')).Worker;
+		this.throwIfDisposed();
+		if (this.requests) {
+			return this.requests;
 		}
 		const outputDir = getOutputDir(this.context);
-		const worker = new Worker(vscode.Uri.joinPath(this.context.extensionUri, outputDir, 'notebookSerializerWorker.js').fsPath, {});
-		this.worker = worker;
-		worker.on('exit', exitCode => this.onWorkerFailed(worker, `exited with code ${exitCode}`));
-		worker.on('message', (response: NotebookSerializerWorkerResponse) => this.requests.handleResponse(response));
-		worker.on('error', error => this.onWorkerFailed(worker, `failed (${error.name}): ${error.message}`));
-		worker.on('messageerror', () => this.onWorkerFailed(worker, 'sent an unreadable message'));
-		return worker;
-	}
-
-	private onWorkerFailed(worker: NodeWorker, reason: string) {
-		if (this.disposed || this.worker !== worker) {
-			return;
-		}
-		this.worker = undefined;
-		this.requests.rejectWorker(worker, reason);
-		void worker.terminate();
-	}
-
-	private async serializeViaWorker(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
-		const worker = await this.startWorker();
-		if (token.isCancellationRequested) {
-			throw new vscode.CancellationError();
-		}
-
-		const { id, result } = this.requests.add(worker, token);
-		try {
-			worker.postMessage({ data, id });
-		} catch (error) {
-			this.requests.reject(id, error);
-		}
-		return result;
+		const worker = new Worker(vscode.Uri.joinPath(this.context.extensionUri, outputDir, 'notebookSerializerWorker.js').fsPath);
+		const requests = new SerializationWorkerRequests(worker);
+		this.requests = requests;
+		worker.on('exit', exitCode => this.onWorkerFailed(requests, `exited with code ${exitCode}`));
+		worker.on('message', (response: NotebookSerializerWorkerResponse) => requests.handleResponse(response));
+		worker.on('error', error => this.onWorkerFailed(requests, `failed (${error.name}): ${error.message}`));
+		worker.on('messageerror', () => this.onWorkerFailed(requests, 'sent an unreadable message'));
+		return requests;
 	}
 }
-
 
 function getOutputDir(context: vscode.ExtensionContext): string {
 	const main = context.extension.packageJSON.main as string;

@@ -9,80 +9,15 @@ import { SerializationWorkerRequests } from './helper';
 import { NotebookSerializerBase } from './notebookSerializer';
 
 export class NotebookSerializer extends NotebookSerializerBase {
-	private experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
-	private worker?: Worker;
-	private readonly requests = new SerializationWorkerRequests<Worker>();
-
-	constructor(context: vscode.ExtensionContext) {
-		super(context);
-		context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('ipynb.experimental.serialization')) {
-				this.experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
-			}
-		}));
-	}
-
-	override dispose() {
-		this.requests.rejectAll(new Error('IPynb Notebook Serializer disposed'));
-		try {
-			void this.worker?.terminate();
-		} catch {
-			//
-		}
-		super.dispose();
-	}
-
-	public override async serializeNotebook(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
-		if (this.disposed) {
-			return new Uint8Array(0);
-		}
-
-		if (this.experimentalSave) {
-			return this.serializeViaWorker(data, token);
-		}
-
-		return super.serializeNotebook(data, token);
-	}
-
-	private async startWorker() {
-		if (this.disposed) {
-			throw new Error('Serializer disposed');
-		}
-		if (this.worker) {
-			return this.worker;
-		}
+	protected override startWorker(): SerializationWorkerRequests {
 		const entry = vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'browser', 'notebookSerializerWorker.js');
 		const worker = new Worker(entry.toString());
-		this.worker = worker;
-		worker.onmessage = (e) => this.requests.handleResponse(e.data as NotebookSerializerWorkerResponse);
-		// Web workers have no exit event and stay alive after an uncaught error, so treat
-		// any worker error as fatal and fail the requests that were sent to it.
-		worker.onerror = error => this.onWorkerFailed(worker, `failed: ${error.message}`);
-		worker.onmessageerror = () => this.onWorkerFailed(worker, 'sent an unreadable message');
-		return worker;
-	}
-
-	private onWorkerFailed(worker: Worker, reason: string) {
-		if (this.disposed || this.worker !== worker) {
-			return;
-		}
-		this.worker = undefined;
-		this.requests.rejectWorker(worker, reason);
-		worker.terminate();
-	}
-
-	private async serializeViaWorker(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
-		const worker = await this.startWorker();
-		if (token.isCancellationRequested) {
-			throw new vscode.CancellationError();
-		}
-
-		const { id, result } = this.requests.add(worker, token);
-		try {
-			worker.postMessage({ data, id });
-		} catch (error) {
-			this.requests.reject(id, error);
-		}
-		return result;
+		const requests = new SerializationWorkerRequests(worker);
+		this.requests = requests;
+		worker.onmessage = (e: MessageEvent<NotebookSerializerWorkerResponse>) => requests.handleResponse(e.data);
+		// Web workers have no exit event and can stay alive after an uncaught error.
+		worker.onerror = error => this.onWorkerFailed(requests, `failed: ${error.message}`);
+		worker.onmessageerror = () => this.onWorkerFailed(requests, 'sent an unreadable message');
+		return requests;
 	}
 }
