@@ -975,8 +975,8 @@ suite('ViewContainerModel', () => {
 		assert.deepStrictEqual({ hidden, shown: panes }, { hidden: ['e'], shown: ['c', 'd', 'a', 'b', 'e'] });
 	});
 
-	test('a view that the state of the views does not have, as it was registered after the state was stored, gets the state that the window shares as the window\'s own state applies, and else its defaults', () => {
-		// The profile has a view hidden, and the window has its own state of the views as they are registered, which the profile and the workspace then do not have
+	test('a view that the state of the views does not have, as it was registered after the state was stored, gets the state that the window shares as it is registered and as the window\'s own state applies, and else its defaults', () => {
+		// The profile has a view hidden, and the window has its own state of the views as they are registered, which does not have them
 		storageService.store(getViewsStateStorageId('test.state'), JSON.stringify([{ id: 'shared', isHidden: true }]), StorageScope.PROFILE, StorageTarget.USER);
 		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		// eslint-disable-next-line local/code-no-any-casts
@@ -984,6 +984,7 @@ suite('ViewContainerModel', () => {
 		const testObject = viewDescriptorService.getViewContainerModel(container);
 		ViewsRegistry.registerViews(['shown', 'shared', 'hiddenByDefault'].map((id, order) => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), order, canToggleVisibility: true, hideByDefault: id === 'hiddenByDefault' })), container);
 		const shown = () => testObject.visibleViewDescriptors.map(({ id }) => id);
+		const registered = shown();
 		testObject.setVisible('hiddenByDefault', true);
 		const changed = shown();
 
@@ -991,8 +992,9 @@ suite('ViewContainerModel', () => {
 		const switched = shown();
 		storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
 
-		assert.deepStrictEqual({ changed, switched, shared: shown() }, {
-			changed: ['shown', 'shared', 'hiddenByDefault'],
+		assert.deepStrictEqual({ registered, changed, switched, shared: shown() }, {
+			registered: ['shown'],
+			changed: ['shown', 'hiddenByDefault'],
 			switched: ['shown'],
 			shared: ['shown'],
 		});

@@ -18,7 +18,6 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
 import { ILogger, ILoggerService } from '../../../../platform/log/common/log.js';
 import { CounterSet } from '../../../../base/common/map.js';
-import { equals } from '../../../../base/common/objects.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { windowLogGroup } from '../../log/common/logConstants.js';
 
@@ -262,19 +261,26 @@ class ViewDescriptorsState extends Disposable {
 		const viewStates = new Map<string, IViewDescriptorState>();
 		this.addStoredWorkspaceStates(viewStates, this.getStoredWorkspaceState());
 		this.addStoredGlobalStates(viewStates, this.getStoredGlobalState());
+		this.addSharedStatesOfMissingViews(viewStates);
+		this._onDidChangeWindowStoredState.fire(viewStates);
+	}
 
-		// A view that the window's own state does not have, as it was registered after the state was stored, gets the state that the window shares
-		if (getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId)) {
-			const sharedViewStates = new Map<string, IViewDescriptorState>();
-			this.addStoredWorkspaceStates(sharedViewStates, JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}')));
-			this.addStoredGlobalStates(sharedViewStates, this.parseStoredGlobalState(this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]')).state);
-			for (const [id, state] of sharedViewStates) {
-				if (!viewStates.has(id)) {
-					viewStates.set(id, state);
-				}
+	/**
+	 * Adds the state that the window shares of each view that the window's own state of this view container does not have, as the view was
+	 * registered after the state was stored, while the window has its own state of this view container.
+	 */
+	private addSharedStatesOfMissingViews(viewStates: Map<string, IViewDescriptorState>): void {
+		if (!getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId)) {
+			return;
+		}
+		const sharedViewStates = new Map<string, IViewDescriptorState>();
+		this.addStoredWorkspaceStates(sharedViewStates, JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}')));
+		this.addStoredGlobalStates(sharedViewStates, this.parseStoredGlobalState(this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]')).state);
+		for (const [id, state] of sharedViewStates) {
+			if (!viewStates.has(id)) {
+				viewStates.set(id, state);
 			}
 		}
-		this._onDidChangeWindowStoredState.fire(viewStates);
 	}
 
 	private initialize(): Map<string, IViewDescriptorState> {
@@ -309,6 +315,8 @@ class ViewDescriptorsState extends Disposable {
 			this.setStoredGlobalState(state);
 		}
 		this.addStoredGlobalStates(viewStates, state);
+		// As the window's own state applies when it switches to it
+		this.addSharedStatesOfMissingViews(viewStates);
 		return viewStates;
 	}
 
@@ -898,8 +906,6 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 					state.collapsed = isUndefinedOrNull(storedState.collapsed) ? !!viewDescriptor.collapsed : storedState.collapsed;
 				}
 			};
-			const getVisibleStates = () => this.viewDescriptorItems.filter(item => this.isViewDescriptorVisible(item)).map(({ viewDescriptor, state }) => ({ id: viewDescriptor.id, collapsed: !!state.collapsed, size: state.size }));
-			const visibleStates = getVisibleStates();
 
 			// Views hide at their index in the order that the view container shows
 			this.updateVisibility(this.viewDescriptorItems.filter(({ viewDescriptor }) => isStoredVisible(viewDescriptor) === false).map(({ viewDescriptor }) => ({ id: viewDescriptor.id, visible: false })));
@@ -916,9 +922,9 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			// What a view pane container restores of views as others hide and show, such as the collapsed state of a view that it merged, yields to the stored state
 			applyCollapsedAndSize();
 			this.updateContainerInfo();
-			if (!equals(visibleStates, getVisibleStates())) {
-				this._onDidChangeVisibleViewDescriptorStates.fire();
-			}
+			// Also when the views have the state that applies: what a view pane container shows of them can differ, such as a pane that it
+			// merged, which it shows expanded, and collapses again as other views show, unless the state that applies has its view expanded
+			this._onDidChangeVisibleViewDescriptorStates.fire();
 		} finally {
 			this.applyingStoredStates = false;
 		}

@@ -28,13 +28,18 @@ import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/commo
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { IViewPaneOptions, ViewPane, ViewPaneShowActions } from '../../../../browser/parts/views/viewPane.js';
-import { IAddedViewDescriptorRef, IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { IAddedViewDescriptorRef, IViewContainerModel, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, Extensions as ViewExtensions, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IConstructorSignature } from '../../../../../platform/instantiation/common/instantiation.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
 import { ActivityService } from '../../../../services/activity/browser/activityService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
+import { ViewDescriptorService } from '../../../../services/views/browser/viewDescriptorService.js';
+import { WINDOW_VIEW_STATES_STORAGE_KEY } from '../../../../services/views/common/viewContainerModel.js';
 import { TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 
 suite('ViewPaneContainer', () => {
@@ -425,4 +430,44 @@ suite('ViewPaneContainer', () => {
 			shown: [{ id: 'view1', expanded: true, header: true }, { id: 'view2', expanded: true, header: true }],
 		});
 	});
+
+	test('a single pane that merges with the view pane container gets the collapsed state of its view as the window switches to a layout that has it expanded, also when its view already is, as the pane collapsing feeds back into the view, so that it stays expanded as another view shows', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const contextKeyService = store.add(instantiationService.createInstance(ContextKeyService));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const viewDescriptorService = store.add(instantiationService.createInstance(ViewDescriptorService));
+		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
+		const viewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
+		const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
+		const viewContainer = viewContainersRegistry.registerViewContainer({ id: 'test.mergedViewPaneContainer', title: { value: 'Test', original: 'Test' }, ctorDescriptor: new SyncDescriptor(ViewPaneContainer) }, ViewContainerLocation.Sidebar);
+		class TestViewPane extends ViewPane { }
+		// The second view shows only once its `when` clause is satisfied, so that the first one merges with the view pane container until then
+		const viewDescriptors: IViewDescriptor[] = [
+			{ id: 'view1', name: { value: 'view1', original: 'view1' }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true },
+			{ id: 'view2', name: { value: 'view2', original: 'view2' }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true, when: ContextKeyExpr.has('test.view2Active') },
+		];
+		viewsRegistry.registerViews(viewDescriptors, viewContainer);
+		store.add(toDisposable(() => {
+			viewsRegistry.deregisterViews(viewDescriptors, viewContainer);
+			viewContainersRegistry.deregisterViewContainer(viewContainer);
+		}));
+		const view2Active = contextKeyService.createKey<boolean>('test.view2Active', false);
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: true }));
+		container.create(element);
+		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		container.layout(new Dimension(300, 600));
+		const applyLayout = (collapsed: boolean) => instantiationService.get(IStorageService).store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({
+			[viewContainer.id]: { global: viewDescriptors.map(({ id }) => ({ id, isHidden: false })), workspace: { view1: { collapsed, isHidden: false } } },
+		}), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+
+		// A layout collapses the view of the merged pane, which stays expanded, and then the window switches to a layout that has it expanded
+		applyLayout(true);
+		applyLayout(false);
+		view2Active.set(true);
+		await new Promise(c => setTimeout(c, 30));
+
+		assert.deepStrictEqual(container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded() })), [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }]);
+	}));
 });

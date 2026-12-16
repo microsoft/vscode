@@ -374,8 +374,9 @@ export interface IViewContainerModel {
 	readonly onDidMoveVisibleViewDescriptors: Event<{ from: IViewDescriptorRef; to: IViewDescriptorRef }>;
 
 	/**
-	 * Fires when visible views get another order, collapsed state or size than the view container shows, as the stored state of the views
-	 * changes, such as when the window switches named layouts. Not when they change with {@link move}, {@link setCollapsed} or {@link setSizes}.
+	 * Fires as the stored state of the views applies, such as when the window switches named layouts, so that the view container shows the
+	 * order, the collapsed state and the sizes that the visible views have. Not when they change with {@link move}, {@link setCollapsed} or
+	 * {@link setSizes}.
 	 */
 	readonly onDidChangeVisibleViewDescriptorStates: Event<void>;
 

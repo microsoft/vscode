@@ -1249,6 +1249,24 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual(storedLayouts()[0].viewStates, { ...otherWindow, explorer: explorerViews('outline') });
 	});
 
+	test('creating a layout from a named layout saves what changed in the named layout first, as switching does, so that it is there as the window returns to the named layout', async () => {
+		const { service, window, storedLayouts, changeViewStates } = createWindow();
+		window.profileViewStates = { explorer: explorerViews() };
+		const focus = (await service.createLayout('Focus'))!;
+
+		// The user hides Timeline and the side bar in Focus, and creates a layout before Focus is saved
+		changeViewStates('explorer', explorerViews('timeline'));
+		window.parts = partsState(false, Position.BOTTOM);
+		await service.createLayout('Other');
+		await service.switchLayout(focus);
+
+		const changed = { sideBar: partsState(false, Position.BOTTOM).sideBar, viewStates: { explorer: explorerViews('timeline') } };
+		assert.deepStrictEqual({ stored: Object.fromEntries(storedLayouts().map(({ name, sideBar, viewStates }) => [name, { sideBar, viewStates }])), onFocus: window.windowViewStates }, {
+			stored: { Focus: changed, Other: changed },
+			onFocus: { explorer: explorerViews('timeline') },
+		});
+	});
+
 	test('disabling named layouts saves the state of the views into the active layout before the window shares that of the profile, and enabling them again gives the window that of the layout, also as another window changed it meanwhile, which a window that starts with the layout active applies too', async () => {
 		const { service, window, storedLayouts, storeFromOtherWindow, changeViewStates, setEnabled } = createWindow({ layout: { name: 'Review', viewStates: { explorer: explorerViews('timeline') } }, windowViewStates: { explorer: explorerViews() } });
 		await service.saveLayout();

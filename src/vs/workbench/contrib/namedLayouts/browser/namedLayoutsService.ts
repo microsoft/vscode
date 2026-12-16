@@ -266,10 +266,12 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 			this.showFullArrangement();
 
-			// The default layout is the window's own layout, so it keeps what the window shows
+			// The default layout is the window's own layout, so it keeps what the window shows, and a named layout saves what changed in it
 			const state = this.captureState();
 			if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 				this.storeDefaultLayoutState(this.captureDefaultLayoutState());
+			} else {
+				this.saveActiveLayout();
 			}
 			this.storeEditorPlacement();
 
