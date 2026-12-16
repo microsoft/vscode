@@ -3461,6 +3461,19 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		});
 	});
 
+	test('assigns the Next Action Prediction rollout only when VS Code\'s experiment has a value, off as well as on', async () => {
+		const assigned = (value: boolean) => ({ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_next_action_prediction: value } }], AssignmentContext: '' });
+		assert.deepStrictEqual({
+			off: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'off' }),
+			on: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'on' }),
+			unset: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: '' }),
+		}, {
+			off: [assigned(false), assigned(false)],
+			on: [assigned(true), assigned(true)],
+			unset: [undefined, undefined],
+		});
+	});
+
 	test('assigns compaction at run end on create and resume only when the setting is on', async () => {
 		const configs = [{ Id: 'default', Parameters: { copilot_cli_compaction_at_run_end: true } }];
 		assert.deepStrictEqual({

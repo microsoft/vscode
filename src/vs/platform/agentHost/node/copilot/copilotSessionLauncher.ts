@@ -181,13 +181,15 @@ const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_thr
  * takes precedence over a static feature flag, so it can only be turned on through the assignment.
  */
 const COMPACTION_AT_RUN_END_EXP_FLAG = 'copilot_cli_compaction_at_run_end';
+/** The runtime's ExP flag for Next Action Prediction: its rollout and its one remote switch, which wins over the static flag. */
+const NEXT_ACTION_PREDICTION_EXP_FLAG = 'copilot_cli_next_action_prediction';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
  * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean, nextActionPredictionRollout: unknown): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
 	const promptCacheArm = typeof adaptivePromptCacheVariant === 'string' ? adaptivePromptCacheVariant.trim() : '';
 	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
@@ -195,6 +197,7 @@ function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVari
 		...(promptCacheArm ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: promptCacheArm } : {}),
 		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
 		...(compactionAtRunEnd ? { [COMPACTION_AT_RUN_END_EXP_FLAG]: true } : {}),
+		...(nextActionPredictionRollout === 'on' || nextActionPredictionRollout === 'off' ? { [NEXT_ACTION_PREDICTION_EXP_FLAG]: nextActionPredictionRollout === 'on' } : {}),
 	};
 	const hasParameters = Object.keys(parameters).length > 0;
 	if (!context && !hasParameters) {
@@ -2061,6 +2064,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCacheVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CompactionAtRunEnd) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.NextActionPredictionRollout),
 				),
 			},
 			github: {
