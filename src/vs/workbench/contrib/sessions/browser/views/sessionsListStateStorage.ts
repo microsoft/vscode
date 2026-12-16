@@ -7,7 +7,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { getGitHubRepositoryId } from '../../../../../platform/github/common/githubUrls.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { getGitHubRepositoryOfUrl, ISession } from '../../../../services/sessions/common/session.js';
+import { getGitHubRepositoryOfUrl } from '../../../../services/sessions/common/session.js';
 import { ISessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { getRepositorySectionId, REPOSITORY_SECTION_PREFIX } from './sessionsListHelpers.js';
@@ -112,8 +112,8 @@ export class SessionsListStateStorage {
 		return new Set();
 	}
 
-	saveSessionCollapseState(session: Pick<ISession, 'resource'>, collapsed: boolean): void {
-		const resource = session.resource.toString();
+	saveSessionCollapseState(sessionResource: URI, collapsed: boolean): void {
+		const resource = sessionResource.toString();
 		const changed = collapsed
 			? !this._collapsedSessionResources.has(resource)
 			: this._collapsedSessionResources.delete(resource);

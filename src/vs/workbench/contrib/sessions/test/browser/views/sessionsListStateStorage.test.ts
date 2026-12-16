@@ -63,8 +63,8 @@ suite('SessionsListStateStorage', () => {
 		const initialSessions = [...stateStorage.collapsedSessionResources];
 		const initialExpansion = Object.fromEntries(stateStorage.loadSessionGroupExpansion());
 
-		const sessionA = { resource: URI.parse('session://a') };
-		const sessionB = { resource: URI.parse('session://b') };
+		const sessionA = URI.parse('session://a');
+		const sessionB = URI.parse('session://b');
 		stateStorage.saveSessionCollapseState(sessionB, true);
 		const afterCollapseB = JSON.parse(storageService.get(SESSION_COLLAPSE_STATE_KEY, StorageScope.PROFILE)!);
 

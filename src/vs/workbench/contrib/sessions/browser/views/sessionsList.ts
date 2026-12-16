@@ -2060,7 +2060,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.syncCollapsedSessionIds(tx);
 				});
 				if (this.persistsCollapseState()) {
-					this.stateStorage.saveSessionCollapseState(element, e.node.collapsed);
+					this.stateStorage.saveSessionCollapseState(element.resource, e.node.collapsed);
 				}
 			}
 			this.updateStickyShowMore();
