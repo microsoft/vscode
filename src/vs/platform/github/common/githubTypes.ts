@@ -69,10 +69,10 @@ export class GitHubRequestTimeoutError extends GitHubRequestError {
 	}
 }
 
-/** GitHub bootstrap cooldown that exceeds the remaining caller deadline. */
+/** A GitHub rate-limit wait the request may not spend: one that exceeds its deadline, or one that automatic work does not wait for. */
 export class GitHubRequestRateLimitError extends GitHubRequestError {
 	constructor(readonly retryAfterMs: number) {
-		super('The server cooldown exceeds the remaining request budget', 'rateLimit', 429);
+		super(`GitHub rate limits allow this request again in ${Math.ceil(retryAfterMs / 1000)}s`, 'rateLimit', 429);
 	}
 }
 

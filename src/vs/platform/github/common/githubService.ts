@@ -22,7 +22,7 @@ import { GitHubHostCapabilitiesService } from './githubHostCapabilitiesService.j
 import { PullRequestMutationApi } from './githubPullRequestMutationService.js';
 import { GitHubQueryApi } from './githubQueryService.js';
 import { GitHubQueryService } from './githubQueryServiceImpl.js';
-import { GitHubRateLimitCoordinator } from './githubRateLimitCoordinator.js';
+import { GitHubRateLimitCoordinator, createGitHubRequestQueue } from './githubRateLimitCoordinator.js';
 import { GitHubRequestMetadata } from './githubRequestMetadata.js';
 import { GitHubRequestTelemetry } from './githubRequestTelemetry.js';
 import { GitHubBootstrapReadOptions, GitHubRestResponse, GitHubTransport, IGitHubTransport } from './githubTransport.js';
@@ -120,7 +120,7 @@ export class GitHubService extends Disposable implements IGitHubService {
 		super();
 		this._telemetry = this._register(new GitHubRequestTelemetry(_options.telemetrySource ?? 'other', systemRequestScheduler, telemetryService, _logService, _options.onDidChangeTelemetryLevel));
 		this._rateLimits = this._register(new GitHubRateLimitCoordinator(systemRequestScheduler));
-		this._queue = this._register(new RequestQueue(systemRequestScheduler, context => this._rateLimits.getRequestDelay(context.account, context.resource), undefined, this._telemetry));
+		this._queue = this._register(createGitHubRequestQueue(systemRequestScheduler, this._rateLimits, undefined, this._telemetry));
 		if (_options.credentialProvider) {
 			this._register(_options.credentialProvider.onDidChange(change => this._invalidateClients(change)));
 		}
@@ -441,6 +441,7 @@ class GitHubClient extends Disposable implements IGitHubClient {
 			this.credentials,
 			pullRequestQuery,
 			logService,
+			this.transport.rateLimits,
 		));
 		this.mutations = this._register(new PullRequestMutationService(
 			undefined,

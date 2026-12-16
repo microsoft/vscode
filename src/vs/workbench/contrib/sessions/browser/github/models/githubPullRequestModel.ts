@@ -16,7 +16,7 @@ import { GitHubPullRequestState, IGitHubPRComment, IGitHubPullRequest, IGitHubPu
 import { computeMergeability, GitHubPRFetcher } from '../fetchers/githubPRFetcher.js';
 import { GitHubApiClient } from '../../../../../services/github/browser/githubApiClient.js';
 import { IPullRequestIconCache } from '../pullRequestIconCache.js';
-import { getStaggeredPollDelay } from './pollDelay.js';
+import { RateLimitedPolling } from './pollDelay.js';
 
 const LOG_PREFIX = '[GitHubPullRequestModel]';
 const TRACE_PREFIX = '[PR-ICON-TRACE]';
@@ -61,6 +61,8 @@ export class GitHubPullRequestModel extends Disposable {
 	private _refreshPromise: Promise<void> | undefined;
 	private _refreshPriority: RequestPriority = 'interactive';
 	private _refreshVersion = 0;
+	/** Schedules the polls, which wait while GitHub's rate limits refuse refreshes. */
+	private readonly _polling: RateLimitedPolling;
 
 	private readonly _pollScheduler: RunOnceScheduler;
 	private readonly _pollingDisposables = this._register(new DisposableSet());
@@ -76,6 +78,7 @@ export class GitHubPullRequestModel extends Disposable {
 		super();
 
 		this._pollScheduler = this._register(new RunOnceScheduler(() => this._poll(), DEFAULT_POLL_INTERVAL_MS));
+		this._polling = new RateLimitedPolling(this._pollScheduler, `${this.owner}/${this.repo}#${this.prNumber}`, DEFAULT_POLL_INTERVAL_MS);
 		this._register(_fetcher.client.onDidChange(() => {
 			const shouldRefresh = this._refreshPromise !== undefined || this._pullRequest.get() !== undefined;
 			this._refreshPromise = undefined;
@@ -87,6 +90,8 @@ export class GitHubPullRequestModel extends Disposable {
 			if (shouldRefresh) {
 				void this.refresh({ priority: 'background' });
 			}
+			// The previous client's refusal does not apply to this one.
+			this._polling.reset();
 		}));
 	}
 
@@ -134,7 +139,7 @@ export class GitHubPullRequestModel extends Disposable {
 
 		if (this._pollingDisposables.size === 1) {
 			this._logService.trace(`${TRACE_PREFIX} [PRModel] Start polling ${this.owner}/${this.repo}#${this.prNumber} every ${intervalMs}ms`);
-			this._pollScheduler.schedule(getStaggeredPollDelay(`${this.owner}/${this.repo}#${this.prNumber}`, intervalMs));
+			this._polling.schedule(intervalMs);
 		}
 
 		return disposable;
@@ -146,7 +151,7 @@ export class GitHubPullRequestModel extends Disposable {
 		// Re-schedule for next poll cycle (RunOnceScheduler is one-shot)
 		if (!this._store.isDisposed && this._pollingDisposables.size > 0) {
 			// Keep the offset after every poll: timers that fire together (e.g. after sleep) spread out again.
-			this._pollScheduler.schedule(getStaggeredPollDelay(`${this.owner}/${this.repo}#${this.prNumber}`, DEFAULT_POLL_INTERVAL_MS));
+			this._polling.schedule();
 		}
 	}
 
@@ -162,6 +167,7 @@ export class GitHubPullRequestModel extends Disposable {
 			if (this._store.isDisposed || generation !== this._fetcher.client.generation || version !== this._refreshVersion) {
 				return;
 			}
+			this._polling.reset();
 
 			const prLink = `https://${this._fetcher.client.enterpriseHost ?? 'github.com'}/${this.owner}/${this.repo}/pull/${this.prNumber}`;
 			if (this._iconCache.getState(prLink)?.state === GitHubPullRequestState.Merged && pr.state !== GitHubPullRequestState.Merged) {
@@ -187,7 +193,10 @@ export class GitHubPullRequestModel extends Disposable {
 			const current = this._pullRequest.get();
 			this._logService.trace(`${TRACE_PREFIX} [PRModel] Refreshed ${this.owner}/${this.repo}#${this.prNumber}: state ${current?.state ?? 'unknown'}, isDraft ${current?.isDraft ?? 'unknown'}, headSha ${current?.headSha ?? 'unknown'}`);
 		} catch (err) {
-			if (!isCancellationError(err)) {
+			const wait = this._polling.refused(err, !this._store.isDisposed && generation === this._fetcher.client.generation && version === this._refreshVersion);
+			if (wait !== undefined) {
+				this._logService.debug(`${LOG_PREFIX} GitHub rate limits refused refreshing PR #${this.prNumber} for ${Math.ceil(wait / 1000)}s`);
+			} else if (!isCancellationError(err)) {
 				this._logService.error(`${TRACE_PREFIX} ${LOG_PREFIX} Failed to refresh PR #${this.prNumber}:`, err);
 			}
 		}

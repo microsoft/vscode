@@ -117,7 +117,7 @@ export class CooldownState extends Disposable {
 		let expiresAt = this._accountBlockedUntil.get(accountKey) ?? 0;
 		for (const [key, state] of this._states) {
 			if (key.startsWith(prefix)) {
-				expiresAt = Math.max(expiresAt, state.blockedUntil ?? (state.remaining === 0 ? state.resetAt ?? 0 : 0));
+				expiresAt = Math.max(expiresAt, this._retainedUntil(state));
 			}
 		}
 		if (expiresAt > this._scheduler.now()) {
@@ -126,6 +126,11 @@ export class CooldownState extends Disposable {
 			this._clearAccount(accountKey);
 		}
 		this._scheduleCleanup();
+	}
+
+	/** Until when a quota observation must outlive the account's last client, so that the next client starts with it. */
+	protected _retainedUntil(state: RateLimitState): number {
+		return state.blockedUntil ?? (state.remaining === 0 ? state.resetAt ?? 0 : 0);
 	}
 
 	protected _clearAccount(accountKey: string): void {

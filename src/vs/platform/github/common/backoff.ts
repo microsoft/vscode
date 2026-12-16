@@ -43,6 +43,14 @@ export function backoffDelay(policy: BackoffPolicy, scheduler: IRequestScheduler
 	return delay === 0 ? 0 : delay + scheduler.jitter(policy.jitter);
 }
 
+/**
+ * A server-directed wait, such as one until a rate limit resets, spread over up to `spread` more. The wait applies to
+ * every caller at once, so without the spread they would all resume in the same instant.
+ */
+export function spreadWait(scheduler: IRequestScheduler, wait: number, spread: number): number {
+	return wait + scheduler.jitter(spread);
+}
+
 /** Consecutive failures and the resulting wait for one opaque subject. */
 interface IBackoffState {
 	readonly key: string;

@@ -13,6 +13,8 @@ import { NullLogService } from '../../../log/common/log.js';
 import { GitHubCredential, GitHubCredentialInvalidation, IGitHubCredentials } from '../../common/githubCredentialService.js';
 import { PullRequestCore, PullRequestFragment, PullRequestRef, PullRequestSubscriptionOptions } from '../../common/githubPullRequestService.js';
 import { GitHubRequestError } from '../../common/githubTransport.js';
+import { GitHubRequestRateLimitError } from '../../common/githubTypes.js';
+import { IGitHubPollingQuota } from '../../common/githubRateLimitCoordinator.js';
 import { IPullRequestQuery, PullRequestFragmentResult } from '../../common/pullRequestQueryService.js';
 import { PullRequestPollingPolicy, PullRequestResourceService } from '../../common/pullRequestResourceService.js';
 import { FakeScheduler } from './fakeScheduler.js';
@@ -160,7 +162,7 @@ class TestGitHubCredentialService implements IGitHubCredentials {
 suite('PullRequestResourceService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(): {
+	function setup(quota?: IGitHubPollingQuota): {
 		readonly clock: FakeScheduler;
 		readonly credentials: TestGitHubCredentialService;
 		readonly queries: TestPullRequestQueryService;
@@ -169,7 +171,7 @@ suite('PullRequestResourceService', () => {
 		const clock = new FakeScheduler({ now: 0 });
 		const credentials = disposables.add(new TestGitHubCredentialService());
 		const queries = new TestPullRequestQueryService();
-		const service = disposables.add(new PullRequestResourceService(clock, policy, credentials, queries, new NullLogService()));
+		const service = disposables.add(new PullRequestResourceService(clock, policy, credentials, queries, new NullLogService(), quota));
 		return { clock, credentials, queries, service };
 	}
 
@@ -831,6 +833,151 @@ suite('PullRequestResourceService', () => {
 			});
 		});
 	}
+
+	test('polls less often while the quota runs low and waits out rate-limit refusals', async () => {
+		let slowdown = 3;
+		const { clock, queries, service } = setup({ getPollingDelay: (_account, _resource, delay) => delay * slowdown });
+		const refusal = new GitHubRequestRateLimitError(10 * policy.coreBackground);
+		queries.handlers.set('core', () => { throw refusal; });
+		const subscription = disposables.add(service.subscribePullRequest(ref, { priority: 'background', core: true }));
+		await assert.rejects(subscription.refresh('core'), refusal);
+		// Nothing polls a pull request whose state is not known yet, so the first read is retried once the refusal lifts.
+		const firstReadRetryIn = clock.nextDueTime! - clock.now();
+		queries.handlers.delete('core');
+		await subscription.refresh('core');
+		const stretchedPollIn = clock.nextDueTime! - clock.now();
+		slowdown = 1;
+		queries.handlers.set('core', () => { throw refusal; });
+		await assert.rejects(subscription.refresh('core'), refusal);
+		// Pull requests refused together resume spread over one poll interval after the refusal lifts.
+		const resumesAfterRefusal = (delay: number) => delay > refusal.retryAfterMs && delay <= refusal.retryAfterMs + policy.coreBackground;
+		assert.deepStrictEqual({ firstReadRetry: resumesAfterRefusal(firstReadRetryIn), stretchedPollIn, refusalRetry: resumesAfterRefusal(clock.nextDueTime! - clock.now()) }, {
+			firstReadRetry: true,
+			stretchedPollIn: 3 * policy.coreBackground,
+			refusalRetry: true,
+		});
+	});
+
+	test('resumes fragments that waited for a refused pull request read once the read succeeds', async () => {
+		const { clock, queries, service } = setup();
+		const subscription = disposables.add(service.subscribePullRequest(ref, { priority: 'background', checks: { required: true }, mergeability: true }));
+		await subscription.refresh('core');
+		const refusal = new GitHubRequestRateLimitError(10 * policy.coreBackground);
+		queries.handlers.set('core', () => { throw refusal; });
+		await assert.rejects(subscription.refresh('core'), refusal);
+		// The fragments need the pull request's current state, so they wait for it instead of polling on their own.
+		await assert.rejects(subscription.refresh('checks'), refusal);
+		await assert.rejects(subscription.refresh('mergeability'), refusal);
+		queries.handlers.delete('core');
+		queries.calls.length = 0;
+		clock.advanceBy(10 * policy.coreBackground + policy.coreBackground);
+		await flushAsync();
+		clock.flushDue();
+		await flushAsync();
+		const snapshot = subscription.resource.snapshot.get();
+		assert.deepStrictEqual({ calls: queries.calls.map(call => call.fragment), checks: snapshot.checks.status, mergeability: snapshot.mergeability.status }, {
+			calls: ['core', 'checks', 'mergeability'], checks: 'ready', mergeability: 'ready',
+		});
+	});
+
+	test('leaves a refused pull request read to its own retry while the fragments that need it poll', async () => {
+		const { clock, queries, service } = setup();
+		const subscription = disposables.add(service.subscribePullRequest(ref, { priority: 'background', checks: { required: true }, mergeability: true }));
+		for (const fragment of ['core', 'checks', 'mergeability'] as const) {
+			await subscription.refresh(fragment);
+		}
+		const refusal = new GitHubRequestRateLimitError(100 * policy.coreBackground);
+		queries.handlers.set('core', () => { throw refusal; });
+		await assert.rejects(subscription.refresh('core'), refusal);
+		queries.calls.length = 0;
+		clock.advanceBy(50 * policy.coreBackground);
+		await flushAsync();
+		const whileRefused = queries.calls.map(call => call.fragment);
+		queries.handlers.delete('core');
+		clock.advanceBy(51 * policy.coreBackground + policy.coreBackground);
+		await flushAsync();
+		clock.flushDue();
+		await flushAsync();
+		const snapshot = subscription.resource.snapshot.get();
+		assert.deepStrictEqual({ whileRefused, afterRefusal: [...new Set(queries.calls.map(call => call.fragment))].sort(), checks: snapshot.checks.status, mergeability: snapshot.mergeability.status }, {
+			whileRefused: [], afterRefusal: ['checks', 'core', 'mergeability'], checks: 'ready', mergeability: 'ready',
+		});
+	});
+
+	test('retries a fragment that rate limits refused at once when an interactive subscriber joins, but not other failures', async () => {
+		const { clock, queries, service } = setup();
+		const refusal = new GitHubRequestRateLimitError(10 * policy.coreBackground);
+		const unavailable = { ...ref, number: 8 };
+		queries.handlers.set('core', call => {
+			throw call.ref.number === unavailable.number ? new GitHubRequestError('Bad gateway', 'server', 502) : refusal;
+		});
+		for (const target of [ref, unavailable]) {
+			const background = disposables.add(service.subscribePullRequest(target, { priority: 'background', core: true }));
+			await assert.rejects(background.refresh('core'));
+		}
+		queries.handlers.delete('core');
+		const refused = disposables.add(service.subscribePullRequest(ref, { priority: 'interactive', core: true }));
+		const failed = disposables.add(service.subscribePullRequest(unavailable, { priority: 'interactive', core: true }));
+		clock.flushDue();
+		await flushAsync();
+		assert.deepStrictEqual({
+			elapsed: clock.now(),
+			refused: refused.resource.snapshot.get().core.status,
+			failed: failed.resource.snapshot.get().core.status,
+			calls: queries.calls.map(call => `#${call.ref.number} ${call.options.priority}`),
+		}, {
+			elapsed: 0, refused: 'ready', failed: 'error', calls: ['#7 background', '#8 background', '#7 interactive'],
+		});
+	});
+
+	test('reads a fragment again at a subscriber\'s priority when the queue refused it just before they joined', async () => {
+		const { queries, service } = setup();
+		const refuse = new DeferredPromise<void>();
+		queries.handlers.set('core', async () => {
+			if (queries.calls.length === 1) {
+				await refuse.p;
+				throw new GitHubRequestRateLimitError(10 * policy.coreBackground);
+			}
+			return { fragment: 'core', value: core('head-1', 'old-owner/old-repo'), complete: true };
+		});
+		const background = disposables.add(service.subscribePullRequest(ref, { priority: 'background', core: true }));
+		const automatic = background.refresh('core');
+		await flushAsync();
+		const interactive = disposables.add(service.subscribePullRequest(ref, { priority: 'interactive', core: true }));
+		const joined = interactive.refresh('core');
+		await refuse.complete();
+		await Promise.all([automatic, joined]);
+		assert.deepStrictEqual({ calls: queries.calls.map(call => call.options.priority), core: interactive.resource.snapshot.get().core.status }, {
+			calls: ['background', 'interactive'], core: 'ready',
+		});
+	});
+
+	test('paces each fragment by the quota it draws from, and still stops polling a pull request that was not found', async () => {
+		const resources: string[] = [];
+		const { clock, queries, service } = setup({ getPollingDelay: (_account, resource, delay) => { resources.push(resource); return delay; } });
+		const subscription = disposables.add(service.subscribePullRequest(ref, {
+			priority: 'background', core: true, conversation: { topLevelComments: true, submittedReviews: true, reviewThreads: true }, checks: { required: true }, mergeability: true,
+		}));
+		for (const fragment of ['core', 'topLevelComments', 'submittedReviews', 'reviewThreads', 'checks', 'mergeability'] as const) {
+			await subscription.refresh(fragment);
+		}
+		const pacedBy = [...resources];
+		const missing = disposables.add(service.subscribePullRequest({ ...ref, number: 8 }, { priority: 'background', core: true }));
+		queries.handlers.set('core', call => {
+			if (call.ref.number === 8) {
+				throw new GitHubRequestError('Not Found', 'notFound', 404);
+			}
+			return { fragment: 'core', value: core('head-1'), complete: true };
+		});
+		await assert.rejects(missing.refresh('core'), { kind: 'notFound' });
+		queries.calls.length = 0;
+		clock.advanceBy(10 * policy.coreBackground);
+		await flushAsync();
+		assert.deepStrictEqual({ pacedBy, missingPolls: queries.calls.filter(call => call.ref.number === 8).length }, {
+			pacedBy: ['core', 'core', 'core', 'graphql', 'graphql', 'graphql'],
+			missingPolls: 0,
+		});
+	});
 
 	test('polls checks soon while a required check has not reported', async () => {
 		const { clock, queries, service } = setup();

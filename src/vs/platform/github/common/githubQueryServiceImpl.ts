@@ -9,7 +9,7 @@ import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { ISettableObservable, observableValue } from '../../../base/common/observable.js';
 import { hasKey } from '../../../base/common/types.js';
 import { ILogService } from '../../log/common/log.js';
-import { BackoffPolicy, backoffDelay } from './backoff.js';
+import { BackoffPolicy, backoffDelay, spreadWait } from './backoff.js';
 import { getGraphQLErrorKind } from './client/graphql.js';
 import { GitHubCredential, GitHubCredentialInvalidation, IGitHubCredentials } from './githubCredentialService.js';
 import { IGitHubCapabilities } from './githubHostCapabilitiesService.js';
@@ -34,10 +34,10 @@ import {
 } from './githubQueryService.js';
 import { arrayProperty, asObject, idProperty, nullableStringProperty, numberProperty, objectProperty, optionalObjectProperty, requiredNumber, requiredString, stringProperty } from './githubResponse.js';
 import { GitHubGraphQLError, GitHubRequestError, IGitHubTransport } from './githubTransport.js';
-import { IGitHubEndpointProvider } from './githubTypes.js';
+import { GitHubRequestRateLimitError, IGitHubEndpointProvider } from './githubTypes.js';
 import { PullRequestScheduler } from './pullRequestScheduler.js';
 import { IRequestScheduler, systemRequestScheduler } from './scheduler.js';
-import { AccountHandle } from './types.js';
+import { AccountHandle, compareRequestPriority, RequestPriority } from './types.js';
 
 export interface GitHubEntityPollingPolicy {
 	readonly dormantGrace: number;
@@ -98,6 +98,8 @@ class EntityEntry<TRef extends EntityRef, TValue extends EntityValue> {
 	dormantAt: number | undefined;
 	/** Consecutive refresh failures, so repeated trouble is retried further apart. */
 	failureCount = 0;
+	/** When GitHub's rate limits let the background refresh they refused be sent again. */
+	refusedUntil = 0;
 	generation = 0;
 	disposed = false;
 
@@ -581,13 +583,28 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 			if (entry.operation?.controller === controller) {
 				entry.operation.requestToken = cancellationToken;
 			}
-			const response = await this._transport.rest<unknown>(credential.account, credential.token, {
+			const requestCredential = credential;
+			const read = (priority: RequestPriority) => this._transport.rest<unknown>(requestCredential.account, requestCredential.token, {
 				caller: 'github.query',
 				method: 'GET',
 				url: this._restUrl(entry.ref, route),
 				etag: true,
-				priority: toRequestPriority(this._effectivePriority(entry)),
+				priority,
 			}, cancellationToken);
+			let priority = toRequestPriority(this._effectivePriority(entry));
+			let response: Awaited<ReturnType<typeof read>> | undefined;
+			while (!response) {
+				try {
+					response = await read(priority);
+				} catch (error) {
+					// The queue refused the read before a caller someone waits for joined it, who may be allowed to send it.
+					const promoted = toRequestPriority(this._effectivePriority(entry));
+					if (!(error instanceof GitHubRequestRateLimitError) || compareRequestPriority(promoted, priority) >= 0 || controller.token.isCancellationRequested) {
+						throw error;
+					}
+					priority = promoted;
+				}
+			}
 			if (entry.disposed || controller.token.isCancellationRequested || entry.subscriptions.size === 0) {
 				return;
 			}
@@ -608,6 +625,7 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 			}
 			this._logService.trace(`[GitHubQueryService] Refreshed ${entry.kind} ${formatEntityRef(entry.ref)} in ${this._clock.now() - startedAt}ms (entry ${entry.id})`);
 			entry.failureCount = 0;
+			entry.refusedUntil = 0;
 			if (this._shouldPollEntity(entry)) {
 				this._scheduleEntity(entry, this._clock.now() + this._pollDelay(entry) + this._clock.jitter(this._policy.jitter));
 			}
@@ -628,7 +646,7 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 					error: toFragmentError(error),
 				}, undefined);
 				if (!(error instanceof GitHubRequestError) || error.kind !== 'authentication') {
-					this._scheduleAfterFailure(entry);
+					this._scheduleAfterFailure(entry, error);
 				}
 			}
 			this._logService.debug(`[GitHubQueryService] Refresh ${entry.kind} ${formatEntityRef(entry.ref)} ${controller.token.isCancellationRequested ? 'cancelled' : 'failed'} after ${this._clock.now() - startedAt}ms (${queryErrorKind(error)})`);
@@ -709,6 +727,10 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 		if (entry.disposed || entry.subscriptions.size === 0) {
 			return;
 		}
+		// Only background reads wait for a refusal to lift; a read someone waits for may be sent before.
+		if (this._effectivePriority(entry) === 'background') {
+			dueAt = Math.max(dueAt, entry.refusedUntil);
+		}
 		this._scheduler.schedule(this._entityTaskKey(entry), dueAt, () => {
 			void this.refreshEntity(entry, CancellationToken.None).catch(error => {
 				if (!entry.disposed && entry.subscriptions.size > 0) {
@@ -731,8 +753,13 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 		return result;
 	}
 
-	private _pollDelay(entry: EntityEntry<EntityRef, EntityValue>): number {
+	private _pollInterval(entry: EntityEntry<EntityRef, EntityValue>): number {
 		return this._effectivePriority(entry) === 'background' ? this._policy.background : this._policy.visible;
+	}
+
+	/** The poll interval, longer while the quota runs low. */
+	private _pollDelay(entry: EntityEntry<EntityRef, EntityValue>): number {
+		return this._transport.rateLimits.getPollingDelay(entry.ref, 'core', this._pollInterval(entry));
 	}
 
 	/**
@@ -740,9 +767,13 @@ export class GitHubQueryService extends Disposable implements GitHubQueryApi {
 	 * the longer the trouble lasts, so a GitHub outage is not met with the same
 	 * request rate from every subscriber for its whole duration.
 	 */
-	private _scheduleAfterFailure(entry: EntityEntry<EntityRef, EntityValue>): void {
+	private _scheduleAfterFailure(entry: EntityEntry<EntityRef, EntityValue>, error: unknown): void {
 		entry.failureCount++;
 		const delay = backoffDelay(this._policy.failureBackoff, this._clock, entry.failureCount, this._pollDelay(entry));
+		if (error instanceof GitHubRequestRateLimitError) {
+			// A refusal is lifted for every waiting entity at once, so they resume spread over one interval.
+			entry.refusedUntil = this._clock.now() + spreadWait(this._clock, error.retryAfterMs, this._pollInterval(entry));
+		}
 		this._scheduleEntity(entry, this._clock.now() + delay);
 	}
 

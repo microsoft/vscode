@@ -5,9 +5,10 @@
 
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
+import { Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { IRequestScheduler, systemRequestScheduler } from './scheduler.js';
-import { IRequestQueueTelemetry, IRequestTiming, RequestAccount, RequestContext, RequestError, RequestOutcome, RequestPriority, RequestTimeoutError, compareRequestPriority, requestOutcome } from './types.js';
+import { IRequestQueueTelemetry, IRequestTiming, RequestAccount, RequestContext, RequestError, RequestOutcome, RequestPriority, RequestRateLimitError, RequestTimeoutError, compareRequestPriority, requestOutcome } from './types.js';
 
 /** Hard admission/concurrency limits and reserved capacity for interactive callers. */
 export interface RequestQueueOptions {
@@ -47,10 +48,34 @@ interface IQueuedRequest {
 	readonly host: string;
 	readonly sequence: number;
 	readonly timing: IRequestTiming | undefined;
+	/** The highest of {@link priorities}, which orders the request. */
 	priority: RequestPriority;
+	/** Every priority callers asked for the request at, since a coalesced request serves all of them. */
+	readonly priorities: Set<RequestPriority>;
 	readonly run: () => void;
 	readonly cancel: (reason: unknown) => void;
 	readonly expire: () => void;
+}
+
+/** The request's context at each priority it serves, optionally for another resource such as a redirect target. */
+function requestContexts(request: IQueuedRequest, resource = request.context.resource): RequestContext[] {
+	return [...request.priorities].map(priority => priority === request.context.priority && resource === request.context.resource ? request.context : { ...request.context, priority, resource });
+}
+
+/** Whether a running request may still be sent, for any caller it serves, by the delays the queue admitted it by. */
+export interface IRequestAdmission {
+	/** How long the request would have to wait before it may be sent to `resource`, by default its own. */
+	getDelay(resource?: string): number;
+	/** Whether a caller of the request may wait for that delay; one that may not fails instead. */
+	mayWait(resource?: string): boolean;
+}
+
+/** Which requests may spend their delay queued, for delays that only some requests should wait for. */
+export interface IRequestWaitPolicy {
+	/** Whether the request may wait in the queue for its delay; one that may not fails with a {@link RequestRateLimitError}. */
+	mayWait(context: RequestContext): boolean;
+	/** Fires when delays may have changed, so that queued requests that may not wait for them fail at once. */
+	readonly onDidChangeDelays: Event<void>;
 }
 
 /** Fair bounded admission with domain-provided quota delays and optional timing diagnostics. */
@@ -70,6 +95,7 @@ export class RequestQueue extends Disposable {
 		private readonly _getDelay: (context: RequestContext) => number = () => 0,
 		options: Partial<RequestQueueOptions> = {},
 		private readonly _telemetry?: IRequestQueueTelemetry,
+		private readonly _waitPolicy?: IRequestWaitPolicy,
 	) {
 		super();
 		this._options = { ...defaultOptions, ...options };
@@ -78,10 +104,13 @@ export class RequestQueue extends Disposable {
 				throw new RequestError(`Invalid request queue option: ${key}`, 'validation');
 			}
 		}
+		if (_waitPolicy) {
+			this._register(_waitPolicy.onDidChangeDelays(() => this._drain()));
+		}
 	}
 
 	/** Calls onAdmitted synchronously only after retaining a request slot. */
-	enqueue<T>(context: RequestContext, task: (cancellationToken: CancellationToken, onDispatch: () => void) => Promise<T>, onAdmitted?: () => void): Promise<T> {
+	enqueue<T>(context: RequestContext, task: (cancellationToken: CancellationToken, onDispatch: () => void, admission: IRequestAdmission) => Promise<T>, onAdmitted?: () => void): Promise<T> {
 		if (context.cancellationToken.isCancellationRequested) {
 			return Promise.reject(new CancellationError());
 		}
@@ -93,6 +122,12 @@ export class RequestQueue extends Disposable {
 		}
 		if (context.deadline <= this._scheduler.now()) {
 			return Promise.reject(new RequestTimeoutError());
+		}
+		if (this._waitPolicy && !this._waitPolicy.mayWait(context)) {
+			const delay = this._getDelay(context);
+			if (delay > 0) {
+				return Promise.reject(new RequestRateLimitError(delay));
+			}
 		}
 		this._drain();
 		const accountKey = RequestQueue.accountKey(context.account);
@@ -142,6 +177,7 @@ export class RequestQueue extends Disposable {
 				accountKey,
 				host: context.account.host.toLowerCase(),
 				priority: context.priority,
+				priorities: new Set([context.priority]),
 				sequence: this._sequence++,
 				timing,
 				run: () => {
@@ -152,6 +188,9 @@ export class RequestQueue extends Disposable {
 							checkDeadline();
 							CancellationToken.throwIfCanceled(controller.token);
 							dispatched = true;
+						}, {
+							getDelay: resource => this._delay(request, resource),
+							mayWait: resource => this._mayWait(request, resource),
 						});
 					}).then(
 						value => {
@@ -182,10 +221,14 @@ export class RequestQueue extends Disposable {
 		});
 	}
 
+	/** Records that a caller waits for the request at `priority`, which raises its priority if that is higher. */
 	promote(cancellationToken: CancellationToken, priority: RequestPriority): void {
-		for (const request of this._pending) {
-			if (request.context.cancellationToken === cancellationToken && compareRequestPriority(priority, request.priority) < 0) {
-				request.priority = priority;
+		for (const request of [...this._pending, ...this._active]) {
+			if (request.context.cancellationToken === cancellationToken) {
+				request.priorities.add(priority);
+				if (compareRequestPriority(priority, request.priority) < 0) {
+					request.priority = priority;
+				}
 			}
 		}
 		this._drain();
@@ -193,6 +236,11 @@ export class RequestQueue extends Disposable {
 
 	isPending(cancellationToken: CancellationToken): boolean {
 		return this._pending.some(request => request.context.cancellationToken === cancellationToken);
+	}
+
+	/** Whether the request is still queued or running; one that is neither has settled, though its caller may not know yet. */
+	isRetained(cancellationToken: CancellationToken): boolean {
+		return this.isPending(cancellationToken) || [...this._active].some(request => request.context.cancellationToken === cancellationToken);
 	}
 
 	cancelAccount(account: RequestAccount, reason: unknown = new RequestError('Request credential was invalidated', 'authentication'), owner?: object): void {
@@ -242,12 +290,23 @@ export class RequestQueue extends Disposable {
 			const getDelay = (request: IQueuedRequest): number => {
 				let delay = cooldowns.get(request);
 				if (delay === undefined) {
-					delay = this._getDelay(request.context);
+					delay = this._delay(request);
 					cooldowns.set(request, delay);
 					request.timing?.updateCooldown(delay);
 				}
 				return delay;
 			};
+			// A wait that starts while a request is queued would otherwise hold its slot until the wait ends.
+			if (this._waitPolicy) {
+				for (const request of [...this._pending]) {
+					if (!this._mayWait(request)) {
+						const delay = getDelay(request);
+						if (delay > 0) {
+							request.cancel(new RequestRateLimitError(delay));
+						}
+					}
+				}
+			}
 			while (this._active.size < this._options.maximumConcurrency) {
 				const index = this._nextIndex(getDelay);
 				if (index < 0) {
@@ -273,6 +332,16 @@ export class RequestQueue extends Disposable {
 		} finally {
 			this._draining = false;
 		}
+	}
+
+	/** The request may be sent once it may be sent for any caller it serves. */
+	private _delay(request: IQueuedRequest, resource?: string): number {
+		return Math.min(...requestContexts(request, resource).map(context => this._getDelay(context)));
+	}
+
+	private _mayWait(request: IQueuedRequest, resource?: string): boolean {
+		const waitPolicy = this._waitPolicy;
+		return !waitPolicy || requestContexts(request, resource).some(context => waitPolicy.mayWait(context));
 	}
 
 	private _nextIndex(getDelay: (request: IQueuedRequest) => number): number {

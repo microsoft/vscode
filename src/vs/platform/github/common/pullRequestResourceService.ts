@@ -8,7 +8,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../base/common
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { IObservable, ISettableObservable, observableValue } from '../../../base/common/observable.js';
 import { ILogService } from '../../log/common/log.js';
-import { BackoffPolicy, backoffDelay } from './backoff.js';
+import { BackoffPolicy, backoffDelay, spreadWait } from './backoff.js';
 import { GitHubCredential, GitHubCredentialInvalidation, IGitHubCredentials } from './githubCredentialService.js';
 import {
 	FragmentState,
@@ -28,11 +28,14 @@ import {
 	PullRequestSubscriptionOptions,
 } from './githubPullRequestService.js';
 import { GitHubRequestError, isSamlEnforcementError } from './githubTransport.js';
+import { GitHubRequestRateLimitError } from './githubTypes.js';
+import { GitHubPollingQuotaResource, IGitHubPollingQuota } from './githubRateLimitCoordinator.js';
 import { EffectivePullRequestFragmentInterest, pullRequestOptionsForFragment, unionPullRequestInterests } from './pullRequestInterests.js';
 import { IPullRequestQuery, PullRequestFragmentResult } from './pullRequestQueryService.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState } from './pullRequestRequiredChecks.js';
 import { PullRequestScheduler } from './pullRequestScheduler.js';
 import { IRequestScheduler, systemRequestScheduler } from './scheduler.js';
+import { compareRequestPriority } from './types.js';
 
 export interface IPullRequestResources {
 	subscribePullRequest(ref: PullRequestRef, options: PullRequestSubscriptionOptions): PullRequestSubscription;
@@ -54,6 +57,11 @@ function dataInterestExpanded(left: EffectivePullRequestFragmentInterest, right:
 	return !left.includeBodies && right.includeBodies === true
 		|| !left.requiredChecks && right.requiredChecks === true
 		|| !left.includeOptionalChecks && right.includeOptionalChecks === true;
+}
+
+/** The quota a fragment's poll mostly draws from; the REST fallbacks of GraphQL fragments are paced like GraphQL. */
+function fragmentQuotaResource(fragment: PullRequestFragment): GitHubPollingQuotaResource {
+	return fragment === 'reviewThreads' || fragment === 'checks' || fragment === 'mergeability' ? 'graphql' : 'core';
 }
 
 export interface PullRequestPollingPolicy {
@@ -144,6 +152,8 @@ class PullRequestEntry {
 	readonly fragmentGenerations = new Map<PullRequestFragment, number>();
 	readonly operations = new Map<PullRequestFragment, IFragmentOperation>();
 	readonly failureCounts = new Map<PullRequestFragment, number>();
+	/** Fragments that could not be read because core was not; core reads them once it is read. */
+	readonly awaitingCore = new Set<PullRequestFragment>();
 	readonly keys = new Set<string>();
 	readonly mirrors = new Set<PullRequestEntry>();
 	effective = new Map<PullRequestFragment, EffectivePullRequestFragmentInterest>();
@@ -227,6 +237,7 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 		private readonly _credentials: IGitHubCredentials,
 		private readonly _queries: IPullRequestQuery,
 		private readonly _logService: ILogService,
+		private readonly _quota?: IGitHubPollingQuota,
 	) {
 		super();
 		this._scheduler = this._register(new PullRequestScheduler(scheduler));
@@ -376,7 +387,13 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 					if (requestToken) {
 						this._queries.promote(requestToken, newInterest.priority);
 					}
-					this._scheduleNext(entry, fragment, newInterest);
+					// Someone now waits for a fragment that rate limits refused, which they may be allowed to read.
+					const state = fragmentState(entry.snapshot.get(), fragment);
+					if (compareRequestPriority(newInterest.priority, oldInterest.priority) < 0 && state.status === 'error' && state.error?.kind === 'rateLimit') {
+						this._scheduleFragment(entry, fragment, this._clock.now());
+					} else {
+						this._scheduleNext(entry, fragment, newInterest);
+					}
 				}
 			}
 		}
@@ -387,6 +404,7 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 		fragment: PullRequestFragment,
 		token: CancellationToken,
 		authoritative = false,
+		polled = false,
 	): Promise<void> {
 		entry = this._resolveEntry(entry);
 		if (entry.disposed || entry.subscriptions.size === 0 || !entry.effective.has(fragment)) {
@@ -403,8 +421,20 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 			this._cancelFragment(entry, fragment);
 		}
 		if (fragment !== 'core' && entry.snapshot.get().core.status !== 'ready') {
-			await this._refreshFragment(entry, 'core', token, authoritative);
-			entry = this._resolveEntry(entry);
+			// A poll leaves a failed pull request read to its own retry, which resumes the fragment once it succeeds.
+			if (polled && !entry.operations.has('core') && this._scheduler.isScheduled(this._fragmentTaskKey(entry, 'core'))) {
+				entry.awaitingCore.add(fragment);
+				return;
+			}
+			try {
+				await this._refreshFragment(entry, 'core', token, authoritative);
+			} finally {
+				entry = this._resolveEntry(entry);
+				// Core retries on its own schedule, and nothing else would resume the fragment once it succeeds.
+				if (entry.snapshot.get().core.status !== 'ready') {
+					entry.awaitingCore.add(fragment);
+				}
+			}
 			if (entry.snapshot.get().core.status !== 'ready') {
 				return;
 			}
@@ -454,6 +484,7 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 		let credential: GitHubCredential | undefined;
 		const startedAt = this._clock.now();
 		const reauthorizationsAtStart = entry.reauthorizations;
+		let sentAt: PullRequestSubscriptionOptions['priority'] | undefined;
 		this._logService.trace(`[PullRequestResourceService] Refreshing ${fragment} for ${formatPullRequestRef(entry.ref)} (entry ${entry.id}, generation ${entryGeneration})`);
 		const lifetime = new DisposableStore();
 		try {
@@ -467,6 +498,7 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 				operation.requestToken = cancellationToken;
 			}
 			const options = pullRequestOptionsForFragment(fragment, interest);
+			sentAt = entry.effective.get(fragment)?.priority ?? interest.priority;
 			const result = await this._queries.fetch(
 				fragment,
 				entry.ref,
@@ -486,6 +518,13 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 			committedEntry.failureCounts.delete(fragment);
 			this._scheduleNext(committedEntry, fragment, committedEntry.effective.get(fragment) ?? interest);
 		} catch (error) {
+			// The queue refused the read before a subscriber someone waits for joined it, who may be allowed to send it.
+			const currentInterest = entry.effective.get(fragment);
+			if (error instanceof GitHubRequestRateLimitError && currentInterest && sentAt && compareRequestPriority(currentInterest.priority, sentAt) < 0 && !controller.token.isCancellationRequested
+				&& this._canCommit(entry, fragment, entryGeneration, fragmentGeneration, credential, headAtStart)) {
+				this._logService.debug(`[PullRequestResourceService] Retrying ${fragment} for ${formatPullRequestRef(entry.ref)} at ${currentInterest.priority} priority after a rate-limit refusal`);
+				return this._runFragmentFetch(entry, fragment, currentInterest, entryGeneration, fragmentGeneration, headAtStart, controller);
+			}
 			// GitHub refused a request sent before the credential was reauthorized, which may have lifted the refusal,
 			// so the fragment asks again instead of reporting it.
 			if (entry.reauthorizations !== reauthorizationsAtStart && isCredentialRefusal(error) && !controller.token.isCancellationRequested
@@ -502,7 +541,7 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 			}
 			this._logService.debug(`[PullRequestResourceService] Refresh ${fragment} for ${formatPullRequestRef(entry.ref)} ${controller.token.isCancellationRequested ? 'cancelled' : 'failed'} after ${this._clock.now() - startedAt}ms (${resourceErrorKind(error)})`);
 			if (canCommit && !controller.token.isCancellationRequested && this._isFragmentActive(entry, fragment)) {
-				this._scheduleAfterFailure(entry, fragment, interest, error);
+				this._scheduleAfterFailure(entry, fragment, entry.effective.get(fragment) ?? interest, error);
 			} else if (credential?.cancellationToken.isCancellationRequested && !controller.token.isCancellationRequested && this._isFragmentActive(entry, fragment)) {
 				this._scheduleFragment(entry, fragment, this._clock.now());
 			}
@@ -547,6 +586,10 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 				observedAt,
 				attemptedAt: observedAt,
 			});
+			for (const fragment of entry.awaitingCore) {
+				this._scheduleFragment(entry, fragment, this._clock.now());
+			}
+			entry.awaitingCore.clear();
 			if (result.value.state !== 'open') {
 				for (const fragment of entry.effective.keys()) {
 					this._scheduler.cancel(this._fragmentTaskKey(entry, fragment));
@@ -665,20 +708,29 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 			return;
 		}
 		this._scheduler.schedule(this._fragmentTaskKey(entry, fragment), dueAt, () => {
-			void this._refreshFragment(entry, fragment, CancellationToken.None).catch(error => {
-				if (!entry.disposed && entry.subscriptions.size > 0) {
+			void this._refreshFragment(entry, fragment, CancellationToken.None, false, true).catch(error => {
+				if (entry.disposed || entry.subscriptions.size === 0) {
+					return;
+				}
+				// Refusals pace polling while the quota runs low; the fragment retries once they lift.
+				if (error instanceof GitHubRequestError && error.kind === 'rateLimit') {
+					this._logService.debug(`[PullRequestResourceService] GitHub rate limits refused refreshing ${fragment} for ${entry.ref.owner}/${entry.ref.repo}#${entry.ref.number}`);
+				} else {
 					this._logService.warn(`[PullRequestResourceService] Failed to refresh ${fragment} for ${entry.ref.owner}/${entry.ref.repo}#${entry.ref.number}`, error);
 				}
 			});
 		});
 	}
 
-	private _scheduleNext(entry: PullRequestEntry, fragment: PullRequestFragment, interest: EffectivePullRequestFragmentInterest): void {
+	private _scheduleNext(entry: PullRequestEntry, fragment: PullRequestFragment, interest: EffectivePullRequestFragmentInterest, retryAfter = 0): void {
 		const delay = this._pollDelay(entry, fragment, interest);
 		if (delay === undefined) {
 			return;
 		}
-		this._scheduleFragment(entry, fragment, this._clock.now() + delay + this._clock.jitter(this._policy.jitter));
+		const quotaDelay = this._quota?.getPollingDelay(entry.ref, fragmentQuotaResource(fragment), delay) ?? delay;
+		// A refusal is lifted for every waiting fragment at once, so they resume spread over one interval.
+		const retryDelay = retryAfter > quotaDelay ? spreadWait(this._clock, retryAfter, delay) : 0;
+		this._scheduleFragment(entry, fragment, this._clock.now() + Math.max(quotaDelay, retryDelay) + this._clock.jitter(this._policy.jitter));
 	}
 
 	private _scheduleAfterFailure(
@@ -695,14 +747,19 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 		if (error instanceof GitHubRequestError && error.kind === 'authentication') {
 			return;
 		}
-		if (error instanceof GitHubRequestError
-			&& (error.kind === 'notFound' || error.kind === 'validation' || error.kind === 'schema' || error.kind === 'rateLimit')) {
-			this._scheduleNext(entry, fragment, interest);
+		const retryAfter = error instanceof GitHubRequestRateLimitError ? error.retryAfterMs : 0;
+		if (error instanceof GitHubRequestError && (error.kind === 'notFound' || error.kind === 'validation' || error.kind === 'schema' || error.kind === 'rateLimit')
+			// Only a pull request known to be open is polled, so a rate-limited first read backs off instead.
+			&& (core || error.kind !== 'rateLimit')) {
+			this._scheduleNext(entry, fragment, interest, retryAfter);
 			return;
 		}
 		const failures = (entry.failureCounts.get(fragment) ?? 0) + 1;
 		entry.failureCounts.set(fragment, failures);
-		this._scheduleFragment(entry, fragment, this._clock.now() + backoffDelay(this._policy.failureBackoff, this._clock, failures));
+		const backoff = backoffDelay(this._policy.failureBackoff, this._clock, failures);
+		// Not polled yet, the pull request is spread over its first poll interval, like the subscriptions refused with it.
+		const spread = interest.priority === 'background' ? this._policy.coreBackground : this._policy.coreVisible;
+		this._scheduleFragment(entry, fragment, this._clock.now() + (retryAfter > 0 ? Math.max(spreadWait(this._clock, retryAfter, spread), backoff) : backoff));
 	}
 
 	private _pollDelay(entry: PullRequestEntry, fragment: PullRequestFragment, interest: EffectivePullRequestFragmentInterest): number | undefined {
@@ -848,6 +905,10 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 			target.mirrors.add(mirror);
 		}
 		source.mirrors.clear();
+		for (const fragment of source.awaitingCore) {
+			target.awaitingCore.add(fragment);
+		}
+		source.awaitingCore.clear();
 		this._publishSnapshot(target, mergeSnapshotValues(target.snapshot.get(), sourceSnapshot));
 		this._dormant.delete(source.id);
 		this._entries.delete(source);

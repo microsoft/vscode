@@ -30,6 +30,10 @@ export class PullRequestScheduler extends Disposable {
 		this._updateTimer();
 	}
 
+	isScheduled(key: string): boolean {
+		return this._tasks.has(key);
+	}
+
 	cancel(key: string): void {
 		if (this._tasks.delete(key)) {
 			this._updateTimer();

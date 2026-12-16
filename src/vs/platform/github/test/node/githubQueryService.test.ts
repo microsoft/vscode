@@ -8,7 +8,7 @@ import { spy } from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { waitForState } from '../../../../base/common/observable.js';
 import { hasKey } from '../../../../base/common/types.js';
@@ -18,8 +18,11 @@ import { GitHubCredential, GitHubCredentialInvalidation, IGitHubCredentials } fr
 import { IGitHubCapabilities } from '../../common/githubHostCapabilitiesService.js';
 import { GitHubRepositoryRef } from '../../common/githubQueryService.js';
 import { GitHubEntityPollingPolicy, GitHubQueryService } from '../../common/githubQueryServiceImpl.js';
-import { GitHubTransport } from '../../common/githubTransport.js';
-import { GitHubHostCapabilities } from '../../common/githubTypes.js';
+import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { GitHubRateLimitCoordinator } from '../../common/githubRateLimitCoordinator.js';
+import { GitHubRestRequest, GitHubRestResponse, GitHubTransport, IGitHubTransport } from '../../common/githubTransport.js';
+import { GitHubHostCapabilities, GitHubRequestRateLimitError } from '../../common/githubTypes.js';
+import { RequestPriority } from '../../common/types.js';
 import { FakeScheduler } from './fakeScheduler.js';
 import { nodeFetch } from './nodeFetch.js';
 import {
@@ -120,7 +123,8 @@ suite('GitHubQueryService', () => {
 		}
 	}
 
-	function setup(server: ProgrammableGitHubServer, capabilities: GitHubHostCapabilities | IGitHubCapabilities = availableCapabilities): {
+	/** `sharedClock` also drives the transport, whose rate-limit waits are then on the same clock as the service's polls. */
+	function setup(server: ProgrammableGitHubServer, capabilities: GitHubHostCapabilities | IGitHubCapabilities = availableCapabilities, sharedClock?: FakeScheduler): {
 		readonly account: { readonly host: string; readonly accountId: string };
 		readonly ref: GitHubRepositoryRef;
 		readonly clock: FakeScheduler;
@@ -130,9 +134,9 @@ suite('GitHubQueryService', () => {
 	} {
 		const account = { host: new URL(server.apiBaseUrl).host, accountId: '101' };
 		const ref = { ...account, owner: 'octo', repo: 'repo' };
-		const clock = new FakeScheduler({ now: 0 });
+		const clock = sharedClock ?? new FakeScheduler({ now: 0 });
 		const credentials = disposables.add(new TestCredentialService(account));
-		const transport = disposables.add(new GitHubTransport(nodeFetch));
+		const transport = disposables.add(new GitHubTransport(nodeFetch, sharedClock));
 		const capabilityService = hasKey(capabilities, { getCapabilities: true }) ? capabilities : new TestCapabilitiesService(capabilities);
 		const service = disposables.add(new GitHubQueryService(
 			clock,
@@ -342,6 +346,94 @@ suite('GitHubQueryService', () => {
 					{ status: 'error', complete: false, error: 'notFound', value: undefined },
 				],
 				issueRef, timers: 0, requests: 1,
+			});
+			server.assertSatisfied();
+		});
+	});
+
+	test('polls entities less often while the REST quota runs low', async () => {
+		await withServer(async server => {
+			const quota = (remaining: number) => ({
+				'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600),
+			});
+			server.enqueue(
+				gitHubRestStep({ method: 'GET', path: '/repos/octo/repo/issues/7', response: gitHubJsonResponse(issueResponse('open'), { headers: quota(4000) }) }),
+				gitHubRestStep({ method: 'GET', path: '/repos/octo/repo/issues/7', response: gitHubJsonResponse(issueResponse('open'), { headers: quota(500) }) }),
+			);
+			const { ref, clock, service } = setup(server);
+			const issue = disposables.add(service.subscribeIssue({ ...ref, number: 7 }, { priority: 'background' }));
+			await issue.refresh();
+			const healthy = clock.nextDueTime! - clock.now();
+			await issue.refresh();
+			assert.deepStrictEqual({ healthy, low: clock.nextDueTime! - clock.now() }, { healthy: policy.background, low: 5 * policy.background });
+			server.assertSatisfied();
+		});
+	});
+
+	test('sends a read that the queue refused while automatic once someone who waits for it joins', async () => {
+		const clock = new FakeScheduler({ now: 0 });
+		const account = { host: 'api.example.test', accountId: '101' };
+		const refuse = new DeferredPromise<void>();
+		const priorities: (RequestPriority | undefined)[] = [];
+		const rateLimits = disposables.add(new GitHubRateLimitCoordinator(clock));
+		// Refuses the first read once it is released, as the queue does when the reserve is reached.
+		const transport = new class extends mock<IGitHubTransport>() {
+			override readonly rateLimits = rateLimits;
+			override promote(): void { }
+			override async rest<T>(_account: unknown, _token: string, request: GitHubRestRequest): Promise<GitHubRestResponse<T>> {
+				priorities.push(request.priority);
+				if (priorities.length === 1) {
+					await refuse.p;
+					throw new GitHubRequestRateLimitError(60_000);
+				}
+				return upcastPartial<GitHubRestResponse<T>>({ data: issueResponse('open') as T, statusCode: 200 });
+			}
+		}();
+		const endpoint = { onDidChange: Event.None, getApiBaseUri: () => 'https://api.example.test', getGraphQlUri: () => 'https://api.example.test/graphql' };
+		const service = disposables.add(new GitHubQueryService(clock, policy, disposables.add(new TestCredentialService(account)), transport, endpoint, new TestCapabilitiesService(availableCapabilities), new NullLogService()));
+		const ref = { ...account, owner: 'octo', repo: 'repo', number: 7 };
+		const background = disposables.add(service.subscribeIssue(ref, { priority: 'background' }));
+		const automatic = background.refresh();
+		while (priorities.length === 0) {
+			await Promise.resolve();
+		}
+		const interactive = disposables.add(service.subscribeIssue(ref, { priority: 'interactive' }));
+		const joined = interactive.refresh();
+		await refuse.complete();
+		await Promise.all([automatic, joined]);
+		assert.deepStrictEqual({ priorities, status: interactive.resource.state.get().status }, { priorities: ['background', 'interactive'], status: 'ready' });
+	});
+
+	test('waits out a rate-limit refusal before it polls an entity in the background again, and resumes within one poll interval after it lifts', async () => {
+		await withServer(async server => {
+			const resetIn = 3_600_000;
+			// Every jitter at its maximum.
+			const clock = new FakeScheduler({ now: 1_000_000, jitterValues: Array.from({ length: 8 }, () => Number.MAX_SAFE_INTEGER) });
+			server.enqueue(gitHubRestStep({
+				method: 'GET', path: '/repos/octo/repo/issues/7', response: gitHubJsonResponse(issueResponse('open'), {
+					headers: { 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '500', 'x-ratelimit-reset': String((clock.now() + resetIn) / 1000) },
+				}),
+			}));
+			const { ref, service } = setup(server, availableCapabilities, clock);
+			const issue = disposables.add(service.subscribeIssue({ ...ref, number: 7 }, { priority: 'background' }));
+			await issue.refresh();
+			// The quota's reserve is kept for work someone waits for, so the next automatic read is refused without being sent.
+			await assert.rejects(issue.refresh(), { kind: 'rateLimit' });
+			const retryIn = () => clock.nextDueTime! - clock.now();
+			const afterRefusal = retryIn();
+			issue.update({ priority: 'background' });
+			const afterRedundantUpdate = retryIn();
+			disposables.add(service.subscribeIssue({ ...ref, number: 7 }, { priority: 'background' }));
+			const afterAnotherBackgroundSubscriber = retryIn();
+			// Someone now waits for the issue, which the reserve does not keep from them.
+			server.enqueue(gitHubRestStep({ method: 'GET', path: '/repos/octo/repo/issues/7', response: gitHubJsonResponse({ message: 'Problems parsing JSON' }, { status: 400 }) }));
+			const visible = disposables.add(service.subscribeIssue({ ...ref, number: 7 }, { priority: 'visible' }));
+			await assert.rejects(visible.refresh());
+			assert.deepStrictEqual({ afterRefusal, afterRedundantUpdate, afterAnotherBackgroundSubscriber, afterAFailureWhileVisible: retryIn() <= policy.failureBackoff.maximum }, {
+				afterRefusal: resetIn + policy.background,
+				afterRedundantUpdate: resetIn + policy.background,
+				afterAnotherBackgroundSubscriber: resetIn + policy.background,
+				afterAFailureWhileVisible: true,
 			});
 			server.assertSatisfied();
 		});

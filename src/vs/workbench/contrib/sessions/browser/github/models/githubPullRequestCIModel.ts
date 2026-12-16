@@ -19,7 +19,7 @@ import { GitHubCIOverallStatus, IGitHubCICheck } from '../../../common/github/ty
 import { GitHubApiClient } from '../../../../../services/github/browser/githubApiClient.js';
 import { GitHubPRCIFetcher } from '../fetchers/githubPRCIFetcher.js';
 import { IPullRequestChecksSource, IPullRequestChecksSubscription } from '../fetchers/githubPRChecksSource.js';
-import { getStaggeredPollDelay } from './pollDelay.js';
+import { RateLimitedPolling } from './pollDelay.js';
 
 const LOG_PREFIX = '[GitHubPullRequestCIModel]';
 const TRACE_PREFIX = '[PR-ICON-TRACE]';
@@ -112,6 +112,8 @@ export class GitHubPullRequestCIModel extends Disposable {
 	private _refreshVersion = 0;
 
 	private _pollingClientCount = 0;
+	/** Schedules the polls, which wait while GitHub's rate limits refuse refreshes. */
+	private readonly _polling: RateLimitedPolling;
 	private readonly _pollScheduler: RunOnceScheduler;
 
 	/** `${owner}/${repo}/${prNumber}` — stable across commits to the same PR. */
@@ -138,6 +140,7 @@ export class GitHubPullRequestCIModel extends Disposable {
 		}));
 
 		this._pollScheduler = this._register(new RunOnceScheduler(() => this._poll(), DEFAULT_POLL_INTERVAL_MS));
+		this._polling = new RateLimitedPolling(this._pollScheduler, `${this.owner}/${this.repo}#${this.prNumber}@${this.headSha}`, DEFAULT_POLL_INTERVAL_MS);
 		this._register(_fetcher.client.onDidChange(() => {
 			const shouldRefresh = this._refreshPromise !== undefined || this._checks.get().length > 0;
 			this._refreshPromise = undefined;
@@ -148,6 +151,8 @@ export class GitHubPullRequestCIModel extends Disposable {
 			if (shouldRefresh) {
 				void this.refresh(false, { priority: 'background' });
 			}
+			// The previous client's refusal does not apply to this one.
+			this._polling.reset();
 		}));
 	}
 
@@ -215,6 +220,7 @@ export class GitHubPullRequestCIModel extends Disposable {
 			if (this._store.isDisposed || generation !== this._fetcher.client.generation || version !== this._refreshVersion) {
 				return;
 			}
+			this._polling.reset();
 			const previous = this._checks.get();
 			if (!structuralEquals(checks, previous)) {
 				this._checks.set(checks, undefined);
@@ -225,7 +231,10 @@ export class GitHubPullRequestCIModel extends Disposable {
 			}
 			this._logService.trace(`${TRACE_PREFIX} [CIModel] Refreshed CI for ${this.owner}/${this.repo}#${this.prNumber}@${this.headSha}: ${checks.length} check(s), overallStatus ${this.overallStatus.get()}`);
 		} catch (err) {
-			if (!isCancellationError(err)) {
+			const wait = this._polling.refused(err, !this._store.isDisposed && generation === this._fetcher.client.generation && version === this._refreshVersion);
+			if (wait !== undefined) {
+				this._logService.debug(`${LOG_PREFIX} GitHub rate limits refused refreshing CI checks for ${this.owner}/${this.repo}#${this.prNumber}@${this.headSha} for ${Math.ceil(wait / 1000)}s`);
+			} else if (!isCancellationError(err)) {
 				this._logService.error(`${TRACE_PREFIX} ${LOG_PREFIX} Failed to refresh CI checks for ${this.owner}/${this.repo}#${this.prNumber}@${this.headSha}:`, err);
 			}
 		}
@@ -301,7 +310,7 @@ export class GitHubPullRequestCIModel extends Disposable {
 	startPolling(intervalMs: number = DEFAULT_POLL_INTERVAL_MS): IDisposable {
 		if (this._pollingClientCount++ === 0) {
 			this._logService.trace(`${TRACE_PREFIX} [CIModel] Start polling ${this.owner}/${this.repo}#${this.prNumber}@${this.headSha} every ${intervalMs}ms`);
-			this._pollScheduler.schedule(getStaggeredPollDelay(`${this.owner}/${this.repo}#${this.prNumber}@${this.headSha}`, intervalMs));
+			this._polling.schedule(intervalMs);
 		}
 
 		return toDisposable(() => {
@@ -321,7 +330,7 @@ export class GitHubPullRequestCIModel extends Disposable {
 		// Re-schedule if not disposed (RunOnceScheduler is one-shot)
 		if (!this._store.isDisposed && this._pollingClientCount > 0) {
 			// Keep the offset after every poll: timers that fire together (e.g. after sleep) spread out again.
-			this._pollScheduler.schedule(getStaggeredPollDelay(`${this.owner}/${this.repo}#${this.prNumber}@${this.headSha}`, DEFAULT_POLL_INTERVAL_MS));
+			this._polling.schedule();
 		}
 	}
 

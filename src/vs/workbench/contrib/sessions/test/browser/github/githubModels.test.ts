@@ -12,6 +12,7 @@ import { IGitHubAccountClient } from '../../../../../../platform/github/common/a
 import { ApiRequestOptions } from '../../../../../../platform/github/common/client/request.js';
 import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { RequestError, RequestPriority } from '../../../../../../platform/github/common/types.js';
+import { GitHubRequestRateLimitError } from '../../../../../../platform/github/common/githubTypes.js';
 import { Issue } from '../../../../../../platform/github/common/core/issues.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -46,6 +47,8 @@ class MockPRFetcher extends mock<GitHubPRFetcher>() {
 	getReviewThreadsCalls = 0;
 	getPullRequestGate: DeferredPromise<void> | undefined;
 	getReviewThreadsGate: DeferredPromise<void> | undefined;
+	/** Fails pull request and review thread reads, as GitHub's rate limits do. */
+	refusal: Error | undefined;
 	postReviewCommentCalls: { body: string; inReplyTo: number }[] = [];
 	postPullRequestReviewCommentCalls: { body: string; commitId: string; path: string; startLine: number | undefined; line: number }[] = [];
 	postIssueCommentCalls: { body: string }[] = [];
@@ -54,8 +57,12 @@ class MockPRFetcher extends mock<GitHubPRFetcher>() {
 	override async getPullRequest(_owner: string, _repo: string, _prNumber: number, _token?: CancellationToken, options?: ApiRequestOptions): Promise<IGitHubPullRequest> {
 		this.getPullRequestCalls++;
 		this.priorities.push(options?.priority ?? 'interactive');
+		const refusal = this.refusal;
 		const result = this.nextPR;
 		await this.getPullRequestGate?.p;
+		if (refusal) {
+			throw refusal;
+		}
 		if (!result) {
 			throw new Error('No mock PR');
 		}
@@ -71,6 +78,9 @@ class MockPRFetcher extends mock<GitHubPRFetcher>() {
 	override async getReviewThreads(_owner: string, _repo: string, _prNumber: number, _token?: CancellationToken, options?: ApiRequestOptions): Promise<IGitHubPullRequestReviewThread[]> {
 		this.getReviewThreadsCalls++;
 		this.priorities.push(options?.priority ?? 'interactive');
+		if (this.refusal) {
+			throw this.refusal;
+		}
 		const result = this.nextThreads;
 		await this.getReviewThreadsGate?.p;
 		return result;
@@ -101,10 +111,15 @@ class MockCIFetcher extends mock<GitHubPRCIFetcher>() {
 	nextChecks: IGitHubCICheck[] = [];
 	getCheckRunsCalls = 0;
 	getCheckRunsGate: DeferredPromise<void> | undefined;
+	/** Fails check run reads, as GitHub's rate limits do. */
+	refusal: Error | undefined;
 
 	override async getCheckRuns(_owner: string, _repo: string, _ref: string, _token?: CancellationToken, options?: ApiRequestOptions): Promise<readonly IGitHubCICheck[]> {
 		this.getCheckRunsCalls++;
 		this.priorities.push(options?.priority ?? 'interactive');
+		if (this.refusal) {
+			throw this.refusal;
+		}
 		const result = this.nextChecks;
 		await this.getCheckRunsGate?.p;
 		return result;
@@ -115,6 +130,115 @@ class MockCIFetcher extends mock<GitHubPRCIFetcher>() {
 	override async getCheckRunAnnotations(_owner: string, _repo: string, _checkRunId: number): Promise<string> {
 		return 'mock annotations';
 	}
+}
+
+class RecordingLogService extends NullLogService {
+	readonly errors: string[] = [];
+
+	override error(message: string | Error): void {
+		this.errors.push(String(message));
+	}
+}
+
+/** How long GitHub's rate limits refuse the models' automatic refreshes in tests. */
+const rateLimitWait = 30 * 60_000;
+
+/** A GitHub client whose account changes on `change`, as signing in to another account does. */
+function createSwitchableClient(onDidChange: Emitter<void>): { readonly client: GitHubApiClient; change(): void } {
+	let generation = 0;
+	return {
+		client: upcastPartial<GitHubApiClient>({ onDidChange: onDidChange.event, get generation() { return generation; } }),
+		change: () => {
+			generation++;
+			onDidChange.fire();
+		},
+	};
+}
+
+/** A model whose reads GitHub's rate limits can refuse for {@link rateLimitWait}. */
+interface IRefusableModel {
+	/** The model's default poll interval. */
+	readonly intervalMs: number;
+	readonly log: RecordingLogService;
+	/** A background refresh, as the Agents window issues before it starts polling. */
+	refresh(): Promise<void>;
+	startPolling(intervalMs: number): IDisposable;
+	/** How often the model read from GitHub. */
+	reads(): number;
+	refuse(refusing: boolean): void;
+	changeAccount(): void;
+}
+
+/** What {@link readsWhileRefused} observes for a model that waits out every refusal and reads again soon after it lifts. */
+const readsOfAModelThatWaitsOutRefusals = {
+	polling: { refused: 1, beforeLift: 1, afterLift: 2 },
+	afterARefusedRefresh: { beforeLift: 1, afterLift: 2 },
+	afterARefusedRefreshPollingDidNotWaitFor: { beforeLift: 1, afterLift: 2 },
+	afterASuccessfulRefresh: { refused: 1, refreshed: 2, polledAgain: 3 },
+	afterAnAccountChange: { refused: 1, afterChange: 2 },
+	errors: new Array<string>(),
+};
+
+/**
+ * Counts a model's reads while GitHub's rate limits refuse them: when its polling is refused, when a refused refresh
+ * precedes its polling, whether polling waits for that refresh or not as in the Agents window, when a refresh succeeds
+ * while polls wait, and when its account changes while they wait. Models refused together spread their next polls over
+ * half an interval.
+ */
+async function readsWhileRefused(create: () => IRefusableModel): Promise<typeof readsOfAModelThatWaitsOutRefusals> {
+	const readsAfter = async (model: IRefusableModel, ms: number) => {
+		await timeout(ms);
+		return model.reads();
+	};
+
+	const polled = create();
+	polled.refuse(true);
+	let polling = polled.startPolling(10);
+	const refused = await readsAfter(polled, 15);
+	polled.refuse(false);
+	const beforeLift = await readsAfter(polled, rateLimitWait - 15);
+	const pollingReads = { refused, beforeLift, afterLift: await readsAfter(polled, polled.intervalMs / 2 + 15) };
+	polling.dispose();
+
+	const refreshed = create();
+	refreshed.refuse(true);
+	await refreshed.refresh();
+	polling = refreshed.startPolling(10);
+	refreshed.refuse(false);
+	const afterARefusedRefresh = { beforeLift: await readsAfter(refreshed, rateLimitWait - 15), afterLift: await readsAfter(refreshed, refreshed.intervalMs / 2 + 15) };
+	polling.dispose();
+
+	const unawaited = create();
+	unawaited.refuse(true);
+	const refresh = unawaited.refresh();
+	polling = unawaited.startPolling(10);
+	await refresh;
+	unawaited.refuse(false);
+	const afterARefusedRefreshPollingDidNotWaitFor = { beforeLift: await readsAfter(unawaited, rateLimitWait - 15), afterLift: await readsAfter(unawaited, unawaited.intervalMs / 2 + 15) };
+	polling.dispose();
+
+	const recovered = create();
+	recovered.refuse(true);
+	polling = recovered.startPolling(10);
+	const refusedBeforeRefresh = await readsAfter(recovered, 15);
+	recovered.refuse(false);
+	await recovered.refresh();
+	const afterASuccessfulRefresh = { refused: refusedBeforeRefresh, refreshed: recovered.reads(), polledAgain: await readsAfter(recovered, recovered.intervalMs * 1.5 + 15) };
+	polling.dispose();
+
+	const switched = create();
+	switched.refuse(true);
+	polling = switched.startPolling(10);
+	const refusedBeforeChange = await readsAfter(switched, 15);
+	switched.refuse(false);
+	switched.changeAccount();
+	const afterAnAccountChange = { refused: refusedBeforeChange, afterChange: await readsAfter(switched, switched.intervalMs * 1.5 + 15) };
+	polling.dispose();
+
+	return {
+		polling: pollingReads, afterARefusedRefresh, afterARefusedRefreshPollingDidNotWaitFor, afterASuccessfulRefresh, afterAnAccountChange,
+		errors: [polled, refreshed, unawaited, recovered, switched].flatMap(model => model.log.errors),
+	};
 }
 
 //#endregion
@@ -170,6 +294,43 @@ suite('GitHubPullRequestModel', () => {
 			shared: true, title: 'Foreground', priorities: ['background', 'background', 'interactive', 'interactive'],
 		});
 	});
+
+	test('polls only once GitHub\'s rate limits let it, without logging refusals as errors', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		assert.deepStrictEqual(await readsWhileRefused(() => {
+			const account = createSwitchableClient(store.add(new Emitter<void>()));
+			const fetcher = new class extends MockPRFetcher {
+				override readonly client = account.client;
+			}();
+			fetcher.nextPR = makePR();
+			const log = new RecordingLogService();
+			const model = store.add(new GitHubPullRequestModel('owner', 'repo', 1, fetcher, log, iconCache));
+			return {
+				intervalMs: 60_000, log,
+				refresh: () => model.refresh({ priority: 'background' }),
+				startPolling: intervalMs => model.startPolling(intervalMs),
+				reads: () => fetcher.getPullRequestCalls,
+				refuse: refusing => fetcher.refusal = refusing ? new GitHubRequestRateLimitError(rateLimitWait) : undefined,
+				changeAccount: account.change,
+			};
+		}), readsOfAModelThatWaitsOutRefusals);
+	}));
+
+	test('does not defer polling for the refusal of a refresh that a newer one replaced', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const log = new RecordingLogService();
+		const model = store.add(new GitHubPullRequestModel('owner', 'repo', 1, mockFetcher, log, iconCache));
+		mockFetcher.nextPR = makePR();
+		const gate = mockFetcher.getPullRequestGate = new DeferredPromise<void>();
+		mockFetcher.refusal = new GitHubRequestRateLimitError(rateLimitWait);
+		const background = model.refresh({ priority: 'background' });
+		mockFetcher.getPullRequestGate = undefined;
+		mockFetcher.refusal = undefined;
+		await model.refresh();
+		await gate.complete();
+		await background;
+		store.add(model.startPolling(10));
+		await timeout(15);
+		assert.deepStrictEqual({ reads: mockFetcher.getPullRequestCalls, errors: log.errors }, { reads: 3, errors: [] });
+	}));
 
 	test('periodic PR refreshes use background priority', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const model = store.add(new GitHubPullRequestModel('owner', 'repo', 1, mockFetcher, logService, iconCache));
@@ -390,6 +551,25 @@ suite('GitHubPullRequestReviewThreadsModel', () => {
 			shared: true, threads: ['foreground'], priorities: ['background', 'interactive'],
 		});
 	});
+
+	test('polls only once GitHub\'s rate limits let it, without logging refusals as errors', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		assert.deepStrictEqual(await readsWhileRefused(() => {
+			const account = createSwitchableClient(store.add(new Emitter<void>()));
+			const fetcher = new class extends MockPRFetcher {
+				override readonly client = account.client;
+			}();
+			const log = new RecordingLogService();
+			const model = store.add(new GitHubPullRequestReviewThreadsModel('owner', 'repo', 1, fetcher, log));
+			return {
+				intervalMs: 60_000, log,
+				refresh: () => model.refresh(false, { priority: 'background' }),
+				startPolling: intervalMs => model.startPolling(intervalMs),
+				reads: () => fetcher.getReviewThreadsCalls,
+				refuse: refusing => fetcher.refusal = refusing ? new GitHubRequestRateLimitError(rateLimitWait) : undefined,
+				changeAccount: account.change,
+			};
+		}), readsOfAModelThatWaitsOutRefusals);
+	}));
 
 	test('periodic thread refreshes use background priority', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const model = store.add(new GitHubPullRequestReviewThreadsModel('owner', 'repo', 1, mockFetcher, logService));
@@ -628,6 +808,25 @@ suite('GitHubPullRequestCIModel', () => {
 			shared: true, checks: [], priorities: ['background', 'interactive'],
 		});
 	});
+
+	test('polls only once GitHub\'s rate limits let it, without logging refusals as errors', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		assert.deepStrictEqual(await readsWhileRefused(() => {
+			const account = createSwitchableClient(store.add(new Emitter<void>()));
+			const fetcher = new class extends MockCIFetcher {
+				override readonly client = account.client;
+			}();
+			const log = new RecordingLogService();
+			const model = store.add(new TestCIReferenceCollection(fetcher as unknown as GitHubPRCIFetcher, log, storageService).acquire('owner/repo/1/abc', 'owner', 'repo', 1, 'abc')).object;
+			return {
+				intervalMs: 60_000, log,
+				refresh: () => model.refresh(false, { priority: 'background' }),
+				startPolling: intervalMs => model.startPolling(intervalMs),
+				reads: () => fetcher.getCheckRunsCalls,
+				refuse: refusing => fetcher.refusal = refusing ? new GitHubRequestRateLimitError(rateLimitWait) : undefined,
+				changeAccount: account.change,
+			};
+		}), readsOfAModelThatWaitsOutRefusals);
+	}));
 
 	test('periodic CI refreshes use background priority', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const model = acquireModel();
@@ -889,11 +1088,14 @@ suite('GitHubIssueModel', () => {
 
 	class MockGitHubApiClient extends mock<GitHubApiClient>() {
 		constructor(override readonly onDidChange = Event.None) { super(); }
-		override get generation() { return 0; }
+		currentGeneration = 0;
+		override get generation() { return this.currentGeneration; }
 		calls = 0;
 		readonly responses: Issue[] = [];
 		readonly priorities: RequestPriority[] = [];
 		gate: DeferredPromise<void> | undefined;
+		/** Fails issue reads, as GitHub's rate limits do. */
+		refusal: Error | undefined;
 		private previous: Issue | undefined;
 
 		override async withClient<T>(task: (client: IGitHubAccountClient, cancellationToken: CancellationToken) => Promise<T>): Promise<T> {
@@ -901,6 +1103,9 @@ suite('GitHubIssueModel', () => {
 				get: async (_repository, _number, _signal, options) => {
 					this.calls++;
 					this.priorities.push(options?.priority ?? 'interactive');
+					if (this.refusal) {
+						throw this.refusal;
+					}
 					this.previous = this.responses.shift() ?? this.previous;
 					assert.ok(this.previous);
 					const response = this.previous;
@@ -946,6 +1151,27 @@ suite('GitHubIssueModel', () => {
 			shared: true, title: 'Foreground', priorities: ['background', 'interactive'],
 		});
 	});
+
+	test('polls only once GitHub\'s rate limits let it, without logging refusals as errors', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		assert.deepStrictEqual(await readsWhileRefused(() => {
+			const accountChanged = store.add(new Emitter<void>());
+			const client = new MockGitHubApiClient(accountChanged.event);
+			client.responses.push(issueResponse('open', 'Issue'));
+			const log = new RecordingLogService();
+			const model = store.add(store.add(new GitHubIssueModelReferenceCollection(client, log)).acquire('owner/repo/issues/7', 'owner', 'repo', 7)).object;
+			return {
+				intervalMs: 900_000, log,
+				refresh: () => model.refresh({ priority: 'background' }),
+				startPolling: intervalMs => model.startPolling(intervalMs),
+				reads: () => client.calls,
+				refuse: refusing => client.refusal = refusing ? new GitHubRequestRateLimitError(rateLimitWait) : undefined,
+				changeAccount: () => {
+					client.currentGeneration++;
+					accountChanged.fire();
+				},
+			};
+		}), readsOfAModelThatWaitsOutRefusals);
+	}));
 
 	test('periodic issue refreshes use background priority', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const client = new MockGitHubApiClient();
@@ -1142,6 +1368,15 @@ suite('getStaggeredPollDelay', () => {
 			stable: getStaggeredPollDelay('microsoft/vscode#346000', 60_000) === delays[0],
 			spread: secondsWithPolls.size >= 20,
 		}, { inRange: true, stable: true, spread: true });
+	});
+
+	test('waits at least a rate-limit wait, keeping the same offset', () => {
+		const key = 'microsoft/vscode#346000';
+		const offset = getStaggeredPollDelay(key, 60_000) - 60_000;
+		assert.deepStrictEqual({
+			shorterWait: getStaggeredPollDelay(key, 60_000, 30_000),
+			longerWait: getStaggeredPollDelay(key, 60_000, 600_000),
+		}, { shorterWait: 60_000 + offset, longerWait: 600_000 + offset });
 	});
 });
 

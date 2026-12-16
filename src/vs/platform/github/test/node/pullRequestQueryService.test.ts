@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { structuralEquals } from '../../../../base/common/equals.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { GitHubCredential } from '../../common/githubCredentialService.js';
@@ -15,7 +15,7 @@ import { GitHubHostCapabilities } from '../../common/githubTypes.js';
 import { PullRequestQueryService } from '../../common/pullRequestQueryService.js';
 import { classifyRequiredPullRequestChecks, getRequiredPullRequestChecksStatus } from '../../common/pullRequestRequiredChecks.js';
 import { nodeFetch } from './nodeFetch.js';
-import { ProgrammableGitHubServer, gitHubGraphQLResponse, gitHubGraphQLStep, gitHubJsonResponse, gitHubRestStep } from './programmableGitHubServer.js';
+import { ProgrammableGitHubServer, gitHubGraphQLResponse, gitHubGraphQLStep, gitHubJsonResponse, gitHubRateLimitResponse, gitHubRestStep } from './programmableGitHubServer.js';
 
 
 const availableCapabilities: GitHubHostCapabilities = {
@@ -62,6 +62,30 @@ suite('PullRequestQueryService', () => {
 			credential: { account, token: 'token', generation: 1, cancellationToken },
 		};
 	}
+
+	test('reads every page of a fragment that someone started waiting for at their priority, once the reserve is reached', async () => {
+		await withServer(async server => {
+			const reserve = { 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '500', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) };
+			server.enqueue(
+				gitHubRestStep({
+					method: 'GET', path: '/repos/octo/repo/pulls/7/reviews', query: { per_page: 100 },
+					response: gitHubJsonResponse([{ id: 3, state: 'APPROVED', user: { login: 'c' } }], { headers: reserve, link: `<${server.apiBaseUrl}/repos/octo/repo/pulls/7/reviews?per_page=100&page=2>; rel="next"` }),
+				}),
+				gitHubRestStep({
+					method: 'GET', path: '/repos/octo/repo/pulls/7/reviews', query: { per_page: 100, page: 2 },
+					response: gitHubJsonResponse([{ id: 4, state: 'COMMENTED', user: { login: 'd' } }], { headers: reserve }),
+				}),
+			);
+			const { query, ref, credential } = setup(server);
+			const operation = disposables.add(new CancellationTokenSource());
+			const reviews = query.fetch('submittedReviews', ref, core('head-1'), { priority: 'background', conversation: { submittedReviews: true } }, credential, operation.token);
+			// A subscriber that someone waits for joins the background read.
+			query.promote(operation.token, 'interactive');
+			const result = await reviews;
+			assert.deepStrictEqual({ reviews: result.fragment === 'submittedReviews' ? result.value.map(review => review.id) : undefined, complete: result.complete }, { reviews: ['3', '4'], complete: true });
+			server.assertSatisfied();
+		});
+	});
 
 	test('normalizes core and complete independent REST conversation fragments', async () => {
 		await withServer(async server => {
@@ -770,6 +794,53 @@ suite('PullRequestQueryService', () => {
 		});
 	});
 
+	test('fails checks whose required checks a rate limit hid, unless an earlier read knows them', async () => {
+		await withServer(async server => {
+			const rollup = () => [
+				gitHubGraphQLStep({ queryIncludes: 'AgentHostPullRequestChecks', response: gitHubGraphQLResponse(checksPage('head-1', [], false)) }),
+				gitHubGraphQLStep({
+					queryIncludes: 'AgentHostPullRequestExpectedCheckSuites',
+					response: gitHubGraphQLResponse({ repository: { object: { oid: 'head-1', checkSuites: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }),
+				}),
+			];
+			const rateLimitedBranch = gitHubRestStep({ method: 'GET', path: '/repos/octo/repo/branches/main', response: spentQuota('core') });
+			server.enqueue(...rollup(), rateLimitedBranch, ...rollup(), ...requiredContextSteps(['CI']), ...rollup(), rateLimitedBranch);
+			const options = { priority: 'background', checks: { required: true } } as const;
+			const first = setup(server);
+			const unknown = await first.query.fetch('checks', first.ref, core('head-1'), options, first.credential, CancellationToken.None)
+				.then(() => 'published', error => error instanceof GitHubRequestError ? error.kind : 'unexpected');
+			let now = 0;
+			const { query, ref, credential } = setup(server, availableCapabilities, () => now);
+			await query.fetch('checks', ref, core('head-1'), options, credential, CancellationToken.None);
+			// The required checks are read again once they are five minutes old.
+			now += 5 * 60_000;
+			const known = await query.fetch('checks', ref, core('head-1'), options, credential, CancellationToken.None);
+			assert.deepStrictEqual({ unknown, known: known.fragment === 'checks' ? known.value.requiredContexts : undefined }, { unknown: 'rateLimit', known: ['CI'] });
+			server.assertSatisfied();
+		});
+	});
+
+	test('fails checks whose workflows a rate limit hid instead of leaving their dependencies unknown', async () => {
+		await withServer(async server => {
+			const checkSuite = { workflowRun: { databaseId: 100, file: { path: '.github/workflows/pr.yml' }, workflow: { name: 'Code OSS' } } };
+			server.enqueue(
+				gitHubGraphQLStep({
+					queryIncludes: ['AgentHostPullRequestChecks', 'file { path }'],
+					response: gitHubGraphQLResponse(checksPage('head-1', [{ __typename: 'CheckRun', databaseId: 1, name: 'Compile', status: 'IN_PROGRESS', conclusion: null, isRequired: false, checkSuite }], false)),
+				}),
+				gitHubGraphQLStep({
+					queryIncludes: 'AgentHostPullRequestExpectedCheckSuites',
+					response: gitHubGraphQLResponse({ repository: { object: { oid: 'head-1', checkSuites: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }),
+				}),
+				...requiredContextSteps(['PR Gate']),
+				gitHubGraphQLStep({ queryIncludes: 'AgentHostPullRequestWorkflowFiles', response: spentQuota('graphql') }),
+			);
+			const { query, ref, credential } = setup(server);
+			await assert.rejects(query.fetch('checks', ref, core('head-1'), { priority: 'background', checks: { required: true } }, credential, CancellationToken.None), { kind: 'rateLimit' });
+			server.assertSatisfied();
+		});
+	});
+
 	test('derives merge permission from the repository permission of the viewer', async () => {
 		// `null` is what GitHub returns when the request is authenticated as a GitHub App.
 		const permissions = ['ADMIN', 'MAINTAIN', 'WRITE', 'TRIAGE', 'READ', null];
@@ -1217,6 +1288,11 @@ function checksPage(headSha: string, nodes: readonly object[], hasNextPage: bool
 			},
 		},
 	};
+}
+
+/** GitHub's refusal once the person's hourly quota of a resource is spent. */
+function spentQuota(resource: 'core' | 'graphql') {
+	return gitHubRateLimitResponse({ status: 403, resource, limit: 5000, remaining: 0, used: 5000, resetAt: Date.now() + 3_600_000, message: 'API rate limit exceeded for user ID 101.' });
 }
 
 /** The base branch protection and rulesets that a fetch with `checks.required` reads. */

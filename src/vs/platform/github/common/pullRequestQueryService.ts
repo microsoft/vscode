@@ -497,7 +497,8 @@ export class PullRequestQueryService implements IPullRequestQuery {
 			this._requiredContexts.set(key, { contexts: result, observedAt: this._clock.now() });
 			return result;
 		} catch (error) {
-			if (cancellationToken.isCancellationRequested || !(error instanceof GitHubRequestError)) {
+			// A rate-limited read is retried with the fragment rather than published without required checks.
+			if (cancellationToken.isCancellationRequested || !(error instanceof GitHubRequestError) || (error.kind === 'rateLimit' && !cached)) {
 				throw error;
 			}
 			this._logService?.warn(`[PullRequestQueryService] Could not read the required checks of ${ref.owner}/${ref.repo}@${baseRef} (${error.kind}): ${error.message}`);
@@ -577,7 +578,7 @@ export class PullRequestQueryService implements IPullRequestQuery {
 				result.set(path, jobs);
 			});
 		} catch (error) {
-			if (cancellationToken.isCancellationRequested || !(error instanceof GitHubRequestError)) {
+			if (cancellationToken.isCancellationRequested || !(error instanceof GitHubRequestError) || error.kind === 'rateLimit') {
 				throw error;
 			}
 			this._logService?.warn(`[PullRequestQueryService] Could not read the workflows of ${ref.owner}/${ref.repo}@${headSha}, so the checks that required checks wait for are unknown (${error.kind}): ${error.message}`);

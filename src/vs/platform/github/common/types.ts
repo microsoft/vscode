@@ -120,10 +120,10 @@ export class RequestTimeoutError extends RequestError {
 	}
 }
 
-/** A server-directed wait that cannot fit the remaining caller budget. */
+/** A rate-limit wait the request may not spend: one that exceeds its deadline, or one that automatic work does not wait for. */
 export class RequestRateLimitError extends RequestError {
 	constructor(readonly retryAfterMs: number) {
-		super('The server cooldown exceeds the remaining request budget', 'rateLimit', 429);
+		super(`GitHub rate limits allow this request again in ${Math.ceil(retryAfterMs / 1000)}s`, 'rateLimit', 429);
 	}
 }
 

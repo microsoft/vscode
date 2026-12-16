@@ -13,16 +13,16 @@ import { ILogService } from '../../log/common/log.js';
 import { GraphQLRequest, parseGraphQLRequest, parseGraphQLResponse } from './client/graphql.js';
 import { parseRetryAfter } from './client/headers.js';
 import { SchemaError } from './client/schema.js';
-import { GitHubRateLimitCoordinator, classifyGitHubHttpRateLimit, getGitHubRestResource } from './githubRateLimitCoordinator.js';
+import { GitHubRateLimitCoordinator, classifyGitHubHttpRateLimit, createGitHubRequestQueue, getGitHubRestResource } from './githubRateLimitCoordinator.js';
 import { GitHubRequestMetadata } from './githubRequestMetadata.js';
 import { GitHubRequestTelemetry } from './githubRequestTelemetry.js';
 import { GitHubGraphQLError, GitHubRequestError, GitHubRequestRateLimitError, GitHubRequestTimeoutError, GitHubResponseMetadata } from './githubTypes.js';
 import { isRetryableMissionControlError, missionControlRetryDelay, parseMissionControlError } from './missionControl/missionControlError.js';
 import { IInFlightOperation, OperationWaiters } from './operationWaiters.js';
-import { RequestQueue, RequestQueueOptions } from './requestQueue.js';
+import { IRequestAdmission, RequestQueue, RequestQueueOptions } from './requestQueue.js';
 import { cancelResponseBody, parseResponseJson, readBoundedResponse } from './responseReader.js';
 import { IRequestScheduler, schedulerDelay, systemRequestScheduler } from './scheduler.js';
-import { AccountHandle, AnonymousAccount, BootstrapAccount, GitHubRequestDomain, RequestAccount, RequestContext, RequestError, RequestErrorKind, RequestFetch, RequestOptions, RequestOutcome, RequestPriority, RequestRateLimitError, RequestTimeoutError, requestOutcome } from './types.js';
+import { AccountHandle, AnonymousAccount, BootstrapAccount, compareRequestPriority, GitHubRequestDomain, RequestAccount, RequestContext, RequestError, RequestErrorKind, RequestFetch, RequestOptions, RequestOutcome, RequestPriority, RequestRateLimitError, RequestTimeoutError, requestOutcome } from './types.js';
 
 export type FetchFunction = RequestFetch;
 export { GitHubRequestError } from './githubTypes.js';
@@ -185,6 +185,8 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 	private readonly _restCache = new LRUCache<string, IRestCacheEntry>(500);
 	private readonly _redirects = new Map<string, string>();
 	private readonly _inFlight = new Map<string, IInFlightOperation<GitHubRestResponse<string>>>();
+	/** What callers promoted the operation of each cancellation token to, which its later requests keep. */
+	private readonly _promotions = new WeakMap<CancellationToken, RequestPriority>();
 	private readonly _graphQlInFlight = new Map<string, IInFlightOperation<IGraphQLResult>>();
 	private readonly _options: GitHubTransportOptions;
 	private readonly _accounts = new Map<string, RequestAccount>();
@@ -211,7 +213,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		}
 		this._fetch = fetchFn ?? createCancellableFetch((input, init) => globalThis.fetch(input, init));
 		this._rateLimits = options.coordination?.rateLimits ?? this._register(new GitHubRateLimitCoordinator(_scheduler));
-		this._queue = options.coordination?.queue ?? this._register(new RequestQueue(_scheduler, context => this._rateLimits.getRequestDelay(context.account, context.resource), options.queue, _telemetry));
+		this._queue = options.coordination?.queue ?? this._register(createGitHubRequestQueue(_scheduler, this._rateLimits, options.queue, _telemetry));
 	}
 
 	get rateLimits(): GitHubRateLimitCoordinator {
@@ -268,6 +270,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 
 	private async _restText(account: RequestAccount, token: string | undefined, request: GitHubRestTextRequest, cancellationToken: CancellationToken, anonymousApiBasePath?: string, onBlockedUntil?: (time: number) => void): Promise<GitHubRestResponse<string>> {
 		CancellationToken.throwIfCanceled(cancellationToken);
+		request = { ...request, priority: this._promotedPriority(cancellationToken, request.priority) };
 		if (request.maximumResponseBytes !== undefined && (!Number.isSafeInteger(request.maximumResponseBytes) || request.maximumResponseBytes <= 0)) {
 			throw new GitHubRequestError('Invalid GitHub response byte limit', 'validation');
 		}
@@ -284,6 +287,11 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 			this._inFlight.delete(coalescingKey);
 			shared.waiters.reject(new GitHubRequestTimeoutError());
 			shared.controller.dispose(true);
+			shared = undefined;
+		}
+		// Settled, or refused a wait that this caller may be allowed to spend; its own waiters still learn its outcome.
+		if (shared && !this._queue.isRetained(shared.controller.token)) {
+			this._inFlight.delete(coalescingKey);
 			shared = undefined;
 		}
 		const coalesced = shared !== undefined;
@@ -370,6 +378,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 
 	private async _graphql(account: AccountHandle, token: string, url: string, bodyText: string, cancellationToken: CancellationToken, priority: RequestPriority | undefined, options: GitHubRequestOptions): Promise<IGraphQLResult> {
 		CancellationToken.throwIfCanceled(cancellationToken);
+		priority = this._promotedPriority(cancellationToken, priority);
 		const deadline = this._deadline(options);
 		let request: GraphQLRequest;
 		try {
@@ -428,8 +437,8 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 			throw new GitHubRequestError('Invalid GitHub download limits', 'validation');
 		}
 		const deadline = this._deadline(request, Math.max(0, request.timeout));
-		const priority = request.priority ?? 'interactive';
-		return this._logRequest('download', formatDownloadUrl(request.url), account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, anonymous ? 'raw' : getGitHubRestResource(request.url), priority, cancellationToken, async (combinedToken, onDispatch) => {
+		const priority = this._promotedPriority(cancellationToken, request.priority) ?? 'interactive';
+		return this._logRequest('download', formatDownloadUrl(request.url), account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, anonymous ? 'raw' : getGitHubRestResource(request.url), priority, cancellationToken, async (combinedToken, onDispatch, admission) => {
 			const initialOrigin = new URL(request.url).origin;
 			let url = request.url;
 			let authenticated = !anonymous;
@@ -439,8 +448,10 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 					lifetime.clear();
 					CancellationToken.throwIfCanceled(combinedToken);
 					const resource = anonymous ? 'raw' : getGitHubRestResource(url);
-					if ((authenticated || anonymous) && this._rateLimits.getRequestDelay(account, resource) > 0) {
-						throw new GitHubRequestError('GitHub download is rate limited', 'rateLimit');
+					// Redirects are admitted like the request itself, so a reserve reached meanwhile also applies to them.
+					const cooldown = authenticated || anonymous ? admission.getDelay(resource) : 0;
+					if (cooldown > 0) {
+						throw admission.mayWait(resource) ? new GitHubRequestError('GitHub download is rate limited', 'rateLimit') : new GitHubRequestRateLimitError(cooldown);
 					}
 					const headers: Record<string, string> = {
 						...(authenticated ? this._options.requestMetadata?.getHeaders(url, request.caller, false) : undefined),
@@ -569,6 +580,11 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 			shared.controller.dispose(true);
 			shared = undefined;
 		}
+		// Settled, or refused a wait that this caller may be allowed to spend; its own waiters still learn its outcome.
+		if (shared && !this._queue.isRetained(shared.controller.token)) {
+			this._graphQlInFlight.delete(key);
+			shared = undefined;
+		}
 		const coalesced = shared !== undefined;
 		if (!shared) {
 			const controller = new CancellationTokenSource();
@@ -631,8 +647,8 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		onAdmitted?: () => void,
 	): Promise<IGraphQLResult> {
 		const operation = graphQLOperationName(request.query);
-		return this._logRequest('GraphQL', operation, account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, 'graphql', priority, cancellationToken, async (cancellationToken, onDispatch) => {
-			const { response, body } = await this._fetchWithRetry(account, 'graphql', url, {
+		return this._logRequest('GraphQL', operation, account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, 'graphql', priority, cancellationToken, async (cancellationToken, onDispatch, admission) => {
+			const { response, body } = await this._fetchWithRetry(account, 'graphql', admission, url, {
 				method: 'POST',
 				cache: 'no-store',
 				headers: {
@@ -667,14 +683,11 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 				this._telemetry?.record('graphqlErrorResponses');
 			}
 			const rateLimit = readGraphQLRateLimit(json.data);
-			this._rateLimits.updateFromGraphQL(account, rateLimit);
 			if (errors.some(error => error.type === 'RATE_LIMIT' || error.type === 'RATE_LIMITED')) {
 				this._telemetry?.record('rateLimitedResponses');
 			}
 			// RATE_LIMITED also covers resource updates and queries that cost more than the remaining points.
-			if (errors.some(error => error.type === 'RATE_LIMIT') || rateLimit?.remaining === 0) {
-				this._rateLimits.markGraphQLRateLimited(account, response.headers.get('retry-after'));
-			}
+			this._rateLimits.updateFromGraphQLResponse(account, response, rateLimit, errors.some(error => error.type === 'RATE_LIMIT'));
 			this._logRateLimit(account, 'graphql');
 			this._logService?.trace(`[GitHubTransport] GraphQL ${operation} returned ${errors.length} error(s)`);
 			return {
@@ -684,13 +697,28 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		}, options, onAdmitted));
 	}
 
+	/**
+	 * Promotes the requests made with `cancellationToken`, including the operation's later ones, such as further pages: the
+	 * token identifies the operation, so the promotion lasts as long as the token. Shared tokens belong to no single
+	 * operation and cannot be promoted.
+	 */
 	promote(cancellationToken: CancellationToken, priority: RequestPriority): void {
+		if (cancellationToken === CancellationToken.None || cancellationToken === CancellationToken.Cancelled) {
+			return;
+		}
+		this._promotions.set(cancellationToken, this._promotedPriority(cancellationToken, priority) ?? priority);
 		for (const shared of [...this._inFlight.values(), ...this._graphQlInFlight.values()]) {
 			if (shared.waiters.hasToken(cancellationToken)) {
 				this._queue.promote(shared.controller.token, priority);
 			}
 		}
 		this._queue.promote(cancellationToken, priority);
+	}
+
+	/** The higher of `priority` and what the operation of `cancellationToken` was promoted to. */
+	private _promotedPriority(cancellationToken: CancellationToken, priority: RequestPriority | undefined): RequestPriority | undefined {
+		const promoted = this._promotions.get(cancellationToken);
+		return promoted !== undefined && priority !== undefined && compareRequestPriority(promoted, priority) < 0 ? promoted : priority;
 	}
 
 	invalidateAccount(account: RequestAccount, reason?: unknown): void {
@@ -760,7 +788,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		const priority = request.priority ?? (request.method === 'GET' || request.method === 'HEAD' ? 'interactive' : 'mutation');
 		const operation = `${request.method} ${formatRequestUrl(request.url)}`;
 		const resource = request.rateLimitResource ?? getGitHubRestResource(request.followRedirects === false ? request.url : this._redirects.get(request.url) ?? request.url);
-		return this._logRequest('REST', operation, account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, resource, priority, cancellationToken, async (cancellationToken, onDispatch) => {
+		return this._logRequest('REST', operation, account, priority, cancellationToken, () => this._enqueueWithRateLimit(account, resource, priority, cancellationToken, async (cancellationToken, onDispatch, admission) => {
 			const cached = request.etag !== false && !request.unconditional ? this._restCache.get(cacheKey) : undefined;
 			if (cached) {
 				this._logService?.trace(`[GitHubTransport] Using cached ETag for ${operation}`);
@@ -794,7 +822,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 			}, () => {
 				onDispatch();
 				request.onDidDispatch?.();
-			}, anonymousApiBasePath);
+			}, admission, anonymousApiBasePath);
 			this._logService?.trace(`[GitHubTransport] REST ${operation} returned HTTP ${response.status}`);
 			const finalUrl = response.url || (request.followRedirects === false ? request.url : this._redirects.get(request.url) ?? request.url);
 			CancellationToken.throwIfCanceled(cancellationToken);
@@ -901,7 +929,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		resource: string,
 		priority: RequestPriority,
 		cancellationToken: CancellationToken,
-		task: (cancellationToken: CancellationToken, onDispatch: () => void) => Promise<T>,
+		task: (cancellationToken: CancellationToken, onDispatch: () => void, admission: IRequestAdmission) => Promise<T>,
 		options: GitHubRequestOptions,
 		onAdmitted?: () => void,
 	): Promise<T> {
@@ -919,7 +947,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		});
 	}
 
-	private async _fetchRestWithRedirects(account: RequestAccount, request: GitHubRestTextRequest, init: GitHubFetchOptions, onDispatch: () => void, anonymousApiBasePath?: string): Promise<{ response: Response; body: string }> {
+	private async _fetchRestWithRedirects(account: RequestAccount, request: GitHubRestTextRequest, init: GitHubFetchOptions, onDispatch: () => void, admission: IRequestAdmission, anonymousApiBasePath?: string): Promise<{ response: Response; body: string }> {
 		const initialUrl = request.url;
 		let url = request.followRedirects === false ? initialUrl : this._redirects.get(initialUrl) ?? initialUrl;
 		const initialOrigin = new URL(url).origin;
@@ -933,7 +961,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 			return { response, body: discardBody ? '' : await this._readResponse(account, response, init.cancellationToken, request.rateLimitResource ?? getGitHubRestResource(response.url || url), request.maximumResponseBytes) };
 		};
 		for (let redirectCount = 0; redirectCount <= maximumRedirects; redirectCount++) {
-			const result = await this._fetchWithRetry(account, request.rateLimitResource ?? getGitHubRestResource(url), url, init, (request.method === 'GET' || request.method === 'HEAD') && request.retry !== false, request.caller, onDispatch, readResponse);
+			const result = await this._fetchWithRetry(account, request.rateLimitResource ?? getGitHubRestResource(url), admission, url, init, (request.method === 'GET' || request.method === 'HEAD') && request.retry !== false, request.caller, onDispatch, readResponse);
 			if (result.response.type === 'opaqueredirect' && this._options.useBrowserRedirects && isRepositoryRead(request)) {
 				const headers: Record<string, string> = {};
 				for (const name of ['Accept', 'Authorization', 'X-GitHub-Api-Version']) {
@@ -941,7 +969,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 						headers[name] = init.headers[name];
 					}
 				}
-				const followed = await this._fetchWithRetry(account, request.rateLimitResource ?? getGitHubRestResource(url), url, {
+				const followed = await this._fetchWithRetry(account, request.rateLimitResource ?? getGitHubRestResource(url), admission, url, {
 					...init, headers, redirect: 'follow', credentials: 'omit', referrerPolicy: 'no-referrer',
 				}, request.retry !== false, request.caller, onDispatch, readResponse, response => {
 					if (!response.url) {
@@ -980,13 +1008,14 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		}
 	}
 
-	private async _fetchWithRetry<T extends { body: string }>(account: RequestAccount, resource: string, url: string, init: GitHubFetchOptions, retry: boolean, caller: string | undefined, onDispatch: () => void, readResponse: (response: Response) => Promise<T>, validateResponse?: (response: Response) => void): Promise<T> {
+	private async _fetchWithRetry<T extends { body: string }>(account: RequestAccount, resource: string, admission: IRequestAdmission, url: string, init: GitHubFetchOptions, retry: boolean, caller: string | undefined, onDispatch: () => void, readResponse: (response: Response) => Promise<T>, validateResponse?: (response: Response) => void): Promise<T> {
 		let failure: unknown;
 		for (let attempt = 0; attempt < (retry ? 2 : 1); attempt++) {
 			CancellationToken.throwIfCanceled(init.cancellationToken);
-			const cooldown = this._rateLimits.getRequestDelay(account, resource);
+			// Admission is checked again before a retry or redirect, which a reserve reached meanwhile also applies to.
+			const cooldown = admission.getDelay(resource);
 			if (cooldown > 0) {
-				throw account.kind === 'bootstrap' ? new GitHubRequestRateLimitError(cooldown)
+				throw account.kind === 'bootstrap' || !admission.mayWait(resource) ? new GitHubRequestRateLimitError(cooldown)
 					: new GitHubRequestError('GitHub request is rate limited', 'rateLimit');
 			}
 			// Browser-native redirects can forward custom headers to another origin.
@@ -1027,7 +1056,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 				if (result && !isRetryableMissionControlError(response.status, code)) {
 					return result;
 				}
-				if (retry && attempt === 0 && (response.status >= 500 || agents && response.status === 408) && this._rateLimits.getRequestDelay(account, resource) === 0) {
+				if (retry && attempt === 0 && (response.status >= 500 || agents && response.status === 408) && admission.getDelay(resource) === 0) {
 					if (!result && response.body) {
 						cancelResponseBody(response.body, this._logService);
 					}
@@ -1046,7 +1075,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 					throw error;
 				}
 				failure = error;
-				if (attempt === 0 && retry && this._rateLimits.getRequestDelay(account, resource) === 0) {
+				if (attempt === 0 && retry && admission.getDelay(resource) === 0) {
 					this._logService?.debug(`[GitHubTransport] Retrying ${formatRequestUrl(url)} after a network failure`);
 					await schedulerDelay(this._scheduler, resource.startsWith('agents') ? missionControlRetryDelay(undefined, undefined, 1) : 100 + this._scheduler.jitter(200), init.cancellationToken);
 				} else {

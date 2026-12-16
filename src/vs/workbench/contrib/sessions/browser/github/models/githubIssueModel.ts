@@ -16,6 +16,7 @@ import { compareRequestPriority, RequestPriority } from '../../../../../../platf
 import { IGitHubIssue } from '../../../common/github/types.js';
 import { GitHubIssueFetcher } from '../fetchers/githubIssueFetcher.js';
 import { GitHubApiClient } from '../../../../../services/github/browser/githubApiClient.js';
+import { RateLimitedPolling } from './pollDelay.js';
 
 const LOG_PREFIX = '[GitHubIssueModel]';
 
@@ -95,6 +96,8 @@ export class GitHubIssueModel extends Disposable {
 	private _refreshVersion = 0;
 	/** When the last successful refresh completed. */
 	private _refreshedAt: number | undefined;
+	/** Schedules the polls, which wait while GitHub's rate limits refuse refreshes. */
+	private readonly _polling: RateLimitedPolling;
 
 	private readonly _pollScheduler: RunOnceScheduler;
 	private readonly _pollingDisposables = this._register(new DisposableSet());
@@ -109,6 +112,7 @@ export class GitHubIssueModel extends Disposable {
 		super();
 
 		this._pollScheduler = this._register(new RunOnceScheduler(() => this._poll(), DEFAULT_POLL_INTERVAL_MS));
+		this._polling = new RateLimitedPolling(this._pollScheduler, `${this.owner}/${this.repo}#${this.issueNumber}/issue`, DEFAULT_POLL_INTERVAL_MS, false);
 		this._register(_fetcher.client.onDidChange(() => {
 			const shouldRefresh = this._refreshPromise !== undefined || this._issue.get() !== undefined;
 			this._refreshPromise = undefined;
@@ -117,6 +121,8 @@ export class GitHubIssueModel extends Disposable {
 			if (shouldRefresh) {
 				void this.refresh({ priority: 'background' });
 			}
+			// The previous client's refusal does not apply to this one.
+			this._polling.reset();
 		}));
 	}
 
@@ -158,7 +164,7 @@ export class GitHubIssueModel extends Disposable {
 		this._pollingDisposables.add(disposable);
 
 		if (this._pollingDisposables.size === 1) {
-			this._pollScheduler.schedule(intervalMs);
+			this._polling.schedule(intervalMs);
 		}
 
 		return disposable;
@@ -184,7 +190,7 @@ export class GitHubIssueModel extends Disposable {
 		await this._refreshNow({ priority: 'background' });
 		// Re-schedule for the next poll cycle (RunOnceScheduler is one-shot).
 		if (!this._store.isDisposed && this._pollingDisposables.size > 0) {
-			this._pollScheduler.schedule();
+			this._polling.schedule();
 		}
 	}
 
@@ -197,13 +203,17 @@ export class GitHubIssueModel extends Disposable {
 				return;
 			}
 			this._refreshedAt = Date.now();
+			this._polling.reset();
 			if (!structuralEquals(issue, this._issue.get())) {
 				this._issue.set(issue, undefined);
 			}
 		} catch (err) {
 			// Leave `_refreshedAt` untouched so the next caller retries instead of being
 			// debounced against a request that never produced data.
-			if (!isCancellationError(err)) {
+			const wait = this._polling.refused(err, !this._store.isDisposed && generation === this._fetcher.client.generation && version === this._refreshVersion);
+			if (wait !== undefined) {
+				this._logService.debug(`${LOG_PREFIX} GitHub rate limits refused refreshing issue ${this.owner}/${this.repo}#${this.issueNumber} for ${Math.ceil(wait / 1000)}s`);
+			} else if (!isCancellationError(err)) {
 				this._logService.error(`${LOG_PREFIX} Failed to refresh issue ${this.owner}/${this.repo}#${this.issueNumber}:`, err);
 			}
 		}

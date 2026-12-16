@@ -7,9 +7,10 @@ import { isCancellationError } from '../../../../base/common/errors.js';
 import assert from 'assert';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { RequestQueue, RequestQueueOptions } from '../../common/requestQueue.js';
-import { RequestContext, RequestError } from '../../common/types.js';
+import { RequestContext, RequestError, RequestRateLimitError } from '../../common/types.js';
 import { FakeScheduler } from './fakeScheduler.js';
 
 
@@ -158,6 +159,82 @@ suite('RequestQueue', () => {
 		assert.deepStrictEqual({ wakeDelay, dispatchedBeforeDeadline, result: await result, timers: scheduler.pendingCount }, {
 			wakeDelay: 1, dispatchedBeforeDeadline: true, result: 'completed', timers: 0,
 		});
+	});
+
+	test('fails requests that may not wait for their delay, at admission and as soon as a wait starts while they are queued', async () => {
+		const scheduler = store.add(new FakeScheduler());
+		const delaysChanged = store.add(new Emitter<void>());
+		let cooldown = 0;
+		const queue = store.add(new RequestQueue(scheduler, () => cooldown, { maximumConcurrency: 1 }, undefined, {
+			mayWait: request => request.priority !== 'background',
+			onDidChangeDelays: delaysChanged.event,
+		}));
+		const settled = new Map<string, string>();
+		const track = (name: string, request: Promise<unknown>) => request.then(() => 'sent', error => error instanceof RequestRateLimitError ? `refused for ${error.retryAfterMs}ms` : 'unexpected').then(outcome => {
+			settled.set(name, outcome);
+		});
+		const release = new DeferredPromise<void>();
+		const promotedToken = store.add(new CancellationTokenSource()).token;
+		const active = queue.enqueue(context(), () => release.p);
+		const requests = [
+			track('queuedBackground', queue.enqueue(context({ priority: 'background' }), async () => { })),
+			track('promoted', queue.enqueue(context({ priority: 'background', cancellationToken: promotedToken }), async () => { })),
+			track('queuedInteractive', queue.enqueue(context(), async () => { })),
+		];
+		queue.promote(promotedToken, 'interactive');
+		cooldown = 1_000;
+		await track('atAdmission', queue.enqueue(context({ priority: 'background' }), async () => { }));
+		const beforeChange = new Map(settled);
+		delaysChanged.fire();
+		await requests[0];
+		const whileActive = new Map(settled);
+		await release.complete();
+		await active;
+		cooldown = 0;
+		scheduler.advanceBy(1_000);
+		await Promise.all(requests);
+		assert.deepStrictEqual({
+			beforeChange: Object.fromEntries(beforeChange),
+			whileActive: Object.fromEntries(whileActive),
+			final: Object.fromEntries(settled),
+			timers: scheduler.pendingCount,
+		}, {
+			beforeChange: { atAdmission: 'refused for 1000ms' },
+			whileActive: { atAdmission: 'refused for 1000ms', queuedBackground: 'refused for 1000ms' },
+			final: { atAdmission: 'refused for 1000ms', queuedBackground: 'refused for 1000ms', promoted: 'sent', queuedInteractive: 'sent' },
+			timers: 0,
+		});
+	});
+
+	test('serves a coalesced request for each caller it serves, so a caller that may wait keeps it from being refused', async () => {
+		const scheduler = store.add(new FakeScheduler());
+		// Like the quota reserve: only background requests have to wait.
+		let reserve = 0;
+		const queue = store.add(new RequestQueue(scheduler, request => request.priority === 'background' ? reserve : 0, { maximumConcurrency: 1 }, undefined, {
+			mayWait: request => request.priority !== 'background',
+			onDidChangeDelays: Event.None,
+		}));
+		const outcome = (request: Promise<unknown>) => request.then(() => 'sent', error => error instanceof RequestRateLimitError ? 'refused' : 'unexpected');
+		const release = new DeferredPromise<void>();
+		const active = queue.enqueue(context(), () => release.p);
+		const joinedByBackground = store.add(new CancellationTokenSource()).token;
+		const joinedByEnrichment = store.add(new CancellationTokenSource()).token;
+		const requests = {
+			enrichmentJoinedByBackground: outcome(queue.enqueue(context({ priority: 'enrichment', cancellationToken: joinedByBackground }), async () => { })),
+			backgroundJoinedByEnrichment: outcome(queue.enqueue(context({ priority: 'background', cancellationToken: joinedByEnrichment }), async () => { })),
+			backgroundOnly: outcome(queue.enqueue(context({ priority: 'background' }), async () => { })),
+		};
+		queue.promote(joinedByBackground, 'background');
+		queue.promote(joinedByEnrichment, 'enrichment');
+		reserve = 1_000;
+		await release.complete();
+		await active;
+		assert.deepStrictEqual({
+			enrichmentJoinedByBackground: await requests.enrichmentJoinedByBackground,
+			backgroundJoinedByEnrichment: await requests.backgroundJoinedByEnrichment,
+			backgroundOnly: await requests.backgroundOnly,
+			timers: scheduler.pendingCount,
+		}, { enrichmentJoinedByBackground: 'sent', backgroundJoinedByEnrichment: 'sent', backgroundOnly: 'refused', timers: 0 });
 	});
 
 	test('bounds retained requests independently by account and caller', async () => {

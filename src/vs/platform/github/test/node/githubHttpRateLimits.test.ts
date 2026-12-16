@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { GitHubRateLimitCoordinator } from '../../common/githubRateLimitCoordinator.js';
 import { GitHubTransport } from '../../common/githubTransport.js';
+import { RequestAccount, RequestPriority } from '../../common/types.js';
 import { FakeScheduler } from './fakeScheduler.js';
 
 
@@ -18,6 +20,358 @@ suite('GitHub HTTP rate limits', () => {
 	const cancellationToken = () => CancellationToken.None;
 	const healthyQuota = { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': '4600' };
 	const spentQuota = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1120' };
+	const graphQLQuota = (remaining: number) => ({ 'x-ratelimit-resource': 'graphql', 'x-ratelimit-limit': '1000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': '2000' });
+	const restQuota = (remaining: number) => ({ 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': '2000' });
+
+	test('keeps the last tenth of a quota from automatic refreshes only, until it resets', () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const limits = store.add(new GitHubRateLimitCoordinator(scheduler));
+		const observe = (remaining: number) => limits.updateFromResponse(account, new Response(null, { headers: restQuota(remaining) }), undefined, 'core');
+		observe(501);
+		const aboveReserve = limits.getAdmissionDelay(account, 'core', 'background');
+		observe(500);
+		const priorities: readonly RequestPriority[] = ['background', 'enrichment', 'visible', 'mergeGate', 'interactive', 'mutation', 'mutationReconciliation'];
+		const atReserve = Object.fromEntries(priorities.map(priority => [priority, limits.getAdmissionDelay(account, 'core', priority)]));
+		const background = (resource: string, target: RequestAccount = account) => limits.getAdmissionDelay(target, resource, 'background');
+		const resources = {
+			checks: background('checks'),
+			search: background('search'),
+			graphql: background('graphql'),
+			agents: background('agents'),
+			bootstrap: background('core', { kind: 'bootstrap', host: account.host, origin: 'https://github.example.test', accountId: account.accountId }),
+			otherAccount: background('core', { ...account, accountId: '2' }),
+		};
+		scheduler.advanceBy(1_000_000);
+		assert.deepStrictEqual({ aboveReserve, atReserve, resources, afterReset: background('core') }, {
+			aboveReserve: 0,
+			atReserve: { background: 1_000_000, enrichment: 0, visible: 0, mergeGate: 0, interactive: 0, mutation: 0, mutationReconciliation: 0 },
+			// Check runs draw from the REST quota; Mission Control and identity checks keep their own pacing.
+			resources: { checks: 1_000_000, search: 0, graphql: 0, agents: 0, bootstrap: 0, otherAccount: 0 },
+			afterReset: 0,
+		});
+	});
+
+	test('keeps the reserve after its last client releases the account, and against counters GitHub reported earlier', () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const limits = store.add(new GitHubRateLimitCoordinator(scheduler));
+		const owner = {};
+		const observe = (remaining: number, reset = 2000) => limits.updateFromResponse(account, new Response(null, { headers: { ...restQuota(remaining), 'x-ratelimit-reset': String(reset) } }), undefined, 'core');
+		const background = (resource: string) => limits.getAdmissionDelay(account, resource, 'background');
+		limits.retainAccount(account, owner);
+		observe(500);
+		limits.releaseAccount(account, owner);
+		const afterRelease = background('core');
+		// Responses to requests sent before the one that reported 500 can arrive after it.
+		observe(501);
+		const afterLateResponse = background('core');
+		observe(4_999, 900);
+		const afterResponseFromResetWindow = background('core');
+		limits.updateFromResponse(account, new Response(null, { headers: graphQLQuota(100) }), undefined, 'graphql');
+		limits.updateFromGraphQL(account, { remaining: 101 });
+		const afterGraphQLCounterWithoutReset = background('graphql');
+		// A client keeps the account's quota state into the next window.
+		limits.retainAccount(account, owner);
+		scheduler.advanceBy(1_000_000);
+		// The next window starts with a response that reports only its reset.
+		limits.updateFromResponse(account, new Response(null, { headers: { 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-reset': '5000' } }), undefined, 'core');
+		observe(4_999, 5000);
+		const nextWindow = background('core');
+		limits.releaseAccount(account, owner);
+		assert.deepStrictEqual({ afterRelease, afterLateResponse, afterResponseFromResetWindow, afterGraphQLCounterWithoutReset, nextWindow }, {
+			afterRelease: 1_000_000, afterLateResponse: 1_000_000, afterResponseFromResetWindow: 1_000_000, afterGraphQLCounterWithoutReset: 1_000_000, nextWindow: 0,
+		});
+	});
+
+	test('lets requests through again once a refusal\'s cooldown ends before the window resets', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		let refuse = true;
+		const transport = store.add(new GitHubTransport(async () => refuse
+			? Response.json({ errors: [{ type: 'RATE_LIMIT', message: 'API rate limit exceeded' }] }, { headers: { ...graphQLQuota(999), 'retry-after': '7' } })
+			: Response.json({ data: {} }, { headers: graphQLQuota(998) }), scheduler));
+		const graphql = (priority: RequestPriority) => transport.graphql(account, 'token', 'https://github.example.test/graphql', 'query Read { a }', {}, cancellationToken(), priority)
+			.then(({ errors }) => errors.length ? 'refused by GitHub' : 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const refused = await graphql('interactive');
+		const cooldown = transport.rateLimits.getDelay(account, 'graphql');
+		scheduler.advanceBy(1_000);
+		// An automatic refresh during the cooldown learns that it ends in six seconds, not at the reset.
+		const duringCooldown = await graphql('background');
+		scheduler.advanceBy(6_000);
+		refuse = false;
+		// An automatic refresh is the first to ask again.
+		const recovered = await graphql('background');
+		assert.deepStrictEqual({ refused, cooldown, duringCooldown, recovered, delayAfterwards: transport.rateLimits.getDelay(account, 'graphql'), interactive: await graphql('interactive') }, {
+			refused: 'refused by GitHub', cooldown: 7_000, duringCooldown: { kind: 'rateLimit', retryAfterMs: 6_000 }, recovered: 'sent', delayAfterwards: 0, interactive: 'sent',
+		});
+	});
+
+	test('polling slows as a quota drains without waiting long past its reset', () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000, jitterValues: [1, 1, 1, 5_000] }));
+		const limits = store.add(new GitHubRateLimitCoordinator(scheduler));
+		const pollingDelay = (remaining: number) => {
+			limits.updateFromResponse(account, new Response(null, { headers: graphQLQuota(remaining) }), undefined, 'graphql');
+			return limits.getPollingDelay(account, 'graphql', 60_000);
+		};
+		const draining = [600, 250, 100, 50].map(pollingDelay);
+		scheduler.advanceBy(900_000);
+		assert.deepStrictEqual({ draining, nearReset: pollingDelay(50), rest: limits.getPollingDelay(account, 'core', 60_000) }, {
+			draining: [60_000, 120_000, 300_000, 480_000],
+			nearReset: 105_000,
+			rest: 60_000,
+		});
+	});
+
+	test('automatic refreshes fail at once instead of waiting in the queue for a spent quota', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		let remaining = 50;
+		const sent: string[] = [];
+		const transport = store.add(new GitHubTransport(async (_input, init) => {
+			sent.push(JSON.parse(String(init?.body)).query);
+			return Response.json({ data: {} }, { headers: graphQLQuota(remaining) });
+		}, scheduler));
+		const graphql = (query: string, priority: RequestPriority) => transport.graphql(account, 'token', 'https://github.example.test/graphql', query, {}, cancellationToken(), priority)
+			.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const outcomes = [];
+		outcomes.push(await graphql('query Interactive { a }', 'interactive'));
+		// The last tenth of the quota is kept for requests someone waits for.
+		outcomes.push(await graphql('query Background { b }', 'background'));
+		outcomes.push(await graphql('query Enrichment { c }', 'enrichment'));
+		remaining = 0;
+		outcomes.push(await graphql('query Spending { d }', 'interactive'));
+		outcomes.push(await graphql('query Blocked { e }', 'background'));
+		assert.deepStrictEqual({ outcomes, sent, timers: scheduler.pendingCount }, {
+			outcomes: ['sent', { kind: 'rateLimit', retryAfterMs: 1_000_000 }, 'sent', 'sent', { kind: 'rateLimit', retryAfterMs: 1_000_000 }],
+			sent: ['query Interactive { a }', 'query Enrichment { c }', 'query Spending { d }'],
+			timers: 0,
+		});
+	});
+
+	test('refuses a queued automatic refresh as soon as the reserve is reached, without failing a read someone waits for that joins it', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const sent: string[] = [];
+		const release = new DeferredPromise<void>();
+		const transport = store.add(new GitHubTransport(async input => {
+			const path = new URL(String(input)).pathname;
+			sent.push(path);
+			if (path === '/slow') {
+				await release.p;
+			}
+			return Response.json({}, { headers: restQuota(499) });
+		}, scheduler, false, undefined, { queue: { maximumConcurrency: 1 } }));
+		const read = (path: string, priority: RequestPriority) => transport.rest(account, 'token', { method: 'GET', url: `https://github.example.test${path}`, priority }, cancellationToken())
+			.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const slow = read('/slow', 'interactive');
+		const background = read('/repos/o/r/pulls/1', 'background');
+		// Another request reports the reserve while the refresh waits behind the slow read.
+		transport.rateLimits.updateFromResponse(account, new Response(null, { headers: restQuota(500) }), undefined, 'core');
+		const interactive = read('/repos/o/r/pulls/1', 'interactive');
+		const refusedWhileQueued = await background;
+		await release.complete();
+		assert.deepStrictEqual({ refusedWhileQueued, slow: await slow, interactive: await interactive, sent }, {
+			refusedWhileQueued: { kind: 'rateLimit', retryAfterMs: 1_000_000 },
+			slow: 'sent',
+			interactive: 'sent',
+			sent: ['/slow', '/repos/o/r/pulls/1'],
+		});
+	});
+
+	for (const api of ['REST', 'GraphQL'] as const) {
+		for (const joiner of ['interactive', 'enrichment'] as const) {
+			test(`${api}: sends a queued automatic refresh that a caller joined who may wait, once the reserve is reached`, async () => {
+				const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+				const sent: string[] = [];
+				const release = new DeferredPromise<void>();
+				const transport = store.add(new GitHubTransport(async (input, init) => {
+					const operation = api === 'REST' ? new URL(String(input)).pathname : JSON.parse(String(init?.body)).query;
+					sent.push(operation);
+					if (operation === '/slow' || operation === 'query Slow { a }') {
+						await release.p;
+					}
+					// Every response reports the last tenth of its quota.
+					return Response.json(api === 'REST' ? {} : { data: {} }, { headers: api === 'REST' ? restQuota(500) : graphQLQuota(100) });
+				}, scheduler, false, undefined, { queue: { maximumConcurrency: 1 } }));
+				const read = (name: 'slow' | 'refresh', priority: RequestPriority) => (api === 'REST'
+					? transport.rest(account, 'token', { method: 'GET', url: `https://github.example.test/${name}`, priority }, cancellationToken())
+					: transport.graphql(account, 'token', 'https://github.example.test/graphql', name === 'slow' ? 'query Slow { a }' : 'query Refresh { b }', {}, cancellationToken(), priority)
+				).then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+				const slow = read('slow', 'interactive');
+				const background = read('refresh', 'background');
+				const joined = read('refresh', joiner);
+				await release.complete();
+				assert.deepStrictEqual({ slow: await slow, background: await background, joined: await joined, sent: sent.length }, {
+					slow: 'sent', background: 'sent', joined: 'sent', sent: 2,
+				});
+			});
+		}
+	}
+
+	const lateBodies = {
+		'a RATE_LIMIT error': { errors: [{ type: 'RATE_LIMIT', message: 'API rate limit exceeded' }] },
+		'a spent rateLimit': { data: { rateLimit: { remaining: 0, resetAt: new Date(1_000_000).toISOString() } } },
+		'a spent rateLimit without its reset': { data: { rateLimit: { remaining: 0 } } },
+		'a spent rateLimit with a malformed reset': { data: { rateLimit: { remaining: 0, resetAt: 'soon' } } },
+		'a low rateLimit without its reset': { data: { rateLimit: { remaining: 50 } } },
+	};
+
+	test('accepts a successful GraphQL response whose reset header is out of range', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const transport = store.add(new GitHubTransport(async () => Response.json({ data: { rateLimit: { remaining: 4999 } } }, {
+			headers: { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': String(Number.MAX_SAFE_INTEGER) },
+		}), scheduler));
+		const result = await transport.graphql(account, 'token', 'https://github.example.test/graphql', 'query Read { a }', {}, cancellationToken(), 'interactive')
+			.then(() => 'sent', error => String(error));
+		assert.strictEqual(result, 'sent');
+	});
+	for (const [exhaustion, lateBody] of Object.entries(lateBodies)) {
+		test(`ignores the quota feedback (${exhaustion}) of a GraphQL response from a window that has reset since`, async () => {
+			const scheduler = store.add(new FakeScheduler({ now: 999_000 }));
+			const release = new DeferredPromise<void>();
+			const sent: string[] = [];
+			const transport = store.add(new GitHubTransport(async (_input, init) => {
+				const query = JSON.parse(String(init?.body)).query as string;
+				sent.push(query);
+				if (query.startsWith('query Late')) {
+					await release.p;
+					// Sent at second 999, in the window that reset at second 1000.
+					return Response.json(lateBody, { headers: { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1000' } });
+				}
+				return Response.json({ data: {} }, { headers: { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': '4600' } });
+			}, scheduler));
+			const graphql = (query: string) => transport.graphql(account, 'token', 'https://github.example.test/graphql', query, {}, cancellationToken(), 'interactive')
+				.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+			const late = graphql('query Late { a }');
+			scheduler.advanceBy(2_000);
+			const current = await graphql('query Current { b }');
+			await release.complete();
+			await late;
+			assert.deepStrictEqual({
+				current,
+				cooldown: transport.rateLimits.getDelay(account, 'graphql'),
+				backgroundDelay: transport.rateLimits.getAdmissionDelay(account, 'graphql', 'background'),
+				next: await graphql('query Next { c }'),
+				sent: sent.length,
+			}, { current: 'sent', cooldown: 0, backgroundDelay: 0, next: 'sent', sent: 3 });
+		});
+	}
+
+	test('keeps a promotion for the later requests of the same operation, such as further pages', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const sent: string[] = [];
+		const transport = store.add(new GitHubTransport(async input => {
+			sent.push(new URL(String(input)).pathname);
+			return Response.json({}, { headers: restQuota(500) });
+		}, scheduler));
+		const operation = store.add(new CancellationTokenSource()).token;
+		const read = (path: string, token: CancellationToken) => transport.rest(account, 'token', { method: 'GET', url: `https://github.example.test${path}`, priority: 'background' }, token)
+			.then(() => 'sent', error => error.kind);
+		const firstPage = read('/repos/o/r/pulls/1/reviews', operation);
+		transport.promote(operation, 'interactive');
+		// The shared token belongs to no single operation.
+		transport.promote(CancellationToken.None, 'interactive');
+		const pages = { first: await firstPage, second: await read('/repos/o/r/pulls/1/reviews?page=2', operation), otherOperation: await read('/repos/o/r/pulls/2/reviews', CancellationToken.None) };
+		assert.deepStrictEqual({ pages, sent }, {
+			pages: { first: 'sent', second: 'sent', otherOperation: 'rateLimit' },
+			sent: ['/repos/o/r/pulls/1/reviews', '/repos/o/r/pulls/1/reviews'],
+		});
+	});
+
+	test('does not follow a download redirect into the reserve for an automatic refresh', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const sent: string[] = [];
+		const transport = store.add(new GitHubTransport(async input => {
+			const path = new URL(String(input)).pathname;
+			sent.push(path);
+			return path === '/repos/o/r/tarball'
+				? new Response(null, { status: 302, headers: { ...restQuota(500), location: 'https://github.example.test/repos/o/r/tarball/main' } })
+				: new Response('content', { headers: restQuota(499) });
+		}, scheduler));
+		const download = (priority: RequestPriority) => transport.download(account, 'token', { url: 'https://github.example.test/repos/o/r/tarball', maximumBytes: 1_000, timeout: 60_000, priority }, cancellationToken())
+			.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const background = await download('background');
+		const backgroundSent = [...sent];
+		sent.length = 0;
+		scheduler.advanceBy(1_000_000);
+		const interactive = await download('interactive');
+		assert.deepStrictEqual({ background, backgroundSent, interactive, interactiveSent: sent }, {
+			background: { kind: 'rateLimit', retryAfterMs: 1_000_000 },
+			backgroundSent: ['/repos/o/r/tarball'],
+			interactive: 'sent',
+			interactiveSent: ['/repos/o/r/tarball', '/repos/o/r/tarball/main'],
+		});
+	});
+
+	test('does not retry a failed automatic refresh into the reserve', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const sent: RequestPriority[] = [];
+		let priority: RequestPriority = 'background';
+		const transport = store.add(new GitHubTransport(async () => {
+			sent.push(priority);
+			return new Response('unavailable', { status: 503, headers: restQuota(500) });
+		}, scheduler));
+		const read = async (requestPriority: RequestPriority) => {
+			priority = requestPriority;
+			let outcome: string | undefined;
+			const pending = transport.rest(account, 'token', { method: 'GET', url: `${url}/${requestPriority}`, priority: requestPriority }, cancellationToken())
+				.then(() => 'sent', error => error.kind).then(result => outcome = result);
+			// Lets a retry's backoff elapse.
+			while (outcome === undefined) {
+				await timeout(0);
+				scheduler.advanceBy(1_000);
+			}
+			await pending;
+			return outcome;
+		};
+		const background = await read('background');
+		const interactive = await read('interactive');
+		assert.deepStrictEqual({ background, interactive, sent }, {
+			background: 'server', interactive: 'server', sent: ['background', 'interactive', 'interactive'],
+		});
+	});
+
+	test('refuses background reads of an account under a secondary limit, and lets a read someone waits for wait it out', async () => {
+		const scheduler = store.add(new FakeScheduler({ now: 1_000_000 }));
+		const sent: string[] = [];
+		const transport = store.add(new GitHubTransport(async input => {
+			const path = new URL(String(input)).pathname;
+			sent.push(path);
+			return path === '/limited'
+				? Response.json({ message: 'You have exceeded a secondary rate limit.' }, { status: 403, headers: { 'retry-after': '60' } })
+				: Response.json({});
+		}, scheduler));
+		const read = (path: string, priority: RequestPriority, target = account) => transport.rest(target, 'token', { method: 'GET', url: `https://github.example.test${path}`, priority }, cancellationToken())
+			.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const limited = await read('/limited', 'interactive');
+		const background = await read('/repos/o/r/pulls/1', 'background');
+		const graphql = await transport.graphql(account, 'token', 'https://github.example.test/graphql', 'query Background { a }', {}, cancellationToken(), 'background')
+			.then(() => 'sent', error => ({ kind: error.kind, retryAfterMs: error.retryAfterMs }));
+		const otherAccount = await read('/repos/o/r/pulls/1', 'background', { ...account, accountId: '2' });
+		const waiting = read('/repos/o/r/pulls/1', 'interactive');
+		scheduler.advanceBy(60_000);
+		assert.deepStrictEqual({ limited, background, graphql, otherAccount, waiting: await waiting, sent }, {
+			limited: { kind: 'rateLimit', retryAfterMs: undefined },
+			background: { kind: 'rateLimit', retryAfterMs: 60_000 },
+			graphql: { kind: 'rateLimit', retryAfterMs: 60_000 },
+			otherAccount: 'sent',
+			waiting: 'sent',
+			sent: ['/limited', '/repos/o/r/pulls/1', '/repos/o/r/pulls/1'],
+		});
+	});
+
+	test('lets background Mission Control requests wait for their own cooldown', async () => {
+		const scheduler = store.add(new FakeScheduler());
+		let calls = 0;
+		const transport = store.add(new GitHubTransport(async () => ++calls === 1
+			? Response.json({ error_code: 'rate_limit_exceeded' }, { status: 429, headers: { 'Retry-After': '5' } })
+			: Response.json({}), scheduler));
+		const request = { method: 'GET', url: 'https://github.example.test/agents/tasks', rateLimitResource: 'agents', priority: 'background' } as const;
+		await assert.rejects(transport.restText(account, 'token', request, cancellationToken()), { statusCode: 429 });
+		const waiting = transport.restText(account, 'token', request, cancellationToken());
+		scheduler.advanceBy(4_999);
+		await Promise.resolve();
+		const beforeCooldownEnds = calls;
+		scheduler.advanceBy(1);
+		await waiting;
+		assert.deepStrictEqual({ beforeCooldownEnds, calls, timers: scheduler.pendingCount }, { beforeCooldownEnds: 1, calls: 2, timers: 0 });
+	});
 
 	for (const limitedResource of ['sandbox', 'token_mint', 'api', 'future_resource', undefined] as const) {
 		test(`Mission Control ${limitedResource ?? 'unclassified'} limits gate only the applicable resources`, async () => {
