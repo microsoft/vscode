@@ -319,6 +319,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.taken.get(session);
 	}
 
+	holdsTake(session: URI): boolean {
+		return this.taken.has(session) || this.restoring.has(session);
+	}
+
 	restoreTake(session: URI): void {
 		const entry = this.composerEntry(session);
 		if (this.taken.has(session)) {
@@ -610,7 +614,7 @@ export class ChatInputSuggestionTakeContrib extends Disposable implements IChatW
 
 	getInputState(contrib: Record<string, unknown>): void {
 		const session = this.widget.input.boundSessionResource;
-		contrib[ChatInputSuggestionTakeContrib.ID] = session && this.suggestions.getTakenSuggestion(session) !== undefined ? true : undefined;
+		contrib[ChatInputSuggestionTakeContrib.ID] = session && this.suggestions.holdsTake(session) ? true : undefined;
 	}
 
 	setInputState(contrib: Readonly<Record<string, unknown>>): void {

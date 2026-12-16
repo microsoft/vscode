@@ -115,6 +115,8 @@ export interface IChatInputSuggestionService {
 	getTakenSuggestion(session: URI): string | undefined;
 	/** Holds again the reply a composer held when its input was saved, once the host offers it as taken. */
 	restoreTake(session: URI): void;
+	/** Whether the session's composer holds a take, or waits for the host to offer again one it held. */
+	holdsTake(session: URI): boolean;
 	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
 	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;
