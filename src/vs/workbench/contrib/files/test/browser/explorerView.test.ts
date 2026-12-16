@@ -431,55 +431,67 @@ suite('Files - ExplorerView', () => {
 			const list = tree.getHTMLElement();
 			const container = list.parentElement!;
 			container.classList.add('monaco-workbench');
-			container.classList.add('explorer-context-menu-test');
 			container.style.color = '#222222';
 			container.querySelector('.explorer-folders-view')!.appendChild(list);
+			// The hidden test window never matches :focus, so mirror the loaded production stylesheets with it mapped to a class.
+			const emulateFocus = (css: string) => css.replace(/:focus(?![-\w])/g, '.explorer-test-focus');
+			const productionSheets = [...mainWindow.document.styleSheets].filter(sheet => {
+				try {
+					return !sheet.disabled && !!sheet.cssRules;
+				} catch {
+					return false;
+				}
+			});
+			const flatten = (sheet: CSSStyleSheet): string => [...sheet.cssRules].map(rule => rule instanceof CSSImportRule ? (rule.styleSheet ? flatten(rule.styleSheet) : '') : rule.cssText).join('\n');
+			const production = document.head.appendChild($('style'));
+			production.textContent = emulateFocus(productionSheets.map(flatten).join('\n'));
+			productionSheets.forEach(sheet => sheet.disabled = true);
 			const style = document.head.appendChild($('style'));
-			ds.add(toDisposable(() => style.remove()));
-			const hasFocusOverride = () => style.textContent?.includes('.explorer-folders-view > .monaco-list:focus .monaco-list-rows > .monaco-list-row.focused:not(.selected)') === true;
+			ds.add(toDisposable(() => {
+				style.remove();
+				production.remove();
+				productionSheets.forEach(sheet => sheet.disabled = false);
+			}));
 			const registry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
-			const applyTheme = (focusBackground: string) => {
+			const applyTheme = (colors: { focusBackground: string; focusOutline: string; sideBarBackground?: string }) => {
 				const theme = ColorThemeData.createUnloadedTheme('vs', {
 					'list.activeSelectionBackground': '#555555',
 					'list.activeSelectionForeground': '#ffffff',
-					'list.focusBackground': focusBackground,
+					'list.focusBackground': colors.focusBackground,
 					'list.focusForeground': '#ffffff',
-					'list.focusOutline': '#007acc',
+					'list.focusOutline': colors.focusOutline,
+					'list.highlightForeground': '#0066bf',
+					'list.focusHighlightForeground': '#aaddff',
+					'sideBar.background': colors.sideBarBackground ?? '#f3f3f3',
+					'panel.background': '#ffffff',
 				});
-				style.textContent = generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code;
+				style.textContent = emulateFocus(generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code);
 			};
-			applyTheme('#555555');
-			const sameFillOverride = hasFocusOverride();
 			tree.setFocus([target]);
 			tree.setSelection([target]);
 			tree.domFocus();
+			list.classList.add('explorer-test-focus');
 			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
-			row.style.backgroundColor = '#555555';
-			row.style.color = '#ffffff';
-			row.style.outline = '1px solid #007acc';
-			const readStyle = () => mainWindow.getComputedStyle(row);
-			const readColors = () => {
-				const { backgroundColor, color } = readStyle();
-				return { backgroundColor, color };
+			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
+			const read = () => {
+				const { backgroundColor, color, outline } = mainWindow.getComputedStyle(row);
+				return { backgroundColor, color, outline, highlight: mainWindow.getComputedStyle(highlight).color };
 			};
-			const selected = readColors();
-			tree.setSelection([]);
-			row.style.removeProperty('background-color');
-			row.style.removeProperty('color');
-			const deselected = readColors();
-			const outline = readStyle().outline;
-			applyTheme('#333333');
-			const distinctFillOverride = hasFocusOverride();
-			row.style.backgroundColor = '#333333';
-			row.style.color = '#ffffff';
 
-			assert.deepStrictEqual({ selected, deselected, outline, sameFillOverride, distinctFillOverride, distinctFocus: readColors() }, {
-				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)' },
-				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)' },
-				outline: 'rgb(0, 122, 204) solid 1px',
-				sameFillOverride: true,
-				distinctFillOverride: false,
-				distinctFocus: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)' },
+			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
+			const selected = read();
+			tree.setSelection([]);
+			const deselected = read();
+			applyTheme({ focusBackground: '#333333', focusOutline: '#007acc' });
+			const distinctFocusFill = read();
+			applyTheme({ focusBackground: '#555555', focusOutline: '#ffffff', sideBarBackground: '#ffffff' });
+			const invisibleOutline = read();
+
+			assert.deepStrictEqual({ selected, deselected, distinctFocusFill, invisibleOutline }, {
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)' },
+				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)' },
+				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)' },
 			});
 		});
 
