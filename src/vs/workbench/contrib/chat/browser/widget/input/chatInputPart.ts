@@ -28,7 +28,7 @@ import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Iterable } from '../../../../../../base/common/iterator.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
 import { Lazy } from '../../../../../../base/common/lazy.js';
-import { combinedDisposable, Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -510,10 +510,6 @@ const emptyInputAttachments = observableMemento<readonly IChatRequestVariableEnt
 	fromStorage: deserializeUntitledInputAttachments,
 });
 
-interface IChatToolConfirmationCarouselEntry extends IDisposable {
-	readonly part: ChatToolConfirmationCarouselPart;
-}
-
 /** A session's file changes registered for the session working set. */
 interface ISessionFileChanges {
 	readonly changes: IObservable<readonly IEditSessionEntryDiff[] | undefined>;
@@ -537,7 +533,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	private readonly _chatPlanReviewWidgets = this._register(new DisposableMap<string, ChatPlanReviewPart>());
 	private readonly _planReviewResponseIds = new Map<string, string>();
 	private readonly _planReviewSessionResources = new Map<string, URI>();
-	private readonly _chatToolConfirmationCarousels = this._register(new DisposableMap<string, IChatToolConfirmationCarouselEntry>());
+	private readonly _requestCarousels = this._register(new DisposableMap<string | undefined, ChatToolConfirmationCarouselPart>());
 	private readonly _onDidChangeActiveConfirmationSubagent = this._register(new Emitter<string | undefined>());
 	readonly onDidChangeActiveConfirmationSubagent = this._onDidChangeActiveConfirmationSubagent.event;
 	private readonly _chatEditingTodosDisposables = this._register(new DisposableStore());
@@ -635,9 +631,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	private chatArtifactsWidgetContainer!: HTMLElement;
 	private chatGettingStartedTipContainer!: HTMLElement;
 	private chatAttachmentHintContainer!: HTMLElement;
-	private chatQuestionCarouselContainer!: HTMLElement;
 	private chatPlanReviewContainer!: HTMLElement;
-	private chatToolConfirmationCarouselContainer!: HTMLElement;
+	private requestCarouselContainer!: HTMLElement;
 	private chatInputNotificationContainer!: HTMLElement;
 	private chatGoalBannerContainer!: HTMLElement;
 	private chatCustomizationMigrationNoticeContainer!: HTMLElement;
@@ -3797,10 +3792,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				this.updateInputEditorFontFamily();
 				this.resetPendingDelegationForViewModelChange(observableTransaction);
 				this.refreshViewModelScopedState();
-				this.clearQuestionCarouselIfSessionChanged(e);
+				this.syncRequestCarouselForSession(e);
 				this.clearPlanReviewIfSessionChanged(e);
-				// Swap the visible tool confirmation carousel for the new session
-				this._syncToolConfirmationCarouselForSession();
 				this.reconcileSessionTypeForViewModelChange(e, observableTransaction);
 			} finally {
 				// Always finish the session switch, even on an exception before this point, so an
@@ -3843,21 +3836,6 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.refreshChatSessionPickers();
 		this.ensureNotificationWidget();
 		this.updateContextUsageWidget();
-	}
-
-	private clearQuestionCarouselIfSessionChanged(e: IChatWidgetViewModelChangeEvent): void {
-		let hasMatchingResource = false;
-		if (e.currentSessionResource) {
-			for (const r of this._questionCarouselSessionResources.values()) {
-				if (isEqual(r, e.currentSessionResource)) {
-					hasMatchingResource = true;
-					break;
-				}
-			}
-		}
-		if (this._questionCarouselSessionResources.size > 0 && (!e.currentSessionResource || !hasMatchingResource)) {
-			this.clearQuestionCarousel();
-		}
 	}
 
 	private clearPlanReviewIfSessionChanged(e: IChatWidgetViewModelChangeEvent): void {
@@ -3945,8 +3923,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				dom.h(`.chat-session-archive-nudge-container.${chatInputSurfaceStackSlotClass}@sessionArchiveNudgeContainer`),
 				dom.h(`.interactive-input-and-edit-session.${chatInputSurfaceStackClass}`, [
 					dom.h(`.chat-plan-review-widget-container.${chatInputSurfaceStackSlotClass}@chatPlanReviewContainer`),
-					dom.h(`.chat-question-carousel-widget-container.${chatInputSurfaceStackSlotClass}@chatQuestionCarouselContainer`),
-					dom.h(`.chat-tool-confirmation-carousel-container.${chatInputSurfaceStackSlotClass}@chatToolConfirmationCarouselContainer`),
+					dom.h(`.chat-question-carousel-widget-container.chat-tool-confirmation-carousel-container.${chatInputSurfaceStackSlotClass}@requestCarouselContainer`),
 					dom.h(`.${chatInputStackClass}`, [
 						dom.h(`.chat-customization-migration-notice-container.${chatInputStackSlotClass}@chatCustomizationMigrationNoticeContainer`),
 						dom.h(`.chat-input-notification-container.${chatInputStackSlotClass}@chatInputNotificationContainer`),
@@ -3981,8 +3958,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				dom.h('.chat-input-persistent-content@persistentContentContainer'),
 				dom.h(`.chat-session-archive-nudge-container.${chatInputSurfaceStackSlotClass}@sessionArchiveNudgeContainer`),
 				dom.h(`.chat-plan-review-widget-container.${chatInputSurfaceStackSlotClass}@chatPlanReviewContainer`),
-				dom.h(`.chat-question-carousel-widget-container.${chatInputSurfaceStackSlotClass}@chatQuestionCarouselContainer`),
-				dom.h(`.chat-tool-confirmation-carousel-container.${chatInputSurfaceStackSlotClass}@chatToolConfirmationCarouselContainer`),
+				dom.h(`.chat-question-carousel-widget-container.chat-tool-confirmation-carousel-container.${chatInputSurfaceStackSlotClass}@requestCarouselContainer`),
 				dom.h(`.interactive-input-followups.${chatInputSurfaceStackSlotClass}@followupsContainer`),
 				dom.h(`.${chatInputStackClass}`, [
 					dom.h(`.chat-customization-migration-notice-container.${chatInputStackSlotClass}@chatCustomizationMigrationNoticeContainer`),
@@ -4053,10 +4029,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.chatArtifactsWidgetContainer = elements.chatArtifactsWidgetContainer;
 		this.chatGettingStartedTipContainer = elements.chatGettingStartedTipContainer;
 		this.chatAttachmentHintContainer = elements.chatAttachmentHintContainer;
-		this.chatQuestionCarouselContainer = elements.chatQuestionCarouselContainer;
 		this.chatPlanReviewContainer = elements.chatPlanReviewContainer;
-		this.chatToolConfirmationCarouselContainer = elements.chatToolConfirmationCarouselContainer;
-		dom.hide(this.chatToolConfirmationCarouselContainer);
+		this.requestCarouselContainer = elements.requestCarouselContainer;
 		this._register(this.chatInputNoticeHubService.registerHost(this.noticeHost, this.container));
 		this.chatInputNotificationContainer = elements.chatInputNotificationContainer;
 		this._register(registerChatInputOnboardingHosts(
@@ -5363,56 +5337,32 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this._questionCarouselSessionResources.set(carouselKey, context.element.sessionResource);
 		}
 
-		const part = this.instantiationService.createInstance(ChatQuestionCarouselPart, carousel, context, { ...options, editorOverflowWidgetsDomNode: this.options.editorOverflowWidgetsDomNode });
+		const requests = this.getOrCreateRequestCarousel();
+		const part = this.instantiationService.createInstance(ChatQuestionCarouselPart, carousel, context, {
+			...options,
+			shouldAutoFocus: requests.pendingCount === 0 && options.shouldAutoFocus !== false,
+			editorOverflowWidgetsDomNode: this.options.editorOverflowWidgetsDomNode,
+		});
 		this._chatQuestionCarouselWidgets.set(carouselKey, part);
-		this._hasQuestionCarouselContextKey?.set(true);
-
-		dom.append(this.chatQuestionCarouselContainer, part.domNode);
+		requests.addQuestion(part);
 
 		return part;
 	}
 
 	clearQuestionCarousel(responseId?: string, resolveId?: string): void {
-		if (resolveId !== undefined) {
-			// Remove a specific carousel by resolveId
-			const part = this._chatQuestionCarouselWidgets.get(resolveId);
-			if (part) {
-				part.domNode.remove();
-				this._chatQuestionCarouselWidgets.deleteAndDispose(resolveId);
+		for (const [key, part] of this._chatQuestionCarouselWidgets) {
+			if (resolveId !== undefined ? key !== resolveId : responseId !== undefined && this._questionCarouselResponseIds.get(key) !== responseId) {
+				continue;
 			}
-			this._questionCarouselResponseIds.delete(resolveId);
-			this._questionCarouselSessionResources.delete(resolveId);
-		} else if (responseId !== undefined) {
-			// Remove all carousels associated with a given responseId
-			for (const [key, rid] of this._questionCarouselResponseIds) {
-				if (rid === responseId) {
-					const part = this._chatQuestionCarouselWidgets.get(key);
-					if (part) {
-						part.domNode.remove();
-						this._chatQuestionCarouselWidgets.deleteAndDispose(key);
-					}
-					this._questionCarouselResponseIds.delete(key);
-					this._questionCarouselSessionResources.delete(key);
-				}
-			}
-		} else {
-			// Clear all carousels
-			this._chatQuestionCarouselWidgets.clearAndDisposeAll();
-			this._questionCarouselResponseIds.clear();
-			this._questionCarouselSessionResources.clear();
-			dom.clearNode(this.chatQuestionCarouselContainer);
+			this.currentRequestCarousel?.removeQuestion(part);
+			this._chatQuestionCarouselWidgets.deleteAndDispose(key);
+			this._questionCarouselResponseIds.delete(key);
+			this._questionCarouselSessionResources.delete(key);
 		}
-		this._hasQuestionCarouselContextKey?.set(this._chatQuestionCarouselWidgets.size > 0);
 	}
 
 	get questionCarousel(): ChatQuestionCarouselPart | undefined {
-		// Return the focused carousel, or the first one
-		for (const part of this._chatQuestionCarouselWidgets.values()) {
-			if (part.hasFocus()) {
-				return part;
-			}
-		}
-		return this._chatQuestionCarouselWidgets.size > 0 ? this._chatQuestionCarouselWidgets.values().next().value : undefined;
+		return this.currentRequestCarousel?.activeQuestion;
 	}
 
 	focusQuestionCarousel(): boolean {
@@ -5425,12 +5375,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	isQuestionCarouselFocused(): boolean {
-		for (const part of this._chatQuestionCarouselWidgets.values()) {
-			if (part.hasFocus()) {
-				return true;
-			}
-		}
-		return false;
+		return this.questionCarousel?.hasFocus() ?? false;
 	}
 
 	navigateToPreviousQuestion(): boolean {
@@ -5506,126 +5451,118 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._chatPlanReviewWidgets.size > 0 ? this._chatPlanReviewWidgets.values().next().value : undefined;
 	}
 
-	// --- Tool Confirmation Carousel ---
+	// --- Pending questions and tool confirmations ---
 
 	private get _currentSessionKey(): string | undefined {
 		return this._widget?.viewModel?.model.sessionResource.toString();
 	}
 
-	private get _currentToolConfirmationCarousel(): ChatToolConfirmationCarouselPart | undefined {
+	private get currentRequestCarousel(): ChatToolConfirmationCarouselPart | undefined {
+		return this._requestCarousels.get(this._currentSessionKey);
+	}
+
+	private getOrCreateRequestCarousel(): ChatToolConfirmationCarouselPart {
+		const existing = this.currentRequestCarousel;
+		if (existing) {
+			return existing;
+		}
+
 		const key = this._currentSessionKey;
-		return key ? this._chatToolConfirmationCarousels.get(key)?.part : undefined;
+		const part = new ChatToolConfirmationCarouselPart();
+		this._requestCarousels.set(key, part);
+		part.addDisposable(part.onDidChangeActiveSubagent(id => {
+			if (this._currentSessionKey === key) {
+				this._hasQuestionCarouselContextKey?.set(!!part.activeQuestion);
+				this._onDidChangeActiveConfirmationSubagent.fire(id);
+			}
+		}));
+		part.addDisposable(part.onDidEmpty(hadFocus => {
+			this._requestCarousels.deleteAndDispose(key);
+			if (this._currentSessionKey === key) {
+				dom.clearNode(this.requestCarouselContainer);
+				if (hadFocus) {
+					this.focus();
+				}
+			}
+		}));
+		dom.reset(this.requestCarouselContainer, part.domNode);
+		return part;
 	}
 
 	renderToolConfirmationCarousel(tool: IChatToolInvocation, factory: ToolInvocationPartFactory, subAgentInvocationId?: string, subagentTitle?: string, revealSubagent?: RevealSubagentCallback, revealSubagentLabel?: string, toolPart?: ChatToolInvocationPart): ChatToolConfirmationCarouselPart | undefined {
 		if (this.options.renderInputRequests === false) {
 			return undefined;
 		}
-		const existing = this._currentToolConfirmationCarousel;
-		if (existing) {
-			existing.addToolInvocation(tool, subAgentInvocationId, subagentTitle, revealSubagent, revealSubagentLabel, toolPart, factory);
-			this.updateToolConfirmationCarouselMaxHeight();
-			return existing;
-		}
-
-		const key = this._currentSessionKey;
-		if (!key) {
+		if (!this._currentSessionKey) {
 			throw new Error('Cannot render tool confirmation carousel without an active session');
 		}
-
-		const part = new ChatToolConfirmationCarouselPart(factory, [], revealSubagent, revealSubagentLabel, subAgentInvocationId, subagentTitle);
+		const part = this.getOrCreateRequestCarousel();
 		part.addToolInvocation(tool, subAgentInvocationId, subagentTitle, revealSubagent, revealSubagentLabel, toolPart, factory);
-		const capturedKey = key;
-		const activeSubagentListener = part.onDidChangeActiveSubagent(id => {
-			if (this._currentSessionKey === capturedKey) {
-				this._onDidChangeActiveConfirmationSubagent.fire(id);
-			}
-		});
-		const emptyListener = Event.once(part.onDidEmpty)(() => {
-			this._chatToolConfirmationCarousels.deleteAndDispose(capturedKey);
-			if (this._currentSessionKey === capturedKey) {
-				this._onDidChangeActiveConfirmationSubagent.fire(undefined);
-				dom.clearNode(this.chatToolConfirmationCarouselContainer);
-				dom.hide(this.chatToolConfirmationCarouselContainer);
-			}
-		});
-		const disposable = combinedDisposable(part, activeSubagentListener, emptyListener);
-		this._chatToolConfirmationCarousels.set(key, { part, dispose: () => disposable.dispose() });
-		if (this._currentSessionKey === capturedKey) {
-			this._onDidChangeActiveConfirmationSubagent.fire(part.activeSubAgentInvocationId);
-		}
-		dom.append(this.chatToolConfirmationCarouselContainer, part.domNode);
-		dom.show(this.chatToolConfirmationCarouselContainer);
 		this.updateToolConfirmationCarouselMaxHeight();
-
 		return part;
 	}
 
 	addToolToConfirmationCarousel(tool: IChatToolInvocation, factory: ToolInvocationPartFactory, subAgentInvocationId?: string, subagentTitle?: string, revealSubagent?: RevealSubagentCallback, revealSubagentLabel?: string, toolPart?: ChatToolInvocationPart): void {
-		const existing = this._currentToolConfirmationCarousel;
-		if (existing) {
-			existing.addToolInvocation(tool, subAgentInvocationId, subagentTitle, revealSubagent, revealSubagentLabel, toolPart, factory);
-			this.updateToolConfirmationCarouselMaxHeight();
-		} else {
-			this.renderToolConfirmationCarousel(tool, factory, subAgentInvocationId, subagentTitle, revealSubagent, revealSubagentLabel, toolPart);
-		}
+		this.renderToolConfirmationCarousel(tool, factory, subAgentInvocationId, subagentTitle, revealSubagent, revealSubagentLabel, toolPart);
 	}
 
 	removeToolFromConfirmationCarousel(tool: IChatToolInvocation, sessionResource: URI): void {
-		this._chatToolConfirmationCarousels.get(sessionResource.toString())?.part.removeToolInvocation(tool);
+		this._requestCarousels.get(sessionResource.toString())?.removeToolInvocation(tool);
 	}
 
 	get activeConfirmationSubagentId(): string | undefined {
-		return this._currentToolConfirmationCarousel?.activeSubAgentInvocationId;
+		return this.currentRequestCarousel?.activeSubAgentInvocationId;
 	}
 
 	get activeToolConfirmation(): IChatToolInvocation | undefined {
-		return this._currentToolConfirmationCarousel?.activeToolConfirmation;
+		return this.currentRequestCarousel?.activeToolConfirmation;
 	}
 
 	acceptActiveToolConfirmation(): void {
-		this._currentToolConfirmationCarousel?.acceptActiveConfirmation();
+		this.currentRequestCarousel?.acceptActiveConfirmation();
 	}
 
 	/**
 	 * Navigates the carousel to the first pending tool from the given subagent.
 	 */
 	activateCarouselForSubagent(subAgentInvocationId: string): void {
-		this._currentToolConfirmationCarousel?.activateFirstToolForSubagent(subAgentInvocationId);
+		this.currentRequestCarousel?.activateFirstToolForSubagent(subAgentInvocationId);
 	}
 
 	hasToolInConfirmationCarousel(toolCallId: string): boolean {
-		return this._currentToolConfirmationCarousel?.hasToolInvocation(toolCallId) ?? false;
+		return this.currentRequestCarousel?.hasToolInvocation(toolCallId) ?? false;
 	}
 
 	get hasActiveToolConfirmationCarousel(): boolean {
-		const carousel = this._currentToolConfirmationCarousel;
-		return !!carousel && carousel.pendingCount > 0;
+		return this.currentRequestCarousel?.hasTools ?? false;
 	}
 
 	clearToolConfirmationCarousel(): void {
-		const key = this._currentSessionKey;
-		if (key) {
-			this._chatToolConfirmationCarousels.deleteAndDispose(key);
-		}
-		this._onDidChangeActiveConfirmationSubagent.fire(undefined);
-		dom.clearNode(this.chatToolConfirmationCarouselContainer);
-		dom.hide(this.chatToolConfirmationCarouselContainer);
+		this.currentRequestCarousel?.clearTools();
 	}
 
-	/**
-	 * Swaps the visible tool confirmation carousel when switching sessions.
-	 */
-	private _syncToolConfirmationCarouselForSession(): void {
-		dom.clearNode(this.chatToolConfirmationCarouselContainer);
-		const carousel = this._currentToolConfirmationCarousel;
-		if (carousel && carousel.pendingCount > 0) {
-			dom.append(this.chatToolConfirmationCarouselContainer, carousel.domNode);
-			dom.show(this.chatToolConfirmationCarouselContainer);
+	private syncRequestCarouselForSession(e: IChatWidgetViewModelChangeEvent): void {
+		const previous = this._requestCarousels.get(e.previousSessionResource?.toString());
+		if (previous !== this.currentRequestCarousel) {
+			for (const [key, part] of this._chatQuestionCarouselWidgets) {
+				previous?.removeQuestion(part);
+				const resource = this._questionCarouselSessionResources.get(key);
+				if (resource && !isEqual(resource, e.currentSessionResource)) {
+					this.clearQuestionCarousel(undefined, key);
+				} else {
+					// Widget-level forms (e.g. feedback) follow the input across sessions.
+					this.getOrCreateRequestCarousel().addQuestion(part);
+				}
+			}
+		}
+		const carousel = this.currentRequestCarousel;
+		if (carousel) {
+			dom.reset(this.requestCarouselContainer, carousel.domNode);
 			this.updateToolConfirmationCarouselMaxHeight();
 		} else {
-			dom.hide(this.chatToolConfirmationCarouselContainer);
+			dom.clearNode(this.requestCarouselContainer);
 		}
+		this._hasQuestionCarouselContextKey?.set(!!carousel?.activeQuestion);
 		this._onDidChangeActiveConfirmationSubagent.fire(carousel?.activeSubAgentInvocationId);
 	}
 
@@ -6118,7 +6055,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	private updateToolConfirmationCarouselMaxHeight(): void {
-		const carousel = this._currentToolConfirmationCarousel;
+		const carousel = this.currentRequestCarousel;
 		if (!carousel) {
 			return;
 		}
@@ -6128,7 +6065,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			return;
 		}
 
-		const carouselHeight = this.chatToolConfirmationCarouselContainer.offsetHeight;
+		const carouselHeight = this.requestCarouselContainer.offsetHeight;
 		const otherInputHeight = Math.max(0, this.container.offsetHeight - carouselHeight);
 		carousel.setMaxHeight(this._maxHeight - otherInputHeight);
 	}

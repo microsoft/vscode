@@ -62,6 +62,7 @@ function createMockService(
 	return new LocalGitService(
 		options?.logService ?? new NullLogService(),
 		options?.configurationService,
+		undefined,
 		createExecFile(expectations),
 		options?.lockRetryDelayMs ?? 250,
 		options?.platform ?? 'linux',
@@ -150,6 +151,27 @@ suite('LocalGitService', () => {
 			assert.strictEqual(expectations.length, 0);
 		});
 	}
+
+	test('runs Git with the resolved shell environment, resolving it once', async () => {
+		let resolveCount = 0;
+		class ShellEnvLocalGitService extends LocalGitService {
+			protected override async _resolveShellEnv(): Promise<NodeJS.ProcessEnv> {
+				resolveCount++;
+				return { PATH: '/opt/homebrew/bin:/usr/bin:/bin' };
+			}
+		}
+		const environment = { PATH: '/opt/homebrew/bin:/usr/bin:/bin' };
+		const expectations: IExecFileExpectation[] = [
+			{ args: ['clone', '--depth', '1', '--', 'https://github.com/test/repo.git', '/tmp/repo'], environment },
+			{ args: ['checkout', 'main'], environment },
+		];
+		const service = store.add(new ShellEnvLocalGitService(new NullLogService(), undefined, undefined, createExecFile(expectations), 250, 'darwin', { PATH: '/usr/bin:/bin' }));
+
+		await service.clone('clone', 'https://github.com/test/repo.git', '/tmp/repo');
+		await service.checkout('checkout', '/tmp/repo', 'main');
+
+		assert.deepStrictEqual({ remaining: expectations.length, resolveCount }, { remaining: 0, resolveCount: 1 });
+	});
 
 	test('clone shallowly fetches and checks out a full commit SHA', async () => {
 		const commit = 'AABBCCDDEEFF00112233445566778899AABBCCDD';
@@ -458,7 +480,7 @@ suite('LocalGitService', () => {
 		const versionStarted = new DeferredPromise<void>();
 		const versionRelease = new DeferredPromise<void>();
 		const calledArgs: string[][] = [];
-		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			assert.strictEqual(command, 'git');
 			calledArgs.push([...args]);
 			void versionStarted.complete();
@@ -481,7 +503,7 @@ suite('LocalGitService', () => {
 		const firstStarted = new DeferredPromise<void>();
 		const firstRelease = new DeferredPromise<void>();
 		const calledArgs: string[][] = [];
-		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, undefined, ((command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			assert.strictEqual(command, 'git');
 			calledArgs.push([...args]);
 			if (calledArgs.length === 1) {
@@ -514,7 +536,7 @@ suite('LocalGitService', () => {
 		const repoBStarted = new DeferredPromise<void>();
 		const events: string[] = [];
 
-		const service = store.add(new LocalGitService(new NullLogService(), undefined, ((_command: string, args: readonly string[], options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+		const service = store.add(new LocalGitService(new NullLogService(), undefined, undefined, ((_command: string, args: readonly string[], options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
 			const label = `${options.cwd}:${args.join(' ')}`;
 			events.push(`start:${label}`);
 			if (options.cwd === '/tmp/repo-a' && args[0] === 'fetch') {
@@ -966,7 +988,7 @@ suite('LocalGitService', () => {
 			const rejected = assert.rejects(operation, isCancellationError);
 			await service.cancel('cancelled-root');
 			await rejected;
-			assert.strictEqual(expectations.length, 0);
+			assert.strictEqual(expectations.length, 1, 'git should not be spawned after cancellation');
 		});
 	});
 
@@ -1070,12 +1092,13 @@ suite('LocalGitService', () => {
 			await fs.writeFile(join(repoPath, 'custom.md'), 'hello');
 
 			const emptyPathEnv: NodeJS.ProcessEnv = { ...process.env, PATH: '', Path: '' };
-			const serviceWithoutGitPath = store.add(new LocalGitService(new NullLogService(), undefined, cp.execFile, 250, 'linux', emptyPathEnv));
+			const serviceWithoutGitPath = store.add(new LocalGitService(new NullLogService(), undefined, undefined, cp.execFile, 250, 'linux', emptyPathEnv));
 			await assert.rejects(() => serviceWithoutGitPath.commitFiles('no-path', repoPath, [join(repoPath, 'custom.md')], 'should fail'));
 
 			const serviceWithGitPath = store.add(new LocalGitService(
 				new NullLogService(),
 				createGitPathConfig(() => realGitPath),
+				undefined,
 				cp.execFile,
 				250,
 				'linux',
@@ -1268,7 +1291,7 @@ suite('LocalGitService', () => {
 
 			await execFile('git', ['-C', repoPath, 'init', '--initial-branch=main'], { encoding: 'utf8', env: isolatedEnv });
 
-			const service = store.add(new LocalGitService(new NullLogService(), undefined, cp.execFile, 250, process.platform, isolatedEnv));
+			const service = store.add(new LocalGitService(new NullLogService(), undefined, undefined, cp.execFile, 250, process.platform, isolatedEnv));
 			await assert.rejects(
 				() => service.commitFiles('unconfigured-user', repoPath, [join(repoPath, 'a.md')], 'Should require user config', { noVerify: true, signCommit: false }),
 				/tell me who you are|no email was given|unable to auto-detect|empty ident name/i,
@@ -1322,7 +1345,7 @@ suite('LocalGitService', () => {
 			const rejected = assert.rejects(operation, isCancellationError);
 			await service.cancel('cancel-commit');
 			await rejected;
-			assert.strictEqual(expectations.length, 0);
+			assert.strictEqual(expectations.length, 1, 'git should not be spawned after cancellation');
 		});
 
 		test('treats non-repo, missing untracked path, and nothing-to-commit as no-ops', async () => {
@@ -1656,7 +1679,7 @@ suite('LocalGitService', () => {
 				return { kill: () => true } as cp.ChildProcess;
 			}) as typeof cp.execFile;
 
-			const service = store.add(new LocalGitService(new NullLogService(), undefined, execFileStub, 250, 'linux'));
+			const service = store.add(new LocalGitService(new NullLogService(), undefined, undefined, execFileStub, 250, 'linux'));
 
 			await assert.rejects(() => service.commitFiles('cancel-between-steps', '/repo', ['/repo/a.md'], 'Update'), isCancellationError);
 			assert.strictEqual(stepCount, 1);

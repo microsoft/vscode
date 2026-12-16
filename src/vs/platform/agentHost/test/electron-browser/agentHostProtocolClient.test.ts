@@ -3912,7 +3912,7 @@ suite('AgentHostProtocolClient', () => {
 		['remote extension host', AgentHostClientConnectionKind.RemoteExtensionHost],
 	] as const) {
 		test(`liveness watchdog does not time out ${label} connections`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			const transport = disposables.add(new TestProtocolTransport(connectionKind));
 			const { client } = createClient(transport, undefined, { hasHighLoad: () => false });
 			let closeCount = 0;

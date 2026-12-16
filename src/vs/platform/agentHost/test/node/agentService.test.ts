@@ -19851,6 +19851,40 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('external title uses provider first-turn text without loading messages, even when it is blank', async () => {
+			const now = Date.now();
+			const copilotApiService = new TestCopilotApiService();
+			const svc = createExternalSessionService(undefined, undefined, copilotApiService);
+			const agent = disposables.add(new TimedExternalAgent('copilot'));
+			const named = agent.addSession('named-from-first-turn', now);
+			const blank = agent.addSession('blank-first-turn', now - 1);
+			const reads: string[] = [];
+			const chats = getChatSurface(agent);
+			chats.getFirstTurnText = async chat => {
+				reads.push(chat.toString());
+				return chat.toString() === buildDefaultChatUri(named) ? '  Review changes  ' : '  ';
+			};
+			chats.getMessages = async () => assert.fail('Title generation must not read the full transcript');
+			registerTestAgentProvider(svc, agent);
+			await svc.authenticate({
+				resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource,
+				scopes: GITHUB_COPILOT_PROTECTED_RESOURCE.scopes_supported,
+				token: 'gh-token',
+			});
+			await (svc as unknown as { _registerDiscoveredChats(provider: IAgent, chats: readonly IAgentDiscoveredChat[]): Promise<boolean> })._registerDiscoveredChats(agent, [
+				discoveredChat(named, true, now),
+				discoveredChat(blank, true, now - 1),
+			]);
+			svc.markStartupComplete();
+			await svc.whenDeferredWorkSettled();
+
+			assert.deepStrictEqual({
+				reads,
+				titles: copilotApiService.utilityCalls.length,
+				usedFirstTurn: copilotApiService.utilityCalls[0]?.request.messages.some(message => message.content.includes('Review changes')),
+			}, { reads: [buildDefaultChatUri(named), buildDefaultChatUri(blank)], titles: 1, usedFirstTurn: true });
+		});
+
 		test('external activity during reconciliation queues one trailing pass', async () => {
 			const svc = createExternalSessionService();
 			const agent = disposables.add(new MockAgent('copilot'));
@@ -27540,6 +27574,63 @@ suite('AgentService (node dispatcher)', () => {
 				persisted: { additions: 0, deletions: 0, files: 0 },
 			});
 			svc.unsubscribe(session, 'surviving-client');
+		});
+
+		test('restoring worktree isolation during a branch diff updates the live, persisted and listed counts', async () => {
+			const db = new TestSessionDatabase();
+			const workingDirectory = URI.file('/restored-worktree');
+			const file = URI.joinPath(workingDirectory, 'branch.txt').toString();
+			copilotAgent.resolvedWorkingDirectory = workingDirectory;
+			copilotAgent.sessionMetadataOverrides = { workingDirectories: [workingDirectory] };
+			const git = createNoopGitService();
+			const branchStarted = new Barrier();
+			const finishBranch = new Barrier();
+			git.getBranchDiffFingerprint = async () => 'tree-1';
+			git.computeSessionFileDiffs = async () => {
+				branchStarted.open();
+				await finishBranch.wait();
+				return [{ after: { uri: file, content: { uri: file } }, diff: { added: 7, removed: 2 } }];
+			};
+			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, git));
+			registerTestAgentProvider(svc, copilotAgent);
+			const session = await svc.createSession({
+				legacyChatUris: undefined,
+				provider: copilotAgent.id, workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' },
+			});
+			const sessionKey = session.toString();
+			const stateManager = getStateManager(svc);
+			const store = getTestSessionStateStore(svc);
+			await store.whenIdle(session);
+			stateManager.deleteSession(sessionKey);
+
+			// The session is observable before restore finishes applying its isolation config.
+			const restoring = new Barrier();
+			copilotAgent.getChatCustomizations = async () => {
+				restoring.open();
+				await branchStarted.wait();
+				return [];
+			};
+			const restore = svc.restoreSession(session);
+			await restoring.wait();
+			const branch = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([workingDirectory.toString()])));
+			try {
+				await svc.subscribe(session, 'window');
+				await waitForCondition(stateManager.onDidEmitEnvelope, () => stateManager.getChangesetState(buildSessionChangesetUri(sessionKey))?.status === ChangesetStatus.Ready, 'Session Changes should resolve before isolation is known');
+				await svc.subscribe(URI.parse(branch), 'window');
+				await restore;
+			} finally {
+				finishBranch.open();
+			}
+			await waitForCondition(stateManager.onDidEmitEnvelope, () => stateManager.getChangesetState(branch)?.status === ChangesetStatus.Ready, 'Branch Changes should resolve after isolation is restored');
+			await store.whenIdle(session);
+			const expected = { additions: 7, deletions: 2, files: 1 };
+			assert.deepStrictEqual({
+				live: stateManager.getSessionSummary(sessionKey)?.changes,
+				persisted: JSON.parse((await db.getMetadata(META_CHANGES_SUMMARY))!),
+				listed: (await svc.listSessions()).find(entry => isEqual(entry.session, session))?.changes,
+			}, { live: expected, persisted: expected, listed: expected });
+			svc.unsubscribe(URI.parse(branch), 'window');
+			svc.unsubscribe(session, 'window');
 		});
 
 		for (const [isolation, cold] of [['folder', true], ['folder', false], ['worktree', true], ['worktree', false]] as const) {
@@ -36689,7 +36780,7 @@ suite('AgentService (node dispatcher)', () => {
 				stateMeta: toolCall?.kind === ResponsePartKind.ToolCall ? toolCall.toolCall._meta : undefined,
 				leakedToEnvelopes: JSON.stringify(envelopes).includes('Private note'),
 			}, {
-				responses: [['tc-1', true, { decisionSource: 'human_response', userFeedback: 'Private note', selectedOptionId: undefined, origin: { clientId: 'client-1', clientSeq: 2 } }]],
+				responses: [['tc-1', true, { decisionSource: 'human_response', userFeedback: 'Private note', selectedOptionId: undefined, confirmed: ToolCallConfirmationReason.UserAction, origin: { clientId: 'client-1', clientSeq: 2 } }]],
 				stateMeta: { toolKind: 'terminal', 'agentHost.permissionDecisionSource': 'human_response' },
 				leakedToEnvelopes: false,
 			});
@@ -39823,6 +39914,55 @@ suite('AgentService (node dispatcher)', () => {
 					});
 				});
 
+				for (const kind of ['newSession', 'session'] as const) {
+					test(`moving a chat to ${kind} shares its own worktree with an archived sibling that can be restored`, async () => {
+						const { service, source, target, peer, foldersOf, archive } = await setupFolders();
+						const review = URI.parse(buildChatUri(source, 'review'));
+						await createStartedChat(service, source, review, { title: 'Review', workingDirectories: [other] });
+						const store = getTestSessionStateStore(service);
+						const handle = generateUuid();
+						const repositoryRoot = URI.file('/main');
+						const transfers: string[] = [];
+						setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
+							readDetachedWorktreeForRemoval: async candidate => candidate === handle ? { worktree: other, repositoryRoot, branchName: 'agents/other' } : undefined,
+							setDetachedWorktreeOwner: async (_handle, owner) => { transfers.push(owner.toString()); },
+						}));
+						await writeSessionAdditionalWorktrees(store, source, [{ handle, workingDirectory: other.toString(), repositoryRoot: repositoryRoot.toString(), chat: peer.toString() }]);
+						await archive(review, source);
+
+						const destination = await service.moveChat(source, peer, kind === 'newSession' ? { kind } : { kind, session: target, after: undefined });
+						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
+						const database = getTestAgentHostDatabase(service);
+						const moved = {
+							owner: getStateManager(service).getChatOwner(peer.toString()),
+							coOwners: (await database.readWorktreeCoOwners(other.toString())).map(row => row.session).sort(),
+							sourceHandles: (await readSessionAdditionalWorktrees(store, source)).map(entry => entry.handle),
+							targetHandles: (await readSessionAdditionalWorktrees(store, destination)).map(entry => entry.handle),
+							transfers,
+							detached: foldersOf(source),
+						};
+						await service.disposeSession(destination);
+						const keptForReview = await database.isWorktreeInUse(other.toString(), destination.toString());
+						service.dispatchAction(review.toString(), { type: ActionType.ChatIsArchivedChanged, isArchived: false }, 'client', 2);
+						await whenArchivedChatWorkspaceUpdatesSettled(service, source);
+
+						assert.deepStrictEqual({
+							...moved,
+							keptForReview,
+							restored: foldersOf(source),
+						}, {
+							owner: destination.toString(),
+							coOwners: [source.toString(), destination.toString()].sort(),
+							sourceHandles: kind === 'newSession' ? [handle] : [],
+							targetHandles: kind === 'newSession' ? [] : [handle],
+							transfers: kind === 'newSession' ? [] : [destination.toString()],
+							detached: [primary.toString()],
+							keptForReview: true,
+							restored: [primary.toString(), other.toString()],
+						});
+					});
+				}
+
 				test('a transferred worktree joins the target\'s list as it is when the move commits: one another chat created meanwhile stays listed (M3, Block 5)', async () => {
 					const { service, source, target, peer } = await setupFolders();
 					const store = getTestSessionStateStore(service);
@@ -39849,8 +39989,11 @@ suite('AgentService (node dispatcher)', () => {
 					}, { target: [concurrent.handle, handle].sort(), source: 0 });
 				});
 
-				test('a chat whose own worktree transfers with it is marked as having it announced already', async () => {
-					const { service, source, target, peer } = await setupFolders();
+				test('an archived chat inheriting the session folders does not retain a share of a transferred worktree or prevent its announcement handover', async () => {
+					const { service, source, target, peer, archive } = await setupFolders();
+					const review = URI.parse(buildChatUri(source, 'review'));
+					await createStartedChat(service, source, review, { title: 'Review' });
+					await archive(review, source);
 					completeTurn(service, peer);
 					const store = getTestSessionStateStore(service);
 					const handle = generateUuid();
@@ -39865,7 +40008,10 @@ suite('AgentService (node dispatcher)', () => {
 
 					await service.moveChat(source, peer, { kind: 'session', session: target, after: undefined });
 
-					assert.deepStrictEqual(handedOver, [{ session: target.toString(), chat: peer.toString() }]);
+					assert.deepStrictEqual({
+						handedOver,
+						shares: await getTestAgentHostDatabase(service).readWorktreeCoOwners(other.toString()),
+					}, { handedOver: [{ session: target.toString(), chat: peer.toString() }], shares: [] });
 				});
 
 				test('a move shares the worktree a descendant of the moved chat works in, though the chat itself doesn\'t (L6, Block 5)', async () => {
@@ -45669,6 +45815,26 @@ suite('AgentService (node dispatcher)', () => {
 				assert.deepStrictEqual({ before, after: status() }, {
 					before: { resolved: false, peer: true, session: true },
 					after: { resolved: false, peer: false, session: false },
+				});
+			});
+
+			test('importing an archive change updates the worktree owner without opening the peer', async () => {
+				const { svc, session, peer, apply } = await restoredPeer();
+				const state = getStateManager(svc);
+				const owner = buildChatUri(session, 'owner');
+				const workingDirectory = URI.file('/repo.worktrees/owner').toString();
+				getConfigurationService(svc).updateRootConfig({ [ChatMoveConfigKey.Enabled]: true });
+				state.registerRestoredChatSummary(session.toString(), owner, { storageResource: owner, workingDirectories: [workingDirectory] });
+				state.dispatchServerAction(session.toString(), { type: ActionType.SessionChatUpdated, chat: peer.toString(), changes: { workingDirectories: [workingDirectory] } });
+				await writeSessionAdditionalWorktrees(getTestSessionStateStore(svc), session, [{ handle: generateUuid(), workingDirectory, repositoryRoot: URI.file('/repo').toString(), chat: owner }]);
+				const movable = () => state.getSessionState(session.toString())?.chats.find(chat => chat.resource === owner)?.movable === true;
+				const before = movable();
+				await apply({ archived: true });
+				const archived = movable();
+				await apply({ archived: false });
+
+				assert.deepStrictEqual({ before, archived, restored: movable(), resolved: !!state.getChatState(peer.toString()) }, {
+					before: false, archived: true, restored: false, resolved: false,
 				});
 			});
 

@@ -134,7 +134,7 @@ import { type IArtifactServerToolAccessor } from './shared/artifactServerTools.j
 import { SessionArtifacts } from './shared/sessionArtifacts.js';
 import { readSessionAdditionalWorktrees, writeSessionAdditionalWorktrees, type ISessionAdditionalWorktree } from './shared/sessionAdditionalWorktrees.js';
 import { sessionWorktreeFolderRepositoryRoot, WORKTREE_FOLDERS_KEY, withSessionWorktreeFolders } from './shared/sessionWorktreeFolders.js';
-import { AgentHostWorktreeCoOwnership, type ISessionWorktreeRecords, type IWorktreeMoveDecisions, type IWorktreeWithholding, planWorktreeMove, presentedWorktreeFolders } from './agentHostWorktreeCoOwnership.js';
+import { AgentHostWorktreeCoOwnership, getChatWorktreeUsage, type ISessionWorktreeRecords, type IWorktreeMoveDecisions, type IWorktreeWithholding, planWorktreeMove, presentedWorktreeFolders } from './agentHostWorktreeCoOwnership.js';
 import { parseSessionArtifacts, readSessionArtifacts, SessionArtifactType, stringifySessionArtifacts, withSessionArtifacts, type ISessionArtifact } from '../common/sessionArtifacts.js';
 import { SessionArtifactCollection } from '../common/sessionArtifactCollection.js';
 import { AgentHostCatalogDatabaseReference, AgentHostCatalogSyncService, type AgentHostCatalogSyncResult, IAgentHostCatalogSyncRequest } from './agentHostCatalogSyncService.js';
@@ -2004,9 +2004,17 @@ export class AgentService extends Disposable implements IAgentService {
 		if (!agent) {
 			return;
 		}
-		const chat = URI.parse(await this._readDefaultChat(session));
-		const turns = await agent.chats.getMessages(chat, this._chatContext(session, chat, await this._resolveDefaultChatStorageResource(session, chat)));
-		const prompt = turns[0]?.message.text.trim();
+		let firstTurnText: string | undefined;
+		if (agent.chats.getFirstTurnText) {
+			const backing = await this._readDefaultChatBacking(session);
+			const chat = URI.parse(backing.chat);
+			firstTurnText = await agent.chats.getFirstTurnText(chat, this._chatContext(session, chat, backing.storage), backing.providerData);
+		} else {
+			const chat = URI.parse(await this._readDefaultChat(session));
+			const context = this._chatContext(session, chat, await this._resolveDefaultChatStorageResource(session, chat));
+			firstTurnText = (await agent.chats.getMessages(chat, context))[0]?.message.text;
+		}
+		const prompt = firstTurnText?.trim();
 		if (prompt) {
 			await this._sideEffects.generateExternalSessionTitle(session.toString(), prompt);
 		}
@@ -10274,20 +10282,31 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	/**
-	 * What a move does with the worktrees of its source (Block 5, {@link planWorktreeMove}); refuses a chat's own
-	 * additional worktree that a chat staying in the source also uses (D2). Synchronous, from what was read before
-	 * validating and the source's chats in memory, so a move runs it again right before committing.
+	 * What a move does with the worktrees of its source (Block 5, {@link planWorktreeMove}). Synchronous, from the
+	 * worktrees read before validation and the source's chats in memory, so a move can recheck before committing.
 	 */
 	private _planMoveWorktrees(sourceKey: string, chat: string, moved: readonly string[], subtreeFolders: readonly string[], worktrees: ISessionWorktreeRecords, targetPrimary: string | undefined, sessionMove: boolean, targetHasOlderBuildCopy: boolean): IWorktreeMoveDecisions {
 		const inheritedFolders = this._sessionFoldersOfChatWithoutOwn(sourceKey);
+		const remainingFolders: (readonly string[])[] = [];
+		const archivedFolders: string[] = [];
+		for (const candidate of this._stateManager.getSessionState(sourceKey)?.chats ?? []) {
+			if (moved.includes(candidate.resource)) {
+				continue;
+			}
+			const usage = getChatWorktreeUsage(candidate, inheritedFolders);
+			if (usage?.archived) {
+				archivedFolders.push(...usage.folders);
+			} else if (usage) {
+				remainingFolders.push(usage.folders);
+			}
+		}
 		const plan = planWorktreeMove({
 			kind: sessionMove ? 'session' : 'chat',
 			chat,
 			moved,
 			chatFolders: subtreeFolders,
-			remainingFolders: (this._stateManager.getSessionState(sourceKey)?.chats ?? [])
-				.filter(candidate => !moved.includes(candidate.resource) && candidate.origin?.kind !== ChatOriginKind.Tool)
-				.map(candidate => candidate.workingDirectories ?? inheritedFolders),
+			remainingFolders,
+			archivedFolders,
 			source: worktrees,
 			targetPrimary,
 			targetHasOlderBuildCopy,
@@ -16571,6 +16590,7 @@ export class AgentService extends Disposable implements IAgentService {
 			return;
 		}
 		const added: string[] = [];
+		let archiveChanged = false;
 		for (const [chat, edit] of imported.chats) {
 			const summary = state.chats.find(candidate => candidate.resource === chat);
 			if (edit.membership === 'added') {
@@ -16614,6 +16634,7 @@ export class AgentService extends Disposable implements IAgentService {
 						chatProvider?.clearCanvasContinuity?.(imported.session, chatResource);
 					}
 					this._stateManager.dispatchServerAction(sessionKey, { type: ActionType.SessionChatUpdated, chat, changes: { status: withSessionStatusFlag(current, flag, value) } });
+					archiveChanged = true;
 				}
 			}
 			if (edit.draft !== undefined) {
@@ -16624,6 +16645,9 @@ export class AgentService extends Disposable implements IAgentService {
 					this._stateManager.setUnresolvedChatDraft(chat, edit.draft ?? undefined);
 				}
 			}
+		}
+		if (archiveChanged) {
+			this._chatMovability.updateWorktreeUsers(sessionKey);
 		}
 		if (!added.length) {
 			return;
