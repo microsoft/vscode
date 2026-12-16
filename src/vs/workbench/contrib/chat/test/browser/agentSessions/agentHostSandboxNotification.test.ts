@@ -2374,17 +2374,20 @@ suite('AgentHostSandboxNotification', () => {
 		description: unavailableReason,
 		actions: ['Troubleshooting Guide', 'Disable Sandboxing'],
 	};
-	const requiredUnavailable = {
-		message: 'Sandboxing is required by your organization but isn\'t available on this machine',
-		description: undefined,
-		actions: ['Troubleshooting Guide'],
-	};
+
+	function requiredUnavailable(host: string) {
+		return {
+			message: `Sandboxing can't be enabled for this session as ${host} doesn't meet the requirements.`,
+			description: undefined,
+			actions: ['Troubleshooting Guide'],
+		};
+	}
 
 	for (const scenario of [
 		{ name: 'is not managed', managed: undefined, allowBypass: undefined, failClosed: undefined, expected: mayNotWork },
 		{ name: 'is managed with bypass allowed', managed: true, allowBypass: true, failClosed: undefined, expected: mayNotWork },
 		{ name: 'has an undetermined fail-closed policy', managed: true, allowBypass: false, failClosed: true, expected: mayNotWork },
-		{ name: 'is required by the organization without bypass', managed: true, allowBypass: false, failClosed: undefined, expected: requiredUnavailable },
+		{ name: 'is required by the organization without bypass', managed: true, allowBypass: false, failClosed: undefined, expected: requiredUnavailable('custom-host') },
 	]) {
 		test(`explains unavailable sandboxing when it ${scenario.name}`, () => {
 			const subscription = store.add(new TestSubscription());
@@ -2395,7 +2398,20 @@ suite('AgentHostSandboxNotification', () => {
 		});
 	}
 
-	test('updates the required-by-organization explanation when the policy changes', () => {
+	test('names the remote host when policy requires sandboxing and Repair is unavailable', () => {
+		assert.ok(resolution);
+		instantiationService.stub(IAgentHostConnectionsService, {
+			connections: [{ name: 'ubuntu-dev', authority: resolution.connectionAuthority, address: undefined, isAmbient: false, connection: resolution.connection }],
+			resolveSessionResource: () => resolution,
+		});
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue([unavailableReason], true, false);
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		assert.deepStrictEqual(snapshotWarning(service), [requiredUnavailable('ubuntu-dev')]);
+	});
+
+	test('updates the sandbox warning when the policy changes', () => {
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue([unavailableReason]);
 		const service = new NotificationService();
@@ -2405,7 +2421,7 @@ suite('AgentHostSandboxNotification', () => {
 		snapshots.push(snapshotWarning(service));
 		subscription.setValue([unavailableReason], true, true);
 		snapshots.push(snapshotWarning(service));
-		assert.deepStrictEqual(snapshots, [[mayNotWork], [requiredUnavailable], [mayNotWork]]);
+		assert.deepStrictEqual(snapshots, [[mayNotWork], [requiredUnavailable('custom-host')], [mayNotWork]]);
 	});
 
 	test('uses local renderer policy to explain required sandboxing on the local desktop host', () => {
@@ -2420,7 +2436,7 @@ suite('AgentHostSandboxNotification', () => {
 		snapshots.push(snapshotWarning(service));
 		managedSandboxAllowsBypass.set(true, undefined);
 		snapshots.push(snapshotWarning(service));
-		assert.deepStrictEqual(snapshots, [[mayNotWork], [isWeb ? mayNotWork : requiredUnavailable], [mayNotWork]]);
+		assert.deepStrictEqual(snapshots, [[mayNotWork], [isWeb ? mayNotWork : requiredUnavailable('this machine')], [mayNotWork]]);
 	});
 
 	test('does not treat the legacy setting policy as an organization requirement', () => {
@@ -2880,8 +2896,8 @@ suite('AgentHostSandboxNotification', () => {
 			const review = snapshotWarning(service);
 			await invokeAction(service, 'Cancel');
 
-			const warning = [{ ...requiredUnavailable, actions: ['Repair', 'Troubleshooting Guide'] }];
 			const host = isWeb ? 'custom-host' : 'this machine';
+			const warning = [{ ...requiredUnavailable(host), actions: ['Repair', 'Troubleshooting Guide'] }];
 			assert.deepStrictEqual({ initial, review, afterCancel: snapshotWarning(service), commands: sandboxCommands }, {
 				initial: warning,
 				review: [{
