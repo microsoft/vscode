@@ -506,10 +506,11 @@ export abstract class ViewPane extends Pane implements IView {
 		const actions = append(container, $('.actions'));
 		actions.classList.toggle('show-always', this.showActions === ViewPaneShowActions.Always);
 		actions.classList.toggle('show-expanded', this.showActions === ViewPaneShowActions.WhenExpanded);
+		const menuAsPopover = typeof container.showPopover === 'function' ? 'allow-keybindings' : undefined;
 		this.toolbar = this.instantiationService.createInstance(WorkbenchToolBar, actions, {
 			orientation: ActionsOrientation.HORIZONTAL,
 			actionViewItemProvider: (action, options) => {
-				const item = this.createActionViewItem(action, options);
+				const item = this.createActionViewItem(action, { ...options, menuAsPopover });
 				if (item) {
 					this.headerActionViewItems.set(item.action.id, item);
 				}
@@ -518,6 +519,7 @@ export abstract class ViewPane extends Pane implements IView {
 			ariaLabel: nls.localize('viewToolbarAriaLabel', "{0} actions", this.title),
 			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id),
 			renderDropdownAsChildElement: true,
+			renderDropdownAsPopover: menuAsPopover,
 			actionRunner: this.getActionRunner(),
 			resetMenu: this.menuActions.menuId
 		});
