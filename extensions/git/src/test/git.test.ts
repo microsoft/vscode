@@ -9,8 +9,9 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LogOutputChannel, window } from 'vscode';
+import { LogOutputChannel, Uri, window } from 'vscode';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
+import { fromGitUri, toGitUri } from '../uri';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -1117,6 +1118,24 @@ suite('git', () => {
 				[isDescendant(root, file), relativePathWithNoFallback(root, file), pathEquals(`${folder}/`, folder)],
 				[true, path.join('repo', 'file.txt'), true]
 			);
+		});
+	});
+
+	suite('toGitUri textconv (#113609)', () => {
+		test('omits textconv by default', () => {
+			const uri = toGitUri(Uri.file('/repo/sample.txt'), '');
+			assert.strictEqual(fromGitUri(uri).textconv, undefined);
+		});
+
+		test('replaceFileExtension alone does not skip textconv', () => {
+			const uri = toGitUri(Uri.file('/repo/sample.txt'), '', { replaceFileExtension: true });
+			assert.strictEqual(fromGitUri(uri).textconv, undefined);
+			assert.ok(uri.path.endsWith('.git'));
+		});
+
+		test('explicit textconv: false is stored for quick-diff originals', () => {
+			const uri = toGitUri(Uri.file('/repo/sample.txt'), '', { replaceFileExtension: true, textconv: false });
+			assert.strictEqual(fromGitUri(uri).textconv, false);
 		});
 	});
 });

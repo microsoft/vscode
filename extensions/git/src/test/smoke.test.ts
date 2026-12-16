@@ -12,10 +12,11 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { eventToPromise, filterEvent } from '../util';
 import { Git, findGit } from '../git';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import { getWorkingTreeDiffInformation } from '../staging';
 import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
@@ -52,10 +53,13 @@ suite('git smoke test', function () {
 	suiteSetup(async function () {
 		fs.writeFileSync(file('app.js'), 'hello', 'utf8');
 		fs.writeFileSync(file('index.pug'), 'hello', 'utf8');
+		fs.writeFileSync(file('.gitattributes'), 'textconv.txt -text diff=quickdiff-test\n', 'utf8');
+		fs.writeFileSync(file('textconv.txt'), 'filtered line\nkept line\n', 'utf8');
 		cp.execSync('git init -b main', { cwd });
 		cp.execSync('git config user.name testuser', { cwd });
 		cp.execSync('git config user.email monacotools@example.com', { cwd });
 		cp.execSync('git config commit.gpgsign false', { cwd });
+		cp.execFileSync('git', ['config', 'diff.quickdiff-test.textconv', "printf 'kept line\\n'"], { cwd });
 		cp.execSync('git add .', { cwd });
 		cp.execSync('git commit -m "initial commit"', { cwd });
 
@@ -74,6 +78,25 @@ suite('git smoke test', function () {
 		assert.strictEqual(git.repositories[0].rootUri.fsPath, cwd);
 
 		repository = git.repositories[0];
+	});
+
+	test('uses the unconverted original for Quick Diff', async function () {
+		const editor = await window.showTextDocument(uri('textconv.txt'));
+		if (!getWorkingTreeDiffInformation(editor)) {
+			await eventToPromise(filterEvent(window.onDidChangeTextEditorDiffInformation, e => e.textEditor === editor && !!getWorkingTreeDiffInformation(editor)));
+		}
+
+		const diff = getWorkingTreeDiffInformation(editor);
+		assert.ok(diff?.original);
+
+		const converted = await workspace.fs.readFile(toGitUri(editor.document.uri, '~'));
+		assert.deepStrictEqual({
+			changes: diff.changes,
+			converted: Buffer.from(converted).toString('utf8')
+		}, {
+			changes: [],
+			converted: 'kept line\n'
+		});
 	});
 
 	test('reflects working tree changes', async function () {
