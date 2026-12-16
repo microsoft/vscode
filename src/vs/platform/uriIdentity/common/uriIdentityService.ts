@@ -73,7 +73,6 @@ export class UriIdentityService implements IUriIdentityService {
 
 		this.extUri = new ExtUri(ignorePathCasing);
 		this._canonicalUris = new Map();
-
 	}
 
 	dispose(): void {

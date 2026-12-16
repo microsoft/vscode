@@ -17,6 +17,7 @@ suite('URI Identity', function () {
 
 		override onDidChangeFileSystemProviderCapabilities = Event.None;
 		override onDidChangeFileSystemProviderRegistrations = Event.None;
+
 		constructor(readonly data: Map<string, FileSystemProviderCapabilities>) {
 			super();
 		}
