@@ -3,7 +3,7 @@
 local arguments
 
 arguments=(
-	'(-d --diff)'{-d,--diff}'[compare two files with each other]:file to compare:_files:file to compare with:_files'
+	'(-d --diff)'{-d,--diff}'[compare two files or two folders with each other]:file or folder to compare:_files:file or folder to compare with:_files'
 	\*'--folder-uri[open a window with given folder uri(s)]:folder uri: '
 	\*{-a,--add}'[add folder(s) to the last active window]:directory:_directories'
 	'(-g --goto)'{-g,--goto}'[open a file at the path on the specified line and column position]:file\:line[\:column]:_files -r \:'

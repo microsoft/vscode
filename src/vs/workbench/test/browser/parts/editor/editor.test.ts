@@ -6,18 +6,23 @@
 import assert from 'assert';
 import { EditorResourceAccessor, SideBySideEditor, EditorInputWithPreferredResource, EditorInputCapabilities, isEditorIdentifier, IResourceDiffEditorInput, IUntitledTextResourceEditorInput, isResourceEditorInput, isUntitledResourceEditorInput, isResourceDiffEditorInput, isEditorInputWithOptionsAndGroup, EditorInputWithOptions, isEditorInputWithOptions, isEditorInput, EditorInputWithOptionsAndGroup, isResourceSideBySideEditorInput, IResourceSideBySideEditorInput, isTextEditorViewState, isResourceMergeEditorInput, IResourceMergeEditorInput, IEditorPane } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
+import { toDirectoryDiffSource } from '../../../../common/editor/directoryDiff.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { workbenchInstantiationService, TestServiceAccessor, TestEditorInput, registerTestEditor, registerTestFileEditor, registerTestResourceEditor, TestFileEditorInput, createEditorPart, createEditorParts, registerTestSideBySideEditor } from '../../workbenchTestServices.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { joinPath } from '../../../../../base/common/resources.js';
+import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
+import { TestWorkingCopy } from '../../../common/workbenchTestServices.js';
 import { UntitledTextEditorInput } from '../../../../services/untitled/common/untitledTextEditorInput.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { whenEditorClosed } from '../../../../browser/editor.js';
-import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { GroupDirection, IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { EditorService } from '../../../../services/editor/browser/editorService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
@@ -645,6 +650,162 @@ suite('Workbench editor utils', () => {
 	test('whenEditorClosed (multiple custom editor)', async function () {
 		return testWhenEditorClosed(false, true, toResource.call(this, '/path/index.txt'), toResource.call(this, '/test.html'));
 	});
+
+	test('whenEditorClosed (directory diff editor)', async function () {
+		const accessor = await createServices();
+
+		const original = toResource.call(this, '/left');
+		const modified = toResource.call(this, '/right');
+		const source = toDirectoryDiffSource({ original, modified });
+		const directoryDiff = new TestFileEditorInput(source, 'testTypeId');
+		const swappedDirectoryDiff = new TestFileEditorInput(toDirectoryDiffSource({ original: modified, modified: original }), 'testTypeId');
+		const { activeGroup } = accessor.editorGroupService;
+		const otherGroup = accessor.editorGroupService.addGroup(activeGroup, GroupDirection.RIGHT);
+		await activeGroup.openEditor(swappedDirectoryDiff, { pinned: true });
+		await activeGroup.openEditor(directoryDiff, { pinned: true });
+		await otherGroup.openEditor(directoryDiff, { pinned: true });
+
+		let isClosed = false;
+		const closedPromise = accessor.instantitionService.invokeFunction(accessor => whenEditorClosed(accessor, [source])).then(() => isClosed = true);
+		const isClosedAfter = async (closing: Promise<boolean>) => {
+			await closing;
+			await timeout(0);
+			return isClosed;
+		};
+
+		assert.deepStrictEqual({
+			swapped: await isClosedAfter(activeGroup.closeEditor(swappedDirectoryDiff)),
+			oneGroup: await isClosedAfter(activeGroup.closeEditor(directoryDiff)),
+			allGroups: await isClosedAfter(otherGroup.closeEditor(directoryDiff)),
+		}, { swapped: false, oneGroup: false, allGroups: true });
+		await closedPromise;
+	});
+
+	test('whenEditorClosed (editor closed before its resource is known)', async function () {
+		const accessor = await createServices();
+
+		const resource = toResource.call(this, '/file.txt');
+		const editor = new TestFileEditorInput(resource, 'testTypeId');
+		const other = new TestFileEditorInput(toResource.call(this, '/other'), 'testTypeId');
+		const { activeGroup } = accessor.editorGroupService;
+		await activeGroup.openEditor(other, { pinned: true });
+		await activeGroup.openEditor(editor, { pinned: true });
+
+		let isClosed = false;
+		const resources = new DeferredPromise<URI[]>();
+		accessor.instantitionService.invokeFunction(accessor => whenEditorClosed(accessor, resources.p)).then(() => isClosed = true);
+		await activeGroup.closeEditor(other);
+		await activeGroup.closeEditor(editor);
+		await timeout(0);
+		const isClosedBeforeResourceIsKnown = isClosed;
+		await resources.complete([resource]);
+		await timeout(0);
+
+		assert.deepStrictEqual([isClosedBeforeResourceIsKnown, isClosed], [false, true]);
+	});
+
+	test('whenEditorClosed (directory diff editor with unsaved files)', async function () {
+		const accessor = await createServices();
+
+		const directory = toResource.call(this, '/right');
+		const source = toDirectoryDiffSource({ original: toResource.call(this, '/left'), modified: directory });
+		const directoryDiff = createUnsavedDirectoryDiff(accessor, source, joinPath(directory, 'shown'));
+		const other = new TestFileEditorInput(toResource.call(this, '/other'), 'testTypeId');
+		disposables.add(accessor.workingCopyService.registerWorkingCopy(disposables.add(new TestWorkingCopy(joinPath(directory, 'unrelated'), true))));
+		await accessor.editorService.openEditor(directoryDiff.editor, { pinned: true });
+		await accessor.editorService.openEditor(other, { pinned: true });
+
+		let isClosed = false;
+		const closedPromise = accessor.instantitionService.invokeFunction(accessor => whenEditorClosed(accessor, [source])).then(() => isClosed = true);
+		const { activeGroup } = accessor.editorGroupService;
+		await activeGroup.closeEditors([directoryDiff.editor, other]); // both close events arrive before either is handled
+		await timeout(0);
+		const isClosedBeforeSave = isClosed;
+		directoryDiff.save();
+		await closedPromise;
+
+		assert.deepStrictEqual([isClosedBeforeSave, isClosed], [false, true]);
+	});
+
+	test('whenEditorClosed (directory diff editors that showed different files)', async function () {
+		const accessor = await createServices();
+
+		const directory = toResource.call(this, '/right');
+		const source = toDirectoryDiffSource({ original: toResource.call(this, '/left'), modified: directory });
+		const outdated = createUnsavedDirectoryDiff(accessor, source, joinPath(directory, 'only shown before'));
+		const current = new TestFileEditorInput(source, 'testTypeId');
+		const { activeGroup } = accessor.editorGroupService;
+		const otherGroup = accessor.editorGroupService.addGroup(activeGroup, GroupDirection.RIGHT);
+		await activeGroup.openEditor(outdated.editor, { pinned: true });
+		await otherGroup.openEditor(current, { pinned: true });
+
+		let isClosed = false;
+		const closedPromise = accessor.instantitionService.invokeFunction(accessor => whenEditorClosed(accessor, [source])).then(() => isClosed = true);
+		await activeGroup.closeEditor(outdated.editor);
+		await otherGroup.closeEditor(current);
+		await timeout(0);
+		const isClosedBeforeSave = isClosed;
+		outdated.save();
+		await closedPromise;
+
+		assert.deepStrictEqual([isClosedBeforeSave, isClosed], [false, true]);
+	});
+
+	test('whenEditorClosed (directory diff editor that is not open once its resource is known)', async function () {
+		const accessor = await createServices();
+
+		const directory = toResource.call(this, '/right');
+		const source = toDirectoryDiffSource({ original: toResource.call(this, '/left'), modified: directory });
+		const closedWhileOpening = createUnsavedDirectoryDiff(accessor, source, joinPath(directory, 'shown'));
+		await accessor.editorService.openEditor(closedWhileOpening.editor, { pinned: true });
+
+		const errors: string[] = [];
+		const previousErrorHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(error => errors.push(error.message));
+		const closed = { closedWhileOpening: false, neverOpened: false, nothingToWaitFor: false, resourcesUnknown: false };
+		const whenClosed = (name: keyof typeof closed, resources: URI[] | Promise<URI[]>) => accessor.instantitionService.invokeFunction(accessor => whenEditorClosed(accessor, resources)).then(() => closed[name] = true);
+		try {
+			const resources = new DeferredPromise<URI[]>();
+			const closedPromise = whenClosed('closedWhileOpening', resources.p);
+			whenClosed('neverOpened', [toDirectoryDiffSource({ original: toResource.call(this, '/other'), modified: directory })]);
+			whenClosed('nothingToWaitFor', []);
+			whenClosed('resourcesUnknown', Promise.reject(new Error('Cannot read the directories')));
+			await accessor.editorGroupService.activeGroup.closeEditor(closedWhileOpening.editor);
+			await resources.complete([source]);
+			await timeout(0);
+			const closedBeforeSave = { ...closed };
+			closedWhileOpening.save();
+			await closedPromise;
+
+			assert.deepStrictEqual({ closedBeforeSave, closed, errors }, {
+				closedBeforeSave: { closedWhileOpening: false, neverOpened: true, nothingToWaitFor: true, resourcesUnknown: true },
+				closed: { closedWhileOpening: true, neverOpened: true, nothingToWaitFor: true, resourcesUnknown: true },
+				errors: ['Cannot read the directories'],
+			});
+		} finally {
+			setUnexpectedErrorHandler(previousErrorHandler);
+		}
+	});
+
+	/**
+	 * Creates the editor of a directory diff that shows an unsaved file until it is saved.
+	 */
+	function createUnsavedDirectoryDiff(accessor: TestServiceAccessor, source: URI, file: URI): { readonly editor: TestFileEditorInput; save(): void } {
+		const editor = new class extends TestFileEditorInput {
+			override readonly closeHandler = { showConfirm: () => false, confirm: async () => ConfirmResult.DONT_SAVE };
+		}(source, 'testTypeId');
+		editor.dirty = true;
+		const workingCopy = disposables.add(new TestWorkingCopy(file, true));
+		disposables.add(accessor.workingCopyService.registerWorkingCopy(workingCopy));
+
+		return {
+			editor,
+			save: () => {
+				editor.dirty = false;
+				workingCopy.setDirty(false);
+			}
+		};
+	}
 
 	async function createServices(): Promise<TestServiceAccessor> {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);

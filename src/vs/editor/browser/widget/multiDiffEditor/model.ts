@@ -40,4 +40,9 @@ export interface IDocumentDiffItem {
 	readonly contextKeys?: Record<string, ContextKeyValue>;
 	/** Identifies the diff while its resources change, such as between snapshots of a file. Defaults to its resources. */
 	readonly key?: string;
+	/**
+	 * Whether the file was renamed. Defaults to whether the paths of its resources differ, which
+	 * does not apply when the resources are in different locations without the file being renamed.
+	 */
+	readonly isRenamed?: boolean;
 }

@@ -493,7 +493,7 @@ suite('SessionChangesEditor changed files list', () => {
 				resolver = value;
 				return Disposable.None;
 			}
-			override resolve(uri: URI) { return resolver!.resolveDiffSource(uri); }
+			override resolve(uri: URI, token: CancellationToken) { return resolver!.resolveDiffSource(uri, token); }
 		}());
 		store.add(instantiationService.createInstance(ChangesMultiDiffSourceResolver));
 		toggleSessionChangesTestFilesSeparated(instantiationService.get(IStorageService));

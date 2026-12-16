@@ -5,6 +5,9 @@
 	},
 	"features": {
 		"ghcr.io/devcontainers/features/desktop-lite:": {},
+		"ghcr.io/devcontainers/features/git-lfs:1": {
+			"autoPull": false
+		},
 		"ghcr.io/devcontainers/features/rust:": {},
 		"ghcr.io/devcontainers/features/sshd:1": {}
 	},

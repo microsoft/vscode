@@ -160,6 +160,12 @@ export class DocumentDiffItemViewModel extends Disposable {
 
 	public get originalUri(): URI | undefined { return this.documentDiffItem.original?.uri; }
 	public get modifiedUri(): URI | undefined { return this.documentDiffItem.modified?.uri; }
+	public get isRenamed(): boolean {
+		if (!this.originalUri || !this.modifiedUri) {
+			return false;
+		}
+		return this.documentDiffItem.isRenamed ?? this.originalUri.path !== this.modifiedUri.path;
+	}
 	public get isBinary(): boolean {
 		const { original, modified } = this.documentDiffItem;
 		return (original !== undefined && original.textModel === undefined)

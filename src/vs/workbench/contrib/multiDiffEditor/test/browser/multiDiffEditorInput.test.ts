@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, raceCancellationError, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { Emitter, Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
 import { IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -18,11 +19,14 @@ import { ITextResourceConfigurationChangeEvent, ITextResourceConfigurationServic
 import { TestDiffProviderFactoryService } from '../../../../../editor/test/browser/diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { instantiateTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { ETAG_DISABLED, IFileStreamContent, IReadFileStreamOptions, NotModifiedSinceFileOperationError } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { ITextFileEditorModelManager, ITextFileService, TextFileOperationError, TextFileOperationResult } from '../../../../services/textfile/common/textfiles.js';
 import { MultiDiffEditorInput } from '../../browser/multiDiffEditorInput.js';
 import { IMultiDiffSourceResolverService, MultiDiffEditorItem } from '../../browser/multiDiffSourceResolverService.js';
+import { TestServiceAccessor, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { createFileStat, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 
 suite('MultiDiffEditorInput', () => {
 
@@ -64,6 +68,224 @@ suite('MultiDiffEditorInput', () => {
 			'Current Turn Changes (0 files)',
 			'Last Turn Changes (0 files)',
 		]);
+	});
+
+	test('cancels resolving the source when the input is disposed', async () => {
+		const token = new DeferredPromise<CancellationToken>();
+		const sourceResolverService = new class extends mock<IMultiDiffSourceResolverService>() {
+			override async resolve(_uri: URI, resolveToken: CancellationToken): Promise<never> {
+				token.complete(resolveToken);
+				return raceCancellationError(new Promise<never>(() => { }), resolveToken);
+			}
+		}();
+		const textFileService = new class extends mock<ITextFileService>() {
+			override readonly files = new class extends mock<ITextFileEditorModelManager>() {
+				override readonly onDidChangeDirty = Event.None;
+			}();
+		}();
+		const input = disposables.add(new MultiDiffEditorInput(
+			URI.parse('multi-diff-editor:test'),
+			'Test',
+			undefined,
+			false,
+			new class extends mock<ITextModelService>() { }(),
+			new class extends mock<ITextResourceConfigurationService>() { }(),
+			createCodeEditorServices(disposables),
+			sourceResolverService,
+			textFileService,
+		));
+
+		const viewModel = assert.rejects(input.getViewModel(), new CancellationError());
+		const { isCancellationRequested } = await token.p;
+		input.dispose();
+		await viewModel;
+
+		assert.deepStrictEqual([isCancellationRequested, (await token.p).isCancellationRequested], [false, true]);
+	});
+
+	suite('reload', () => {
+
+		const modifiedUri = URI.parse('file:///modified.ts');
+		const item = new MultiDiffEditorItem(undefined, modifiedUri, undefined);
+
+		let fileService: TestFileService & { onWillReturn: (() => Promise<void>) | undefined };
+		let sourceResolverService: { calls: string[]; resources: readonly MultiDiffEditorItem[]; onWillReturn: (() => Promise<void>) | undefined };
+		let accessor: TestServiceAccessor;
+		let input: MultiDiffEditorInput;
+
+		setup(() => {
+			fileService = new class extends TestFileService {
+				onWillReturn: (() => Promise<void>) | undefined;
+				override async readFileStream(resource: URI, options?: IReadFileStreamOptions): Promise<IFileStreamContent> {
+					const content = await super.readFileStream(resource);
+					if (options?.etag && options.etag !== ETAG_DISABLED) {
+						throw new NotModifiedSinceFileOperationError('Same size and time', createFileStat(resource));
+					}
+					await this.onWillReturn?.();
+					return content;
+				}
+			}();
+			const resolverService = sourceResolverService = new class extends mock<IMultiDiffSourceResolverService>() {
+				readonly calls: string[] = [];
+				resources: readonly MultiDiffEditorItem[] = [];
+				onWillReturn: (() => Promise<void>) | undefined;
+				override async resolve() {
+					const resources = new ValueWithChangeEvent(await this.compare('resolve'));
+					return { resources, refresh: async () => { resources.value = await this.compare('refresh'); } };
+				}
+				private async compare(call: string) {
+					this.calls.push(call);
+					const resources = this.resources;
+					await this.onWillReturn?.();
+					return resources;
+				}
+			}();
+			const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, disposables);
+			instantiationService.stub(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+			instantiationService.stub(IMultiDiffSourceResolverService, resolverService);
+			accessor = instantiationService.createInstance(TestServiceAccessor);
+			input = disposables.add(instantiationService.createInstance(MultiDiffEditorInput, URI.parse('multi-diff-editor:test'), 'Test', undefined, false));
+		});
+
+		teardown(async () => {
+			input.dispose();
+			await timeout(0); // models are disposed asynchronously
+		});
+
+		test('refreshes the source if it was resolved before', async () => {
+			await input.reload();
+			await input.getViewModel();
+			const before = input.getName();
+			sourceResolverService.resources = [item];
+			await input.reload();
+
+			assert.deepStrictEqual({ calls: sourceResolverService.calls, before, after: input.getName() }, {
+				calls: ['resolve', 'refresh'],
+				before: 'Test (0 files)',
+				after: 'Test (1 file)',
+			});
+		});
+
+		test('refreshes the source if it is still resolving', async () => {
+			const barrier = new DeferredPromise<void>();
+			sourceResolverService.onWillReturn = () => barrier.p;
+			const viewModel = input.getViewModel();
+			sourceResolverService.resources = [item];
+			const reload = input.reload();
+			barrier.complete();
+			await Promise.all([viewModel, reload]);
+
+			assert.deepStrictEqual({ calls: sourceResolverService.calls, name: input.getName() }, { calls: ['resolve', 'refresh'], name: 'Test (1 file)' });
+		});
+
+		test('resolves the source again if that failed', async () => {
+			sourceResolverService.onWillReturn = async () => { throw new Error('No permissions'); };
+			await assert.rejects(input.getViewModel(), /No permissions/);
+			sourceResolverService.onWillReturn = undefined;
+			await input.reload();
+			await input.getViewModel();
+
+			assert.deepStrictEqual({ calls: sourceResolverService.calls, name: input.getName() }, { calls: ['resolve', 'resolve'], name: 'Test (0 files)' });
+		});
+
+		test('provides no diffs after refreshing failed and then updates the same view model', async () => {
+			const viewModel = await input.getViewModel();
+			sourceResolverService.resources = [item];
+			sourceResolverService.onWillReturn = async () => { throw new Error('No permissions'); };
+			await assert.rejects(input.reload(), /No permissions/);
+			await assert.rejects(input.getViewModel(), /No permissions/);
+			sourceResolverService.onWillReturn = undefined;
+
+			// Other editor groups can still show the view model
+			assert.deepStrictEqual({ isSame: await input.getViewModel() === viewModel, name: input.getName() }, { isSame: true, name: 'Test (1 file)' });
+		});
+
+		test('reads files again that another editor opened, even if their size and time did not change', async () => {
+			sourceResolverService.resources = [item];
+			fileService.setContent('initial');
+			const reference = await accessor.textModelResolverService.createModelReference(modifiedUri);
+			fileService.setContent('changed');
+			await input.reload();
+			const content = reference.object.textEditorModel.getValue();
+			reference.dispose();
+
+			assert.strictEqual(content, 'changed');
+		});
+
+		test('reads files again that are still being read', async () => {
+			sourceResolverService.resources = [item];
+			fileService.setContent('initial');
+			const reference = await accessor.textModelResolverService.createModelReference(modifiedUri);
+
+			const barrier = new DeferredPromise<void>();
+			const didRead = new DeferredPromise<void>();
+			fileService.onWillReturn = () => {
+				didRead.complete();
+				return barrier.p;
+			};
+			fileService.setContent('outdated');
+			const firstReload = input.reload();
+			await didRead.p;
+			fileService.setContent('latest');
+			const secondReload = input.reload();
+			await timeout(0);
+			barrier.complete();
+			await Promise.all([firstReload, secondReload]);
+			const content = reference.object.textEditorModel.getValue();
+			reference.dispose();
+
+			assert.strictEqual(content, 'latest');
+		});
+
+		test('does not keep files open that could not be opened before', async () => {
+			sourceResolverService.resources = [item];
+			const barrier = new DeferredPromise<void>();
+			fileService.onWillReturn = () => barrier.p;
+			const opening = assert.rejects(accessor.textFileService.files.resolve(modifiedUri), /No permissions/);
+			await timeout(0);
+			const reload = input.reload();
+			await timeout(0);
+			fileService.onWillReturn = undefined;
+			barrier.error(new Error('No permissions'));
+			await Promise.all([opening, reload]);
+			await timeout(0);
+
+			assert.deepStrictEqual(accessor.textFileService.files.models.map(model => model.resource.toString()), []);
+		});
+	});
+
+	test('tells whether its files are dirty after it was disposed', async () => {
+		const modifiedUri = URI.parse('file:///modified.ts');
+		let isDirty = true;
+		const textFileService = new class extends mock<ITextFileService>() {
+			override readonly files = new class extends mock<ITextFileEditorModelManager>() {
+				override readonly onDidChangeDirty = Event.None;
+			}();
+			override isDirty(resource: URI) { return isDirty && resource.toString() === modifiedUri.toString(); }
+		}();
+		const input = disposables.add(new MultiDiffEditorInput(
+			URI.parse('multi-diff-editor:test'),
+			'Test',
+			[new MultiDiffEditorItem(undefined, modifiedUri, undefined)],
+			false,
+			new class extends mock<ITextModelService>() {
+				override async createModelReference(): Promise<never> { throw new TextFileOperationError('binary', TextFileOperationResult.FILE_IS_BINARY); }
+			}(),
+			new class extends mock<ITextResourceConfigurationService>() {
+				override readonly onDidChangeConfiguration = Event.None;
+				override getValue<T>(): T { return { editor: {}, diffEditor: {} } as T; }
+			}(),
+			createCodeEditorServices(disposables, new ServiceCollection([IDiffProviderFactoryService, new TestDiffProviderFactoryService()])),
+			new class extends mock<IMultiDiffSourceResolverService>() { }(),
+			textFileService,
+		));
+		await input.getViewModel();
+		input.dispose();
+
+		const isDirtyAfterDispose = input.isDirty();
+		isDirty = false;
+
+		assert.deepStrictEqual([isDirtyAfterDispose, input.isDirty()], [true, false]);
 	});
 
 	test('disposes models that finish resolving after input disposal', async () => {

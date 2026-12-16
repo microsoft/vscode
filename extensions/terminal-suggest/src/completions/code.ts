@@ -12,7 +12,7 @@ export const commonOptions: Fig.Option[] = [
 	},
 	{
 		name: ['-d', '--diff'],
-		description: 'Compare two files with each other',
+		description: 'Compare two files or two folders with each other',
 		args: [
 			{
 				name: 'file',

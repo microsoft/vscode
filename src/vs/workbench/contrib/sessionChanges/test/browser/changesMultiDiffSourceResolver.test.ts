@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, derived, IObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
@@ -85,7 +86,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 			}
 		}();
 		disposables.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, noSessions()), noManagement()));
-		const source = await resolver!.resolveDiffSource(sourceResource);
+		const source = await resolver!.resolveDiffSource(sourceResource, CancellationToken.None);
 		const observedChanges: string[][] = [];
 		const recordChanges = () => observedChanges.push(source.resources.value.map(item => item.modifiedUri!.path));
 
@@ -133,7 +134,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		// The resolver and its listeners go before the hosts they observe.
 		const resolverStore = disposables.add(new DisposableStore());
 		resolverStore.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement()));
-		const source = await resolver!.resolveDiffSource(sourceResource);
+		const source = await resolver!.resolveDiffSource(sourceResource, CancellationToken.None);
 		const observed: string[][] = [];
 		const record = () => observed.push(source.resources.value.map(item => item.modifiedUri!.path));
 
@@ -197,7 +198,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		const storageService = disposables.add(new InMemoryStorageService());
 		toggleSessionChangesTestFilesSeparated(storageService);
 		disposables.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement(), configurationService, storageService));
-		const source = await resolver!.resolveDiffSource(sourceResource);
+		const source = await resolver!.resolveDiffSource(sourceResource, CancellationToken.None);
 		const observedChanges: string[][] = [];
 		const recordChanges = () => observedChanges.push(source.resources.value.map(item => item.modifiedUri!.path));
 
@@ -256,7 +257,7 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		// The resolver and its listeners go before the hosts they observe.
 		const resolverStore = disposables.add(new DisposableStore());
 		resolverStore.add(createResolver(changesViewService, resolverService, sessionChangesService, sessionHostServiceOf(disposables, sessionsService), noManagement()));
-		const source = await resolver!.resolveDiffSource(sourceResource);
+		const source = await resolver!.resolveDiffSource(sourceResource, CancellationToken.None);
 		const observed: string[][] = [];
 		const record = () => observed.push(source.resources.value.map(item => item.modifiedUri!.path));
 

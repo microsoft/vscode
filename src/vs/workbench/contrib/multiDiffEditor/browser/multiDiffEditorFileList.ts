@@ -87,7 +87,7 @@ const enum MultiDiffFileStatus {
 }
 
 function getFileStatus(item: DocumentDiffItemViewModel): MultiDiffFileStatus {
-	if (item.modifiedUri && item.originalUri && item.modifiedUri.path !== item.originalUri.path) {
+	if (item.isRenamed) {
 		return MultiDiffFileStatus.Renamed;
 	} else if (!item.modifiedUri) {
 		return MultiDiffFileStatus.Deleted;

@@ -40,6 +40,7 @@ import { IStateService } from '../../state/node/state.js';
 import { AgentsWindowOpenSource, IAgentsWindowDraft, IAgentsWindowWorkspace, IAddRemoveFoldersRequest, INativeOpenFileRequest, INativeWindowConfiguration, IOpenEmptyWindowOptions, IPath, IPathsToWaitFor, isFileToOpen, isFolderToOpen, isWorkspaceToOpen, IWindowFolderLocation, IWindowOpenable, IWindowSettings } from '../../window/common/window.js';
 import { CodeWindow } from './windowImpl.js';
 import { IOpenConfiguration, IOpenEmptyConfiguration, IWindowsCountChangedEvent, IWindowsMainService, OpenContext, getLastFocused } from './windows.js';
+import { foldersToDiffPaths } from './windowsDiffPaths.js';
 import { findWindowOnExtensionDevelopmentPath, findWindowOnFile, findWindowOnRequestedPath, findWindowOnWorkspaceOrFolder } from './windowsFinder.js';
 import { IFolderLocationsMainService, IValidatedFolderLocation } from './folderLocationsMainService.js';
 import { IWindowState, WindowsStateHandler } from './windowsStateHandler.js';
@@ -159,6 +160,11 @@ interface IPathToOpen<T = IEditorOptions> extends IPath<T> {
 	 * The remote authority for the Code instance to open. Undefined if not remote.
 	 */
 	readonly remoteAuthority?: string;
+
+	/**
+	 * Whether the path is only considered to be a file or folder based on its name
+	 */
+	readonly isTypeGuessed?: boolean;
 
 	/**
 	 * Optional label for the recent history
@@ -925,6 +931,12 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			isRestoringPaths = true;
 		}
 
+		// When run with --diff and 2 folders, do not open the folders but treat
+		// them as paths to diff. The window will show a diff of their contents.
+		if (openConfig.diffMode && isCommandLineOrAPICall) {
+			pathsToOpen = foldersToDiffPaths(pathsToOpen);
+		}
+
 		// Handle the case of multiple folders being opened from CLI while we are
 		// not in `--add` or `--remove` mode by creating an untitled workspace, only if:
 		// - they all share the same remote authority
@@ -1421,12 +1433,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 					options: {
 						selection: lineNumber ? { startLineNumber: lineNumber, startColumn: columnNumber || 1 } : undefined
 					},
-					remoteAuthority
+					remoteAuthority,
+					isTypeGuessed: true
 				};
 			}
 		}
 
-		return { workspace: getSingleFolderWorkspaceIdentifier(uri), remoteAuthority };
+		return { workspace: getSingleFolderWorkspaceIdentifier(uri), remoteAuthority, isTypeGuessed: true };
 	}
 
 	private shouldOpenNewWindow(openConfig: IOpenConfiguration): { openFolderInNewWindow: boolean; openFilesInNewWindow: boolean } {

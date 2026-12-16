@@ -3,10 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { IValueWithChangeEvent } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import type { IDocumentDiffItem } from '../../../../editor/browser/widget/multiDiffEditor/model.js';
 import { ContextKeyValue } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 
@@ -17,19 +19,27 @@ export interface IMultiDiffSourceResolverService {
 
 	registerResolver(resolver: IMultiDiffSourceResolver): IDisposable;
 
-	resolve(uri: URI): Promise<IResolvedMultiDiffSource | undefined>;
+	/**
+	 * @param token Cancelled when the source is no longer needed, also after it was resolved.
+	 */
+	resolve(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource | undefined>;
 }
 
 export interface IMultiDiffSourceResolver {
 	canHandleUri(uri: URI): boolean;
 
-	resolveDiffSource(uri: URI): Promise<IResolvedMultiDiffSource>;
+	/**
+	 * @param token Cancelled when the source is no longer needed, also after it was resolved.
+	 */
+	resolveDiffSource(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource>;
 }
 
 export interface IResolvedMultiDiffSource {
 	readonly resources: IValueWithChangeEvent<readonly MultiDiffEditorItem[]>;
 	readonly label?: IValueWithChangeEvent<string>;
 	readonly contextKeys?: Record<string, ContextKeyValue>;
+	/** Updates the resources of a source that does not track changes on its own. */
+	refresh?(): Promise<void>;
 }
 
 export class MultiDiffEditorItem {
@@ -41,6 +51,8 @@ export class MultiDiffEditorItem {
 		readonly contextKeys?: Record<string, ContextKeyValue>,
 		/** Identifies the diff while its URIs change, unlike {@link getKey}. */
 		readonly key?: string,
+		/** Whether the file was renamed, see {@link IDocumentDiffItem.isRenamed}. */
+		readonly isRenamed?: boolean,
 	) {
 		if (!originalUri && !modifiedUri) {
 			throw new BugIndicatingError('Invalid arguments');
@@ -66,10 +78,10 @@ export class MultiDiffSourceResolverService implements IMultiDiffSourceResolverS
 		return toDisposable(() => this._resolvers.delete(resolver));
 	}
 
-	resolve(uri: URI): Promise<IResolvedMultiDiffSource | undefined> {
+	resolve(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource | undefined> {
 		for (const resolver of this._resolvers) {
 			if (resolver.canHandleUri(uri)) {
-				return resolver.resolveDiffSource(uri);
+				return resolver.resolveDiffSource(uri, token);
 			}
 		}
 		return Promise.resolve(undefined);

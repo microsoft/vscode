@@ -520,7 +520,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 				let isDeleted = false;
 				let isAdded = false;
 				let flag = '';
-				if (item.modifiedUri && item.originalUri && item.modifiedUri.path !== item.originalUri.path) {
+				if (item.isRenamed) {
 					flag = 'R';
 					isRenamed = true;
 				} else if (!item.modifiedUri) {

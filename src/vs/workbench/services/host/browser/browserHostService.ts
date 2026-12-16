@@ -10,7 +10,8 @@ import { ILayoutService } from '../../../../platform/layout/browser/layoutServic
 import { IEditorService } from '../../editor/common/editorService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWindowSettings, IWindowOpenable, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, isFileToOpen, IOpenEmptyWindowOptions, IPathData, IFileToOpen, IOpenedMainWindow, IOpenedAuxiliaryWindow } from '../../../../platform/window/common/window.js';
-import { isResourceEditorInput, pathsToEditors } from '../../../common/editor.js';
+import { isResourceEditorInput, IUntypedEditorInput, pathsToEditors } from '../../../common/editor.js';
+import { pathsToDirectoryDiffEditor } from '../../../common/editor/directoryDiff.js';
 import { whenEditorClosed } from '../../../browser/editor.js';
 import { IWorkspace, IWorkspaceProvider } from '../../../browser/web.api.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -255,6 +256,11 @@ export class BrowserHostService extends Disposable implements IHostService {
 		const foldersToAdd: IWorkspaceFolderCreationData[] = [];
 		const foldersToRemove: URI[] = [];
 
+		// Support diffMode with 2 folders: handle them like files to diff
+		if (options?.diffMode && toOpen.length === 2 && toOpen.every(isFolderToOpen)) {
+			toOpen = toOpen.map(({ folderUri, label }) => ({ fileUri: folderUri, label }));
+		}
+
 		for (const openable of toOpen) {
 			openable.label = openable.label || this.getRecentLabel(openable);
 
@@ -298,6 +304,8 @@ export class BrowserHostService extends Disposable implements IHostService {
 		if (fileOpenables.length > 0) {
 			this.withServices(async accessor => {
 				const editorService = accessor.get(IEditorService);
+				let directoryDiffSource: URI | undefined;
+				let whenDirectoryDiffOpened: Promise<unknown> | undefined;
 
 				// Support mergeMode
 				if (options?.mergeMode && fileOpenables.length === 4) {
@@ -331,25 +339,38 @@ export class BrowserHostService extends Disposable implements IHostService {
 
 				// Support diffMode
 				else if (options?.diffMode && fileOpenables.length === 2) {
-					const editors = coalesce(await pathsToEditors(fileOpenables, this.fileService, this.logService));
-					if (editors.length !== 2 || !isResourceEditorInput(editors[0]) || !isResourceEditorInput(editors[1])) {
-						return; // invalid resources
+					const directoryDiffEditor = await pathsToDirectoryDiffEditor(fileOpenables, this.fileService);
+					directoryDiffSource = directoryDiffEditor?.multiDiffSource;
+
+					let editor: IUntypedEditorInput;
+					if (directoryDiffEditor) {
+						editor = directoryDiffEditor;
+					} else {
+						const editors = coalesce(await pathsToEditors(fileOpenables, this.fileService, this.logService));
+						if (editors.length !== 2 || !isResourceEditorInput(editors[0]) || !isResourceEditorInput(editors[1])) {
+							return; // invalid resources
+						}
+
+						editor = {
+							original: { resource: editors[0].resource },
+							modified: { resource: editors[1].resource },
+							options: { pinned: true }
+						};
 					}
 
 					// Same Window: open via editor service in current window
 					if (this.shouldReuse(options, true /* file */)) {
-						editorService.openEditor({
-							original: { resource: editors[0].resource },
-							modified: { resource: editors[1].resource },
-							options: { pinned: true }
-						});
+						const whenOpened = editorService.openEditor(editor);
+						if (directoryDiffEditor) {
+							whenDirectoryDiffOpened = whenOpened;
+						}
 					}
 
 					// New Window: open into empty window
 					else {
 						const environment = new Map<string, string>();
-						environment.set('diffFileSecondary', editors[0].resource.toString());
-						environment.set('diffFilePrimary', editors[1].resource.toString());
+						environment.set('diffFileSecondary', fileOpenables[0].fileUri.toString());
+						environment.set('diffFilePrimary', fileOpenables[1].fileUri.toString());
 
 						this.doOpen(undefined, { payload: Array.from(environment.entries()) });
 					}
@@ -402,12 +423,20 @@ export class BrowserHostService extends Disposable implements IHostService {
 						const filesToWaitFor: URI[] = [];
 						if (options.mergeMode) {
 							filesToWaitFor.push(fileOpenables[3].fileUri /* [3] is the resulting merge file */);
+						} else if (directoryDiffSource) {
+							filesToWaitFor.push(directoryDiffSource);
 						} else {
 							// Support: --goto parameter where line/col got stripped from the opened editors
 							const stripLineAndColumn = options.gotoLineMode && !(options.diffMode && fileOpenables.length === 2);
 							filesToWaitFor.push(...fileOpenables.map(({ fileUri }) => stripLineAndColumn ? fileUri.with({ path: parseLineAndColumnAware(fileUri.path).path }) : fileUri));
 						}
-						await this.instantiationService.invokeFunction(accessor => whenEditorClosed(accessor, filesToWaitFor));
+
+						// ...once they opened, see whenEditorClosed
+						const resourcesToWaitFor = (async () => {
+							await whenDirectoryDiffOpened;
+							return filesToWaitFor;
+						})();
+						await this.instantiationService.invokeFunction(accessor => whenEditorClosed(accessor, resourcesToWaitFor));
 
 						// ...before deleting the wait marker file
 						await this.fileService.del(waitMarkerFileURI);
