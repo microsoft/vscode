@@ -261,7 +261,6 @@ export class DisassemblyView extends EditorPane {
 				setRowLineHeight: false,
 				openOnSingleClick: false,
 				accessibilityProvider: new AccessibilityProvider(),
-				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: (e: IDisassembledInstructionEntry) => e.instruction.address },
 				mouseSupport: false
 			}
 		)) as WorkbenchTable<IDisassembledInstructionEntry>;
@@ -367,16 +366,18 @@ export class DisassemblyView extends EditorPane {
 		this._disassembledInstructions?.layout(dimension.height);
 	}
 
-	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean) {
+	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean): Promise<boolean> {
 		let addr = this._referenceToMemoryAddress.get(instructionReference);
 		if (addr === undefined) {
 			await this.loadDisassembledInstructions(instructionReference, 0, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 2);
 			addr = this._referenceToMemoryAddress.get(instructionReference);
 		}
 
-		if (addr) {
-			this.goToAddress(addr + BigInt(offset), focus);
+		if (addr !== undefined) {
+			return this.goToAddress(addr + BigInt(offset), focus);
 		}
+
+		return false;
 	}
 
 	/** Gets the address associated with the instruction reference. */
@@ -392,7 +393,7 @@ export class DisassemblyView extends EditorPane {
 			return false;
 		}
 
-		if (!address) {
+		if (address < 0n) {
 			return false;
 		}
 

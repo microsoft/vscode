@@ -123,8 +123,15 @@ suite('Debug - Disassembly View', () => {
 		const stackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
 		const session = upcastPartial<IDebugSession>({
 			disassemble: async (reference, _offset, instructionOffset, instructionCount) => {
-				if (reference !== currentReference) {
+				if (reference === '0xdead') {
 					return undefined;
+				}
+				if (reference !== currentReference) {
+					const referenceAddress = BigInt(reference);
+					return Array.from({ length: instructionCount }, (_, index) => {
+						const offset = instructionOffset + index;
+						return { address: '0x' + (referenceAddress + BigInt(offset * 4)).toString(16), instruction: 'nop' };
+					});
 				}
 				return Array.from({ length: instructionCount }, (_, index) => {
 					const offset = instructionOffset + index;
@@ -177,5 +184,11 @@ suite('Debug - Disassembly View', () => {
 
 		model.addInstructionBreakpoint(breakpointOptions);
 		assert.ok(icon.matches(ThemeIcon.asCSSSelector(breakpoint.regular)), 'Adding a breakpoint should restore the marker');
+
+		assert.deepStrictEqual([
+			await view.goToInstructionAndOffset('0x2000', 0, true),
+			await view.goToInstructionAndOffset('0xdead', 0, true),
+			view.focusedAddressAndOffset?.address,
+		], [true, false, 0x2000n]);
 	});
 });
