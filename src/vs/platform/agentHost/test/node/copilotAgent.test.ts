@@ -31398,6 +31398,75 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('createChat fork with deferBacking defers runtime initialization until first send', async () => {
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'side-deferred-fork');
+			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
+			const sourceTurn: Turn = {
+				id: 't1',
+				state: TurnState.Complete,
+				message: { text: 'source', origin: { kind: MessageKind.User } },
+				responseParts: [],
+				usage: undefined,
+			};
+			const sideTurn: Turn = {
+				id: 't2',
+				state: TurnState.Complete,
+				message: { text: 'side', origin: { kind: MessageKind.User } },
+				responseParts: [],
+				usage: undefined,
+			};
+			const source = makeFakeChatSession(session, 'source-sdk', async () => [sourceTurn]);
+			setDefaultSessionStub(agent, AgentSession.id(session), source.fake, defaultChatUri(session));
+			const internals = agent as unknown as ChatInternals;
+			internals._forkSdkChat = async () => ({ sessionId: 'side-deferred-sdk-id', inheritedTurnId: 't1' });
+			let createSessionCalls = 0;
+			let sideRecorder: IFakeChatRecorder | undefined;
+			internals._createAgentSession = (launchPlan, _directory, _activeClient, identity) => {
+				createSessionCalls++;
+				const side = makeFakeChatSession(session, launchPlan.sessionId, async () => (
+					sideRecorder && sideRecorder.sends.length > 0 ? [sourceTurn, sideTurn] : [sourceTurn]
+				), launchPlan.shellManager);
+				Object.assign(side.fake, { resourceUri: identity?.resource, workingDirectory: launchPlan.workingDirectory });
+				sideRecorder = side.rec;
+				return side.fake;
+			};
+
+			const chatUri = URI.parse(buildChatUri(session, 'peer-side-deferred'));
+			const result = await agent.chats.createChat(chatUri, exactChatContext(session, chatUri), {
+				deferBacking: true,
+				fork: {
+					source: URI.parse(buildDefaultChatUri(session)),
+					turnId: 't1',
+					independentQueue: true,
+				},
+				workingDirectories: [URI.file('/workspace')],
+			});
+			const sessionsCreatedDuringCreate = createSessionCalls;
+
+			await agent.chats.sendMessage(chatUri, 'side', undefined, undefined, 't2', undefined, exactChatContext(session, chatUri));
+			const turns = await agent.chats.getMessages(chatUri, exactChatContext(session, chatUri));
+
+			assert.deepStrictEqual({
+				sessionsCreatedDuringCreate,
+				sessionsCreatedAfterSend: createSessionCalls,
+				sentPrompts: sideRecorder?.sends.map(send => send.prompt),
+				turns: turns.map(turn => turn.id),
+				providerData: result ? JSON.parse(result.providerData!) : undefined,
+				inheritedTurnId: result?.inheritedTurnId,
+			}, {
+				sessionsCreatedDuringCreate: 0,
+				sessionsCreatedAfterSend: 1,
+				sentPrompts: ['side'],
+				turns: ['t1', 't2'],
+				providerData: { sdkSessionId: 'side-deferred-sdk-id' },
+				inheritedTurnId: 't1',
+			});
+		});
+
 		test('sendMessage routes a turn to the targeted peer chat only', async () => {
 			const agent = createTestAgent(disposables);
 			afterTest(() => disposeAgent(agent));

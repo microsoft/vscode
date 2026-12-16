@@ -8031,7 +8031,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			const resolved = this._resolveExplicitChatContext(chat, context);
 			this._captureChatCredential(resolved);
-			if (options.deferBacking) {
+			if (options.deferBacking && !options.fork) {
 				return await this._reserveChatBacking(chat, context, options);
 			}
 			if (options.importConversation) {
@@ -10979,37 +10979,45 @@ export class CopilotAgent extends Disposable implements IAgent {
 			forkTiming?.startStage('client');
 			const client = await this._ensureClientForChat(chat, workingDirectory);
 			const chatSdkId = generateUuid();
-			// Chat backings share the owning session's ActiveClient so that
-			// client tool / customization updates (which are keyed by the
-			// session URI via the active-client handles) reach the addressed
-			// SDK chat. Keying it by the chat URI instead would
-			// snapshot empty/stale tools and never see subsequent updates, and
-			// would also leak (nothing disposes a chat-keyed ActiveClient).
-			// Discovery, though, is the chat's own: it anchors to the chat's
-			// working directory, not to the session's folders.
-			forkTiming?.startStage('customizationAnchors');
-			const anchors = await this._getSessionCustomizationAnchors(session, context.sessionSettings);
-			const activeClient = this._getOrCreateActiveClient(session, anchors.directory ?? workingDirectory);
-			if (anchors.applyAdditional) {
-				activeClient.pluginController.setAdditionalDirectories(anchors.additionalDirectories);
-			}
-			// Held until the chat's entry holds it so the set is discovered only once.
-			forkTiming?.startStage('customizationDiscovery');
-			anchor = await this._acquireChatCustomizationAnchor(activeClient, workingDirectory, undefined, context.workspaceless);
-			forkTiming?.startStage('customizationSnapshot');
-			const snapshot = await activeClient.snapshot(chatKey, anchor?.object, agent?.uri);
-			const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, session, chat, context.resource, workingDirectory) : undefined;
+			const deferRuntime = !!fork && options.deferBacking === true && !fork.turnIdMapping && !options.isEphemeral;
 			// The database copy lands in the storage scope Agent Host chose for
 			// this chat, which is also the scope its runtime reads and writes.
 			const storageScope = context.resource;
 			// The host-owned flag resume reads too, so this chat's system prompt matches its parent's and survives resume.
 			const workspaceless = context.workspaceless;
 
+			let activeClient: ActiveClient | undefined;
+			let snapshot: IActiveClientSnapshot | undefined;
+			let shellManager: ShellManager | undefined;
+			if (!deferRuntime) {
+				// Chat backings share the owning session's ActiveClient so that
+				// client tool / customization updates (which are keyed by the
+				// session URI via the active-client handles) reach the addressed
+				// SDK chat. Keying it by the chat URI instead would
+				// snapshot empty/stale tools and never see subsequent updates, and
+				// would also leak (nothing disposes a chat-keyed ActiveClient).
+				// Discovery, though, is the chat's own: it anchors to the chat's
+				// working directory, not to the session's folders.
+				forkTiming?.startStage('customizationAnchors');
+				const anchors = await this._getSessionCustomizationAnchors(session, context.sessionSettings);
+				activeClient = this._getOrCreateActiveClient(session, anchors.directory ?? workingDirectory);
+				if (anchors.applyAdditional) {
+					activeClient.pluginController.setAdditionalDirectories(anchors.additionalDirectories);
+				}
+				// Held until the chat's entry holds it so the set is discovered only once.
+				forkTiming?.startStage('customizationDiscovery');
+				anchor = await this._acquireChatCustomizationAnchor(activeClient, workingDirectory, undefined, context.workspaceless);
+				forkTiming?.startStage('customizationSnapshot');
+				snapshot = await activeClient.snapshot(chatKey, anchor?.object, agent?.uri);
+				shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, session, chat, context.resource, workingDirectory) : undefined;
+			}
+
 			// Forking: mint the new chat's backing by forking the source chat's
 			// SDK conversation at the requested turn (copying its database into
-			// this chat's storage scope), then resume it. Otherwise spin up a
-			// fresh empty chat.
-			let launchPlan: CopilotSessionLaunchPlan;
+			// this chat's storage scope), then resume it (or defer resume to
+			// first send when `deferRuntime` is set). Otherwise spin up a fresh
+			// empty chat.
+			let launchPlan: CopilotSessionLaunchPlan | undefined;
 			let sdkSessionId: string;
 			let inheritedTurnId: string | undefined;
 			let sourceEntry: CopilotAgentSession | undefined;
@@ -11025,23 +11033,25 @@ export class CopilotAgent extends Disposable implements IAgent {
 				const forked = await this._forkSdkChat(client, sourceEntry, fork.turnId, this._sessionDataService.getSessionDataDir(storageScope), forkTiming);
 				sdkSessionId = forked.sessionId;
 				inheritedTurnId = forked.inheritedTurnId;
-				forkTiming?.startStage('runtimeConfiguration');
-				launchPlan = {
-					kind: 'resume',
-					client,
-					extensionSdkPath: this._extensionSdkPathByClient.get(client),
-					sessionId: sdkSessionId,
-					workingDirectory,
-					resolvedAgentName: undefined,
-					snapshot,
-					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
-					activeClientToolSet: activeClient.toolSet,
-					shellManager,
-					...this._getSessionCredentials(chat),
-					workspaceless,
-					fallback: { model, longContextWindow: this._longContextWindowFor(model?.id), freeLongContext: this._isFreeLongContext(model?.id) },
-					...(options.isEphemeral ? { isEphemeral: true } : {}),
-				};
+				if (!deferRuntime) {
+					forkTiming?.startStage('runtimeConfiguration');
+					launchPlan = {
+						kind: 'resume',
+						client,
+						extensionSdkPath: this._extensionSdkPathByClient.get(client),
+						sessionId: sdkSessionId,
+						workingDirectory,
+						resolvedAgentName: undefined,
+						snapshot: snapshot!,
+						disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot!),
+						activeClientToolSet: activeClient!.toolSet,
+						shellManager,
+						...this._getSessionCredentials(chat),
+						workspaceless,
+						fallback: { model, longContextWindow: this._longContextWindowFor(model?.id), freeLongContext: this._isFreeLongContext(model?.id) },
+						...(options.isEphemeral ? { isEphemeral: true } : {}),
+					};
+				}
 			} else {
 				sdkSessionId = chatSdkId;
 				launchPlan = {
@@ -11051,9 +11061,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 					sessionId: chatSdkId,
 					workingDirectory,
 					resolvedAgentName: undefined,
-					snapshot,
-					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
-					activeClientToolSet: activeClient.toolSet,
+					snapshot: snapshot!,
+					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot!),
+					activeClientToolSet: activeClient!.toolSet,
 					shellManager,
 					...this._getSessionCredentials(chat),
 					workspaceless,
@@ -11080,25 +11090,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 				}
 			}
 
-			let agentSession: CopilotAgentSession | undefined;
-			let remapped: Promise<void> | undefined;
-			try {
-				forkTiming?.startStage('runtimeInitialization');
-				agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
-				const initializingSession = agentSession;
-				// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
-				remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
-				remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
-				await this._initializeAndRegisterSession(initializingSession, () => {
-					this._throwIfClientReplaced(client, initializingSession);
-					this._registerLiveChat(chat, initializingSession, activeClient);
-				}, async () => {
-					if (remapped) {
-						forkTiming?.startStage('remapTurnIds');
-						await remapped;
-					}
-					forkTiming?.startStage('runtimeRegistration');
-				});
+			if (deferRuntime) {
+				// The forked SDK session already exists on disk; defer resuming its
+				// runtime until the first send so the chat surfaces immediately.
+				this._copilotChatDiscovery.ignoreSession(sdkSessionId);
 				forkTiming?.startStage('recordBacking');
 				const backing: IPersistedChat = {
 					sdkSessionId,
@@ -11111,12 +11106,46 @@ export class CopilotAgent extends Disposable implements IAgent {
 					...(inheritedTurnId !== undefined ? { inheritedTurnId } : {}),
 					...this._chatBackingResult(sessionId, backing),
 				};
-				this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? ' (forked)' : ''}`);
-			} catch (error) {
-				// The creation queue is released next, so the copied database is no longer written to after this.
-				await remapped?.catch(() => { /* The creation's own error is reported. */ });
-				agentSession?.dispose();
-				throw error;
+				this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()} (forked, deferred runtime)`);
+			} else {
+				let agentSession: CopilotAgentSession | undefined;
+				let remapped: Promise<void> | undefined;
+				try {
+					forkTiming?.startStage('runtimeInitialization');
+					agentSession = this._createAgentSession(launchPlan!, workingDirectory, activeClient!, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
+					const initializingSession = agentSession;
+					// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
+					remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
+					remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
+					await this._initializeAndRegisterSession(initializingSession, () => {
+						this._throwIfClientReplaced(client, initializingSession);
+						this._registerLiveChat(chat, initializingSession, activeClient!);
+					}, async () => {
+						if (remapped) {
+							forkTiming?.startStage('remapTurnIds');
+							await remapped;
+						}
+						forkTiming?.startStage('runtimeRegistration');
+					});
+					forkTiming?.startStage('recordBacking');
+					const backing: IPersistedChat = {
+						sdkSessionId,
+						...(model ? { model } : {}),
+						...(agent ? { agent } : {}),
+					};
+					this._chatBackings.set(chatKey, backing);
+					result = {
+						...(inheritsFromOtherSession ? { resolvedWorkingDirectory: workingDirectory, ...(project ? { project } : {}) } : {}),
+						...(inheritedTurnId !== undefined ? { inheritedTurnId } : {}),
+						...this._chatBackingResult(sessionId, backing),
+					};
+					this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? ' (forked)' : ''}`);
+				} catch (error) {
+					// The creation queue is released next, so the copied database is no longer written to after this.
+					await remapped?.catch(() => { /* The creation's own error is reported. */ });
+					agentSession?.dispose();
+					throw error;
+				}
 			}
 
 			if (inheritsFromOtherSession) {
