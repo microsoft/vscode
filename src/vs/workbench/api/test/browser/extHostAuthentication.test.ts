@@ -10,7 +10,7 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { IAuthorizationServerMetadata } from '../../../../base/common/oauth.js';
+import { IAuthorizationServerMetadata, IAuthorizationTokenResponse } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -80,6 +80,13 @@ suite('DynamicAuthProvider', () => {
 			this.generateNewClientIdCalls++;
 			this._clientId = `client-id-${this.generateNewClientIdCalls}`;
 			this.onDidGenerateNewClientId.fire();
+		}
+
+		/**
+		 * Lets the next `createSession` succeed with this token, without a browser.
+		 */
+		signInWith(token: IAuthorizationTokenResponse): void {
+			this._createFlows.unshift({ label: 'Test', handler: async () => token });
 		}
 
 		override dispose(): void {
@@ -431,6 +438,23 @@ suite('DynamicAuthProvider', () => {
 				refreshTokensUsed: ['refresh-0', 'refresh-1'],
 				accessTokens: [accessToken(2)],
 				storedRefreshTokens: ['refresh-2'],
+			});
+		});
+
+		test('two windows that sign in at the same time both keep their session', async () => {
+			const application = createApplication([]);
+			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application }));
+			windows[0].signInWith({ access_token: accessToken(1), token_type: 'Bearer', scope: 'read' });
+			windows[1].signInWith({ access_token: accessToken(2), token_type: 'Bearer', scope: 'write' });
+
+			const created = await Promise.all([windows[0].createSession(['read'], {}), windows[1].createSession(['write'], {})]);
+
+			assert.deepStrictEqual({
+				created: created.map(session => session.scopes),
+				stored: application.tokens.map(token => token.scope),
+			}, {
+				created: [['read'], ['write']],
+				stored: ['read', 'write'],
 			});
 		});
 
