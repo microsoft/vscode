@@ -1499,19 +1499,32 @@ suite('CopilotConnectorsService', () => {
 		}
 	}
 
-	test('fails as declined once a pending connection returns to not connected, ignoring stale state right after the PUT', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+	test('fails as declined once a pending connection stays not connected, ignoring stale state right after the PUT', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 		const fixture = createFixture([
 			connectionResponse('not_connected'),
 			{ body: { status: 'Unauthenticated', provisioning_state: 'Succeeded', consent_link: 'https://github.com/settings/copilot/connectors/mail' } },
 			connectionResponse('not_connected'),
 			connectionResponse('pending'),
-			connectionResponse('not_connected'),
+			...Array.from({ length: 6 }, () => connectionResponse('not_connected')),
 		]);
 
 		assert.deepStrictEqual(await connectOutcome(fixture), {
 			error: 'Authorization for mail connector was declined.',
-			requests: 5,
+			requests: 10,
 		});
+	}));
+
+	test('a brief not connected state between pending and connected still succeeds', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+		const fixture = createFixture([
+			connectionResponse('not_connected'),
+			{ body: { status: 'Unauthenticated', provisioning_state: 'Succeeded', consent_link: 'https://github.com/settings/copilot/connectors/mail' } },
+			connectionResponse('pending'),
+			connectionResponse('not_connected'),
+			connectionResponse('not_connected'),
+			connectionResponse('connected'),
+		]);
+
+		assert.deepStrictEqual(await connectOutcome(fixture), { requests: 6 });
 	}));
 
 	test('fails immediately when the connection enters error', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
