@@ -149,7 +149,7 @@
  * prompt text aligns with the title and the prompts below. */
 .agent-sessions-workbench .prompt-timeline-sticky-content,
 .sessions-chat .prompt-timeline-sticky-content {
-	max-width: var(--session-view-centered-content-max-width, 950px);
+	max-width: var(--session-view-centered-content-max-width, var(--chat-max-content-width, 950px));
 	padding: 0 10px;
 }
 

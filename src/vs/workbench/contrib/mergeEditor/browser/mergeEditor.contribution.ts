@@ -46,7 +46,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 		'mergeEditor.diffAlgorithm': {
 			type: 'string',
 			enum: ['legacy', 'advanced', 'advanced-external', 'advanced-wasm'],
-			default: 'advanced',
+			default: 'advanced-wasm',
 			markdownEnumDescriptions: [
 				localize('diffAlgorithm.legacy', "Uses the legacy diffing algorithm."),
 				localize('diffAlgorithm.advanced', "Uses the advanced diffing algorithm."),

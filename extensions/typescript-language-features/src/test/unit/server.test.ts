@@ -5,7 +5,6 @@
 
 import * as assert from 'assert';
 import * as fs from 'fs';
-import 'mocha';
 import * as path from 'path';
 import * as stream from 'stream';
 import { Logger } from '../../logging/logger';

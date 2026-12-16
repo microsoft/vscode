@@ -596,6 +596,88 @@ app.on('ready', async () => {
 		}
 	});
 
+	// Drives a real main-process BrowserView through steps and returns its private-session screencast commands.
+	ipcMain.handle('vscode:test-browser-view-frame-capture', async (_event, steps) => {
+		const [{ BrowserView }, { Event }, { NullLogService }, { NullTelemetryService }] = await Promise.all([
+			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/browserView/electron-main/browserView.js`)).href),
+			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/base/common/event.js`)).href),
+			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/log/common/log.js`)).href),
+			import(url.pathToFileURL(path.join(__dirname, `../../../${outDir}/vs/platform/telemetry/common/telemetryUtils.js`)).href),
+		]);
+		const win = new BrowserWindow({ show: false });
+		const codeWindow = { win, config: undefined, onDidClose: Event.None, onWillLoad: Event.None };
+		const browserSession = {
+			electronSession: session.fromPartition('vscode-test-browser-view-frame-capture'),
+			network: undefined,
+			permissions: { onDidRequestPermission: Event.None, onDidRequestDevice: Event.None, onDidChange: Event.None, serialize: () => ({}) },
+			trust: { installCertErrorHandler() { }, getCertificateError() { return undefined; } },
+			remote: { proxy: undefined },
+			history: { add() { } },
+		};
+		const view = new BrowserView('frame-capture-test', { windowId: win.id }, { type: 'agent', sessionId: 'test' }, undefined, browserSession,
+			() => { throw new Error('Not supported'); }, () => { }, undefined,
+			{ getWindowById: () => codeWindow }, {}, new NullLogService(), NullTelemetryService);
+		/** @type {unknown[]} */
+		const commands = [];
+		/** @type {unknown[][]} */
+		const snapshots = [];
+		/** @type {Set<Promise<unknown>>} */
+		const pending = new Set();
+		/** @type {(() => void)[]} */
+		const held = [];
+		let toHold = 0;
+		const interceptor = view.debugger.registerCommandInterceptor((method, params, cdpSession) => {
+			if (cdpSession || (method !== 'Page.startScreencast' && method !== 'Page.stopScreencast')) {
+				return undefined;
+			}
+			commands.push(params ? [method, params] : method);
+			const release = toHold > 0 ? new Promise(resolve => held.push(() => resolve(undefined))) : Promise.resolve();
+			toHold = Math.max(0, toHold - 1);
+			const result = release.then(() => view.debugger.sendCommandRaw(method, params));
+			pending.add(result);
+			result.finally(() => pending.delete(result)).catch(() => { });
+			return result;
+		});
+		const waitUntil = async (/** @type {() => boolean} */ condition) => {
+			for (let idleTicks = 0, count = -1; idleTicks < 3;) {
+				await new Promise(resolve => setTimeout(resolve, 10));
+				idleTicks = condition() && commands.length === count ? idleTicks + 1 : 0;
+				count = commands.length;
+			}
+		};
+		try {
+			await view.webContents.loadURL('about:blank');
+			const connection = await view.debugger.attach();
+			await connection.sendCommand('Page.enable');
+			for (const step of steps) {
+				const [name, arg] = step.split(' ');
+				switch (name) {
+					case 'activate': case 'deactivate':
+						await connection.sendCommand('Page.setInterceptFileChooserDialog', { enabled: name === 'activate' });
+						break;
+					case 'show':
+						view.setVisible(true);
+						view.layout({ windowId: win.id, x: 0, y: 0, width: 800, height: 600, zoomFactor: 1, cornerRadius: 0 });
+						break;
+					case 'hide': view.setVisible(false); break;
+					case 'dispose': view.dispose(); break;
+					case 'hold': toHold = Number(arg); break;
+					case 'release': held.shift()?.(); break;
+					case 'waitFor': await waitUntil(() => commands.length >= Number(arg)); break;
+					case 'settle': await waitUntil(() => pending.size === 0); break;
+					case 'snapshot': snapshots.push([...commands]); break;
+					default: throw new Error(`Unknown step: ${step}`);
+				}
+			}
+			return { commands, snapshots };
+		} finally {
+			held.splice(0).forEach(release => release());
+			interceptor.dispose();
+			view.dispose();
+			win.destroy();
+		}
+	});
+
 	// needed when loading resources from the renderer, e.g xterm.js or the encoding lib
 	session.defaultSession.protocol.handle('vscode-file', request => {
 		const fileUrl = new URL(request.url.replace(/^vscode-file:/, 'file:'));

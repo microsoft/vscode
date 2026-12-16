@@ -9,7 +9,7 @@ import { OpenEditor, ISortOrderConfiguration } from '../common/files.js';
 import { EditorResourceAccessor, SideBySideEditor, IEditorIdentifier } from '../../../common/editor.js';
 import { List } from '../../../../base/browser/ui/list/listWidget.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { ExplorerItem } from '../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../common/explorerModel.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { AsyncDataTree } from '../../../../base/browser/ui/tree/asyncDataTree.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
@@ -109,7 +109,7 @@ export function getResourceForCommand(commandArg: unknown, editorService: IEdito
 
 	const focus = getFocus(listService);
 	if (focus instanceof ExplorerItem) {
-		return focus.resource;
+		return focus instanceof LargeFolderExplorerItem ? undefined : focus.resource;
 	} else if (focus instanceof OpenEditor) {
 		return focus.getResource();
 	}

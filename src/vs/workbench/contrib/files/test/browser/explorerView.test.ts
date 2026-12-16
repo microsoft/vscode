@@ -9,10 +9,14 @@ import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
-import { CompressedNavigationController, ExplorerDataSource, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
+import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
@@ -23,7 +27,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
-import { joinPath } from '../../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -35,6 +39,8 @@ import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContain
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
 import { IExplorerService } from '../../browser/files.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/labels.js';
+import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
+import { IDecorationData, IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { LabelService } from '../../../../services/label/common/labelService.js';
@@ -130,10 +136,10 @@ suite('Files - ExplorerView', () => {
 		const root = new ExplorerItem(alternate, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
 		const child = new ExplorerItem(URI.file('/work/project-alt/a'), fileService, configService, NullFilesConfigurationService, root, false, false, false, false, 'a', 0, false);
 		const staleRoot = new ExplorerItem(primary, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
-		const switchedLabels = [renderer.getAriaLabel(root), renderer.getAriaLabel(child), renderer.getAriaLabel(staleRoot)];
+		const switchedLabels = [root, child, staleRoot].map(item => renderer.getAriaLabel(item).get());
 		switched = false;
 		assert.deepStrictEqual(
-			[switchedLabels, renderer.getAriaLabel(root)],
+			[switchedLabels, renderer.getAriaLabel(root).get()],
 			[['project (Alternate · feature/x)', 'a', 'project'], 'project']);
 	});
 
@@ -147,7 +153,79 @@ suite('Files - ExplorerView', () => {
 			undefined!));
 		const roots = folders.map((uri, index) => new ExplorerItem(uri, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, `name${index}`, 0, false));
 
-		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root)), ['name0', 'name1']);
+		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root).get()), ['name0', 'name1']);
+	});
+
+	test('large folder row announces both the expansion action and its warning', () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, $('div'), labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const folder = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const warning = new LargeFolderExplorerItem(fileService, configService, NullFilesConfigurationService, folder);
+
+		assert.strictEqual(renderer.getAriaLabel(warning).get(), `${warning.name}. ${warning.warning}`);
+	});
+
+	test('decoration changes update existing file rows and compact folder active descendants', async () => {
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => new TestConfigurationService({ explorer: { decorations: { badges: true, colors: true } } })
+		}, ds);
+		instantiationService.stub(IExplorerService, { isEditable: () => false, getEditableData: () => undefined, isCut: () => false });
+		const decorations = ds.add(instantiationService.createInstance(DecorationsService));
+		instantiationService.stub(IDecorationsService, decorations);
+		const changes = ds.add(new Emitter<readonly URI[]>());
+		const root = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const src = new ExplorerItem(joinPath(root.resource, 'src'), fileService, configService, NullFilesConfigurationService, root, true);
+		const lib = new ExplorerItem(joinPath(src.resource, 'lib'), fileService, configService, NullFilesConfigurationService, src, true);
+		const file = new ExplorerItem(joinPath(lib.resource, 'app.ts'), fileService, configService, NullFilesConfigurationService, lib);
+		root.addChild(src);
+		src.addChild(lib);
+		lib.addChild(file);
+		let decoration: IDecorationData | undefined;
+		ds.add(decorations.registerDecorationsProvider({
+			label: 'Test',
+			onDidChange: changes.event,
+			provideDecorations: uri => isEqual(uri, file.resource) ? decoration : undefined,
+		}));
+
+		const container = dom.append(document.body, $('div'));
+		ds.add(toDisposable(() => container.remove()));
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const tree = ds.add(instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem, ExplorerItem, FuzzyScore>,
+			'ExplorerAriaTest', container, new ExplorerDelegate(), new ExplorerCompressionDelegate(), [renderer],
+			{ hasChildren: item => item.isDirectory, getChildren: item => item.children.values() },
+			{ compressionEnabled: true, collapseByDefault: () => false, accessibilityProvider: renderer }));
+		tree.layout(300, 400);
+		await tree.setInput(root);
+
+		const rows = [...container.querySelectorAll('.monaco-list-row')];
+		const snapshot = () => [...rows, ...renderer.getCompressedNavigationController(lib)![0].labels].map(element => element.getAttribute('aria-label'));
+		const update = async (data: IDecorationData | undefined) => {
+			const rendered = Event.toPromise(labels.onDidChangeDecorations);
+			decoration = data;
+			changes.fire([file.resource]);
+			await rendered;
+		};
+		const plain = ['lib', 'app.ts', 'src', 'lib, compact, src'];
+		const initial = snapshot();
+		await update({ ariaLabel: '1 error', bubble: true, bubbleAriaLabel: 'contains errors' });
+		const withError = snapshot();
+		await update({ ariaLabel: '2 warnings', bubble: true, bubbleAriaLabel: 'contains warnings' });
+		const withWarnings = snapshot();
+		tree.collapse(lib);
+		await update(undefined);
+		const collapsed = rows[0].getAttribute('aria-label');
+		await tree.expand(lib);
+		const reopened = [...container.querySelectorAll('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
+		assert.deepStrictEqual([initial, withError, withWarnings, collapsed, reopened], [
+			plain,
+			['lib, contains errors', 'app.ts, 1 error', 'src, contains errors', 'lib, compact, src, contains errors'],
+			['lib, contains warnings', 'app.ts, 2 warnings', 'src, contains warnings', 'lib, compact, src, contains warnings'],
+			'lib',
+			['lib', 'app.ts'],
+		]);
 	});
 
 	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
@@ -347,6 +425,76 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('keeps focus visible without a selection fill after deselecting a focused row', () => {
+			const list = tree.getHTMLElement();
+			const container = list.parentElement!;
+			container.classList.add('monaco-workbench');
+			container.style.color = '#222222';
+			container.querySelector('.explorer-folders-view')!.appendChild(list);
+			// The hidden test window never matches :focus, so mirror the loaded production stylesheets with it mapped to a class.
+			const emulateFocus = (css: string) => css.replace(/:focus(?![-\w])/g, '.explorer-test-focus');
+			const productionSheets = [...mainWindow.document.styleSheets].filter(sheet => {
+				try {
+					return !sheet.disabled && !!sheet.cssRules;
+				} catch {
+					return false;
+				}
+			});
+			const flatten = (sheet: CSSStyleSheet): string => [...sheet.cssRules].map(rule => rule instanceof CSSImportRule ? (rule.styleSheet ? flatten(rule.styleSheet) : '') : rule.cssText).join('\n');
+			const production = document.head.appendChild($('style'));
+			production.textContent = emulateFocus(productionSheets.map(flatten).join('\n'));
+			productionSheets.forEach(sheet => sheet.disabled = true);
+			const style = document.head.appendChild($('style'));
+			ds.add(toDisposable(() => {
+				style.remove();
+				production.remove();
+				productionSheets.forEach(sheet => sheet.disabled = false);
+			}));
+			const registry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
+			const applyTheme = (colors: { focusBackground: string; focusOutline: string; sideBarBackground?: string }) => {
+				const theme = ColorThemeData.createUnloadedTheme('vs', {
+					'list.activeSelectionBackground': '#555555',
+					'list.activeSelectionForeground': '#ffffff',
+					'list.focusBackground': colors.focusBackground,
+					'list.focusForeground': '#ffffff',
+					'list.focusOutline': colors.focusOutline,
+					'list.highlightForeground': '#0066bf',
+					'list.focusHighlightForeground': '#aaddff',
+					'list.inactiveSelectionIconForeground': '#ffffff',
+					'sideBar.background': colors.sideBarBackground ?? '#f3f3f3',
+					'panel.background': '#ffffff',
+				});
+				style.textContent = emulateFocus(generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code);
+			};
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			tree.domFocus();
+			list.classList.add('explorer-test-focus');
+			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
+			const twistie = row.appendChild($('span.monaco-tl-twistie.codicon'));
+			const read = () => {
+				const { backgroundColor, color, outlineColor, outlineStyle, outlineWidth } = mainWindow.getComputedStyle(row);
+				return { backgroundColor, color, outline: `${outlineColor} ${outlineStyle} ${outlineWidth}`, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
+			};
+
+			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
+			const selected = read();
+			tree.setSelection([]);
+			const deselected = read();
+			applyTheme({ focusBackground: '#333333', focusOutline: '#007acc' });
+			const distinctFocusFill = read();
+			applyTheme({ focusBackground: '#555555', focusOutline: '#ffffff', sideBarBackground: '#ffffff' });
+			const invisibleOutline = read();
+
+			assert.deepStrictEqual({ selected, deselected, distinctFocusFill, invisibleOutline }, {
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)', twistie: 'rgb(34, 34, 34)' },
+				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+			});
 		});
 
 		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {

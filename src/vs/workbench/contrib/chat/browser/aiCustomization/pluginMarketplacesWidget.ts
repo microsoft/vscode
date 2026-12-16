@@ -10,11 +10,13 @@ import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListRenderer } from '../../../../../base/browser/ui/list/list.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { Action, IAction, Separator } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { autorun, derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -62,6 +64,7 @@ interface IMarketplaceTemplate {
 	readonly name: HTMLElement;
 	readonly source: HTMLElement;
 	readonly description: HTMLElement;
+	readonly autoUpdate: HTMLElement;
 	readonly toolbar: WorkbenchToolBar;
 	readonly store: DisposableStore;
 	readonly elementStore: DisposableStore;
@@ -86,6 +89,7 @@ export class PluginMarketplacesWidget extends Disposable {
 	private height = 0;
 	private width = 0;
 	private readonly pending = new Set<string>();
+	private readonly autoUpdateSwitches = new Map<string, Switch>();
 
 	constructor(
 		private readonly goBack: () => void,
@@ -156,16 +160,18 @@ export class PluginMarketplacesWidget extends Disposable {
 				const name = DOM.append(text, DOM.$('.marketplace-list-item-name'));
 				const source = DOM.append(text, DOM.$('.marketplace-list-item-description'));
 				const description = DOM.append(text, DOM.$('.marketplace-list-item-description'));
+				const autoUpdate = DOM.append(container, DOM.$('.marketplace-list-item-auto-update'));
 				const store = new DisposableStore();
 				const elementStore = store.add(new DisposableStore());
 				const toolbar = store.add(instantiationService.createInstance(WorkbenchToolBar, DOM.append(container, DOM.$('.marketplace-list-item-actions')), { hoverDelegate: this.hoverDelegate }));
-				return { name, source, description, toolbar, store, elementStore };
+				return { name, source, description, autoUpdate, toolbar, store, elementStore };
 			},
 			renderElement: (entry, _index, template) => {
 				template.elementStore.clear();
 				template.name.textContent = entry.marketplace.label;
 				template.source.textContent = entry.marketplace.source;
 				template.description.textContent = entry.description;
+				this.renderAutoUpdate(entry, template.autoUpdate, template.elementStore);
 				template.toolbar.setActions([], this.getActions(entry, template.elementStore));
 				template.elementStore.add(this.hoverService.setupDelayedHoverAtMouse(template.name, { content: this.getEntryLabel(entry) }));
 				template.elementStore.add(this.hoverService.setupDelayedHoverAtMouse(template.source, { content: entry.marketplace.source }));
@@ -266,7 +272,55 @@ export class PluginMarketplacesWidget extends Disposable {
 	}
 
 	private getEntryLabel(entry: IMarketplaceEntry): string {
-		return [entry.marketplace.label, entry.marketplace.source, entry.description].filter(Boolean).join('. ');
+		const marketplace = entry.marketplace;
+		return [marketplace.label, marketplace.source, entry.description, marketplace.autoUpdateManaged ? this.getManagedAutoUpdateLabel(marketplace) : ''].filter(Boolean).join('. ');
+	}
+
+	private getManagedAutoUpdateLabel(marketplace: ICustomizationMarketplace): string {
+		return marketplace.autoUpdate
+			? localize('marketplaces.autoUpdateManagedOn', "Auto update on, managed by your admin")
+			: localize('marketplaces.autoUpdateManagedOff', "Auto update off, managed by your admin");
+	}
+
+	private renderAutoUpdate(entry: IMarketplaceEntry, container: HTMLElement, store: DisposableStore): void {
+		DOM.clearNode(container);
+		const { marketplace, operations } = entry;
+		if (marketplace.autoUpdateManaged) {
+			DOM.append(container, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
+			DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, marketplace.autoUpdate
+				? localize('marketplaces.autoUpdateOn.label', "Auto Update On")
+				: localize('marketplaces.autoUpdateOff.label', "Auto Update Off")));
+			store.add(this.hoverService.setupDelayedHoverAtMouse(container, { content: this.getManagedAutoUpdateLabel(marketplace) }));
+			return;
+		}
+		// Only marketplaces the user added, which are the removable ones, get a switch.
+		if (!entry.removable || marketplace.autoUpdate === undefined || !operations.setAutoUpdate) {
+			return;
+		}
+		DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, localize('marketplaces.autoUpdate', "Auto Update")));
+		const toggle = store.add(new Switch({
+			checked: marketplace.autoUpdate,
+			ariaLabel: localize('marketplaces.autoUpdateAria', "Auto update plugins from {0}", marketplace.label),
+			title: localize('marketplaces.autoUpdateTitle', "Update installed plugins from this marketplace when a chat session starts"),
+			disabled: this.pending.has(entry.id),
+		}));
+		this.autoUpdateSwitches.set(entry.id, toggle);
+		store.add(toDisposable(() => this.autoUpdateSwitches.delete(entry.id)));
+		container.appendChild(toggle.domNode);
+		// Keep Enter and Space on the switch from also opening the row.
+		store.add(DOM.addDisposableListener(toggle.domNode, DOM.EventType.KEY_DOWN, event => {
+			if (event.key === 'Enter' || event.key === ' ') {
+				event.stopPropagation();
+			}
+		}));
+		store.add(toggle.onChange(enabled => {
+			void this.runEntry(entry, async () => {
+				await operations.setAutoUpdate?.(marketplace.id, enabled);
+				status(enabled
+					? localize('marketplaces.autoUpdateOn', "Auto update turned on for {0}.", marketplace.label)
+					: localize('marketplaces.autoUpdateOff', "Auto update turned off for {0}.", marketplace.label));
+			});
+		}));
 	}
 
 	private updateSearchAriaLabel(): void {
@@ -391,14 +445,24 @@ export class PluginMarketplacesWidget extends Disposable {
 		if (!this.isCurrentEntry(entry) || this.pending.has(entry.id)) {
 			return;
 		}
+		const switchFocused = this.autoUpdateSwitches.get(entry.id)?.domNode === DOM.getActiveElement();
 		this.pending.add(entry.id);
 		this.render();
+		if (switchFocused) {
+			// The pending switch is disabled, so keep keyboard focus on its row until it can be used again.
+			this.tree.setFocus([entry]);
+			this.tree.domFocus();
+		}
 		try {
 			await this.run(action);
 		} finally {
 			this.pending.delete(entry.id);
 			if (!this._store.isDisposed) {
+				const restoreSwitchFocus = switchFocused && this.isCurrentEntry(entry) && DOM.isActiveElement(this.tree.getHTMLElement()) && this.tree.getFocus()[0]?.id === entry.id;
 				this.render();
+				if (restoreSwitchFocus) {
+					this.autoUpdateSwitches.get(entry.id)?.domNode.focus();
+				}
 			}
 		}
 	}

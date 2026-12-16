@@ -66,6 +66,13 @@
 	max-width: 100%;
 }
 
+.remotes-segmented-this-computer-method-label {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	min-width: 0;
+}
+
 .remotes-segmented-this-computer .monaco-custom-radio {
 	min-width: 0;
 	max-width: 100%;

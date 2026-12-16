@@ -16,8 +16,8 @@ import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { hasKey } from '../../../../../../base/common/types.js';
-import { constObservable, observableValue, autorun, type IObservable } from '../../../../../../base/common/observable.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { constObservable, observableFromEvent, observableValue, autorun, type IObservable } from '../../../../../../base/common/observable.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -60,6 +60,7 @@ import { RunTestTool, TestFailureTool } from '../../../../testing/common/testing
 import { ITestResult } from '../../../../testing/common/testResult.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
 import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
@@ -246,8 +247,9 @@ suite('AgentHostClientTools', () => {
 			isServerAllowed: () => true,
 			getServerPolicyVariableValues: () => [],
 		});
+		instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({ extensions: [] }));
 		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
-		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
+		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService, undefined));
 		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
 	}
 
@@ -987,7 +989,7 @@ suite('AgentHostClientTools', () => {
 
 	suite('client tools registration', () => {
 
-		function createMockToolsService(disposables: DisposableStore, tools: IToolData[], options?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult> }) {
+		function createMockToolsService(disposables: DisposableStore, tools: IToolData[], options?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult>; toolSets?: readonly IToolSet[] }) {
 			const onDidChangeTools = disposables.add(new Emitter<void>());
 			const pendingToolCalls = new Map<string, ChatToolInvocation>();
 			const begunToolCalls: ChatToolInvocation[] = [];
@@ -999,7 +1001,7 @@ suite('AgentHostClientTools', () => {
 			return {
 				onDidChangeTools: onDidChangeTools.event,
 				getToolByName: (name: string) => tools.find(t => !t.sessionResource && t.toolReferenceName === name),
-				observeTools: () => observableValue('tools', tools.filter(t => !t.sessionResource)),
+				observeTools: () => observableFromEvent(onDidChangeTools.event, () => tools.filter(t => !t.sessionResource)),
 				registerToolData: () => toDisposable(() => { }),
 				registerToolImplementation: () => toDisposable(() => { }),
 				registerTool: () => toDisposable(() => { }),
@@ -1096,8 +1098,9 @@ suite('AgentHostClientTools', () => {
 				},
 				updateToolStream: async () => { },
 				cancelToolCallsForRequest: () => { },
-				flushToolUpdates: () => { },
-				toolSets: observableValue('sets', []),
+				// Delivers a debounced registration that the test did not announce with `fireOnDidChangeTools`.
+				flushToolUpdates: () => onDidChangeTools.fire(),
+				toolSets: constObservable(options?.toolSets ?? []),
 				getToolSetsForModel: () => [],
 				getToolSet: () => undefined,
 				getToolSetByName: () => undefined,
@@ -1282,8 +1285,9 @@ suite('AgentHostClientTools', () => {
 		function createHandlerWithMocks(
 			disposables: DisposableStore,
 			tools: IToolData[],
-			toolServiceOptions?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult> },
+			toolServiceOptions?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult>; toolSets?: readonly IToolSet[] },
 			sessionType: string = AGENT_HOST_COPILOT_CLI_SESSION_TYPE,
+			startupToolsRegistered?: Promise<void>,
 		) {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const connection = new MockAgentHostConnection();
@@ -1463,8 +1467,9 @@ suite('AgentHostClientTools', () => {
 				isServerAllowed: () => true,
 				getServerPolicyVariableValues: () => [],
 			});
+			instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({ extensions: [] }));
 			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
-			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
+			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService, startupToolsRegistered));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 			const appTools = observableValue<readonly ToolDefinition[]>('appTools', []);
 			const appToolsBySession = new ResourceMap<Map<string, IToolData>>();
@@ -1724,6 +1729,48 @@ suite('AgentHostClientTools', () => {
 				],
 				invoked: [testRunTaskTool.id, baseTool.id],
 			});
+		});
+
+		suite('tools registered after startup', () => {
+			const lateTool: IToolData = { ...testRunTaskTool, id: 'test.lateTool', toolReferenceName: 'lateTool', displayName: 'Late Tool' };
+			const lateToolSet = new class extends mock<IToolSet>() {
+				override readonly id = 'late';
+				override readonly deprecated = false;
+				override getTools(): Iterable<IToolData> { return [lateTool]; }
+			};
+
+			async function prepareTurn(startupToolsRegistered: Promise<void>, beforeStartupToolsRegistered: (tools: IToolData[]) => Promise<void>) {
+				const tools: IToolData[] = [];
+				const { handler, connection } = createHandlerWithMocks(disposables, tools, { toolSets: [lateToolSet] }, undefined, startupToolsRegistered);
+				const chat = disposables.add(await handler.provideChatSessionContent(URI.parse('agent-host-copilot:/session-1'), CancellationToken.None));
+				assert.ok(chat.prepareForClientTools);
+				const preparingAt = Date.now();
+				const prepared = chat.prepareForClientTools(CancellationToken.None);
+				await beforeStartupToolsRegistered(tools);
+				await prepared;
+				return {
+					published: connection.dispatchedActions.flatMap(({ action }) => action.type === ActionType.SessionActiveClientSet
+						? [action.activeClient.tools.map(tool => tool.name)]
+						: []),
+					waitedMs: Date.now() - preparingAt,
+				};
+			}
+
+			test('a turn started before startup tools are registered publishes them', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const startupToolsRegistered = new DeferredPromise<void>();
+				const result = await prepareTurn(startupToolsRegistered.p, async tools => {
+					await timeout(1_000);
+					// Registration announces the change only after a debounce.
+					tools.push(lateTool);
+					startupToolsRegistered.complete();
+				});
+				assert.deepStrictEqual(result, { published: [['lateTool']], waitedMs: 1_000 });
+			}));
+
+			test('a turn stops waiting for startup tools after a bounded time', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const result = await prepareTurn(new Promise<void>(() => { }), async () => { });
+				assert.deepStrictEqual(result, { published: [[]], waitedMs: 5_000 });
+			}));
 		});
 
 		for (const disabled of [false, true]) {

@@ -743,6 +743,10 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		return this.getTreeNode(location);
 	}
 
+	getParentNode(node: ITreeNode<T, TFilterData>): ITreeNode<T, TFilterData> | undefined {
+		return (node as IIndexTreeNode<T, TFilterData>).parent;
+	}
+
 	// TODO@joao perf!
 	getNodeLocation(node: ITreeNode<T, TFilterData>): number[] {
 		const location: number[] = [];
