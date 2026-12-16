@@ -608,8 +608,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 						initialAudiences: createOptions?.initialAudiences,
 						sandboxNetworkRestrictions: createOptions?.sandboxNetworkRestrictions,
 						initialUrl: createOptions ? createOptions.initialUrl : input.url && normalizeBrowserViewUrl(input.url),
-						openSource: createOptions?.openSource,
-						colorScheme: createOptions?.colorScheme,
+						openSource: createOptions?.openSource
 					});
 				} finally {
 					hold?.dispose();

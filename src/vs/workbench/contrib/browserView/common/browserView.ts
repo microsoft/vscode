@@ -383,8 +383,6 @@ export interface IBrowserViewWorkbenchCreateOptions {
 	readonly initialUrl?: string;
 	readonly associatedResource?: URI;
 	readonly openSource?: IntegratedBrowserOpenSource;
-	/** Overrides the window's default color scheme for the new view. */
-	readonly colorScheme?: BrowserViewColorScheme;
 }
 
 /**
