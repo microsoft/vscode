@@ -14,13 +14,16 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { buildBranchChangesetUri, buildTurnChangesetUri } from '../../../../../../platform/agentHost/common/changesetUri.js';
-import { fromAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { createAgentHostResourceUriMapper, fromAgentHostUri, IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { AgentSubscriptionManager, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { chatReducer } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/reducer.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { chatTurnComplete } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import {
+	buildChatUri,
 	buildDefaultChatUri,
 	ChangesetStatus,
 	createActiveTurn,
@@ -28,6 +31,7 @@ import {
 	createSessionState,
 	MessageKind,
 	ResponsePartKind,
+	SessionLifecycle,
 	SessionStatus,
 	StateComponents,
 	ToolCallConfirmationReason,
@@ -44,11 +48,15 @@ import {
 	type Turn
 } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
-import { AgentHostResponseFileChangesProvider } from '../../../browser/agentSessions/agentHost/agentHostResponseFileChanges.js';
+import { agentHostChangesetFileToEntryDiff, AgentHostResponseFileChangesProvider } from '../../../browser/agentSessions/agentHost/agentHostResponseFileChanges.js';
 import { AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES, IChatResponseFileEdit } from '../../../browser/chatResponseFileChangesService.js';
 
 class FakeAgentConnection extends mock<IAgentConnection>() {
 	override readonly clientId = 'test-client';
+
+	constructor(override readonly resourceUris: IAgentHostResourceUriMapper = createAgentHostResourceUriMapper('authority-1')) {
+		super();
+	}
 
 	private readonly _emitters = new Map<string, Emitter<unknown>>();
 	private readonly _values = new Map<string, unknown>();
@@ -95,23 +103,38 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const backendSession = URI.parse('copilot:/sess-1');
+	const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 	const authority = 'authority-1';
 	const chatResource = URI.parse('agent-host-copilot:/sess-1');
 
-	function turnChangesetUri(turnId: string): string {
-		return URI.parse(buildTurnChangesetUri(backendSession.toString(), turnId)).toString();
+	function turnChangesetUri(turnId: string, owner: URI = defaultChatUri): string {
+		return URI.parse(buildTurnChangesetUri(owner.toString(), turnId)).toString();
 	}
 
-	function sessionStateWithTurnSupport(): SessionState {
-		return {
-			changesets: [{ label: 'This Turn', uriTemplate: buildTurnChangesetUri(backendSession.toString(), '{turnId}'), changeKind: 'turn' }],
-		} as unknown as SessionState;
+	function turnChangesetCatalog(owner: URI): NonNullable<ChatState['changesets']> {
+		return [{ label: 'This Turn', uriTemplate: buildTurnChangesetUri(owner.toString(), '{turnId}'), changeKind: 'turn' }];
 	}
 
-	/** As {@link sessionStateWithTurnSupport} but flagged as an adopted legacy Copilot CLI session whose final migrated turn is `lastMigratedTurnId`. */
-	function adoptedSessionStateWithTurnSupport(lastMigratedTurnId: string): SessionState {
+	/** A session state as the protocol client hands it over: with the host's default chat. */
+	function sessionState(): SessionState {
+		return { defaultChat: defaultChatUri.toString() } as SessionState;
+	}
+
+	function chatStateWithTurnSupport(owner: URI = defaultChatUri): ChatState {
 		return {
-			changesets: [{ label: 'This Turn', uriTemplate: buildTurnChangesetUri(backendSession.toString(), '{turnId}'), changeKind: 'turn' }],
+			changesets: turnChangesetCatalog(owner),
+			turns: [],
+		} as unknown as ChatState;
+	}
+
+	function setDefaultStates(conn: FakeAgentConnection): void {
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(defaultChatUri.toString(), chatStateWithTurnSupport());
+	}
+
+	function adoptedSessionState(lastMigratedTurnId: string): SessionState {
+		return {
+			defaultChat: defaultChatUri.toString(),
 			_meta: { ehcliAdopted: true, ehcliLastMigratedTurn: lastMigratedTurnId },
 		} as unknown as SessionState;
 	}
@@ -127,7 +150,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	function createProvider(
 		conn: IAgentConnection,
 		resolveBackendSession: () => URI | undefined = () => backendSession,
-		resolveBackendChat?: (sessionResource: URI) => URI | undefined,
+		resolveBackendChat?: (sessionResource: URI, sessionState?: SessionState) => URI | undefined,
 	): AgentHostResponseFileChangesProvider {
 		return new AgentHostResponseFileChangesProvider(conn, authority, resolveBackendSession, resolveBackendChat, new NullLogService());
 	}
@@ -139,6 +162,114 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		ds.add(autorun(r => { latest = obs.read(r); runs++; }));
 		return { latest: () => latest, runs: () => runs };
 	}
+
+	test('response diffs preserve renamed file paths independently of content addresses', () => {
+		const diff = agentHostChangesetFileToEntryDiff({
+			id: 'renamed-file',
+			edit: {
+				before: { uri: 'file:///repo/old.ts', content: { uri: 'opaque-content:/a1' } },
+				after: { uri: 'file:///repo/new.ts', content: { uri: 'opaque-content:/b2' } },
+			},
+		}, { resourceUris: createAgentHostResourceUriMapper(authority) }, authority)!;
+
+		assert.deepStrictEqual({
+			file: diff.modifiedURI.path,
+			before: diff.originalURI.path,
+			after: diff.modifiedSnapshotURI?.path,
+			beforeContent: fromAgentHostUri(diff.originalURI).toString(),
+			afterContent: diff.modifiedSnapshotURI && fromAgentHostUri(diff.modifiedSnapshotURI).toString(),
+		}, {
+			file: '/repo/new.ts',
+			before: '/repo/old.ts',
+			after: '/repo/new.ts',
+			beforeContent: 'opaque-content:/a1',
+			afterContent: 'opaque-content:/b2',
+		});
+	});
+
+	for (const owner of ['session', 'chat'] as const) {
+		test(`uses the advertised ${owner}-owned turn URI for an opaque chat`, () => {
+			const conn = new FakeAgentConnection();
+			const advertisedChatUri = 'ahp-chat:/primary';
+			const advertisedTurnUri = 'ahp-changeset:/review/t1';
+			const catalogue = [{
+				label: 'Turn Changes',
+				changeKind: 'turn',
+				uriTemplate: 'ahp-changeset:/review/{turnId}',
+			}];
+			const chat = createChatState({
+				resource: advertisedChatUri,
+				title: 'Chat',
+				status: SessionStatus.Idle,
+				modifiedAt: new Date(0).toISOString(),
+			});
+			conn.setState(backendSession.toString(), {
+				provider: 'copilot',
+				title: 'Session',
+				status: SessionStatus.Idle,
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+				chats: [chat],
+				defaultChat: advertisedChatUri,
+				changesets: owner === 'session' ? catalogue : undefined,
+			} satisfies SessionState);
+			conn.setState(advertisedChatUri, {
+				...chat,
+				changesets: owner === 'chat' ? catalogue : undefined,
+				turns: [{ ...completedTurn('t1'), responseParts: [] }],
+			} satisfies ChatState);
+			conn.setState(advertisedTurnUri, {
+				status: ChangesetStatus.Ready,
+				files: [{ id: 'edited', edit: fileEdit('/repo/hello-world.html', 36) }],
+			} satisfies ChangesetState);
+			const provider = store.add(createProvider(conn, () => backendSession, () => URI.parse(advertisedChatUri)));
+			const observed = observe(provider, store.add(new DisposableStore()));
+
+			assert.deepStrictEqual({
+				files: observed.latest().map(diff => ({
+					path: fromAgentHostUri(diff.modifiedURI).path,
+					added: diff.added,
+					removed: diff.removed,
+				})),
+				subscriptions: conn.getSubscriptionCount(advertisedTurnUri),
+			}, {
+				files: [{ path: '/repo/hello-world.html', added: 36, removed: 0 }],
+				subscriptions: 1,
+			});
+		});
+	}
+
+	test('a chat resource whose chat is unresolved when asked subscribes only its own chat, not every chat in the catalog', () => {
+		const peers = Array.from({ length: 6 }, (_, index) => URI.parse(buildChatUri(backendSession.toString(), `peer-${index}`)).toString());
+		const subscribedChats = (resolveAtRequest: boolean) => {
+			const conn = new FakeAgentConnection();
+			conn.setState(backendSession.toString(), {
+				defaultChat: defaultChatUri.toString(),
+				// Unopened peers, half of them archived.
+				chats: peers.map((resource, index) => createChatState({
+					resource,
+					title: `Peer ${index}`,
+					status: index % 2 ? SessionStatus.Idle | SessionStatus.IsArchived : SessionStatus.Idle,
+					modifiedAt: new Date(0).toISOString(),
+				})),
+			} as unknown as SessionState);
+			// As after a reconnect, the session handler can resolve the chat only once its session state loads; until
+			// then the provider resolves it from its own session state.
+			const provider = store.add(createProvider(conn, () => backendSession, (_resource, state) => resolveAtRequest || state ? defaultChatUri : undefined));
+			const observed = observe(provider, store.add(new DisposableStore()));
+			conn.setState(defaultChatUri.toString(), { ...chatStateWithTurnSupport(), turns: [{ ...completedTurn('t1'), responseParts: [] }] });
+			conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [{ id: 'edited', edit: fileEdit('/repo/a.ts', 3) }] } satisfies ChangesetState);
+			return {
+				chats: [defaultChatUri.toString(), ...peers].filter(chat => conn.getSubscriptionCount(chat) > 0),
+				files: observed.latest().map(diff => fromAgentHostUri(diff.modifiedURI).path),
+			};
+		};
+
+		assert.deepStrictEqual({ unresolved: subscribedChats(false), resolved: subscribedChats(true) }, {
+			unresolved: { chats: [defaultChatUri.toString()], files: ['/repo/a.ts'] },
+			resolved: { chats: [defaultChatUri.toString()], files: ['/repo/a.ts'] },
+		});
+	});
 
 	function fileEdit(path: string, added = 1, onRead?: () => void): ISessionFileDiff {
 		const uri = URI.file(path).toString();
@@ -191,7 +322,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			{ kind: ResponsePartKind.Markdown, id: 'text', content: '' },
 			{ kind: ResponsePartKind.Reasoning, id: 'reasoning', content: '' },
 		];
-		return { ...chat, turns, activeTurn };
+		return { ...chat, turns, activeTurn, changesets: turnChangesetCatalog(defaultChatUri) };
 	}
 
 	function streamText(conn: FakeAgentConnection, chat: ChatState, count = 100): ChatState {
@@ -222,9 +353,8 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			modifiedAt: chat.modifiedAt,
 			project: { uri: URI.file('/repo').toString(), displayName: 'Repo' },
 		});
-		session.changesets = sessionStateWithTurnSupport().changesets;
 		const snapshots = new Map<string, SessionState | ChatState | ChangesetState>([
-			[backendSession.toString(), session],
+			[backendSession.toString(), { ...session, defaultChat: defaultChatUri.toString() }],
 			[chat.resource, chat],
 			...chat.turns.map((turn): [string, ChangesetState] => [
 				turnChangesetUri(turn.id), { status: ChangesetStatus.Computing, files: [] },
@@ -249,6 +379,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			return { resource: key, state, fromSeq: 0 };
 		}, () => { }));
 		const connection = new class extends mock<IAgentConnection>() {
+			override readonly resourceUris = createAgentHostResourceUriMapper(authority);
 			override getSubscription<T extends StateComponents>(kind: T, resource: URI, owner: string): IReference<IAgentSubscription<ComponentToState[T]>> {
 				return manager.getSubscription<ComponentToState[T]>(kind, resource, owner);
 			}
@@ -261,7 +392,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), {
 			status: ChangesetStatus.Ready,
 			files: [
@@ -286,10 +417,70 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		]);
 	});
 
+	test('uses the session-owned turn changeset advertised by a legacy host', () => {
+		const ds = store.add(new DisposableStore());
+		const conn = new FakeAgentConnection();
+		const provider = ds.add(createProvider(conn));
+		conn.setState(backendSession.toString(), {
+			defaultChat: defaultChatUri.toString(),
+			changesets: turnChangesetCatalog(backendSession),
+		} as unknown as SessionState);
+		conn.setState(defaultChatUri.toString(), { turns: [] } as unknown as ChatState);
+		conn.setState(turnChangesetUri('t1', backendSession), {
+			status: ChangesetStatus.Ready,
+			files: [{
+				id: 'legacy',
+				edit: {
+					after: { uri: URI.file('/repo/legacy.ts').toString(), content: { uri: 'git-blob://legacy-after' } },
+					diff: { added: 2, removed: 0 },
+				},
+			}],
+		} satisfies ChangesetState);
+
+		const { latest } = observe(provider, ds);
+
+		assert.deepStrictEqual(latest().map(diff => ({
+			path: fromAgentHostUri(diff.modifiedURI).path,
+			added: diff.added,
+		})), [{ path: '/repo/legacy.ts', added: 2 }]);
+	});
+
+	test('uses the session-owned turn changeset for a peer chat on a legacy host', () => {
+		const ds = store.add(new DisposableStore());
+		const conn = new FakeAgentConnection();
+		const peerResource = URI.parse('agent-host-copilot:/sess-1/peer');
+		const peerChatUri = URI.parse(buildChatUri(backendSession.toString(), 'peer'));
+		const provider = ds.add(createProvider(conn, () => backendSession, () => peerChatUri));
+		// Older hosts advertise the Turn entry only on the session and publish no chat catalogue.
+		conn.setState(backendSession.toString(), {
+			defaultChat: defaultChatUri.toString(),
+			changesets: turnChangesetCatalog(backendSession),
+		} as unknown as SessionState);
+		conn.setState(peerChatUri.toString(), { turns: [] } as unknown as ChatState);
+		conn.setState(turnChangesetUri('t1', backendSession), {
+			status: ChangesetStatus.Ready,
+			files: [{
+				id: 'peer',
+				edit: {
+					after: { uri: URI.file('/repo/peer.ts').toString(), content: { uri: 'git-blob://peer-after' } },
+					diff: { added: 3, removed: 0 },
+				},
+			}],
+		} satisfies ChangesetState);
+
+		const obs = provider.getChangesForRequest(peerResource, 't1')!;
+		let latest: readonly IEditSessionEntryDiff[] = [];
+		ds.add(autorun(reader => { latest = obs.read(reader); }));
+
+		assert.deepStrictEqual(latest.map(diff => ({
+			path: fromAgentHostUri(diff.modifiedURI).path,
+			added: diff.added,
+		})), [{ path: '/repo/peer.ts', added: 3 }]);
+	});
+
 	test('treats host notices as authoritatively empty without suppressing visible Agent Merge turns', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 		const changedFile = {
 			id: '1',
@@ -299,6 +490,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			},
 		};
 		const chatState = (message: ChatState['turns'][number]['message']): ChatState => ({
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{
 				id: 't1',
 				message,
@@ -308,8 +500,8 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			}],
 		} as unknown as ChatState);
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [changedFile] } satisfies ChangesetState);
+		setDefaultStates(conn);
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Ready, files: [changedFile] } satisfies ChangesetState);
 		conn.setState(defaultChatUri.toString(), chatState({
 			text: 'Fix the pull request',
 			origin: { kind: MessageKind.SystemNotification },
@@ -347,9 +539,9 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	test('wraps local non-file snapshots through the Agent Host file system', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const provider = ds.add(new AgentHostResponseFileChangesProvider(conn, 'local', () => backendSession, undefined, new NullLogService()));
+		const provider = ds.add(new AgentHostResponseFileChangesProvider(conn, 'local', () => backendSession, () => defaultChatUri, new NullLogService()));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), {
 			status: ChangesetStatus.Ready,
 			files: [{
@@ -372,22 +564,22 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		}, {
 			originalScheme: 'vscode-agent-host',
 			originalAuthority: 'local',
-			originalSource: 'git-blob://a-before/',
-			modifiedSource: 'git-blob://a-after/',
+			originalSource: 'git-blob://a-before',
+			modifiedSource: 'git-blob://a-after',
 		});
 	});
 
-	test('keeps the changeset subscription when session state updates', () => {
+	test('keeps the changeset subscription when chat state updates', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		observe(provider, ds);
 		const subscriptionCountBeforeUpdate = conn.getSubscriptionCount(turnChangesetUri('t1'));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(defaultChatUri.toString(), chatStateWithTurnSupport());
 
 		assert.deepStrictEqual([
 			subscriptionCountBeforeUpdate,
@@ -418,7 +610,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 					get responseParts() { responseReads++; return responseParts; },
 				};
 			});
-			const session = sessionStateWithTurnSupport();
+			const session = sessionState();
 			conn.setState(backendSession.toString(), session);
 			let chat = chatWithTurns(turns);
 			conn.setState(chat.resource, chat);
@@ -428,7 +620,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 
 			chat = streamText(conn, chat);
 			conn.setState(backendSession.toString(), { ...session, title: 'Renamed session' });
-			conn.setState(chat.resource, chatReducer(chat, { type: ActionType.ChatTurnComplete, turnId: 'active', duration: 1 }));
+			conn.setState(chat.resource, chatReducer(chat, chatTurnComplete('active', 1)));
 
 			assert.deepStrictEqual({
 				historyVisits,
@@ -457,7 +649,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		let editReads = 0;
 		let chat = chatWithTurns([], 't1');
 		chat.activeTurn!.responseParts.push(toolCallPart(fileEdit('/repo/a.ts', 2, () => editReads++)));
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(backendSession.toString(), sessionState());
 		conn.setState(chat.resource, chat);
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
 		const observed = observe(provider, ds);
@@ -517,7 +709,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			{ id: 'a', edit: fileEdit('/repo/a.ts', 1, () => unchangedReads++) },
 			{ id: 'b', edit: fileEdit('/repo/b.ts', 2) },
 		];
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files } satisfies ChangesetState);
 		const observed = observe(provider, ds);
 		const initial = observed.latest();
@@ -554,7 +746,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
 		let chat = chatWithTurns([completedTurn('t1')]);
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(backendSession.toString(), sessionState());
 		conn.setState(chat.resource, chat);
 		const edits = provider.getFileEditsForRequest(chatResource, 'older')!;
 		const observed: number[][] = [];
@@ -584,7 +776,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			{ id: 'a', edit: fileEdit('/repo/a.ts', 1, () => unchangedReads++) },
 			{ id: 'b', edit: fileEdit('/repo/b.ts', 2) },
 		];
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files } satisfies ChangesetState);
 		observe(provider, observers);
 		observers.clear();
@@ -615,7 +807,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		let editReads = 0;
 		const chat = chatWithTurns([completedTurn('t1', fileEdit('/repo/a.ts', 1, () => editReads++))]);
 		const session: SessionState = {
-			...sessionStateWithTurnSupport(),
+			...sessionState(),
 			project: { uri: URI.file('/repo').toString(), displayName: 'Repo' },
 			workingDirectories: [URI.file('/repo').toString()],
 		};
@@ -626,6 +818,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		ds.add(autorun(reader => outsideWorkspace.push(edits.read(reader)[0].isOutsideWorkspace)));
 		const initialReads = editReads;
 		conn.setState(backendSession.toString(), {
+			defaultChat: defaultChatUri.toString(),
 			...session,
 			title: 'Renamed',
 			project: { ...session.project!, displayName: 'Renamed repo' },
@@ -633,6 +826,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		});
 		const metadataEditReads = editReads - initialReads;
 		conn.setState(backendSession.toString(), {
+			defaultChat: defaultChatUri.toString(),
 			...session,
 			project: { uri: URI.file('/other').toString(), displayName: 'Other repo' },
 			workingDirectories: [URI.file('/other').toString()],
@@ -641,6 +835,48 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		assert.deepStrictEqual({ metadataEditReads, outsideWorkspace }, {
 			metadataEditReads: 0,
 			outsideWorkspace: [false, true],
+		});
+	});
+
+	test('converts immutable response file edits once across consumers and re-observation', () => {
+		const ds = store.add(new DisposableStore());
+		const conn = new FakeAgentConnection();
+		const provider = ds.add(createProvider(conn));
+		let editReads = 0;
+		const chat = chatWithTurns([completedTurn('t1', fileEdit('/repo/a.ts', 1, () => editReads++))]);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(chat.resource, chat);
+
+		const observeBoth = () => {
+			const observation = new DisposableStore();
+			const diffs = observe(provider, observation);
+			const edits = provider.getFileEditsForRequest(chatResource, 't1')!;
+			let fileEdits: readonly IChatResponseFileEdit[] = [];
+			observation.add(autorun(reader => { fileEdits = edits.read(reader); }));
+			const result = { diffs: diffs.latest(), fileEdits };
+			observation.dispose();
+			return result;
+		};
+		const first = observeBoth();
+		const readsAfterFirst = editReads;
+		const second = observeBoth();
+		const readsAfterSecond = editReads;
+
+		conn.setState(chat.resource, { ...chat, turns: [completedTurn('t1', fileEdit('/repo/a.ts', 9, () => editReads++))] });
+		const third = observeBoth();
+
+		assert.deepStrictEqual({
+			firstAdded: first.diffs.map(d => d.added),
+			reconvertedOnReobserve: readsAfterSecond - readsAfterFirst,
+			sameUri: first.diffs[0].modifiedURI === second.diffs[0].modifiedURI,
+			changedAdded: [third.diffs.map(d => d.added), third.fileEdits.map(d => d.added)],
+			recomputedAfterChange: editReads > readsAfterSecond,
+		}, {
+			firstAdded: [1],
+			reconvertedOnReobserve: 0,
+			sameUri: true,
+			changedAdded: [[9], [9]],
+			recomputedAfterChange: true,
 		});
 	});
 
@@ -656,7 +892,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			resumable: true,
 		});
 		let chat: ChatState = { ...chatWithTurns([turn]), activeTurn: undefined };
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(backendSession.toString(), sessionState());
 		conn.setState(chat.resource, chat);
 		const edits = provider.getFileEditsForRequest(chatResource, 't1')!;
 		const observed: number[][] = [];
@@ -669,7 +905,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			part: toolCallPart(fileEdit('/repo/a.ts', 3), 'second-tool'),
 		});
 		conn.setState(chat.resource, chat);
-		chat = chatReducer(chat, { type: ActionType.ChatTurnComplete, turnId: 't1', duration: 1 });
+		chat = chatReducer(chat, chatTurnComplete('t1', 1));
 		conn.setState(chat.resource, chat);
 
 		assert.deepStrictEqual(observed, [[2], [5]]);
@@ -679,13 +915,14 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
-		const session = sessionStateWithTurnSupport();
+		const session = sessionState();
 		const defaultChat = chatWithTurns();
-		const peerChat = { ...chatWithTurns([completedTurn('t1')]), resource: 'ahp-chat://peer/sess-1' };
+		const peerChatUri = URI.parse('ahp-chat://peer/sess-1');
+		const peerChat = { ...chatWithTurns([completedTurn('t1')]), resource: peerChatUri.toString(), changesets: turnChangesetCatalog(peerChatUri) };
 		conn.setState(backendSession.toString(), session);
 		conn.setState(defaultChat.resource, defaultChat);
 		conn.setState(peerChat.resource, peerChat);
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(turnChangesetUri('t1', peerChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
 		const observed = observe(provider, ds);
 		const before = observed.latest().length;
 		conn.setState(backendSession.toString(), { ...session, chats: [peerChat] } satisfies SessionState);
@@ -711,7 +948,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
 		const chat = chatWithTurns([completedTurn('t1'), completedTurn('t2')]);
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(backendSession.toString(), sessionState());
 		conn.setState(chat.resource, chat);
 		for (const id of ['t1', 't2']) {
 			conn.setState(turnChangesetUri(id), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
@@ -980,6 +1217,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		));
 		const peerTurn = (file: string, added: number): ChatState => ({
 			resource: peerChatUri.toString(),
+			changesets: turnChangesetCatalog(peerChatUri),
 			turns: [{
 				id: 'same-turn-id',
 				message: {},
@@ -998,8 +1236,8 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			}],
 		} as unknown as ChatState);
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('same-turn-id'), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(turnChangesetUri('same-turn-id', peerChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
 		conn.setState(peerChatUri.toString(), peerTurn('peer-1.ts', 1));
 		conn.setState(otherPeerChatUri.toString(), peerTurn('peer-2.ts', 2));
 
@@ -1021,12 +1259,12 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	test('includes deleted response edits when a turn checkpoint is unavailable', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
 		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{
 				id: 't1',
 				responseParts: [{
@@ -1062,7 +1300,6 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	test('aggregates response edits by first and final file state', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 		const replaceResource = URI.file('/repo/replaced.ts').toString();
 		const transientResource = URI.file('/repo/transient.ts').toString();
@@ -1113,15 +1350,17 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			},
 		];
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
 		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{ id: 't1', responseParts: responseParts.slice(0, 3) }],
 		} as unknown as ChatState);
 
 		const { latest } = observe(provider, ds);
 		const beforeCancellation = latest().map(diff => fromAgentHostUri(diff.modifiedURI).path);
 		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{ id: 't1', responseParts }],
 		} as unknown as ChatState);
 		const afterCancellation = latest().map(diff => ({
@@ -1134,6 +1373,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			isDeleted: diff.isDeleted,
 		}));
 		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{ id: 't1', responseParts: responseParts.slice(2) }],
 		} as unknown as ChatState);
 
@@ -1161,12 +1401,12 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	test('preserves an authoritative empty turn changeset', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
 			turns: [{
 				id: 't1',
 				responseParts: [{
@@ -1193,6 +1433,116 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		});
 	});
 
+	test('excludes response edits outside a known session workspace', () => {
+		const ds = store.add(new DisposableStore());
+		const conn = new FakeAgentConnection();
+		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
+
+		conn.setState(backendSession.toString(), { defaultChat: defaultChatUri.toString(), workingDirectories: [URI.file('/repo').toString()], chats: [] } as unknown as SessionState);
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(turnChangesetUri('t2', defaultChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+		conn.setState(defaultChatUri.toString(), {
+			changesets: turnChangesetCatalog(defaultChatUri),
+			turns: [
+				{ id: 't1', responseParts: [toolCallPart(fileEdit('/repo/app.ts'), 'app'), toolCallPart(fileEdit('/session-state/plan.md'), 'plan')] },
+				{ id: 't2', responseParts: [toolCallPart(fileEdit('/session-state/plan.md'))] },
+			],
+		} as unknown as ChatState);
+
+		const mixed = observe(provider, ds, 't1');
+		const outsideOnly = observe(provider, ds, 't2');
+		conn.setState(turnChangesetUri('t2', defaultChatUri), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
+
+		assert.deepStrictEqual({
+			mixed: mixed.latest().map(diff => fromAgentHostUri(diff.modifiedURI).path),
+			outsideOnly: outsideOnly.latest(),
+			outsideOnlyIsAuthoritativeEmpty: outsideOnly.latest() === AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES,
+		}, {
+			mixed: ['/repo/app.ts'],
+			outsideOnly: [],
+			outsideOnlyIsAuthoritativeEmpty: true,
+		});
+	});
+
+	for (const kind of agentHostConnectionKinds) {
+		test(`maps changed files through the ${kind.name} connection's resource URIs`, () => {
+			const ds = store.add(new DisposableStore());
+			const conn = new FakeAgentConnection(kind.resourceUris);
+			const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
+
+			conn.setState(backendSession.toString(), { defaultChat: defaultChatUri.toString(), workingDirectories: [URI.file('/repo').toString()], chats: [] } as unknown as SessionState);
+			conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Ready, files: [{ id: 'changeset', edit: fileEdit('/repo/changeset.ts') }] } satisfies ChangesetState);
+			conn.setState(turnChangesetUri('t2', defaultChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+			conn.setState(defaultChatUri.toString(), {
+				changesets: turnChangesetCatalog(defaultChatUri),
+				turns: [
+					{ id: 't1', responseParts: [] },
+					{ id: 't2', responseParts: [toolCallPart(fileEdit('/repo/app.ts'), 'app'), toolCallPart(fileEdit('/session-state/plan.md'), 'plan')] },
+				],
+			} as unknown as ChatState);
+
+			const summarize = (diffs: readonly IEditSessionEntryDiff[]) => diffs.map(diff => ({
+				file: diff.modifiedURI.toString(),
+				after: diff.modifiedSnapshotURI && fromAgentHostUri(diff.modifiedSnapshotURI).toString(),
+			}));
+			assert.deepStrictEqual({
+				changeset: summarize(observe(provider, ds, 't1').latest()),
+				// Outside-workspace edits are still dropped, by comparing host files with host working directories.
+				response: summarize(observe(provider, ds, 't2').latest()),
+			}, {
+				changeset: [{ file: kind.toClient(URI.file('/repo/changeset.ts')).toString(), after: 'git-blob:/after/repo/changeset.ts' }],
+				response: [{ file: kind.toClient(URI.file('/repo/app.ts')).toString(), after: 'git-blob:/after/repo/app.ts' }],
+			});
+		});
+	}
+
+	for (const { scope, workingDirectories, expected } of [
+		{ scope: 'a subset', workingDirectories: [URI.file('/peer').toString()], expected: ['/peer/app.ts'] },
+		{ scope: 'no working-directory access', workingDirectories: [], expected: [] },
+	]) {
+		test(`uses the turn-owning chat workspace when filtering response edits for ${scope}`, () => {
+			const ds = store.add(new DisposableStore());
+			const conn = new FakeAgentConnection();
+			const peerChatUri = URI.parse('ahp-chat:/peer');
+			const peerChat = createChatState({
+				resource: peerChatUri.toString(),
+				title: 'Peer',
+				status: SessionStatus.Idle,
+				modifiedAt: new Date(0).toISOString(),
+				workingDirectories,
+			});
+			const provider = ds.add(createProvider(conn, () => backendSession, () => peerChatUri));
+
+			conn.setState(backendSession.toString(), {
+				workingDirectories: [URI.file('/repo').toString()],
+				chats: [peerChat],
+				defaultChat: defaultChatUri.toString(),
+			} as unknown as SessionState);
+			conn.setState(turnChangesetUri('t1', peerChatUri), { status: ChangesetStatus.Computing, files: [] } satisfies ChangesetState);
+			conn.setState(peerChatUri.toString(), {
+				...peerChat,
+				changesets: turnChangesetCatalog(peerChatUri),
+				turns: [{
+					id: 't1',
+					responseParts: [
+						toolCallPart(fileEdit('/peer/app.ts'), 'peer'),
+						toolCallPart(fileEdit('/repo/parent.ts'), 'parent'),
+					],
+				}],
+			} as unknown as ChatState);
+
+			const observed = observe(provider, ds);
+
+			assert.deepStrictEqual({
+				files: observed.latest().map(diff => fromAgentHostUri(diff.modifiedURI).path),
+				isAuthoritativeEmpty: observed.latest() === AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES,
+			}, {
+				files: expected,
+				isAuthoritativeEmpty: expected.length === 0,
+			});
+		});
+	}
+
 	test('the recorded migrated turn falls back to the branch changeset when its turn changeset is empty', () => {
 		// #333642: migrated legacy Copilot CLI sessions have no per-turn
 		// checkpoints, so the committed-on-branch work only lives in the
@@ -1200,11 +1550,11 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		// boundary turn so the chat editor shows the same changes as the Agents window.
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), adoptedSessionStateWithTurnSupport('t1'));
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), adoptedSessionState('t1'));
+		conn.setState(defaultChatUri.toString(), { changesets: turnChangesetCatalog(defaultChatUri), turns: [] } as unknown as ChatState);
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		conn.setState(branchChangesetUri(), { status: ChangesetStatus.Ready, files: [branchFile('/repo/committed.ts', 4, 2)] } as unknown as ChangesetState);
 
 		const { latest } = observe(provider, ds);
@@ -1219,11 +1569,11 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		// The recorded boundary turn is 't1'; the requested turn 't2' is later.
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), adoptedSessionStateWithTurnSupport('t1'));
-		conn.setState(turnChangesetUri('t2'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), adoptedSessionState('t1'));
+		conn.setState(defaultChatUri.toString(), { changesets: turnChangesetCatalog(defaultChatUri), turns: [] } as unknown as ChatState);
+		conn.setState(turnChangesetUri('t2', defaultChatUri), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		conn.setState(branchChangesetUri(), { status: ChangesetStatus.Ready, files: [branchFile('/repo/committed.ts', 4, 2)] } as unknown as ChangesetState);
 
 		const obs = provider.getChangesForRequest(chatResource, 't2')!;
@@ -1238,11 +1588,11 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		// branch changeset exists.
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
-		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
+		conn.setState(backendSession.toString(), sessionState());
+		conn.setState(defaultChatUri.toString(), { changesets: turnChangesetCatalog(defaultChatUri), turns: [] } as unknown as ChatState);
+		conn.setState(turnChangesetUri('t1', defaultChatUri), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		conn.setState(branchChangesetUri(), { status: ChangesetStatus.Ready, files: [branchFile('/repo/committed.ts', 4, 2)] } as unknown as ChangesetState);
 
 		const { latest } = observe(provider, ds);
@@ -1257,7 +1607,7 @@ suite('AgentHostResponseFileChangesProvider', () => {
 			{ id: '1', edit: { before: { uri: URI.file('/repo/a.ts').toString(), content: { uri: 'git-blob://a-before' } }, after: { uri: URI.file('/repo/a.ts').toString(), content: { uri: 'git-blob://a-after' } }, diff: { added: 3, removed: 1 } } },
 		];
 
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		setDefaultStates(conn);
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: readyFiles } satisfies ChangesetState);
 
 		const { latest } = observe(provider, ds);
@@ -1270,9 +1620,9 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		record();
 		conn.setState(turnChangesetUri('t1'), new Error('compute failed'));
 		record();
-		conn.setState(backendSession.toString(), undefined);
+		conn.setState(defaultChatUri.toString(), undefined);
 		record();
-		conn.setState(backendSession.toString(), sessionStateWithTurnSupport());
+		conn.setState(defaultChatUri.toString(), chatStateWithTurnSupport());
 		conn.setState(turnChangesetUri('t1'), { status: ChangesetStatus.Ready, files: [] } satisfies ChangesetState);
 		record();
 
@@ -1337,9 +1687,8 @@ suite('AgentHostResponseFileChangesProvider', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
 		const provider = ds.add(createProvider(conn));
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
-
 		conn.setState(backendSession.toString(), {
+			defaultChat: defaultChatUri.toString(),
 			project: { uri: URI.file('/repo').toString(), displayName: 'repo' },
 			workingDirectories: [],
 			chats: [],
@@ -1400,11 +1749,11 @@ suite('AgentHostResponseFileChangesProvider', () => {
 	test('returns empty when the agent does not advertise a turn changeset', () => {
 		const ds = store.add(new DisposableStore());
 		const conn = new FakeAgentConnection();
-		const defaultChatUri = URI.parse(buildDefaultChatUri(backendSession.toString()));
 		const provider = ds.add(createProvider(conn, () => backendSession, () => defaultChatUri));
 
-		conn.setState(backendSession.toString(), { changesets: [{ label: 'All', uriTemplate: `${backendSession}/changeset/session`, changeKind: 'session' }] } as unknown as SessionState);
+		conn.setState(backendSession.toString(), sessionState());
 		conn.setState(defaultChatUri.toString(), {
+			changesets: [{ label: 'All', uriTemplate: `${defaultChatUri}/changeset/session`, changeKind: 'session' }],
 			turns: [{
 				id: 't1',
 				responseParts: [{

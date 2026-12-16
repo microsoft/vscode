@@ -27,6 +27,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { handleVetos } from '../../../../platform/lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { NotificationTelemetryId, NotificationActionTelemetryId } from '../../../../platform/notification/common/notificationTelemetry.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IRemoteAuthorityResolverService, RemoteAuthorityResolverError, RemoteAuthorityResolverErrorCode, ResolverResult, getRemoteAuthorityPrefix } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
@@ -208,6 +209,14 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		}));
 
 		this._register(this._lifecycleService.onWillShutdown(event => {
+			// Tasks that hold an extension lock get to finish before their extension host is stopped.
+			// This is a joiner of its own so that a window that takes long to close says what it is
+			// waiting for. Known gap: the storage of the window closes as soon as the shutdown starts,
+			// so what such a task stores after that, a secret for example, is not saved.
+			event.join(this._extensionHostManagers.drainExtensionLocks(), {
+				id: 'join.drainExtensionLocks',
+				label: nls.localize('drainExtensionLocks', "Waiting for extensions to finish their work"),
+			});
 			if (this._remoteAgentService.getConnection()) {
 				event.join(async () => {
 					// We need to disconnect the management connection before killing the local extension host.
@@ -321,6 +330,7 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		toRemove = toRemove.concat(result.removedDueToLooping);
 		if (result.removedDueToLooping.length > 0) {
 			this._notificationService.notify({
+				telemetry: NotificationTelemetryId.ExtensionDependencyLoop,
 				severity: Severity.Error,
 				message: nls.localize('looping', "The following extensions contain dependency loops and have been disabled: {0}", result.removedDueToLooping.map(e => `'${e.identifier.value}'`).join(', '))
 			});
@@ -570,6 +580,7 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		const result = this._registry.deltaExtensions(lock, toAdd, []);
 		if (result.removedDueToLooping.length > 0) {
 			this._notificationService.notify({
+				telemetry: NotificationTelemetryId.ExtensionDependencyLoop,
 				severity: Severity.Error,
 				message: nls.localize('looping', "The following extensions contain dependency loops and have been disabled: {0}", result.removedDueToLooping.map(e => `'${e.identifier.value}'`).join(', '))
 			});
@@ -649,7 +660,7 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 
 		for (let attempt = 1; ; attempt++) {
 			try {
-				return this._resolveAuthorityWithLogging(remoteAuthority);
+				return await this._resolveAuthorityWithLogging(remoteAuthority);
 			} catch (err) {
 				if (RemoteAuthorityResolverError.isNoResolverFound(err)) {
 					// There is no point in retrying if there is no resolver found
@@ -925,11 +936,12 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 			} else {
 				this._notificationService.prompt(Severity.Error, nls.localize('extensionService.crash', "Remote Extension host terminated unexpectedly 3 times within the last 5 minutes."),
 					[{
+						telemetryId: NotificationActionTelemetryId.RestartExtensionHost,
 						label: nls.localize('restart', "Restart Remote Extension Host"),
 						run: () => {
 							this._startExtensionHostsIfNecessary(false, Array.from(this._allRequestedActivateEvents.keys()));
 						}
-					}]
+					}], { telemetry: NotificationTelemetryId.RemoteExtensionHostCrashRepeated }
 				);
 			}
 		} catch (err) {
@@ -1331,6 +1343,10 @@ class ExtensionHostCollection extends Disposable {
 	}
 
 	public async stopAllInReverse(): Promise<void> {
+		// The tasks that hold an extension lock finish before any extension host is told to
+		// terminate, because from then on an extension host can no longer reach the window.
+		await this.drainExtensionLocks();
+
 		// See https://github.com/microsoft/vscode/issues/152204
 		// Dispose extension hosts in reverse creation order because the local extension host
 		// might be critical in sustaining a connection to the remote extension host
@@ -1340,6 +1356,14 @@ class ExtensionHostCollection extends Disposable {
 			manager.dispose();
 		}
 		this._extensionHostManagers = [];
+	}
+
+	/**
+	 * All extension hosts drain at the same time, so that stopping them takes no longer than the
+	 * time one extension host gets.
+	 */
+	public async drainExtensionLocks(): Promise<void> {
+		await Promise.all(this._extensionHostManagers.map(manager => manager.extensionHost.drainExtensionLocks()));
 	}
 
 	public async stopOne(extensionHostManager: IExtensionHostManager): Promise<void> {

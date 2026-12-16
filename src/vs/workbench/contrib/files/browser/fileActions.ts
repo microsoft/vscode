@@ -11,7 +11,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Action } from '../../../../base/common/actions.js';
 import { dispose, IDisposable } from '../../../../base/common/lifecycle.js';
-import { VIEWLET_ID, IFilesConfiguration, VIEW_ID, UndoConfirmLevel } from '../common/files.js';
+import { VIEWLET_ID, IFilesConfiguration, UndoConfirmLevel } from '../common/files.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../common/editor.js';
 import { IQuickInputService, ItemActivation } from '../../../../platform/quickinput/common/quickInput.js';
@@ -910,7 +910,7 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 	const commandService = accessor.get(ICommandService);
 	const pathService = accessor.get(IPathService);
 
-	const explorerViewId = explorerService.getViewId() ?? VIEW_ID;
+	const explorerViewId = explorerService.getViewId();
 	const wasHidden = !viewsService.isViewVisible(explorerViewId);
 	const view = await viewsService.openView(explorerViewId, true);
 	if (wasHidden) {
@@ -927,8 +927,9 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 		return commandService.executeCommand(NEW_UNTITLED_FILE_COMMAND_ID);
 	}
 
-	const stats = explorerService.getContext(false);
-	const stat = stats.length > 0 ? stats[0] : undefined;
+	// A placeholder is never part of the context. While a new item is named, create the next one next to it.
+	const editing = explorerService.getEditable()?.stat;
+	const stat = editing instanceof NewExplorerItem ? editing.parent : explorerService.getContext(false).at(0);
 	let folder: ExplorerItem;
 	if (stat) {
 		folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
@@ -971,7 +972,10 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 	await explorerService.setEditable(newStat, {
 		validationMessage: value => validateFileName(pathService, newStat, value, os),
 		onFinish: async (value, success) => {
-			folder.removeChild(newStat);
+			// A placeholder created in the same folder since has the same empty name and must stay
+			if (folder.getChild(newStat.name) === newStat) {
+				folder.removeChild(newStat);
+			}
 			await explorerService.setEditable(newStat, null);
 			if (success) {
 				onSuccess(value);

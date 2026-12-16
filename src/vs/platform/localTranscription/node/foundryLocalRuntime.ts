@@ -9,29 +9,30 @@ import { dirname, join } from '../../../base/common/path.js';
 import { format2 } from '../../../base/common/strings.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CancellationError } from '../../../base/common/errors.js';
+import { Promises } from '../../../base/node/pfs.js';
+import { sha256OfFile } from '../../../base/node/fileHash.js';
+import { withFilePublishLock } from '../../../base/node/filePublishLock.js';
 
 /**
  * On-demand provisioning of the Foundry Local native runtime used by on-device
  * dictation.
  *
- * `foundry-local-sdk` ships a prebuilt N-API addon (`foundry_local_napi.node`)
- * and native core libraries (Foundry Local Core + ONNX Runtime + ONNX Runtime
- * GenAI). The addon requires a newer glibc than VS Code's minimum supported
- * Linux distros, so we deliberately do NOT bundle any of this native payload
- * with the product (see `build/gulpfile.vscode.ts`). Instead we republish a
- * per-target tarball of the addon + core libraries to VS Code's CDN at build
- * time (see `build/dictation-runtime/`) and download it here, at runtime, only
- * on supported platforms, into a per-user writable cache — keeping the shipped
- * package's glibc floor intact and avoiding any runtime dependency on the npm
- * registry or NuGet.
+ * `foundry-local-sdk` ships two prebuilt N-API addons (`foundry_local_node.node`
+ * and `foundry_local_preload.node`) and native libraries (Foundry Local + ONNX
+ * Runtime + ONNX Runtime GenAI). These native files may require a newer glibc
+ * than VS Code supports, so we republish the per-target payload to VS Code's CDN
+ * at build time (see `build/dictation-runtime/`) and download it here, at
+ * runtime, into a per-user writable cache. This keeps the shipped package's
+ * glibc floor intact and avoids any runtime dependency on the npm registry or
+ * NuGet.
  *
- * The SDK loader (`dist/detail/coreInterop.js`) is patched during
- * `postinstall` to honor `VSCODE_FOUNDRY_LOCAL_NATIVE_DIR`, pointing it at the
- * cache directory this module populates. The tarball's internal layout mirrors
- * the SDK's own package layout so the patched resolution is a trivial path join:
+ * The tarball's internal layout mirrors the SDK's own package layout:
  *
- *   <cacheRoot>/<version>/prebuilds/<target>/foundry_local_napi.node
- *   <cacheRoot>/<version>/foundry-local-core/<target>/<core libraries>
+ *   <cacheRoot>/<version>/prebuilds/<target>/<native files>
+ *
+ * The SDK loader is patched at install time so
+ * `configureNativeLoader`/`FoundryLocalConfig.libraryPath` loads both addons and
+ * shared libraries from this cache directory.
  *
  * NOTE: the single CDN download leg honors the standard proxy environment
  * variables (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`, with `NO_PROXY`). VS Code's
@@ -45,7 +46,7 @@ import { CancellationError } from '../../../base/common/errors.js';
 
 /**
  * Platforms (`<process.platform>-<process.arch>`) for which Foundry Local ships
- * a native addon + core libraries. Mirrors the SDK installer's RID map.
+ * native addons and libraries. Mirrors the SDK installer's RID map.
  */
 export const FOUNDRY_LOCAL_SUPPORTED_PLATFORMS: ReadonlySet<string> = new Set([
 	'darwin-arm64',
@@ -75,6 +76,8 @@ export interface IFoundryLocalRuntimeDownload {
 	readonly urlTemplate: string;
 	/** The published runtime version (the pinned `foundry-local-sdk` version). */
 	readonly version: string;
+	/** SHA-256 values pinned in the shipped product for each supported target. */
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /** De-dupes concurrent provisioning requests targeting the same cache dir. */
@@ -84,14 +87,13 @@ const inFlight = new Map<string, Promise<string>>();
 const DOWNLOAD_INACTIVITY_TIMEOUT_MS = 60_000;
 
 /**
- * Ensure the Foundry Local native runtime (addon + core libraries) is present
- * in `<cacheRoot>`, downloading the per-target CDN tarball if necessary. Returns
- * the versioned override directory to set as `VSCODE_FOUNDRY_LOCAL_NATIVE_DIR`
- * before loading the SDK.
+ * Ensure the Foundry Local native files are present in `<cacheRoot>/verified/<version>`,
+ * downloading the per-target CDN tarball if necessary. Returns the concrete
+ * cached `prebuilds/<target>` directory to use as the SDK's `libraryPath`
+ * before constructing a manager.
  *
- * Idempotent: once a version is fully provisioned a per-platform `.complete`
- * marker is written and subsequent calls return immediately (after verifying the
- * payload) without touching the network.
+ * Idempotent: a per-platform `.complete` receipt records the verified archive
+ * hash, and subsequent calls with the same pin return without a download.
  */
 export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
 	const platformKey = foundryLocalPlatformKey();
@@ -99,28 +101,29 @@ export async function ensureFoundryLocalRuntime(cacheRoot: string, download: IFo
 		throw new Error(`Foundry Local native runtime is not available on ${process.platform}-${process.arch}.`);
 	}
 
-	const overrideDir = join(cacheRoot, download.version);
+	// Earlier versions publish unverified runtimes into `<cacheRoot>/<version>` under their own lock,
+	// so verified runtimes live apart from them.
+	const overrideDir = join(cacheRoot, 'verified', download.version);
+	const libraryPath = foundryPrebuildDir(overrideDir, platformKey);
+	archiveSha256ForTarget(download, platformKey);
 
 	// A single in-flight provisioning per override dir; late joiners share it.
-	const existing = inFlight.get(overrideDir);
+	const existing = inFlight.get(libraryPath);
 	if (existing) {
 		return existing;
 	}
 	const promise = doEnsure(overrideDir, platformKey, download, token, onProgress)
-		.finally(() => inFlight.delete(overrideDir));
-	inFlight.set(overrideDir, promise);
+		.finally(() => inFlight.delete(libraryPath));
+	inFlight.set(libraryPath, promise);
 	return promise;
 }
 
 async function doEnsure(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken, onProgress?: FoundryLocalRuntimeProgress): Promise<string> {
-	// The completion marker is per-platform: the shared `<cacheRoot>/<version>`
-	// dir can hold payloads for multiple architectures (e.g. a win32-arm64
-	// machine running x64 VS Code under emulation, then arm64 VS Code). Verify
-	// the target-specific payload as well as the marker, so a different arch's
-	// marker never short-circuits this arch's provisioning and a stale/partially
-	// deleted cache is repaired rather than trusted.
-	if (isRuntimeProvisioned(overrideDir, platformKey)) {
-		return overrideDir;
+	// The completion marker is per-platform: the shared version dir can hold
+	// payloads for multiple architectures (e.g. a win32-arm64 machine running
+	// x64 VS Code under emulation, then arm64 VS Code).
+	if (await isRuntimeProvisioned(overrideDir, platformKey, download)) {
+		return foundryPrebuildDir(overrideDir, platformKey);
 	}
 
 	// Fail fast (before any download) when the host can't actually load the
@@ -130,50 +133,73 @@ async function doEnsure(overrideDir: string, platformKey: string, download: IFou
 	assertRuntimeLoadable(platformKey);
 
 	onProgress?.('Downloading dictation runtime…');
-	await provisionRuntime(overrideDir, platformKey, download.urlTemplate, download.version, token);
-	return overrideDir;
+	await provisionRuntime(overrideDir, platformKey, download, token);
+	return foundryPrebuildDir(overrideDir, platformKey);
+}
+
+function archiveSha256ForTarget(download: IFoundryLocalRuntimeDownload, platformKey: string): string {
+	const archiveSha256 = download.integrityByTarget?.[platformKey];
+	if (typeof archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(archiveSha256)) {
+		throw new Error(`Missing or invalid dictation runtime SHA-256 integrity data for ${platformKey} in product.dictationRuntime.`);
+	}
+	return archiveSha256;
+}
+
+function runtimeCacheReceipt(download: IFoundryLocalRuntimeDownload, platformKey: string): string {
+	return `v1:${download.version}:${archiveSha256ForTarget(download, platformKey)}\n`;
 }
 
 /**
  * Download the `{target}`-substituted CDN tarball for `platformKey` into
- * `overrideDir`, extract + verify + atomically promote its payload, and write the
+ * `overrideDir`, verify the archive, extract + atomically promote its payload, and write the
  * per-platform completion marker. Host-independent (does NOT run the glibc
  * loadability gate); exported for tests. Callers that provision for the running
  * host should use `ensureFoundryLocalRuntime`, which gates and de-dupes.
  */
-export async function provisionRuntime(overrideDir: string, platformKey: string, urlTemplate: string, version: string, token: CancellationToken): Promise<void> {
-	const addonPath = foundryAddonPath(overrideDir, platformKey);
-	const coreDir = foundryCoreDir(overrideDir, platformKey);
+export async function provisionRuntime(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken): Promise<void> {
+	const archiveSha256 = archiveSha256ForTarget(download, platformKey);
 
 	// The cache is shared by the utility processes of every open VS Code window,
 	// so provision into a process-unique staging dir and atomically promote each
 	// payload directory into place. Two concurrent first-use downloads therefore
 	// never write to the same final path; whichever process wins the rename is
 	// the published copy and the loser accepts it as success.
-	const url = format2(urlTemplate, { target: platformKey });
+	const url = format2(download.urlTemplate, { target: platformKey });
 	const staging = join(overrideDir, `.staging-${process.pid}-${randomSuffix()}`);
-	const stagingAddon = join(staging, 'prebuilds', platformKey, 'foundry_local_napi.node');
-	const stagingCore = join(staging, 'foundry-local-core', platformKey);
+	const stagingTarget = foundryPrebuildDir(staging, platformKey);
 	try {
-		await downloadAndExtractTarball(url, staging, token);
+		await downloadAndExtractTarball(url, staging, archiveSha256, token);
 		throwIfCancelled(token);
 
-		if (!fs.existsSync(stagingAddon) || !hasAllCoreLibraries(stagingCore)) {
+		if (!await hasAllRuntimeFiles(stagingTarget, platformKey)) {
 			throw new Error(`Foundry Local native runtime download from ${url} completed but expected files are missing.`);
 		}
-
-		await promoteDir(dirname(stagingAddon), dirname(addonPath));
-		await promoteDir(stagingCore, coreDir);
+		await publishRuntime(stagingTarget, overrideDir, platformKey, download, token);
 	} finally {
 		await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => { /* best effort */ });
 	}
 
-	// Verify the published payload — ours or a concurrent winner's — is complete.
-	if (!fs.existsSync(addonPath) || !hasAllCoreLibraries(coreDir)) {
+	if (!await isRuntimeProvisioned(overrideDir, platformKey, download)) {
 		throw new Error('Foundry Local native runtime is incomplete after provisioning.');
 	}
+}
 
-	await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), `${version}\n`).catch(() => { /* best effort marker */ });
+/** Publish a staged runtime without replacing a completed concurrent winner. */
+export async function publishRuntime(stagingTarget: string, overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload, token: CancellationToken): Promise<void> {
+	await withFilePublishLock(join(overrideDir, `.publish-${platformKey}.lock`), token, async () => {
+		throwIfCancelled(token);
+		const targetDir = foundryPrebuildDir(overrideDir, platformKey);
+		if (await isRuntimeProvisioned(overrideDir, platformKey, download)) {
+			return;
+		}
+		await fs.promises.rm(foundryMarkerPath(overrideDir, platformKey), { recursive: true, force: true });
+		await fs.promises.rm(targetDir, { recursive: true, force: true });
+		await promoteDir(stagingTarget, targetDir);
+		if (!await hasAllRuntimeFiles(targetDir, platformKey)) {
+			throw new Error('Foundry Local native runtime is incomplete after publication.');
+		}
+		await fs.promises.writeFile(foundryMarkerPath(overrideDir, platformKey), runtimeCacheReceipt(download, platformKey));
+	});
 }
 
 /** Path of the per-platform completion marker inside a versioned override dir. */
@@ -181,32 +207,36 @@ function foundryMarkerPath(overrideDir: string, platformKey: string): string {
 	return join(overrideDir, `.complete-${platformKey}`);
 }
 
-/** Path of the prebuilt N-API addon inside a versioned override dir. */
-function foundryAddonPath(overrideDir: string, platformKey: string): string {
-	return join(overrideDir, 'prebuilds', platformKey, 'foundry_local_napi.node');
-}
-
-/** Directory of the native core libraries inside a versioned override dir. */
-function foundryCoreDir(overrideDir: string, platformKey: string): string {
-	return join(overrideDir, 'foundry-local-core', platformKey);
+/** Directory containing the target's shared libraries. */
+function foundryPrebuildDir(overrideDir: string, platformKey: string): string {
+	return join(overrideDir, 'prebuilds', platformKey);
 }
 
 /**
- * Whether `<overrideDir>` holds a complete, verified runtime for `platformKey`:
- * the per-platform marker AND the actual addon + all core libraries. A marker
- * alone is insufficient (it can belong to a different architecture, or the
- * payload can be partially deleted). Exported for tests.
+ * Whether `<overrideDir>` holds a complete runtime for `platformKey`:
+ * the per-platform receipt matching the expected archive and required native files. Exported for tests.
  */
-export function isRuntimeProvisioned(overrideDir: string, platformKey: string): boolean {
-	return fs.existsSync(foundryMarkerPath(overrideDir, platformKey))
-		&& fs.existsSync(foundryAddonPath(overrideDir, platformKey))
-		&& hasAllCoreLibraries(foundryCoreDir(overrideDir, platformKey));
+export async function isRuntimeProvisioned(overrideDir: string, platformKey: string, download: IFoundryLocalRuntimeDownload): Promise<boolean> {
+	const receipt = runtimeCacheReceipt(download, platformKey);
+	const markerPath = foundryMarkerPath(overrideDir, platformKey);
+	try {
+		const marker = await fs.promises.stat(markerPath);
+		if (!marker.isFile() || marker.size !== Buffer.byteLength(receipt) || await fs.promises.readFile(markerPath, 'utf8') !== receipt) {
+			return false;
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+			return false;
+		}
+		throw err;
+	}
+	return hasAllRuntimeFiles(foundryPrebuildDir(overrideDir, platformKey), platformKey);
 }
 
 /**
  * Atomically move the fully-staged directory `from` to `to`. If another process
  * already promoted the same payload (the destination exists), keep the existing
- * copy — the caller re-verifies completeness afterwards. Exported for tests.
+ * copy — the caller checks completeness afterwards. Exported for tests.
  */
 export async function promoteDir(from: string, to: string): Promise<void> {
 	await fs.promises.mkdir(dirname(to), { recursive: true });
@@ -216,7 +246,7 @@ export async function promoteDir(from: string, to: string): Promise<void> {
 		// A concurrent winner already created `to` (EEXIST/ENOTEMPTY), or the
 		// staging dir is on a different filesystem. If a copy is already present,
 		// accept it; otherwise surface the failure.
-		if (fs.existsSync(to)) {
+		if (await Promises.exists(to)) {
 			return;
 		}
 		throw err;
@@ -265,18 +295,20 @@ function detectGlibcVersion(): [number, number] | undefined {
 
 /**
  * Download the per-target runtime tarball from `url` and extract it into
- * `stagingDir`, which then contains `prebuilds/<target>/foundry_local_napi.node`
- * and `foundry-local-core/<target>/<core libraries>` (the tarball's layout
- * mirrors the cache layout). The tarball is published to VS Code's CDN by
- * `build/dictation-runtime/`.
+ * `stagingDir`, which then contains
+ * `prebuilds/<target>/<native files>`. The tarball is published
+ * to VS Code's CDN by `build/dictation-runtime/`.
  */
-async function downloadAndExtractTarball(url: string, stagingDir: string, token: CancellationToken): Promise<void> {
+async function downloadAndExtractTarball(url: string, stagingDir: string, expectedSha256: string, token: CancellationToken): Promise<void> {
 	await fs.promises.mkdir(stagingDir, { recursive: true });
 	const tmpDir = await fs.promises.mkdtemp(join(os.tmpdir(), 'vscode-foundry-runtime-'));
 	try {
 		const tarballPath = join(tmpDir, 'runtime.tgz');
 		await downloadFile(url, tarballPath, token);
 		throwIfCancelled(token);
+		if (await sha256OfFile(tarballPath) !== expectedSha256) {
+			throw new Error(`Foundry Local native runtime download from ${url} failed archive SHA-256 verification.`);
+		}
 
 		// `tar` is a node_modules package, so it must be imported dynamically.
 		const tar = await import('tar');
@@ -286,20 +318,37 @@ async function downloadAndExtractTarball(url: string, stagingDir: string, token:
 	}
 }
 
-/** The core library filenames required for the current platform. Exported for tests. */
-export function requiredCoreLibraryNames(): string[] {
-	const ext = process.platform === 'win32' ? '.dll' : process.platform === 'darwin' ? '.dylib' : '.so';
-	const prefix = process.platform === 'win32' ? '' : 'lib';
+/** The native files required for a target's complete runtime. Exported for tests. */
+export function requiredRuntimeFileNames(platformKey: string): string[] {
+	const isWin = platformKey.startsWith('win32-');
+	const isDarwin = platformKey.startsWith('darwin-');
+	const ext = isWin ? '.dll' : isDarwin ? '.dylib' : '.so';
+	const prefix = isWin ? '' : 'lib';
 	return [
-		`Microsoft.AI.Foundry.Local.Core${ext}`,
-		`${prefix}onnxruntime${ext}`,
+		'foundry_local_node.node',
+		'foundry_local_preload.node',
+		`${prefix}foundry_local${ext}`,
+		...(isWin ? ['Microsoft.Windows.AI.MachineLearning.dll'] : []),
+		isWin ? 'onnxruntime.dll' : isDarwin ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1',
 		`${prefix}onnxruntime-genai${ext}`,
 	];
 }
 
-/** Whether all required core libraries already exist in `coreDir`. */
-function hasAllCoreLibraries(coreDir: string): boolean {
-	return requiredCoreLibraryNames().every(name => fs.existsSync(join(coreDir, name)));
+/** Whether all required runtime files already exist in `targetDir`. */
+async function hasAllRuntimeFiles(targetDir: string, platformKey: string): Promise<boolean> {
+	return (await Promise.all(requiredRuntimeFileNames(platformKey).map(name => fileExists(join(targetDir, name))))).every(Boolean);
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+	try {
+		return (await fs.promises.stat(filePath)).isFile();
+	} catch (err) {
+		// A file in place of the runtime directory reports ENOTDIR on macOS and Linux; repair it like a missing file.
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') {
+			return false;
+		}
+		throw err;
+	}
 }
 
 /**

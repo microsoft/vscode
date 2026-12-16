@@ -5,6 +5,7 @@
 
 import type * as http from 'http';
 import type * as https from 'https';
+import { pipeline, type Readable } from 'stream';
 import { parse as parseUrl } from 'url';
 import { Promises, timeout } from '../../../base/common/async.js';
 import { streamToBufferReadableStream } from '../../../base/common/buffer.js';
@@ -12,7 +13,7 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage } from '../../../base/common/errors.js';
 import * as streams from '../../../base/common/stream.js';
 import { isBoolean, isNumber } from '../../../base/common/types.js';
-import { IRequestContext, IRequestOptions } from '../../../base/parts/request/common/request.js';
+import { IHeaders, IRequestContext, IRequestOptions } from '../../../base/parts/request/common/request.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
@@ -32,6 +33,7 @@ const TRANSIENT_ERROR_CODES = new Set([
 ]);
 
 const IDEMPOTENT_HTTP_METHODS_REGEX = /^(GET|HEAD|OPTIONS)$/i;
+const ORIGIN_CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'cookie2']);
 
 function isTransientError(error: unknown): boolean {
 	if (error instanceof Error) {
@@ -48,6 +50,7 @@ export interface IRawRequestFunction {
 export interface NodeRequestOptions extends IRequestOptions {
 	agent?: Agent;
 	strictSSL?: boolean;
+	ca?: string[];
 	isChromiumNetwork?: boolean;
 	getRawRequest?(options: IRequestOptions): IRawRequestFunction;
 }
@@ -64,6 +67,7 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 	private strictSSL: boolean | undefined;
 	private authorization?: string;
 	private shellEnvErrorLogged?: boolean;
+	private certificatesErrorLogged?: boolean;
 
 	constructor(
 		private readonly machine: 'local' | 'remote',
@@ -103,12 +107,15 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 			...process.env,
 			...shellEnv
 		};
-		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL });
+		const ca = options.isChromiumNetwork ? undefined : await this.getTrustedCertificates(options.url);
+		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL, ca });
 
 		options.agent = agent;
 		options.strictSSL = strictSSL;
+		options.ca ??= ca;
 
-		if (this.authorization) {
+		// Chromium fails requests that set Proxy-* headers with net::ERR_INVALID_ARGUMENT and authenticates with the proxy itself.
+		if (this.authorization && !options.isChromiumNetwork) {
 			options.headers = {
 				...(options.headers || {}),
 				'Proxy-Authorization': this.authorization
@@ -145,6 +152,27 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 		});
 	}
 
+	/**
+	 * The CA certificates to trust for an HTTPS request made with Node.js networking: the system certificates when
+	 * `http.systemCertificates` is enabled, together with Node.js' default certificates (including those from
+	 * `NODE_EXTRA_CA_CERTS`), which an explicit `ca` would otherwise replace.
+	 */
+	private async getTrustedCertificates(url: string | undefined): Promise<string[] | undefined> {
+		if (!url || parseUrl(url).protocol !== 'https:' || !this.getConfigValue<boolean>('http.systemCertificates', true)) {
+			return undefined;
+		}
+		try {
+			const [{ getCACertificates }, systemCertificates] = await Promise.all([import('tls'), this.loadCertificates()]);
+			return systemCertificates.length ? [...getCACertificates('default'), ...systemCertificates] : undefined;
+		} catch (error) {
+			if (!this.certificatesErrorLogged) {
+				this.certificatesErrorLogged = true;
+				this.logService.error(`loading system certificates failed`, getErrorMessage(error));
+			}
+			return undefined;
+		}
+	}
+
 	private getConfigValue<T>(key: string, fallback?: T): T | undefined {
 		if (this.machine === 'remote') {
 			return this.configurationService.getValue<T>(key);
@@ -170,6 +198,46 @@ async function getNodeRequest(options: IRequestOptions): Promise<IRawRequestFunc
 	const module = endpoint.protocol === 'https:' ? await import('https') : await import('http');
 
 	return module.request;
+}
+
+function resolveRedirectTarget(currentUrl: string, location: string): { url: string; crossOrigin: boolean } | undefined {
+	try {
+		const current = new URL(currentUrl);
+		const target = new URL(location, current);
+		if (target.protocol === 'http:' || target.protocol === 'https:') {
+			return { url: target.toString(), crossOrigin: current.origin !== target.origin };
+		}
+	} catch {
+		// An invalid redirect is returned to the caller without following it.
+	}
+	return undefined;
+}
+
+function stripRedirectHeaders(headers: IHeaders | undefined, crossOrigin: boolean, removeBody: boolean): IHeaders | undefined {
+	if (!headers || (!crossOrigin && !removeBody)) {
+		return headers;
+	}
+	const result: IHeaders = {};
+	for (const name of Object.keys(headers)) {
+		const normalizedName = name.toLowerCase();
+		if (crossOrigin && ORIGIN_CREDENTIAL_HEADERS.has(normalizedName)) {
+			continue;
+		}
+		switch (normalizedName) {
+			case 'content-type':
+			case 'content-encoding':
+			case 'content-language':
+			case 'content-location':
+			case 'content-length':
+			case 'origin':
+				if (removeBody) {
+					continue;
+				}
+				break;
+		}
+		result[name] = headers[name];
+	}
+	return result;
 }
 
 export async function nodeRequest(options: NodeRequestOptions, token: CancellationToken): Promise<IRequestContext> {
@@ -200,11 +268,15 @@ export async function nodeRequest(options: NodeRequestOptions, token: Cancellati
 async function nodeRequestAttempt(options: NodeRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 	return Promises.withAsyncBody<IRequestContext>(async (resolve, reject) => {
 		const endpoint = parseUrl(options.url!);
+		const hasOriginCredentials = !!endpoint.auth || options.user !== undefined || options.password !== undefined
+			|| Object.keys(options.headers ?? {}).some(name => ORIGIN_CREDENTIAL_HEADERS.has(name.toLowerCase()));
+		const manualRedirects = !options.isChromiumNetwork || isNumber(options.followRedirects) || hasOriginCredentials;
+		const followRedirects = isNumber(options.followRedirects) ? options.followRedirects : options.isChromiumNetwork ? 20 : 3;
 		const rawRequest = options.getRawRequest
 			? options.getRawRequest(options)
 			: await getNodeRequest(options);
 
-		const opts: https.RequestOptions & { cache?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached' } = {
+		const opts: https.RequestOptions & { cache?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached'; redirect?: 'manual'; url?: string } = {
 			hostname: endpoint.hostname,
 			port: endpoint.port ? parseInt(endpoint.port) : (endpoint.protocol === 'https:' ? 443 : 80),
 			protocol: endpoint.protocol,
@@ -219,35 +291,78 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			opts.auth = options.user + ':' + options.password;
 		}
 
+		if (options.ca) {
+			opts.ca = options.ca;
+		}
+
 		if (options.disableCache) {
 			opts.cache = 'no-store';
 		}
 
-		const req = rawRequest(opts, (res: http.IncomingMessage) => {
-			const followRedirects: number = isNumber(options.followRedirects) ? options.followRedirects : 3;
-			if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && followRedirects > 0 && res.headers['location']) {
+		if (options.isChromiumNetwork) {
+			if (manualRedirects) {
+				opts.redirect = 'manual';
+			}
+			// Electron reparses Node-style paths as URLs, which changes leading double slashes.
+			opts.url = options.url;
+		}
+
+		const followRedirect = (statusCode: number | undefined, location: string | undefined, method = options.type): boolean => {
+			const target = statusCode && statusCode >= 300 && statusCode < 400 && followRedirects > 0 && location
+				? resolveRedirectTarget(options.url!, location)
+				: undefined;
+			if (target) {
+				const removeBody = method !== (options.type || 'GET') && (method === 'GET' || method === 'HEAD');
 				nodeRequest({
 					...options,
-					url: res.headers['location'],
-					followRedirects: followRedirects - 1
+					url: target.url,
+					type: method,
+					data: removeBody ? undefined : options.data,
+					followRedirects: followRedirects - 1,
+					headers: stripRedirectHeaders(options.headers, target.crossOrigin, removeBody),
+					user: target.crossOrigin ? undefined : options.user,
+					password: target.crossOrigin ? undefined : options.password
 				}, token).then(resolve, reject);
-			} else {
-				let stream: streams.ReadableStreamEvents<Uint8Array> = res;
+				return true;
+			}
+			return false;
+		};
 
+		let body: Readable | undefined;
+		const req = rawRequest(opts, (res: http.IncomingMessage) => {
+			let stream: Readable = res;
+			if (!options.isChromiumNetwork && followRedirect(res.statusCode, res.headers['location'])) {
+				res.resume();
+			} else {
 				// Responses from Electron net module should be treated as response
 				// from browser, which will apply gzip filter and decompress the response
 				// using zlib before passing the result to us. Following step can be bypassed
 				// in this case and proceed further.
 				// Refs https://source.chromium.org/chromium/chromium/src/+/main:net/url_request/url_request_http_job.cc;l=1266-1318
 				if (!options.isChromiumNetwork && res.headers['content-encoding'] === 'gzip') {
-					stream = res.pipe(createGunzip());
+					// Unlike pipe(), pipeline() fails the decompressed stream when the response is cut short. Errors reach readers through that stream.
+					stream = pipeline(res, createGunzip(), () => { });
 				}
 
+				body = stream;
 				resolve({ res, stream: streamToBufferReadableStream(stream) } satisfies IRequestContext);
 			}
+			// Cancellation aborts the request until its body has been read, not just until the headers arrive.
+			stream.on('end', () => cancellationListener.dispose());
+			stream.on('close', () => cancellationListener.dispose());
 		});
 
 		req.on('error', reject);
+
+		if (options.isChromiumNetwork && manualRedirects) {
+			req.on('redirect', (statusCode: number, method: string, redirectUrl: string, headers: IHeaders) => {
+				// Abort synchronously so Chromium cannot follow with the original credentials.
+				req.abort();
+				if (!followRedirect(statusCode, redirectUrl, method)) {
+					resolve({ res: { statusCode, headers }, stream: streams.emptyStream() });
+				}
+			});
+		}
 
 		// Handle timeout
 		if (options.timeout) {
@@ -285,12 +400,14 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 
 		const cancellationListener = token.onCancellationRequested(() => {
 			cancellationListener.dispose();
+			// Fail the body before aborting: Electron ends an aborted response without an error, which would leave its readers waiting.
+			body?.destroy(new CancellationError());
 			req.abort();
 
 			reject(new CancellationError());
 		});
 
-		req.on('response', () => cancellationListener.dispose());
 		req.on('error', () => cancellationListener.dispose());
+		req.on('abort', () => cancellationListener.dispose());
 	});
 }

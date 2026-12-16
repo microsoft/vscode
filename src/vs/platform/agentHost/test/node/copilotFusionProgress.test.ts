@@ -8,23 +8,59 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
-import { CopilotFusionProgress } from '../../node/copilot/copilotFusionProgress.js';
+import { CopilotFusionProgress, formatFusionReviewContent } from '../../node/copilot/copilotFusionProgress.js';
 import { fusionTestData as data, fusionTestEvent as event } from './copilotFusionTestEvents.js';
 
 suite('CopilotFusionProgress', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('explains each pattern without promising task-specific actions or requiring a phase plan', () => {
-		const descriptions = [
-			['single', 'Using Single: one solver will work on your request.'],
-			['cascade', 'Using Cascade: a solver will work on your request, then another model will review and fix up the result if needed.'],
-			['critique', 'Using Critique: a solver will draft a result, another model will critique it, and the original solver will revise it if needed.'],
-		] as const;
-		for (const [pattern, description] of descriptions) {
-			const progress = new CopilotFusionProgress();
-			const result = progress.accept(event('session.fusion_resolved', { ...data.resolved, pattern, phasePlan: undefined }));
-			assert.ok(JSON.stringify(result?.part?.content).includes(description));
-		}
+	test('names the HydraFusion model without the SDK workflow hint or the phase plan', () => {
+		const result = new CopilotFusionProgress().accept(event('session.fusion_resolved', data.resolved));
+		const content = JSON.stringify(result?.part?.content);
+		assert.deepStrictEqual({
+			hint: content.includes(data.resolved.hint),
+			plan: content.includes('→'),
+			model: result?.part && readAgentSystemNotificationMeta(result.part).fusionModel,
+		}, { hint: false, plan: false, model: 'hydrafusion' });
+	});
+
+	test('streaming Single clears routing activity and keeps Fusion attribution and completion', () => {
+		const progress = new CopilotFusionProgress();
+		const routing = progress.accept(event('session.fusion_route_started', data.routeStarted));
+		const resolved = progress.accept(event('session.fusion_resolved', { ...data.resolved, pattern: 'single', phasePlan: [] }));
+		const completed = progress.accept(event('session.fusion_completed', {
+			...data.completed, pattern: 'single', phaseCount: 0, finalSourcePhaseId: null, outcome: 'degraded',
+		}));
+		assert.deepStrictEqual({
+			routing: routing?.activity,
+			activity: resolved?.activity,
+			selection: resolved?.part && readAgentSystemNotificationMeta(resolved.part).fusionStatus,
+			model: resolved?.part && readAgentSystemNotificationMeta(resolved.part).fusionModel,
+			completion: completed?.part && readAgentSystemNotificationMeta(completed.part).fusionStatus,
+		}, {
+			routing: 'Choosing a Copilot Fusion workflow...',
+			activity: undefined,
+			selection: 'selected',
+			model: 'hydrafusion',
+			completion: 'degraded',
+		});
+	});
+
+	test('keeps preparing activity for staged Single and other Fusion patterns', () => {
+		const legacySingle = event('session.fusion_resolved', { ...data.resolved, pattern: 'single' });
+		Reflect.deleteProperty(legacySingle.data, 'phasePlan');
+		const routes = [
+			legacySingle,
+			event('session.fusion_resolved', { ...data.resolved, pattern: 'single', phasePlan: data.resolved.phasePlan.slice(0, 1) }),
+			event('session.fusion_resolved', { ...data.resolved, pattern: 'cascade', phasePlan: [] }),
+			event('session.fusion_resolved', { ...data.resolved, pattern: 'critique', phasePlan: [] }),
+		];
+		assert.deepStrictEqual(routes.map(route => new CopilotFusionProgress().accept(route)?.activity), [
+			'Preparing the Single workflow...',
+			'Preparing the Single workflow...',
+			'Preparing the Cascade workflow...',
+			'Preparing the Critique workflow...',
+		]);
 	});
 
 	test('uses CLI phase labels consistently for live and replayed phases', () => {
@@ -48,18 +84,32 @@ suite('CopilotFusionProgress', () => {
 		const started = progress.accept(event('assistant.fusion_phase_started', data.started));
 		const phase = progress.accept(event('assistant.fusion_phase_completed', data.phaseCompleted));
 		const completed = progress.accept(event('session.fusion_completed', data.completed));
+		const degraded = new CopilotFusionProgress().accept(event('session.fusion_completed', { ...data.completed, outcome: 'degraded' }));
 		assert.deepStrictEqual({
 			activity: started?.activity,
 			progress: started?.phase && readToolCallMeta(started.phase.toolCall).progressMessage,
 			model: phase?.phase && readToolCallMeta(phase.phase.toolCall).fusionPhase?.model,
 			phaseContent: phase?.phase?.toolCall.status === 'completed' ? phase.phase.toolCall.content : undefined,
-			completedContent: completed?.part?.content,
+			completedPart: completed?.part,
+			degradedContent: degraded?.part?.content,
 		}, {
-			activity: 'Main pass running',
-			progress: 'Main pass running',
+			activity: 'Fix-up pass running',
+			progress: 'Fix-up pass running',
 			model: 'model-a',
-			phaseContent: [{ type: 'text', text: 'Main&nbsp;pass&nbsp;completed\n\nDuration:&nbsp;2s' }],
-			completedContent: { markdown: 'HydraFusion&nbsp;workflow&nbsp;completed\n\nDuration:&nbsp;2.3s' },
+			phaseContent: [{ type: 'text', text: 'Fix-up&nbsp;pass&nbsp;completed\n\nDuration:&nbsp;2s' }],
+			completedPart: undefined,
+			degradedContent: { markdown: 'Copilot&nbsp;Fusion&nbsp;workflow&nbsp;completed&nbsp;with&nbsp;a&nbsp;fallback' },
+		});
+	});
+
+	test('keeps an abnormal ending as a degraded row without a duration', () => {
+		const ended = new CopilotFusionProgress().accept(event('session.fusion_completed', { ...data.completed, outcome: 'failed' }));
+		assert.deepStrictEqual({
+			content: ended?.part?.content,
+			status: ended?.part && readAgentSystemNotificationMeta(ended.part).fusionStatus,
+		}, {
+			content: { markdown: 'Copilot&nbsp;Fusion&nbsp;workflow&nbsp;ended:&nbsp;failed' },
+			status: 'degraded',
 		});
 	});
 
@@ -81,17 +131,30 @@ suite('CopilotFusionProgress', () => {
 				degraded?.part && readAgentSystemNotificationMeta(degraded.part).fusionStatus,
 				interrupted?.phase && readToolCallMeta(interrupted.phase.toolCall).fusionPhase?.status,
 			],
+			failedRouteFallback: failedRoute?.part && readAgentSystemNotificationMeta(failedRoute.part).fusionFallbackModel,
 			failedRouteActivity: failedRoute?.activity,
 			failedPhaseActivity: failedPhase?.activity,
 			leaksDetail: JSON.stringify(failedPhase).includes('PRIVATE'),
 			secondInterrupt: progress.interrupt(),
 		}, {
 			statuses: ['degraded', 'failed', 'degraded', 'cancelled'],
+			failedRouteFallback: 'model-a',
 			failedRouteActivity: undefined,
 			failedPhaseActivity: undefined,
 			leaksDetail: false,
 			secondInterrupt: undefined,
 		});
+	});
+
+	test('milestones name the HydraFusion model the runtime routed with, including interruptions', () => {
+		const fusionModel = (update: ReturnType<CopilotFusionProgress['accept']>) => update?.part && readAgentSystemNotificationMeta(update.part).fusionModel;
+		const progress = new CopilotFusionProgress();
+		progress.accept(event('session.fusion_route_started', { ...data.routeStarted, syntheticModel: 'hydrafusion-max' }));
+		const routing = fusionModel(progress.interrupt());
+		progress.reset();
+		const selected = fusionModel(progress.accept(event('session.fusion_resolved', { ...data.resolved, syntheticModel: 'hydrafusion-max' })));
+		const afterRouting = fusionModel(progress.interrupt());
+		assert.deepStrictEqual({ routing, selected, afterRouting }, { routing: 'hydrafusion-max', selected: 'hydrafusion-max', afterRouting: 'hydrafusion-max' });
 	});
 
 	test('persists historical interruption duration from the first phase start and resets timing for the next turn', () => {
@@ -151,6 +214,24 @@ suite('CopilotFusionProgress', () => {
 		}), terminalEvents.map(() => ({
 			duration: 1500, interruptedPhase: undefined, completedInterruption: undefined,
 		})));
+	});
+
+	test('renders critic and judge output as readable markdown and keeps unstructured text', () => {
+		assert.deepStrictEqual({
+			approved: formatFusionReviewContent(JSON.stringify({ assessment: 'approve', feedback: 'All 13 tests pass.', defect: null })),
+			revise: formatFusionReviewContent(JSON.stringify({ assessment: 'revise', feedback: 'Negative input is accepted.', defect: { target: 'parseDuration', evidence: '"-5s" returns -5000' } })),
+			judge: formatFusionReviewContent(JSON.stringify({ score: 3, rationale: 'Missing edge cases.' })),
+			text: formatFusionReviewContent('Looks right to me.'),
+			array: formatFusionReviewContent('[1, 2]'),
+			empty: formatFusionReviewContent('  '),
+		}, {
+			approved: '**Approved**\n\nAll 13 tests pass.',
+			revise: '**Changes requested**\n\nNegative input is accepted.\n\n**Issue:** parseDuration — "-5s" returns -5000',
+			judge: '**Score: 3/5**\n\nMissing edge cases.',
+			text: 'Looks right to me.',
+			array: '[1, 2]',
+			empty: undefined,
+		});
 	});
 
 });

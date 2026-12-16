@@ -6,7 +6,7 @@
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { $, append, addDisposableListener, EventType, clearNode, getActiveWindow } from '../../../../base/browser/dom.js';
-import { isCancellationError } from '../../../../base/common/errors.js';
+import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { isWindows, isMacintosh, isLinux } from '../../../../base/common/platform.js';
@@ -26,13 +26,16 @@ import { EXTENSION_INSTALL_SKIP_WALKTHROUGH_CONTEXT, IExtensionGalleryService, I
 import { GitHubPaths, IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { AgentHostCopilotM365EnabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import product from '../../../../platform/product/common/product.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { InstallChatEvent, InstallChatClassification, ChatSetupStrategy } from '../../chat/browser/chatSetup/chatSetup.js';
+import { InstallChatEvent, InstallChatClassification, ChatSetupStrategy, IChatSetupCopilotService, IChatSetupResult, IChatSetupRunOptions } from '../../chat/browser/chatSetup/chatSetup.js';
+import { IChatMicrosoftSignInProbeService } from '../../chat/browser/chatSetup/chatSetupMicrosoftProbe.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import {
@@ -43,11 +46,10 @@ import {
 	IOnboardingThemeOption,
 	getOnboardingStepTitle,
 	getOnboardingStepSubtitle,
-	GHE_FULL_URI_REGEX,
-	GheParseResultKind,
-	parseGheInstanceInput,
 } from '../common/onboardingTypes.js';
 import { IOnboardingService } from '../common/onboardingService.js';
+import { addGitHubEnterpriseUri, getConfiguredGitHubEnterpriseUris, GheParseResultKind, isValidGitHubEnterpriseUri, parseGheInstanceInput } from '../../../services/accounts/common/githubEnterprise.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 
 type OnboardingStepViewClassification = {
 	owner: 'cwebster-99';
@@ -66,7 +68,7 @@ type OnboardingActionClassification = {
 	comment: 'Tracks actions taken on the onboarding wizard.';
 	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The action performed.' };
 	step: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The step the action was performed on.' };
-	argument: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Optional context such as theme id, extension id, or provider.' };
+	argument: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Optional context such as theme id, extension id, provider, or Copilot service.' };
 };
 
 type OnboardingActionEvent = {
@@ -75,7 +77,12 @@ type OnboardingActionEvent = {
 	argument: string | undefined;
 };
 
-type EnterpriseSignInUiState = 'options' | 'instance' | 'progress';
+/** What stands in place of the row of sign-in buttons. */
+type SignInUiState =
+	| { readonly kind: 'options' | 'instance' }
+	| { readonly kind: 'progress'; readonly providerName: string }
+	/** The Copilot services a Microsoft account chooses from; `watch` runs since its sign-in began. */
+	| { readonly kind: 'copilotService'; readonly services: readonly IChatSetupCopilotService[]; readonly watch: StopWatch };
 
 assertDefined(product.defaultChatAgent, 'Onboarding requires a default chat agent product configuration.');
 const defaultChat = product.defaultChatAgent;
@@ -84,11 +91,11 @@ const defaultChat = product.defaultChatAgent;
  * Variation A — Classic Wizard Modal
  *
  * A centered modal overlay with progress dots, clean step transitions,
- * and polished navigation. Sits on top of the agent sessions welcome
- * tab. When dismissed, the welcome tab is revealed underneath.
+ * and polished navigation.
  *
  * Steps:
- * 1. Sign In — sessions-style sign-in hero with GitHub Copilot, Google, and Apple options
+ * 1. Sign In — sessions-style sign-in hero with GitHub Copilot, Google, and Apple options, plus
+ *    Microsoft when {@link IChatMicrosoftSignInProbeService} offers it
  * 2. Personalize — Theme selection grid + keymap pills
  */
 export class OnboardingVariationA extends Disposable implements IOnboardingService {
@@ -129,7 +136,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 	private _detectedEditorIds: Set<string> | undefined;
 	private _userSignedIn = false;
 	private selectedAiMode: AiCollaborationMode = AiCollaborationMode.Balanced;
-	private enterpriseSignInUiState: EnterpriseSignInUiState = 'options';
+	private signInUiState: SignInUiState = { kind: 'options' };
 	private enterpriseInstanceValue = '';
 	private enterpriseSignInWatch: StopWatch | undefined;
 
@@ -146,6 +153,8 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
+		@IChatMicrosoftSignInProbeService private readonly microsoftSignInProbeService: IChatMicrosoftSignInProbeService,
+		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
@@ -227,10 +236,14 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 			this._dismiss('skip');
 		}));
 		this.disposables.add(addDisposableListener(this.backButton, EventType.CLICK, () => {
-			if (this.currentStepIndex === 0 && this.enterpriseSignInUiState === 'instance') {
+			if (this.currentStepIndex === 0 && this.signInUiState.kind === 'instance') {
 				this._logAction('cancelEnterpriseInstancePrompt');
 				this.enterpriseSignInWatch = undefined;
-				this._setEnterpriseSignInUiState('options');
+				this._setSignInUiState({ kind: 'options' });
+				return;
+			}
+			if (this.signInUiState.kind === 'copilotService') {
+				this._cancelCopilotServiceChoice();
 				return;
 			}
 
@@ -265,7 +278,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 
 			if (event.keyCode === KeyCode.Escape) {
 				e.preventDefault();
-				this._dismiss('skip');
+				this._handleEscape();
 				return;
 			}
 
@@ -282,6 +295,15 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		});
 
 		this._focusCurrentStepElement();
+	}
+
+	/** Escape leaves the Copilot service choice first, and the welcome dialog otherwise. */
+	private _handleEscape(): void {
+		if (this.signInUiState.kind === 'copilotService') {
+			this._cancelCopilotServiceChoice();
+		} else {
+			this._dismiss('skip');
+		}
 	}
 
 	private _dismiss(reason: 'complete' | 'skip'): void {
@@ -315,7 +337,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		if (this.currentStepIndex < this.steps.length - 1) {
 			const leavingStep = this.steps[this.currentStepIndex];
 			if (leavingStep === OnboardingStepId.SignIn) {
-				this.enterpriseSignInUiState = 'options';
+				this.signInUiState = { kind: 'options' };
 				this.enterpriseInstanceValue = '';
 				this.enterpriseSignInWatch = undefined;
 			}
@@ -423,8 +445,9 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 
 	private _updateButtonStates(): void {
 		if (this.backButton) {
-			const showEnterpriseBack = this.currentStepIndex === 0 && this.enterpriseSignInUiState === 'instance';
-			this.backButton.style.display = (this.currentStepIndex === 0 && !showEnterpriseBack) ? 'none' : '';
+			const showEnterpriseBack = this.currentStepIndex === 0 && this.signInUiState.kind === 'instance';
+			const showCopilotServiceBack = this.signInUiState.kind === 'copilotService';
+			this.backButton.style.display = (this.currentStepIndex === 0 && !showEnterpriseBack && !showCopilotServiceBack) ? 'none' : '';
 		}
 		if (this.nextButton) {
 			if (this.currentStepIndex === 0) {
@@ -485,7 +508,9 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		title.textContent = localize('onboarding.signIn.heroTitle', "Welcome to VS Code");
 
 		const subtitle = append(contentMain, $('p.onboarding-a-signin-subtitle'));
-		subtitle.textContent = localize('onboarding.signIn.heroSubtitle', "Sign in to use GitHub Copilot.");
+		subtitle.textContent = this.signInUiState.kind === 'copilotService'
+			? localize('onboarding.signIn.copilotService.subtitle', "Your Microsoft account can use more than one Copilot service.")
+			: localize('onboarding.signIn.heroSubtitle', "Sign in to use GitHub Copilot.");
 
 		const actions = append(contentMain, $('.onboarding-a-signin-actions'));
 
@@ -497,12 +522,15 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 			const text = append(signedIn, $('span'));
 			text.textContent = localize('onboarding.signIn.signedIn', "You're signed in. You can continue to the next step.");
 		} else {
-			switch (this.enterpriseSignInUiState) {
+			switch (this.signInUiState.kind) {
 				case 'instance':
 					this._renderEnterpriseInstanceForm(actions);
 					break;
 				case 'progress':
-					this._renderEnterpriseSignInProgress(actions);
+					this._renderSignInProgress(actions, this.signInUiState.providerName);
+					break;
+				case 'copilotService':
+					this._renderCopilotServiceChoice(actions, subtitle, this.signInUiState.services, this.signInUiState.watch);
 					break;
 				default:
 					this._renderDefaultSignInActions(actions);
@@ -557,6 +585,23 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 			this._handleSignIn('apple');
 		}));
 
+		const microsoftBtn = this._registerStepFocusable(this._createSignInButton(actions, 'microsoft', localize('onboarding.signIn.microsoft', "Continue with Microsoft"), {
+			iconOnly: true,
+			label: localize('onboarding.signIn.microsoft', "Continue with Microsoft")
+		}));
+		this.stepDisposables.add(addDisposableListener(microsoftBtn, EventType.CLICK, () => {
+			this._logAction('signIn', undefined, 'microsoft');
+			if (this.configurationService.getValue(AgentHostCopilotM365EnabledSettingId) === true) {
+				void this._runMicrosoftSetup({ returnCopilotServices: true }, StopWatch.create());
+			} else {
+				this._handleSignIn('microsoft');
+			}
+		}));
+		this.microsoftSignInProbeService.notifySignInShown();
+		this.stepDisposables.add(autorun(reader => {
+			microsoftBtn.style.display = this.microsoftSignInProbeService.offerMicrosoftSignIn.read(reader) ? '' : 'none';
+		}));
+
 		const gheBtn = this._registerStepFocusable(this._createSignInButton(actions, 'github-enterprise', localize('onboarding.signIn.ghe', "GHE"), {
 			textOnly: true,
 			label: localize('onboarding.signIn.ghe.aria', "Continue with GitHub Enterprise")
@@ -571,6 +616,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 
 	private _renderEnterpriseInstanceForm(actions: HTMLElement): void {
 		const enterprisePromptLabel = this._getEnterpriseInstancePromptLabel();
+		const replacedUri = getConfiguredGitHubEnterpriseUris(this.configurationService, this.workspaceTrustManagementService.isWorkspaceTrusted(), defaultChat.providerUriSetting).find(uri => !isValidGitHubEnterpriseUri(uri));
 
 		const container = append(actions, $('.onboarding-a-signin-ghe-input'));
 
@@ -597,7 +643,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 				validate();
 				return;
 			}
-			await this._submitEnterpriseInstance(result.resolvedUri);
+			await this._submitEnterpriseInstance(result.resolvedUri, replacedUri);
 		};
 		submitAction.run = submit;
 
@@ -626,7 +672,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 				case GheParseResultKind.Invalid:
 					inputBox.element.classList.add('error');
 					message.classList.add('error');
-					message.textContent = localize('onboarding.signIn.enterprise.invalid', 'You must enter a valid {0} instance (i.e. "octocat" or "https://octocat.ghe.com")', defaultChat.provider.enterprise.name);
+					message.textContent = localize('onboarding.signIn.enterprise.invalid2', "Enter a GHE.com instance name or HTTPS URL.");
 					submitAction.enabled = false;
 					return false;
 			}
@@ -649,29 +695,51 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 				e.stopPropagation();
 				this._logAction('cancelEnterpriseInstancePrompt');
 				this.enterpriseSignInWatch = undefined;
-				this._setEnterpriseSignInUiState('options');
+				this._setSignInUiState({ kind: 'options' });
 			}
 		}));
 
 		validate();
 	}
 
-	private _renderEnterpriseSignInProgress(actions: HTMLElement): void {
-		const container = append(actions, $('.onboarding-a-signin-ghe-progress'));
-		container.setAttribute('aria-live', 'polite');
+	private _renderSignInProgress(actions: HTMLElement, providerName: string): void {
+		// Takes the focus from the button it replaces, so that a screen reader reads it.
+		const container = this._registerStepFocusable(append(actions, $('.onboarding-a-signin-ghe-progress')));
+		container.setAttribute('role', 'status');
+		container.tabIndex = 0;
 		const spinner = append(container, $('span'));
 		spinner.classList.add(...ThemeIcon.asClassNameArray(Codicon.loading), 'codicon-modifier-spin');
 		spinner.setAttribute('aria-hidden', 'true');
 		const message = append(container, $('.onboarding-a-signin-ghe-progress-message'));
-		message.textContent = localize('onboarding.signIn.enterprise.progress', "Waiting for {0} sign-in to complete...", defaultChat.provider.enterprise.name);
+		message.textContent = localize('onboarding.signIn.enterprise.progress', "Waiting for {0} sign-in to complete...", providerName);
+	}
+
+	/** One button for each Copilot service a Microsoft account can use; the first is the default one. */
+	private _renderCopilotServiceChoice(actions: HTMLElement, subtitle: HTMLElement, services: readonly IChatSetupCopilotService[], watch: StopWatch): void {
+		// The sentence above the buttons names the group, so it is read with the first button.
+		subtitle.id = 'onboarding-a-signin-copilot-service-label';
+		actions.setAttribute('role', 'group');
+		actions.setAttribute('aria-labelledby', subtitle.id);
+		for (const [index, { service, label }] of services.entries()) {
+			const button = this._registerStepFocusable(this._createSignInButton(actions, service === 'github' ? 'github' : 'microsoft', label, { emphasized: index === 0 }));
+			this.stepDisposables.add(addDisposableListener(button, EventType.CLICK, () => {
+				this._logAction('chooseCopilotService', undefined, service);
+				void this._runMicrosoftSetup({ copilotService: service }, watch);
+			}));
+		}
+	}
+
+	private _cancelCopilotServiceChoice(): void {
+		this._logAction('cancelCopilotServiceChoice');
+		this._setSignInUiState({ kind: 'options' });
 	}
 
 	private _getEnterpriseInstancePromptLabel(): string {
 		return localize('onboarding.signIn.enterprise.prompt', "What is your {0} instance?", defaultChat.provider.enterprise.name);
 	}
 
-	private _setEnterpriseSignInUiState(state: EnterpriseSignInUiState): void {
-		this.enterpriseSignInUiState = state;
+	private _setSignInUiState(state: SignInUiState): void {
+		this.signInUiState = state;
 		if (this.steps[this.currentStepIndex] === OnboardingStepId.SignIn && this.contentEl) {
 			this._renderStep();
 			this._updateButtonStates();
@@ -679,7 +747,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		}
 	}
 
-	private _createSignInButton(parent: HTMLElement, providerClass: 'github' | 'github-enterprise' | 'google' | 'apple', label: string, options?: { emphasized?: boolean; iconOnly?: boolean; textOnly?: boolean; label?: string }): HTMLButtonElement {
+	private _createSignInButton(parent: HTMLElement, providerClass: 'github' | 'github-enterprise' | 'google' | 'apple' | 'microsoft', label: string, options?: { emphasized?: boolean; iconOnly?: boolean; textOnly?: boolean; label?: string }): HTMLButtonElement {
 		const isCompact = options?.iconOnly || options?.textOnly;
 		const btn = append(parent, $<HTMLButtonElement>(isCompact ? 'button.onboarding-a-signin-icon-btn' : 'button.onboarding-a-signin-btn'));
 		btn.type = 'button';
@@ -710,18 +778,18 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		const provider = socialProvider ?? 'github';
 		const watch = StopWatch.create();
 		try {
-			const account = await this.defaultAccountService.signIn({
-				extraAuthorizeParameters: { get_started_with: 'copilot-vscode' },
-				provider: socialProvider,
+			const strategies: Record<string, ChatSetupStrategy> = {
+				microsoft: ChatSetupStrategy.SetupWithMicrosoftProvider,
+				google: ChatSetupStrategy.SetupWithGoogleProvider,
+				apple: ChatSetupStrategy.SetupWithAppleProvider,
+			};
+			const success = await this.commandService.executeCommand<boolean>('workbench.action.chat.triggerSetup', undefined, {
+				disableChatViewReveal: true,
+				setupStrategy: strategies[provider] ?? ChatSetupStrategy.SetupWithoutEnterpriseProvider,
 			});
-			if (account) {
+			if (success && this._isShowing) {
 				this._userSignedIn = true;
 				this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'installed', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider });
-				// Run chat setup in the background (sign-up, extension install, entitlement resolution)
-				this.commandService.executeCommand('workbench.action.chat.triggerSetup', undefined, {
-					disableChatViewReveal: true,
-					setupStrategy: ChatSetupStrategy.DefaultSetup,
-				});
 				this._nextStep();
 			}
 		} catch (error) {
@@ -738,27 +806,72 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		}
 	}
 
+	/**
+	 * Sets up a Microsoft account that the agent host signs in to Copilot. Setup returns the Copilot
+	 * services of an account that is offered more than one, for this step to ask, and is then started
+	 * again with the chosen one.
+	 */
+	private async _runMicrosoftSetup(options: Pick<IChatSetupRunOptions, 'returnCopilotServices' | 'copilotService'>, watch: StopWatch): Promise<void> {
+		const progress: SignInUiState = { kind: 'progress', providerName: 'Microsoft' };
+		this._setSignInUiState(progress);
+		let result: IChatSetupResult | undefined;
+		try {
+			result = await this.commandService.executeCommand<IChatSetupResult>('workbench.action.chat.triggerSetup', undefined, {
+				disableChatViewReveal: true,
+				setupStrategy: ChatSetupStrategy.SetupWithMicrosoftProvider,
+				returnResult: true,
+				...options,
+			});
+		} catch (error) {
+			// Setup reports its own failures in its result.
+			onUnexpectedError(error);
+		}
+		if (!this._isShowing) {
+			return;
+		}
+		if (result?.success) {
+			// A start made while another was running ends with the same result, which is applied once.
+			if (!this._userSignedIn) {
+				this._userSignedIn = true;
+				this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'installed', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider: 'microsoft' });
+				this._nextStep();
+			}
+			return;
+		}
+		// Only the waiting line this start put up is replaced: once the sign-in step was left, also when it is shown again, nothing more is asked.
+		if (this.signInUiState === progress) {
+			this._setSignInUiState(result?.copilotServices ? { kind: 'copilotService', services: result.copilotServices, watch } : { kind: 'options' });
+		}
+	}
+
 	private async _handleEnterpriseSignIn(): Promise<void> {
-		const existingUri = this.configurationService.getValue<string>(defaultChat.providerUriSetting);
-		if (typeof existingUri !== 'string' || !GHE_FULL_URI_REGEX.test(existingUri)) {
-			this.enterpriseInstanceValue = existingUri ?? '';
-			this.enterpriseSignInWatch = StopWatch.create();
-			this._setEnterpriseSignInUiState('instance');
+		let uris: readonly string[];
+		try {
+			uris = getConfiguredGitHubEnterpriseUris(this.configurationService, this.workspaceTrustManagementService.isWorkspaceTrusted(), defaultChat.providerUriSetting);
+		} catch {
+			this._notifyEnterpriseSignInError();
+			return;
+		}
+		const invalidUri = uris.find(uri => !isValidGitHubEnterpriseUri(uri));
+		const hasCloudInstance = uris.some(uri => parseGheInstanceInput(uri).kind === GheParseResultKind.FullUri);
+		if (!hasCloudInstance || invalidUri !== undefined) {
+			this.enterpriseInstanceValue = invalidUri ?? '';
+			this.enterpriseSignInWatch ??= StopWatch.create();
+			this._setSignInUiState({ kind: 'instance' });
 			return;
 		}
 
-		this.enterpriseInstanceValue = existingUri;
 		await this._runEnterpriseSignInSetup();
 	}
 
-	private async _submitEnterpriseInstance(resolvedUri: string): Promise<void> {
+	private async _submitEnterpriseInstance(resolvedUri: string, replacedUri?: string): Promise<void> {
 		try {
-			await this.configurationService.updateValue(defaultChat.providerUriSetting, resolvedUri, ConfigurationTarget.USER);
+			await addGitHubEnterpriseUri(this.configurationService, resolvedUri, this.workspaceTrustManagementService.isWorkspaceTrusted(), defaultChat.providerUriSetting, replacedUri);
 			this.enterpriseInstanceValue = resolvedUri;
-			await this._runEnterpriseSignInSetup();
+			await this._handleEnterpriseSignIn();
 		} catch {
 			this.enterpriseSignInWatch = undefined;
-			this._setEnterpriseSignInUiState('instance');
+			this._setSignInUiState({ kind: 'instance' });
 			this._notifyEnterpriseSignInError();
 		}
 	}
@@ -766,7 +879,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 	private async _runEnterpriseSignInSetup(): Promise<void> {
 		const watch = this.enterpriseSignInWatch ?? StopWatch.create();
 		const provider = defaultChat.provider.enterprise.id;
-		this._setEnterpriseSignInUiState('progress');
+		this._setSignInUiState({ kind: 'progress', providerName: defaultChat.provider.enterprise.name });
 
 		try {
 			const success = await this.commandService.executeCommand<boolean>('workbench.action.chat.triggerSetup', undefined, {
@@ -779,16 +892,16 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 				this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'installed', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider });
 				this._nextStep();
 			} else {
-				this._setEnterpriseSignInUiState('options');
+				this._setSignInUiState({ kind: 'options' });
 			}
 		} catch (error) {
 			if (isCancellationError(error)) {
-				this._setEnterpriseSignInUiState('options');
+				this._setSignInUiState({ kind: 'options' });
 				this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'cancelled', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider });
 				return;
 			}
 
-			this._setEnterpriseSignInUiState('instance');
+			this._setSignInUiState({ kind: 'instance' });
 			this.telemetryService.publicLog2<InstallChatEvent, InstallChatClassification>('commandCenter.chatInstall', { installResult: 'failedNotSignedIn', installDuration: watch.elapsed(), signUpErrorCode: undefined, provider });
 			this._notifyEnterpriseSignInError();
 		} finally {
@@ -1115,13 +1228,17 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		return kbd;
 	}
 
-	private _createInlineLink(parent: HTMLElement, label: string, href: string): HTMLAnchorElement {
+	private _createInlineLink(parent: HTMLElement, label: string, href: string | undefined): void {
+		if (!href) {
+			parent.append(label);
+			return;
+		}
+
 		const link = this._registerStepFocusable(append(parent, $<HTMLAnchorElement>('a.onboarding-a-inline-link')));
 		link.textContent = label;
 		link.href = href;
 		link.target = '_blank';
 		link.rel = 'noopener';
-		return link;
 	}
 
 	// =====================================================================
@@ -1262,7 +1379,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 		this._footerSignInBtn = undefined;
 		this.footerFocusableElements.length = 0;
 		this.stepFocusableElements.length = 0;
-		this.enterpriseSignInUiState = 'options';
+		this.signInUiState = { kind: 'options' };
 		this.enterpriseInstanceValue = '';
 		this.enterpriseSignInWatch = undefined;
 		this._isShowing = false;

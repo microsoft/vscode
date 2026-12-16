@@ -27,6 +27,8 @@ function isDarkVsCodeTheme(): boolean {
 function resolveCssColor(cssValue: string): string | undefined {
 	const probe = document.createElement('span');
 	probe.style.display = 'none';
+	// Forced colors, such as a Windows contrast theme, would otherwise replace every color with the system's text color.
+	probe.style.forcedColorAdjust = 'none';
 	probe.style.color = cssValue;
 	document.body.appendChild(probe);
 	try {
@@ -203,12 +205,15 @@ function computeVsCodeMermaidThemeVariables(): VsCodeMermaidThemeVariables {
 	set('secondaryTextColor', '--vscode-input-foreground', '--vscode-foreground');
 	set('secondaryBorderColor', '--vscode-input-border', '--vscode-editorWidget-border');
 
-	// Tertiary / subgraph (cluster) colors
+	// Tertiary colors
 	set('tertiaryColor', '--vscode-textBlockQuote-background', '--vscode-input-background');
 	set('tertiaryTextColor', '--vscode-foreground');
 	set('tertiaryBorderColor', '--vscode-textBlockQuote-border', '--vscode-editorWidget-border');
-	set('clusterBkg', '--vscode-textBlockQuote-background', '--vscode-input-background');
-	set('clusterBorder', '--vscode-textBlockQuote-border', '--vscode-editorWidget-border');
+
+	// Subgraphs (clusters) are outlined on the diagram's background, so nested subgraphs stand out by
+	// their borders. The fill stays opaque because block diagrams fade it, which drops transparency.
+	set('clusterBkg', '--vscode-editor-background');
+	set('clusterBorder', '--vscode-chart-guide', '--vscode-editorWidget-border');
 
 	// Notes
 	set('noteBkgColor', '--vscode-textBlockQuote-background', '--vscode-editorWidget-background');

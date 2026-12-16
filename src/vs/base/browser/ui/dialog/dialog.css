@@ -84,6 +84,11 @@
 	align-self: baseline;
 }
 
+.monaco-dialog-box .dialog-message-row > .dialog-icon.custom-icon {
+	display: flex;
+	flex: 0 0 auto;
+}
+
 .monaco-dialog-box:not(.align-vertical) .dialog-message-row .dialog-message-container {
 	align-self: stretch; /* fill row height so overflow-y scrolling works */
 }
@@ -226,6 +231,11 @@
 
 .monaco-dialog-box.align-vertical > .dialog-buttons-row > .dialog-buttons > .monaco-button-dropdown {
 	width: 100%;
+}
+
+/** Access keys are underlined only while Alt is held, like native dialogs and the custom menu bar */
+.monaco-dialog-box.show-mnemonics > .dialog-buttons-row .mnemonic {
+	text-decoration: underline;
 }
 
 .monaco-dialog-box > .dialog-buttons-row > .dialog-buttons > .monaco-button-dropdown:focus-within {

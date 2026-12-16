@@ -12,6 +12,11 @@ import { TerminalCapability } from '../../terminal/common/capabilities/capabilit
 
 export const ITerminalSandboxService = createDecorator<ITerminalSandboxService>('terminalSandboxService');
 
+export function getSandboxTempDir(userHome: URI, dataFolderName: string, windowId?: number): URI {
+	const sandboxRoot = URI.joinPath(userHome, dataFolderName, 'tmp');
+	return typeof windowId === 'number' ? URI.joinPath(sandboxRoot, `tmp_vscode_${windowId}`) : sandboxRoot;
+}
+
 export interface ITerminalSandboxResolvedNetworkDomains {
 	allowedDomains: string[];
 	deniedDomains: string[];
@@ -99,6 +104,12 @@ export interface ISandboxDependencyInstallOptions {
 	 * Focuses the terminal for password entry.
 	 */
 	focusTerminal(terminal: ISandboxDependencyInstallTerminal): Promise<void>;
+	/**
+	 * The command-finished events of a terminal whose shell integration is not on the terminal itself, such as an
+	 * agent host terminal, whose host reports when a command finishes. Called once, with the exit code of the
+	 * command that starts in the terminal after subscribing.
+	 */
+	onDidFinishCommand?(terminal: ISandboxDependencyInstallTerminal): Event<number | undefined> | undefined;
 }
 
 export interface ISandboxDependencyInstallResult {
@@ -127,6 +138,13 @@ export interface ITerminalSandboxService {
 	getMissingSandboxDependencies(): Promise<string[]>;
 	installMissingSandboxDependencies(missingDependencies: string[], sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions): Promise<ISandboxDependencyInstallResult>;
 	runSandboxRemediation(remediation: TerminalSandboxPreCheckRemediation, sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions): Promise<ISandboxDependencyInstallResult>;
+	/**
+	 * Runs a fixed sandbox repair command in a terminal the user can see, so `sudo`
+	 * can ask for a password there, and resolves with its exit code. Each argument
+	 * is quoted for the shell. Only pass commands built by trusted code, such as the
+	 * Copilot runtime's install plan.
+	 */
+	runSandboxCommand(argv: readonly string[], sessionResource: URI | undefined, token: CancellationToken, options: ISandboxDependencyInstallOptions): Promise<ISandboxDependencyInstallResult>;
 }
 
 export class NullTerminalSandboxService implements ITerminalSandboxService {
@@ -181,6 +199,10 @@ export class NullTerminalSandboxService implements ITerminalSandboxService {
 	}
 
 	async runSandboxRemediation(): Promise<ISandboxDependencyInstallResult> {
+		return { exitCode: undefined };
+	}
+
+	async runSandboxCommand(): Promise<ISandboxDependencyInstallResult> {
 		return { exitCode: undefined };
 	}
 }

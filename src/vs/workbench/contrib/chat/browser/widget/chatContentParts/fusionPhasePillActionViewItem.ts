@@ -11,14 +11,17 @@ import { localize } from '../../../../../../nls.js';
 import { AgentFusionPhaseStatus } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { getSubagentIsActive } from '../../../common/chatService/chatService.js';
 import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../common/languageModelSourcePresentation.js';
-import { getLanguageModelDisplayNameWithProvider } from '../../../common/languageModels.js';
+import { getLanguageModelDisplayNameWithProvider, ILanguageModelChatMetadataAndIdentifier } from '../../../common/languageModels.js';
 import { getChatSessionType } from '../../../common/model/chatUri.js';
-import { OpenSubagentChatActionViewItem, SubagentPillContext, type SubagentChatStatus } from './chatSubagentOpenChat.js';
+import { OpenSubagentChatActionViewItem, SubagentPillContext, type IOpenSubagentChatContext, type SubagentChatStatus } from './chatSubagentOpenChat.js';
 
 export interface ISubagentPhaseContext extends SubagentPillContext {
 	readonly presentation: 'phase';
 	readonly phaseStatus?: AgentFusionPhaseStatus;
 	readonly activityLabel?: string;
+	/** The phase's own chat, holding its tool calls and intermediate messages, when the host provides one. */
+	readonly chatResource?: string;
+	readonly isChatAvailable?: boolean;
 }
 
 function isSubagentPhaseContext(context: unknown): context is ISubagentPhaseContext {
@@ -29,12 +32,15 @@ function isSubagentPhaseContext(context: unknown): context is ISubagentPhaseCont
 	return candidate.presentation === 'phase';
 }
 
-/** A non-interactive phase summary using the subagent pill's visual presentation. */
+/** A phase summary using the subagent pill's visual presentation; it opens the phase chat when there is one. */
 export class FusionPhasePillActionViewItem extends OpenSubagentChatActionViewItem {
-	private _modelNameCache: { modelId: string; parentSessionResource: string; name: string | undefined } | undefined;
+	private _modelCache: { modelId: string; parentSessionResource: string; model: ILanguageModelChatMetadataAndIdentifier | undefined; name: string | undefined } | undefined;
+	/** The action bar's last request, applied once a chat makes the pill navigable. */
+	private _focusable: boolean | undefined;
 
-	protected override get navigationContext(): undefined {
-		return undefined;
+	protected override get navigationContext(): IOpenSubagentChatContext | undefined {
+		const context = this.pillContext;
+		return context?.chatResource ? { ...context, chatResource: context.chatResource } : undefined;
 	}
 
 	protected override get pillContext(): ISubagentPhaseContext | undefined {
@@ -44,7 +50,7 @@ export class FusionPhasePillActionViewItem extends OpenSubagentChatActionViewIte
 	override render(container: HTMLElement): void {
 		super.render(container);
 		const refreshModel = () => {
-			this._modelNameCache = undefined;
+			this._modelCache = undefined;
 			this._update();
 		};
 		this._register(this.languageModelsService.onDidChangeLanguageModels(refreshModel));
@@ -52,44 +58,79 @@ export class FusionPhasePillActionViewItem extends OpenSubagentChatActionViewIte
 	}
 
 	override onClick(event: EventLike): void {
+		if (this.navigationContext) {
+			super.onClick(event);
+			return;
+		}
 		EventHelper.stop(event, true);
 	}
 
-	override focus(): void { }
+	override focus(): void {
+		if (this.navigationContext) {
+			super.focus();
+		}
+	}
 
-	override setFocusable(_focusable: boolean): void { }
+	override setFocusable(focusable: boolean): void {
+		this._focusable = focusable;
+		if (this.navigationContext) {
+			super.setFocusable(focusable);
+		}
+	}
 
 	protected override updateEnabled(): void {
 		super.updateEnabled();
-		if (this.element) {
-			this.element.setAttribute('role', 'group');
-			this.element.removeAttribute('aria-disabled');
-			this.element.removeAttribute('tabindex');
-			this.element.draggable = false;
+		if (!this.element) {
+			return;
 		}
+		if (this.navigationContext) {
+			if (this._focusable !== undefined) {
+				super.setFocusable(this._focusable);
+			}
+			return;
+		}
+		this.element.setAttribute('role', 'group');
+		this.element.removeAttribute('aria-disabled');
+		this.element.removeAttribute('tabindex');
+		this.element.draggable = false;
+	}
+
+	/**
+	 * A phase reports its model by the id the host uses, which is not the id the model is registered
+	 * under. The registered model is the one with that id among the models of the session's type.
+	 */
+	private get _registeredModel(): { readonly model: ILanguageModelChatMetadataAndIdentifier | undefined; readonly name: string | undefined } | undefined {
+		const context = this.pillContext;
+		const rawModelId = context?.modelId;
+		const parentSessionResource = context?.parentSessionResource;
+		if (!rawModelId || !parentSessionResource) {
+			return undefined;
+		}
+		if (this._modelCache?.modelId !== rawModelId || this._modelCache.parentSessionResource !== parentSessionResource) {
+			const sessionType = getChatSessionType(URI.parse(parentSessionResource));
+			let model: ILanguageModelChatMetadataAndIdentifier | undefined;
+			for (const identifier of this.languageModelsService.getLanguageModelIds()) {
+				const metadata = this.languageModelsService.lookupLanguageModel(identifier);
+				if (metadata?.targetChatSessionType === sessionType && (metadata.id === rawModelId || identifier === rawModelId)) {
+					model = { identifier, metadata };
+					break;
+				}
+			}
+			this._modelCache = {
+				modelId: rawModelId, parentSessionResource, model,
+				name: model && getLanguageModelDisplayNameWithSubscriptionSource(model, getLanguageModelDisplayNameWithProvider(model, this.languageModelsService)),
+			};
+		}
+		return this._modelCache;
+	}
+
+	protected override get model(): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return this._registeredModel?.model;
 	}
 
 	protected override get modelName(): string | undefined {
 		const context = this.pillContext;
-		const rawModelId = context?.modelId;
-		const parentSessionResource = context?.parentSessionResource;
-		if (rawModelId && parentSessionResource) {
-			if (this._modelNameCache?.modelId !== rawModelId || this._modelNameCache.parentSessionResource !== parentSessionResource) {
-				const sessionType = getChatSessionType(URI.parse(parentSessionResource));
-				let name: string | undefined;
-				for (const identifier of this.languageModelsService.getLanguageModelIds()) {
-					const metadata = this.languageModelsService.lookupLanguageModel(identifier);
-					if (metadata?.targetChatSessionType === sessionType && (metadata.id === rawModelId || identifier === rawModelId)) {
-						const model = { identifier, metadata };
-						name = getLanguageModelDisplayNameWithSubscriptionSource(model, getLanguageModelDisplayNameWithProvider(model, this.languageModelsService));
-						break;
-					}
-				}
-				this._modelNameCache = { modelId: rawModelId, parentSessionResource, name };
-			}
-			return this._modelNameCache.name ?? context?.modelName ?? rawModelId;
-		}
-		return context?.modelName ?? rawModelId;
+		return this._registeredModel?.name ?? context?.modelName ?? context?.modelId;
 	}
 
 	protected override get showModel(): boolean {
@@ -135,7 +176,7 @@ export class FusionPhasePillActionViewItem extends OpenSubagentChatActionViewIte
 	protected override getTooltip(): string {
 		const modelName = this.modelName;
 		return [
-			localize('chat.phase.title', "HydraFusion phase: {0}", this.pillContext?.title ?? this.action.label),
+			localize('chat.phase.title', "Copilot Fusion phase: {0}", this.pillContext?.title ?? this.action.label),
 			this.statusLabel,
 			modelName ? localize('chat.phase.modelTooltip', "Model: {0}", modelName) : undefined,
 		].filter(Boolean).join('\n');

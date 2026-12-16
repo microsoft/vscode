@@ -8,16 +8,17 @@ import * as path from 'path';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
-export type BuildTarget = 'desktop' | 'server' | 'server-web' | 'web';
+export type BuildTarget = 'desktop' | 'server' | 'server-web' | 'web' | 'mobile';
 
 export function getBootstrapEntryPointsForTarget(target: BuildTarget): string[] {
 	switch (target) {
 		case 'desktop':
-			return ['main', 'cli', 'bootstrap-fork'];
+			return ['main', 'mainImpl', 'cli', 'bootstrap-fork'];
 		case 'server':
 		case 'server-web':
 			return ['server-main', 'server-cli', 'bootstrap-fork'];
 		case 'web':
+		case 'mobile':
 			return [];
 		default:
 			throw new Error(`Unknown target: ${target}`);

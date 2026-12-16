@@ -20,7 +20,7 @@ import { IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_MODEL_FEEDBACK_SURVEY_CONFIG_VERSION } from '../../../common/feedbackSurvey/chatModelFeedbackSurveyConfig.js';
 import { IChatModelFeedbackSurveyTelemetryEvent } from '../../../common/feedbackSurvey/chatModelFeedbackSurveyTelemetry.js';
-import { ILanguageModelsService } from '../../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 
 suite('ChatModelFeedbackSurveyService', () => {
@@ -33,11 +33,11 @@ suite('ChatModelFeedbackSurveyService', () => {
 	];
 
 	/** Probabilities use their boundaries so no random source needs stubbing. */
-	function makePayload(prompt: object = {}): string {
+	function makePayload(prompt: object = {}, match: object = { selectedModels: ['auto'] }): string {
 		return JSON.stringify({
 			version: CHAT_MODEL_FEEDBACK_SURVEY_CONFIG_VERSION,
 			id: 'auto-routing',
-			match: { selectedModels: ['auto'] },
+			match,
 			prompt,
 			steps,
 		});
@@ -51,8 +51,13 @@ suite('ChatModelFeedbackSurveyService', () => {
 
 	const defaultSession = URI.parse('vscode-chat-editor://session-1');
 
+	/** The fields that identify the model and session, which are the ones that can carry something private. */
+	function pickDimensions({ modelId, resolvedModelId, modeId, harness, sessionType }: Partial<IChatModelFeedbackSurveyTelemetryEvent>) {
+		return { modelId, resolvedModelId, modeId, harness, sessionType };
+	}
+
 	/** Responses default to being the newest row, which is the only one that offers a survey. */
-	function createResponse(requestId: string, options?: { modelId?: string; sessionResource?: URI; isComplete?: boolean; isLast?: boolean }): IChatResponseViewModel {
+	function createResponse(requestId: string, options?: { modelId?: string; resolvedModel?: string; sessionResource?: URI; isComplete?: boolean; isLast?: boolean }): IChatResponseViewModel {
 		return {
 			requestId,
 			sessionResource: options?.sessionResource ?? defaultSession,
@@ -60,7 +65,7 @@ suite('ChatModelFeedbackSurveyService', () => {
 			isLast: options?.isLast ?? true,
 			isCanceled: false,
 			errorDetails: undefined,
-			result: undefined,
+			result: options?.resolvedModel ? { metadata: { resolvedModel: options.resolvedModel } } : undefined,
 			model: { request: { modelId: options?.modelId ?? 'copilot/auto', modeInfo: { telemetryModeId: 'agent' } } },
 		} as unknown as IChatResponseViewModel;
 	}
@@ -70,8 +75,10 @@ suite('ChatModelFeedbackSurveyService', () => {
 		feedbackEnabled?: boolean;
 		onDidRefetchAssignments?: Event<void>;
 		getTreatment?: () => string | undefined;
+		models?: Readonly<Record<string, Pick<ILanguageModelChatMetadata, 'id' | 'vendor' | 'modelGroup'>>>;
 	} = {}) {
 		const events: IChatModelFeedbackSurveyTelemetryEvent[] = [];
+		const publicEvents: { readonly eventName: string; readonly data: Partial<IChatModelFeedbackSurveyTelemetryEvent> }[] = [];
 		const instantiationService = disposables.add(new TestInstantiationService());
 
 		const configurationService = new TestConfigurationService();
@@ -89,19 +96,25 @@ suite('ChatModelFeedbackSurveyService', () => {
 		} satisfies IWorkbenchAssignmentService);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
-		instantiationService.stub(ITelemetryService, { telemetryLevel: TelemetryLevel.USAGE } as ITelemetryService);
+		instantiationService.stub(ITelemetryService, {
+			telemetryLevel: TelemetryLevel.USAGE,
+			publicLog2: (eventName: string, data: Partial<IChatModelFeedbackSurveyTelemetryEvent>) => { publicEvents.push({ eventName, data }); },
+		} as unknown as ITelemetryService);
 		instantiationService.stub(ICommandService, {
 			executeCommand: async (_id: string, event: IChatModelFeedbackSurveyTelemetryEvent) => { events.push(event); },
 		} as unknown as ICommandService);
-		instantiationService.stub(ILanguageModelsService, { lookupLanguageModel: () => undefined } as unknown as ILanguageModelsService);
+		instantiationService.stub(ILanguageModelsService, {
+			lookupLanguageModel: (id: string) => options.models?.[id],
+			getVendors: () => [{ vendor: 'copilot', isDefault: true }],
+		} as unknown as ILanguageModelsService);
 		instantiationService.stub(IChatSessionsService, { getChatSessionContribution: () => undefined } as unknown as IChatSessionsService);
-		const disposeSession = disposables.add(new Emitter<{ readonly sessionResources: readonly URI[]; readonly reason: 'cleared' }>());
+		const disposeSession = disposables.add(new Emitter<{ readonly sessionResources: readonly URI[]; readonly reason: 'cleared' | 'disposed' }>());
 		instantiationService.stub(IChatService, { onDidDisposeSession: disposeSession.event } as unknown as IChatService);
 		instantiationService.stub(ILogService, new NullLogService());
 
 		const service = disposables.add(instantiationService.createInstance(ChatModelFeedbackSurveyService));
 		await new Promise(resolve => setTimeout(resolve, 0)); // let the treatment resolve
-		return { service, events, disposeSession, configurationService };
+		return { service, events, publicEvents, disposeSession, configurationService };
 	}
 
 	test('offers a matching response one stable survey and reports it as shown once', async () => {
@@ -153,6 +166,78 @@ suite('ChatModelFeedbackSurveyService', () => {
 			{ kind: 'step', stepId: 'comments', answerId: undefined, comment: 'some thoughts' },
 			{ kind: 'dismissed', stepId: undefined, answerId: undefined, comment: undefined },
 		]);
+	});
+
+	test('mirrors the multiple choice funnel to VS Code telemetry without free text', async () => {
+		const { service, publicEvents } = await createService({ models: { 'copilot/auto': { id: 'auto', vendor: 'copilot' } } });
+		const response = createResponse('req-1', { resolvedModel: 'gpt-5.2' });
+		service.getSurvey(response);
+
+		service.toggle(response);
+		service.answerChoice(response, 'routing', 'yes');
+		service.setCommentDraft(response, 'some thoughts');
+		service.submit(response, 'some thoughts');
+
+		assert.deepStrictEqual({
+			names: [...new Set(publicEvents.map(e => e.eventName))],
+			// The comment step is free text, so it only reaches restricted telemetry.
+			events: publicEvents.map(({ data }) => ({ kind: data.kind, stepId: data.stepId, answerId: data.answerId })),
+			leakedComment: publicEvents.some(({ data }) => data.comment !== undefined),
+			dimensions: pickDimensions(publicEvents[0].data),
+		}, {
+			names: ['chatModelFeedbackSurvey'],
+			events: [
+				{ kind: 'shown', stepId: undefined, answerId: undefined },
+				{ kind: 'opened', stepId: undefined, answerId: undefined },
+				{ kind: 'step', stepId: 'routing', answerId: 'yes' },
+				{ kind: 'submitted', stepId: undefined, answerId: undefined },
+			],
+			leakedComment: false,
+			dimensions: { modelId: 'auto', resolvedModelId: 'gpt-5.2', modeId: 'agent', harness: undefined, sessionType: 'local' },
+		});
+	});
+
+	test('keeps models the user brought out of VS Code telemetry', async () => {
+		const { service, events, publicEvents } = await createService({
+			treatment: makePayload({}, { selectedModels: ['private-deployment'] }),
+			models: { 'ollama/private-deployment': { id: 'private-deployment', vendor: 'ollama' } },
+		});
+		const response = createResponse('req-1', { modelId: 'ollama/private-deployment', resolvedModel: 'private-resolved' });
+
+		service.getSurvey(response);
+
+		assert.deepStrictEqual({
+			offered: events.length,
+			dimensions: pickDimensions(publicEvents[0].data),
+			leakedIdentifier: JSON.stringify(publicEvents).includes('private'),
+		}, {
+			offered: 1,
+			dimensions: { modelId: 'unknown', resolvedModelId: undefined, modeId: 'agent', harness: undefined, sessionType: 'local' },
+			leakedIdentifier: false,
+		});
+	});
+
+	test('keeps the connection authority of a remote Agent Host out of VS Code telemetry', async () => {
+		const { service, events, publicEvents } = await createService({
+			models: {
+				'remote-host.example-copilotcli/auto': { id: 'auto', vendor: 'remote-host.example-copilotcli', modelGroup: { id: 'copilotcli' } },
+			},
+		});
+		const sessionResource = URI.from({ scheme: 'remote-host.example-copilotcli', path: '/session-1' });
+		const response = createResponse('req-1', { modelId: 'remote-host.example-copilotcli/auto', sessionResource });
+
+		service.getSurvey(response);
+
+		assert.deepStrictEqual({
+			public: pickDimensions(publicEvents[0].data),
+			leakedAuthority: JSON.stringify(publicEvents).includes('host.example'),
+			// Restricted telemetry is unchanged.
+			restrictedSessionType: events[0].sessionType,
+		}, {
+			public: { modelId: 'auto', resolvedModelId: undefined, modeId: 'agent', harness: 'copilotcli', sessionType: 'remote-agent-host' },
+			leakedAuthority: false,
+			restrictedSessionType: 'remote-host.example-copilotcli',
+		});
 	});
 
 	test('ignores answers that are not configured options', async () => {
@@ -375,6 +460,50 @@ suite('ChatModelFeedbackSurveyService', () => {
 
 		// A fresh instance means the entry really was released rather than reused.
 		assert.notStrictEqual(service.getSurvey(createResponse('req-1'))?.instanceId, first);
+	});
+
+	test('preserves the session prompt budget on model unload but resets it on deletion', async () => {
+		const { service, events, disposeSession } = await createService({ treatment: makePayload({ chance: { initial: 1 }, maxPerSession: 1, cooldownDays: 0 }) });
+		const firstResponse = createResponse('req-1');
+		const first = service.getSurvey(firstResponse)?.status;
+		service.dismiss(firstResponse);
+
+		disposeSession.fire({ sessionResources: [defaultSession], reason: 'disposed' });
+		const afterUnload = service.getSurvey(createResponse('req-2'))?.status;
+		disposeSession.fire({ sessionResources: [defaultSession], reason: 'cleared' });
+		const afterDeletion = service.getSurvey(createResponse('req-3'))?.status;
+
+		assert.deepStrictEqual({
+			statuses: [first, afterUnload, afterDeletion],
+			triggers: events.filter(e => e.kind === 'opened').map(e => e.trigger),
+		}, {
+			statuses: [ChatModelFeedbackSurveyStatus.Open, ChatModelFeedbackSurveyStatus.Collapsed, ChatModelFeedbackSurveyStatus.Open],
+			triggers: ['chance', 'chance'],
+		});
+	});
+
+	test('releases in-progress response state on model unload so another session can prompt', async () => {
+		const { service, disposeSession } = await createService({ treatment: makePayload({ chance: { initial: 1 }, cooldownDays: 0 }) });
+		const firstResponse = createResponse('req-1');
+		const first = service.getSurvey(firstResponse);
+		service.setCommentDraft(firstResponse, 'Unfinished feedback');
+
+		disposeSession.fire({ sessionResources: [defaultSession], reason: 'disposed' });
+		const otherResponse = createResponse('other-1', { sessionResource: URI.parse('vscode-chat-editor://session-2') });
+		const other = service.getSurvey(otherResponse);
+		const restored = service.getSurvey(createResponse('req-1'));
+
+		assert.deepStrictEqual({
+			firstStatus: first?.status,
+			otherStatus: other?.status,
+			freshInstance: restored?.instanceId !== first?.instanceId,
+			commentDraft: restored?.commentDraft,
+		}, {
+			firstStatus: ChatModelFeedbackSurveyStatus.Open,
+			otherStatus: ChatModelFeedbackSurveyStatus.Open,
+			freshInstance: true,
+			commentDraft: '',
+		});
 	});
 
 	test('keeps the control on the newest response even after the prompt budget is spent', async () => {

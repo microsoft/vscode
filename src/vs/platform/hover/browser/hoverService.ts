@@ -248,7 +248,11 @@ export class HoverService extends Disposable implements IHoverService {
 	}
 
 	private _createHover(options: IHoverOptions, skipLastFocusedUpdate?: boolean): ICreateHoverResult | undefined {
-		this._currentDelayedHover?.dispose();
+		const delayedHoverIndex = this._hoverStack.findIndex(entry => entry.hover === this._currentDelayedHover);
+		// Keep a shown delayed hover alive when it owns the target of a nested hover.
+		if (delayedHoverIndex < 0 || delayedHoverIndex > this._getContainingHoverIndex(options.target)) {
+			this._currentDelayedHover?.dispose();
+		}
 		this._currentDelayedHover = undefined;
 
 		if (options.content === '') {
@@ -618,7 +622,6 @@ export class HoverService extends Disposable implements IHoverService {
 			}
 			if (hadHover) {
 				hoverDelegate.onDidHideHover?.();
-				hoverWidget = undefined;
 			}
 		};
 
@@ -694,6 +697,13 @@ export class HoverService extends Disposable implements IHoverService {
 			if (fromHover || !e.relatedTarget) {
 				return;
 			}
+			// If focus leaves a quick input, e.g. a closing quick pick restoring
+			// focus to where it was opened, don't show. Focus moving within the
+			// quick input still shows hovers on its buttons.
+			const fromQuickInput = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.quick-input-widget');
+			if (fromQuickInput && !fromQuickInput.contains(targetElement)) {
+				return;
+			}
 			if (!eventIsRelatedToTarget(e, targetElement)) {
 				return; // Do not show hover when the focus is on another hover target
 			}
@@ -716,7 +726,7 @@ export class HoverService extends Disposable implements IHoverService {
 
 		const hover: IManagedHover = {
 			show: focus => {
-				hideHover(false, true); // terminate a ongoing mouse over preparation
+				hideHover(true, true); // terminate an ongoing mouse over preparation and recreate the hover with the requested focus
 				triggerShowHover(0, focus, undefined, focus); // show hover immediately
 			},
 			hide: () => {
