@@ -25,12 +25,16 @@ import { ITextResourceConfigurationService } from '../../../../editor/common/ser
 import { localize } from '../../../../nls.js';
 import { ConfirmResult } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IEditorConfiguration } from '../../../browser/parts/editor/textEditor.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorInputWithOptions, GroupIdentifier, IEditorSerializer, IResourceMultiDiffEditorInput, IRevertOptions, ISaveOptions, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../common/editor/editorInput.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../services/editor/common/editorResolverService.js';
 import { ILanguageSupport, ITextFileEditorModel, ITextFileService, TextFileOperationError, TextFileOperationResult } from '../../../services/textfile/common/textfiles.js';
+import { getMultiDiffDocumentName, isMultiDiffDocument, multiDiffDocumentFileSuffix, multiDiffDocumentSchema } from '../common/multiDiffDocument.js';
 import { MultiDiffEditorIcon } from './icons.contribution.js';
+import { MultiDiffDocumentSource } from './multiDiffDocumentSource.js';
 import { IMultiDiffSourceResolverService, IResolvedMultiDiffSource, MultiDiffEditorItem } from './multiDiffSourceResolverService.js';
 
 function isBinaryTextFileOperationError(error: unknown): error is TextFileOperationError {
@@ -61,7 +65,16 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		return editorInput;
 	}
 
+	public static fromDocument(resource: URI, instantiationService: IInstantiationService): MultiDiffEditorInput {
+		const editorInput = instantiationService.createInstance(MultiDiffEditorInput, resource, getMultiDiffDocumentName(resource), undefined, false);
+		editorInput._isDocument = true;
+		return editorInput;
+	}
+
 	public static fromSerialized(data: ISerializedMultiDiffEditorInput, instantiationService: IInstantiationService): MultiDiffEditorInput {
+		if (data.isDocument) {
+			return MultiDiffEditorInput.fromDocument(URI.parse(data.multiDiffSourceUri), instantiationService);
+		}
 		const editorInput = instantiationService.createInstance(
 			MultiDiffEditorInput,
 			URI.parse(data.multiDiffSourceUri),
@@ -87,7 +100,9 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 	private _name: string;
 	override getName(): string { return this._name; }
 
-	override get editorId(): string { return DEFAULT_EDITOR_ASSOCIATION.id; }
+	static readonly documentEditorId = 'workbench.editor.multiDiffDocument';
+	private _isDocument = false;
+	override get editorId(): string { return this._isDocument ? MultiDiffEditorInput.documentEditorId : DEFAULT_EDITOR_ASSOCIATION.id; }
 	override getIcon(): ThemeIcon { return MultiDiffEditorIcon; }
 
 	private _showFileList = true;
@@ -129,9 +144,15 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 			}
 		});
 		this._resolvedSource = new ObservableLazyPromise(async () => {
-			const source: IResolvedMultiDiffSource | undefined = this.initialResources
-				? { resources: ValueWithChangeEvent.const(this.initialResources) }
-				: await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
+			let source: IResolvedMultiDiffSource | undefined;
+			if (this._isDocument) {
+				const document = this._register(this._instantiationService.createInstance(MultiDiffDocumentSource, this.multiDiffSource));
+				source = await document.resolve();
+			} else if (this.initialResources) {
+				source = { resources: ValueWithChangeEvent.const(this.initialResources) };
+			} else {
+				source = await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
+			}
 			return {
 				source,
 				resources: source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]),
@@ -192,7 +213,12 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 				goToFileUri: resource.goToFileUri?.toString(),
 			})),
 			showFileList: this.showFileList,
+			isDocument: this._isDocument || undefined,
 		};
+	}
+
+	override toUntyped(): IUntypedEditorInput | undefined {
+		return this._isDocument ? { resource: this.multiDiffSource, options: { override: this.editorId } } : undefined;
 	}
 
 	public setLanguageId(languageId: string, source?: string | undefined): void {
@@ -349,7 +375,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		}
 
 		if (otherInput instanceof MultiDiffEditorInput) {
-			return this.multiDiffSource.toString() === otherInput.multiDiffSource.toString();
+			return this.editorId === otherInput.editorId && this.multiDiffSource.toString() === otherInput.multiDiffSource.toString();
 		}
 
 		return false;
@@ -506,6 +532,24 @@ export class MultiDiffEditorResolverContribution extends Disposable {
 	) {
 		super();
 
+		const pattern = `*${multiDiffDocumentFileSuffix}`;
+		const schemaId = 'vscode://schemas/multiDiffDocument';
+		const registry = Registry.as<IJSONContributionRegistry>(JSONExtensions.JSONContribution);
+		registry.registerSchema(schemaId, multiDiffDocumentSchema, this._store);
+		this._register(registry.registerSchemaAssociation(schemaId, pattern));
+		this._register(editorResolverService.registerEditor(pattern, {
+			id: MultiDiffEditorInput.documentEditorId,
+			label: localize('multiDiffDocumentEditor', "Multi Diff Editor"),
+			detail: DEFAULT_EDITOR_ASSOCIATION.providerDisplayName,
+			priority: RegisteredEditorPriority.default,
+		}, {
+			canSupportResource: resource => resource.scheme !== Schemas.untitled && isMultiDiffDocument(resource),
+		}, {
+			createEditorInput: ({ resource }) => ({
+				editor: MultiDiffEditorInput.fromDocument(resource.with({ fragment: null }), instantiationService),
+			}),
+		}));
+
 		this._register(editorResolverService.registerEditor(
 			`*`,
 			{
@@ -536,6 +580,7 @@ interface ISerializedMultiDiffEditorInput {
 	}[] | undefined;
 	/** Missing in editors serialized before the option existed. */
 	showFileList?: boolean;
+	isDocument?: boolean;
 }
 
 export class MultiDiffEditorSerializer implements IEditorSerializer {
