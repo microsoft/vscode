@@ -11,7 +11,7 @@ import { IIdentityProvider, IListVirtualDelegate } from '../../../../base/browse
 import { LabelFuzzyScore } from '../../../../base/browser/ui/tree/abstractTree.js';
 import { IAsyncDataSource, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeElementRenderDetails, ITreeNode } from '../../../../base/browser/ui/tree/tree.js';
 import { createMatches, FuzzyScore, IMatch } from '../../../../base/common/filters.js';
-import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableValue, waitForState, constObservable, latestChangedValue, observableFromEvent, runOnChange, observableSignal, ISettableObservable } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
@@ -72,7 +72,7 @@ import { IDragAndDropData } from '../../../../base/browser/dnd.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../../../../base/browser/ui/list/listView.js';
 import { CodeDataTransfers } from '../../../../platform/dnd/browser/dnd.js';
 import { SCMHistoryItemTransferData } from './scmHistoryChatContext.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 
@@ -1729,6 +1729,10 @@ export class SCMHistoryViewPane extends ViewPane {
 				return;
 			}
 
+			// Cancelled when the view is hidden or disposed while it is being initialized
+			const cts = new CancellationTokenSource();
+			this._visibilityDisposables.add(toDisposable(() => cts.dispose(true)));
+
 			// Create view model
 			this._treeViewModel = this.instantiationService.createInstance(SCMHistoryViewModel);
 			this._visibilityDisposables.add(this._treeViewModel);
@@ -1741,7 +1745,12 @@ export class SCMHistoryViewPane extends ViewPane {
 
 				return historyItemRef !== undefined ? true : undefined;
 			});
-			await waitForState(firstRepositoryInitialized);
+
+			try {
+				await waitForState(firstRepositoryInitialized, state => state !== undefined, undefined, cts.token);
+			} catch {
+				return;
+			}
 
 			// Initial rendering
 			await this._progressService.withProgress({ location: this.id }, async () => {
@@ -1750,6 +1759,10 @@ export class SCMHistoryViewPane extends ViewPane {
 					this._tree.scrollTop = 0;
 				});
 			});
+
+			if (cts.token.isCancellationRequested) {
+				return;
+			}
 
 			this._visibilityDisposables.add(autorun(reader => {
 				this._treeViewModel.isViewModelEmpty.read(reader);
