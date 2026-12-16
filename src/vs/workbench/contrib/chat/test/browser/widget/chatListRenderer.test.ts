@@ -3714,6 +3714,7 @@ suite('ChatListRenderer', () => {
 			['--vscode-chat-font-size-body-xs', '0.846em'],
 			['--vscode-chat-requestBorder', 'rgba(255, 255, 255, 0.1)'],
 			['--vscode-descriptionForeground', '#8c8c8c'],
+			['--chat-pill-height', '18px'],
 		]) {
 			container.style.setProperty(token, value);
 		}

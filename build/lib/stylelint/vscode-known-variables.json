@@ -1438,6 +1438,7 @@
 		"--chat-input-working-border-width",
 		"--chat-pet-surface-jump-distance",
 		"--chat-pet-surface-jump-landing",
+		"--chat-pill-height",
 		"--chat-question-carousel-max-height",
 		"--session-input-banner-anim-angle",
 		"--session-input-banner-anim-duration",
