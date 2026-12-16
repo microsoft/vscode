@@ -28,8 +28,9 @@ import { isDefined } from '../../../base/common/types.js';
 import { IExtHostProgress } from './extHostProgress.js';
 import { NotificationTelemetryId } from '../../../platform/notification/common/notificationTelemetry.js';
 import { IProgressStep } from '../../../platform/progress/common/progress.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
-import { raceCancellationError, SequencerByKey } from '../../../base/common/async.js';
+import { disposableTimeout, raceCancellationError, SequencerByKey } from '../../../base/common/async.js';
 import { XaaifyAuthProvider } from './extHostXaaAuthProvider.js';
 import { ExtensionLock, IExtHostExtensionLocks } from './extHostExtensionLock.js';
 
@@ -484,6 +485,12 @@ function isMicrosoftAuthUrl(url: string | undefined): boolean {
 }
 
 const DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX = 'vscode.dynamicAuthProvider/';
+
+/**
+ * How long a window waits for the answer to a refresh request. The window holds the lock of
+ * the provider meanwhile, so every other window that needs the lock waits as well.
+ */
+const REFRESH_REQUEST_TIMEOUT = 30 * 1000;
 
 /**
  * The authorization server does not know the client id of a request.
@@ -970,6 +977,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 	/**
 	 * @throws An {@link InvalidClientError} when the server does not know the client id.
+	 * @throws An error when the server does not answer within {@link REFRESH_REQUEST_TIMEOUT}.
 	 */
 	protected async exchangeRefreshTokenForToken(refreshToken: string, scopes: readonly string[]): Promise<IAuthorizationToken> {
 		if (!this._serverMetadata.token_endpoint) {
@@ -999,16 +1007,14 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			tokenRequest.append('client_secret', this._clientSecret);
 		}
 
-		const response = await this._fetch(this._serverMetadata.token_endpoint, {
+		const result = await this._fetchJson(this._serverMetadata.token_endpoint, {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/x-www-form-urlencoded',
 				'Accept': 'application/json'
 			},
 			body: tokenRequest.toString()
-		});
-
-		const result = await response.json();
+		}, REFRESH_REQUEST_TIMEOUT);
 		if (isAuthorizationTokenResponse(result)) {
 			return {
 				...result,
@@ -1018,6 +1024,27 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			throw new InvalidClientError(`Client ID (${this._clientId}) was invalid.`);
 		}
 		throw new Error(`Invalid authorization token response: ${JSON.stringify(result)}`);
+	}
+
+	/**
+	 * @returns The JSON body of the response.
+	 * @throws An error when the response is not complete after `timeout` milliseconds.
+	 */
+	private async _fetchJson(url: string, init: RequestInit, timeout: number): Promise<unknown> {
+		const disposables = new DisposableStore();
+		const timeoutSource = disposables.add(new CancellationTokenSource());
+		disposableTimeout(() => timeoutSource.cancel(), timeout, disposables);
+		try {
+			const response = await this._fetch(url, { ...init, signal: CancellationToken.toAbortSignal(timeoutSource.token, disposables) });
+			return await response.json();
+		} catch (error) {
+			if (timeoutSource.token.isCancellationRequested) {
+				throw new Error(`No answer from ${url} within ${timeout / 1000} seconds`);
+			}
+			throw error;
+		} finally {
+			disposables.dispose();
+		}
 	}
 
 	protected async _generateNewClientId(): Promise<void> {

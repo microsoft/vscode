@@ -13,6 +13,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { IAuthorizationServerMetadata } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
 import { ILogger, ILoggerService, NullLogger } from '../../../../platform/log/common/log.js';
@@ -500,6 +501,31 @@ suite('DynamicAuthProvider', () => {
 				storedRefreshTokens: ['refresh-0'],
 			});
 		});
+
+		test('a window gives up a refresh request that gets no answer after 30 seconds, and the next window gets the lock', () => runWithFakedTimers({}, async () => {
+			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
+			// The server never answers. The request only ends when it is aborted.
+			const unanswered: typeof fetch = (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+			const [refreshing, waiting] = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: unanswered }));
+			const [, write] = await waiting.getSessions(undefined, {});
+
+			// The first window holds the lock while it waits for the server. Removing a session needs the lock too.
+			const start = Date.now();
+			const refreshed = refreshing.getSessions(['read'], silent);
+			await waiting.removeSession(write.id);
+			const waitedForLock = Date.now() - start;
+
+			assert.deepStrictEqual({
+				waitedForLock,
+				sessionsOfRefreshingWindow: await refreshed,
+				stored: application.tokens.map(token => token.scope),
+			}, {
+				waitedForLock: 30000,
+				// A refresh that fails removes the session, as before
+				sessionsOfRefreshingWindow: [],
+				stored: [],
+			});
+		}));
 
 		test('a window keeps the tokens it got for a refresh token when it cannot store them', async () => {
 			const application = createApplication([expiredToken]);
