@@ -1093,6 +1093,8 @@ suite('Dev Container Agent Host Service', () => {
 		secondInstantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
 		const reconnect = restoredProvider?.config.connectOnDemand?.();
 		const showLog = restoredProvider?.config.showConnectionLog?.();
+		// Connecting starts once the folder's trust is checked.
+		await timeout(0);
 		const statusBeforeConnector = restoredProvider?.status;
 		store.add(secondService.registerConnector({
 			isAvailable: async () => true,
@@ -1147,6 +1149,49 @@ suite('Dev Container Agent Host Service', () => {
 				machine: ['devContainerAgentHost.connections'],
 				user: [],
 			},
+		});
+	});
+
+	test('asks again for trust of a restored folder before connecting it', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const sourceWorkspace = URI.file('/source');
+		storageService.store('devContainerAgentHost.connections', JSON.stringify([{
+			workspaceUri: sourceWorkspace.toString(),
+			name: 'Source Dev Container',
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		const trustRequests: string[] = [];
+		// Its trust was revoked after its sessions started.
+		let grantTrust = false;
+		const service = store.add(new TestDevContainerAgentHostService(
+			instantiationService,
+			store.add(new TestRemoteAgentHostService()),
+			store.add(new TestSessionsProvidersService()),
+			storageService,
+			undefined,
+			{ requestTrust: async uri => { trustRequests.push(uri.toString()); return grantTrust; } },
+		));
+		const connections: string[] = [];
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			showLog: async () => { },
+			createConnection: async (workspaceUri, address) => {
+				connections.push(workspaceUri.toString());
+				return { address, name: 'Source Dev Container', transportFactory: () => undefined as never, engine: 'docker', workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }) };
+			},
+		}));
+		const connect = () => service.provider!.config.connectOnDemand!().then(() => 'connected', (error: Error) => error.name);
+		const declined = await connect();
+		const connectionsAfterDeclining = [...connections];
+		grantTrust = true;
+		const granted = await connect();
+		assert.deepStrictEqual({ trustRequests, declined, connectionsAfterDeclining, granted, connections }, {
+			trustRequests: [sourceWorkspace.toString(), sourceWorkspace.toString()],
+			declined: 'Canceled',
+			connectionsAfterDeclining: [],
+			granted: 'connected',
+			connections: [sourceWorkspace.toString()],
 		});
 	});
 
