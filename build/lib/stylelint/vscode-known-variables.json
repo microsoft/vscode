@@ -1205,6 +1205,7 @@
 		"--reveal-button-size",
 		"--part-background",
 		"--part-border-color",
+		"--pane-header-border",
 		"--pane-header-size",
 		"--model-hover-surface-background",
 		"--modern-ui-activitybar-lane",
