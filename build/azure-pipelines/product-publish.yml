@@ -33,6 +33,8 @@ jobs:
           condition: always()
     steps:
       - template: ./common/checkout.yml@self
+        parameters:
+          persistCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - template: ./common/setup-node.yml@self
 
@@ -40,14 +42,10 @@ jobs:
         parameters:
           captureBranchHead: true
 
-      - pwsh: node build/azure-pipelines/common/checkDistroCommit.ts
-        displayName: Check distro commit
-        env:
-          BUILD_SOURCEBRANCH: "$(Build.SourceBranch)"
-          VSCODE_DISTRO_BRANCH_HEAD: "$(VSCODE_DISTRO_BRANCH_HEAD)"
-          VSCODE_DISTRO_COMMIT_ON_BRANCH: "$(VSCODE_DISTRO_COMMIT_ON_BRANCH)"
-          VSCODE_PUBLISH: "$(VSCODE_PUBLISH)"
-        condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))
+      - template: ./common/check-distro-commit.yml@self
+        parameters:
+          condition: "and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))"
+          clearCheckoutCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - script: node build/azure-pipelines/distro/mixin-quality.ts
         displayName: Mixin distro quality

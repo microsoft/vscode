@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, suite, test } from 'node:test';
-import { checkDistroCommit, getMergeBaseDistroCommit } from '../../azure-pipelines/common/checkDistroCommit.ts';
+import { checkDistroCommit, getLocalHttpAuthEnv, getMergeBaseDistroCommit } from '../../azure-pipelines/common/checkDistroCommit.ts';
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -210,6 +210,20 @@ suite('checkDistroCommit', () => {
 			}), /Missing or invalid lowercase 'distro' commit/);
 			assert.ok(logs.some(l => l.includes('##vso[task.logissue type=error]')));
 		}
+	});
+
+	test('extracts non-empty local http extraheader config as GIT_CONFIG_* env vars', () => {
+		const repo = path.join(root, 'auth-repo');
+		mkdirSync(repo, { recursive: true });
+		git(repo, ['init']);
+		git(repo, ['config', '--local', 'http.https://dev.azure.com/org/proj/_git/vscode.extraheader', 'AUTHORIZATION: bearer secret-token']);
+		git(repo, ['config', '--local', 'http.extraheader', '']);
+
+		assert.deepStrictEqual(getLocalHttpAuthEnv(repo), {
+			GIT_CONFIG_COUNT: '1',
+			GIT_CONFIG_KEY_0: 'http.https://dev.azure.com/org/proj/_git/vscode.extraheader',
+			GIT_CONFIG_VALUE_0: 'AUTHORIZATION: bearer secret-token',
+		});
 	});
 
 	test('resolves merge-base package.json#distro on both full and shallow (depth 1) checkouts', () => {

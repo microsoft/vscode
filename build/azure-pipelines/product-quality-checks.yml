@@ -28,6 +28,8 @@ jobs:
         value: $[iif(or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')), 'true', 'false')]
     steps:
       - template: ./common/checkout.yml@self
+        parameters:
+          persistCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - template: ./common/setup-node.yml@self
 
@@ -35,14 +37,10 @@ jobs:
         parameters:
           captureBranchHead: true
 
-      - script: node build/azure-pipelines/common/checkDistroCommit.ts
-        displayName: Check distro commit
-        env:
-          BUILD_SOURCEBRANCH: "$(Build.SourceBranch)"
-          VSCODE_DISTRO_BRANCH_HEAD: "$(VSCODE_DISTRO_BRANCH_HEAD)"
-          VSCODE_DISTRO_COMMIT_ON_BRANCH: "$(VSCODE_DISTRO_COMMIT_ON_BRANCH)"
-          VSCODE_PUBLISH: "$(VSCODE_PUBLISH)"
-        condition: and(succeeded(), or(and(eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/')), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')))
+      - template: ./common/check-distro-commit.yml@self
+        parameters:
+          condition: "and(succeeded(), or(and(eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/')), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')))"
+          clearCheckoutCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - task: AzureKeyVault@2
         displayName: "Azure Key Vault: Get Secrets"

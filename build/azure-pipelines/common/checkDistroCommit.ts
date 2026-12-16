@@ -75,7 +75,7 @@ function execGit(args: readonly string[], cwd?: string, extraEnv?: Record<string
 	}).trim();
 }
 
-function getLocalHttpAuthEnv(repoPath: string): Record<string, string> {
+export function getLocalHttpAuthEnv(repoPath: string): Record<string, string> {
 	let output: string;
 	try {
 		output = execFileSync('git', ['-C', repoPath, 'config', '--local', '--null', '--get-regexp', '^http(\\..*)?\\.extraheader$'], {
