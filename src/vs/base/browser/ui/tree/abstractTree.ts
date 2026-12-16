@@ -1785,10 +1785,16 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 		}
 		this.layoutWidth = width;
 
-		// List layout only remeasures visible rows. A pinned parent can be outside the viewport.
-		for (const { node, startIndex } of this._widget.state?.stickyNodes ?? []) {
-			if (startIndex < this.view.firstVisibleIndex && this.treeDelegate.hasDynamicHeight?.(node)) {
-				this.view.updateElementHeight(startIndex, undefined);
+		// List layout remeasures visible rows, but an off-screen ancestor may have been
+		// excluded from the sticky widget because it was too tall at the previous width.
+		const firstVisibleNode = this.getNodeAtHeight(0);
+		if (!firstVisibleNode) {
+			return;
+		}
+
+		for (let node = this.getParentNode(firstVisibleNode); node && node.depth > 0; node = this.getParentNode(node)) {
+			if (node.depth <= this.stickyScrollMaxItemCount && this.treeDelegate.hasDynamicHeight?.(node)) {
+				this.view.updateElementHeight(this.getNodeIndex(node), undefined);
 			}
 		}
 	}
