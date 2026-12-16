@@ -26,7 +26,7 @@ import { IDetailedDiffResult, IDiffComputeService } from '../../../common/diffCo
 import { AgentHostClientType } from '../../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind } from '../../../common/agentHostTelemetry.js';
 import { createArcTextEditFromDiff } from '../../../node/shared/arcToolEdit.js';
-import { computeDiffCounts, computeDetailedDiff, loadDiffPackage } from '../../../node/diffWorkerMain.js';
+import { computeDiffCounts, computeDetailedDiff } from '../../../node/diffWorkerMain.js';
 
 class CountingFileService extends FileService {
 	watcherCount = 0;
@@ -61,7 +61,6 @@ class RecordingTelemetryService extends NullTelemetryServiceShape {
 }
 
 suite('Agent Host Edit ARC Reporter', () => {
-	suiteSetup(() => loadDiffPackage());
 	const disposables = new DisposableStore();
 	let fileService: CountingFileService;
 	let telemetry: RecordingTelemetryService;

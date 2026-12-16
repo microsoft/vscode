@@ -68,12 +68,10 @@ suite('EditorWebWorker', () => {
 		test(`raw string diffs preserve unchanged inline text and timeout status (${hitTimeout})`, async () => {
 			const original = 'beforezafter';
 			const modified = 'BEFOREzAFTER';
-			const { computer } = await getPackageDiffComputer();
-			if (hitTimeout) {
-				const raw = computer.computeDiff(original, modified, { mode: 'raw' });
-				const stub = sinon.stub(computer, 'computeDiff').returns({ ...raw, hitTimeout });
-				store.add(toDisposable(() => stub.restore()));
-			}
+			const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 500, computeMoves: false };
+			const raw = new DefaultLinesDiffComputer().computeDiffWithRawChanges([original], [modified], options);
+			const stub = sinon.stub(DefaultLinesDiffComputer.prototype, 'computeDiffWithRawChanges').returns({ ...raw, diff: { ...raw.diff, hitTimeout } });
+			store.add(toDisposable(() => stub.restore()));
 
 			const result = await worker.$computeStringDiff(original, modified, { maxComputationTimeMs: 500, computeRawChanges: true }, 'advanced');
 

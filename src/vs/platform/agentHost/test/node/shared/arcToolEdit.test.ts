@@ -6,11 +6,10 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { EditArcTracker } from '../../../../../base/common/editArcTracker.js';
-import { computeDiffCounts, loadDiffPackage } from '../../../node/diffWorkerMain.js';
+import { computeDiffCounts } from '../../../node/diffWorkerMain.js';
 import { createArcTextEditFromDiff } from '../../../node/shared/arcToolEdit.js';
 
 suite('Agent Host ARC Tool Edit', () => {
-	suiteSetup(() => loadDiffPackage());
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('creates verified ARC edits from existing diff changes', () => {

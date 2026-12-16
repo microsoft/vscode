@@ -3,49 +3,36 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { parentPort, workerData } from 'worker_threads';
+import { parentPort } from 'worker_threads';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
-import { BugIndicatingError } from '../../../base/common/errors.js';
-import { FileAccess, nodeModulesPath } from '../../../base/common/network.js';
 import { DateTimeout, InfiniteTimeout, type ITimeout } from '../../../editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js';
 import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
-import { createPackageDiffComputer, IPackageDiffComputer } from '../../../editor/common/diff/externalLinesDiffComputer.js';
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
 import type { IDetailedDiffResult, IDiffCountResult, IDiffHunk, IDiffHunksResult } from '../common/diffComputeService.js';
 
-export interface IDiffWorkerData {
-	readonly diffModuleUrl: string;
-}
-
-let loading: Promise<void> | undefined;
-let diffPackage: IPackageDiffComputer | undefined;
-
-export function loadDiffPackage(diffModuleUrl = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)): Promise<void> {
-	return loading ??= (async () => {
-		const module: typeof import('@vscode/diff') = await import(diffModuleUrl);
-		diffPackage = await createPackageDiffComputer(useWasm => module.createDiffComputer({ useWasm }));
-	})();
-}
-
 export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number): IDiffCountResult {
-	if (!diffPackage) {
-		throw new BugIndicatingError('Call loadDiffPackage before computing diff counts.');
-	}
 	const startTime = Date.now();
 	const { added, removed, hitTimeout } = countLineChanges(originalText, modifiedText, timeoutMs === 0 ? InfiniteTimeout.instance : new DateTimeout(timeoutMs));
-	const result = diffPackage.computer.computeDiff(originalText, modifiedText, {
-		mode: 'raw',
+	const originalLines = originalText.split(/\r\n|\r|\n/);
+	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
+	const result = new DefaultLinesDiffComputer().computeDiffWithRawChanges(originalLines, modifiedLines, {
+		ignoreTrimWhitespace: false,
 		// The line counts and the character edits share the time budget.
 		maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - startTime)),
 		computeMoves: false,
 	});
 
-	const changes = result.edits.replacements.map(r => ({
-		startOffset: r.range.start,
-		endOffsetExclusive: r.range.endExclusive,
-		newText: r.newText,
+	const originalLineStarts = getLineStarts(originalText);
+	const modifiedLineStarts = getLineStarts(modifiedText);
+	const changes = result.rawChanges.map(mapping => ({
+		startOffset: getOffset(mapping.originalRange, originalLineStarts, false),
+		endOffsetExclusive: getOffset(mapping.originalRange, originalLineStarts, true),
+		newText: modifiedText.substring(
+			getOffset(mapping.modifiedRange, modifiedLineStarts, false),
+			getOffset(mapping.modifiedRange, modifiedLineStarts, true),
+		),
 	}));
-	return { added, removed, changes, hitTimeout: hitTimeout || result.hitTimeout };
+	return { added, removed, changes, hitTimeout: hitTimeout || result.diff.hitTimeout };
 }
 
 /**
@@ -108,6 +95,29 @@ function countLineChanges(originalText: string, modifiedText: string, timeout: I
 			}
 		}
 	}
+}
+
+function getLineStarts(content: string): number[] {
+	const result = [0];
+	for (let index = 0; index < content.length; index++) {
+		const charCode = content.charCodeAt(index);
+		if (charCode === 13) {
+			if (content.charCodeAt(index + 1) === 10) {
+				index++;
+			}
+			result.push(index + 1);
+		} else if (charCode === 10) {
+			result.push(index + 1);
+		}
+	}
+	return result;
+}
+
+function getOffset(range: { readonly startLineNumber: number; readonly startColumn: number; readonly endLineNumber: number; readonly endColumn: number }, lineStarts: readonly number[], end: boolean): number {
+	const lineNumber = end ? range.endLineNumber : range.startLineNumber;
+	const column = end ? range.endColumn : range.startColumn;
+	const lineStart = lineStarts[Math.min(lineNumber - 1, lineStarts.length - 1)];
+	return lineStart + column - 1;
 }
 
 export function computeDetailedDiff(originalText: string, modifiedText: string, timeoutMs: number): IDetailedDiffResult {
@@ -205,11 +215,9 @@ function main() {
 		throw new Error('This module should only be used in a worker thread.');
 	}
 
-	const data: IDiffWorkerData = workerData;
-	port.on('message', async ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
+	port.on('message', ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
 		try {
 			if (fn === 'computeDiffCounts') {
-				await loadDiffPackage(data.diffModuleUrl);
 				const res = computeDiffCounts(args[0] as string, args[1] as string, args[2] as number);
 				port.postMessage({ id, res });
 			} else if (fn === 'computeDetailedDiff') {
