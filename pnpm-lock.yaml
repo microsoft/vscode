@@ -252,8 +252,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.5
       '@vscode/diff':
-        specifier: 0.0.2-176
-        version: 0.0.2-176
+        specifier: 0.0.2-184
+        version: 0.0.2-184
       '@vscode/fs-copyfile':
         specifier: 2.0.0
         version: 2.0.0
@@ -5529,8 +5529,8 @@ packages:
   '@vscode/diff@0.0.2-0':
     resolution: {integrity: sha512-gmwM9W6mLnqNxcCd0u9WTuL3JJjaAuicoNcPWNEbHFe8OS8SvdQ6q+txVQTwLT6ezUnXQ6e8sQwmjPSE384yxQ==}
 
-  '@vscode/diff@0.0.2-176':
-    resolution: {integrity: sha512-3XqtfKAesjjXJcAzMO50yuyIlL0jc8UZPCsX/2zhS6HjfCvT39NoODUHKnSMcmXiU2wIDWxMdf9/ANj9P76oIA==}
+  '@vscode/diff@0.0.2-184':
+    resolution: {integrity: sha512-nXo5j4nXkiXm/R48SzZ0bfiYD+Bg6cxFOr9U+n7jF4nMUlXHlrWUmk3r2JYwevN93lZG9/87D37ICp/LGAoWJA==}
 
   '@vscode/emmet-helper@2.11.0':
     resolution: {integrity: sha512-QLxjQR3imPZPQltfbWRnHU6JecWTF1QSWhx3GAKQpslx7y3Dp6sIIXhKjiUJ/BR9FX8PVthjr9PD6pNwOJfAzw==}
@@ -15946,7 +15946,7 @@ snapshots:
 
   '@vscode/diff@0.0.2-0': {}
 
-  '@vscode/diff@0.0.2-176': {}
+  '@vscode/diff@0.0.2-184': {}
 
   '@vscode/emmet-helper@2.11.0':
     dependencies:
