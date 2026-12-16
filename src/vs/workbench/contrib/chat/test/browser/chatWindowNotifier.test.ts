@@ -22,7 +22,7 @@ import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.
 import { getToolInputEventId, setChatNotificationResource } from '../../common/chatNotification.js';
 import { ChatResponseConfirmationPart, IChatModel, IChatPendingRequest, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel } from '../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { ToolDataSource } from '../../common/tools/languageModelToolsService.js';
+import { IPreparedToolInvocation, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
 import { IChatViewModel } from '../../common/model/chatViewModel.js';
 import { IChatAgentResult } from '../../common/participants/chatAgents.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -76,9 +76,16 @@ class TestChatService extends mock<IChatService>() {
 }
 
 class TestChatWidgetService extends mock<IChatWidgetService>() {
+	readonly widgets: IChatWidget[];
+
+	constructor(override readonly lastFocusedWidget: IChatWidget | undefined = undefined) {
+		super();
+		this.widgets = [lastFocusedWidget ?? this.widget];
+	}
+
 	override readonly onDidAddWidget = Event.None;
-	override readonly onDidRemoveWidget = Event.None;
-	override readonly onDidChangeWidgetVisibility = Event.None;
+	override onDidRemoveWidget: Event<IChatWidget> = Event.None;
+	override onDidChangeWidgetVisibility: Event<IChatWidget> = Event.None;
 	readonly widget = new class extends mock<IChatWidget>() {
 		override readonly onDidFocus = Event.None;
 		override readonly onDidChangeViewModel = Event.None;
@@ -87,12 +94,14 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	};
 
 	override getAllWidgets(): readonly IChatWidget[] {
-		return [this.widget];
+		return this.widgets;
 	}
 
 	override getWidgetBySessionResource(_sessionResource: URI): IChatWidget {
 		return this.widget;
 	}
+
+	override async openSession() { return undefined; }
 }
 
 function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean } = {}): {
@@ -184,6 +193,14 @@ suite('ChatWindowNotifier', () => {
 		return host;
 	}
 
+	function visibleWidget(model: IChatModel, hasFocus = () => true): IChatWidget {
+		return upcastPartial<IChatWidget>({
+			visible: true, onDidFocus: Event.None, onDidChangeViewModel: Event.None,
+			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus }) }),
+			viewModel: upcastPartial<IChatViewModel>({ model }),
+		});
+	}
+
 	test('acknowledges the visible session when the window or the session gains focus', () => {
 		const { model } = createModel(store, 'original');
 		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
@@ -191,16 +208,9 @@ suite('ChatWindowNotifier', () => {
 		const focus = store.add(new Emitter<boolean>());
 		const refocus = store.add(new Emitter<void>());
 		let focused = false;
-		const widgets = new class extends TestChatWidgetService {
-			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({
-				visible: true,
-				onDidFocus: refocus.event,
-				onDidChangeViewModel: changed.event,
-				domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => focused }) }),
-				viewModel: upcastPartial<IChatViewModel>({ model }),
-			});
-			override getAllWidgets() { return [this.lastFocusedWidget]; }
-		}();
+		const widgets = new TestChatWidgetService({
+			...visibleWidget(model, () => focused), onDidFocus: refocus.event, onDidChangeViewModel: changed.event,
+		});
 		const host = createNotifier(model, widgets, new TestHostService(focus.event));
 		changed.fire({ previousSessionResource: undefined, currentSessionResource: model.sessionResource });
 		focused = true;
@@ -222,17 +232,11 @@ suite('ChatWindowNotifier', () => {
 		const { model } = createModel(store, 'revealed');
 		const changed = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		const removed = store.add(new Emitter<IChatWidget>());
-		const shown = upcastPartial<IChatWidget>({
-			visible: true, onDidFocus: Event.None, onDidChangeViewModel: changed.event,
-			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
-			viewModel: upcastPartial<IChatViewModel>({ model }),
-		});
+		const shown = { ...visibleWidget(model), onDidChangeViewModel: changed.event };
 		const previous = createModel(store, 'previous').model;
-		const widgets = new class extends TestChatWidgetService {
-			override readonly lastFocusedWidget = { ...shown, onDidChangeViewModel: Event.None, viewModel: upcastPartial<IChatViewModel>({ model: previous }) };
-			override readonly onDidRemoveWidget = removed.event;
-			override getAllWidgets() { return [this.lastFocusedWidget, shown]; }
-		}();
+		const widgets = new TestChatWidgetService(visibleWidget(previous));
+		widgets.onDidRemoveWidget = removed.event;
+		widgets.widgets.push(shown);
 		const host = createNotifier(model, widgets);
 		const event = { previousSessionResource: previous.sessionResource, currentSessionResource: model.sessionResource };
 		changed.fire(event);
@@ -245,43 +249,39 @@ suite('ChatWindowNotifier', () => {
 		const { model } = createModel(store, 'visible');
 		const visibility = store.add(new Emitter<IChatWidget>());
 		const activeWindow = store.add(new Emitter<number>());
-		const widget = upcastPartial<IChatWidget>({
-			visible: true,
-			onDidFocus: Event.None, onDidChangeViewModel: Event.None,
-			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
-			viewModel: upcastPartial<IChatViewModel>({ model }),
-		});
-		const visibleWidgets = [widget];
-		const widgets = new class extends TestChatWidgetService {
-			override readonly onDidChangeWidgetVisibility = visibility.event;
-			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({ visible: false, onDidFocus: Event.None });
-			override getAllWidgets() { return visibleWidgets; }
-		}();
+		const widget = visibleWidget(model);
+		const widgets = new TestChatWidgetService({ ...widget, visible: false });
+		widgets.onDidChangeWidgetVisibility = visibility.event;
+		widgets.widgets.push(widget);
 		const host = createNotifier(model, widgets, new TestHostService(Event.None, activeWindow.event));
 		visibility.fire(widget);
 		const revealed = host.acknowledged.splice(0);
 		activeWindow.fire(2);
 		const activated = host.acknowledged.splice(0);
-		visibleWidgets.push(upcastPartial<IChatWidget>({ visible: true, domNode: widget.domNode, viewModel: widget.viewModel }));
+		widgets.widgets.push(visibleWidget(model));
 		activeWindow.fire(1);
 		const keys = ['chat-session:test:/visible:needsInput', 'chat-session:test:/visible:idle', 'chat-session:test:/visible:attention'];
 		assert.deepStrictEqual({ revealed, activated, ambiguous: host.acknowledged }, { revealed: keys, activated: keys, ambiguous: [] });
 	});
 
-	function backgroundWidgets(): TestChatWidgetService {
+	function backgroundWidgets(lastFocusedWidget?: IChatWidget): TestChatWidgetService {
 		const targetWindow = upcastPartial<Window & typeof globalThis>({ document: upcastPartial<Document>({ hasFocus: () => false }) });
 		return new class extends TestChatWidgetService {
 			override getWidgetBySessionResource(): IChatWidget {
 				const defaultView = upcastPartial<Window & typeof globalThis>({ window: targetWindow });
 				return upcastPartial<IChatWidget>({ visible: true, domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ defaultView }) }) });
 			}
-		}();
+		}(lastFocusedWidget);
+	}
+
+	function question(resolveId: string): ChatResponseConfirmationPart {
+		return { kind: 'questionCarousel', resolveId, questions: [], allowSkip: true };
 	}
 
 	test('requests keyed attention for input and completion in a background window', async () => {
 		const { model, requestNeedsInput, pending, endLastResponse } = createModel(store, 'background');
 		const host = createNotifier(model, backgroundWidgets());
-		pending.set([{ kind: 'questionCarousel', resolveId: 'question-1', questions: [], allowSkip: true }], undefined);
+		pending.set([question('question-1')], undefined);
 		requestNeedsInput.set({ title: 'Approval' }, undefined);
 		await flushNotifications();
 		requestNeedsInput.set(undefined, undefined);
@@ -296,11 +296,11 @@ suite('ChatWindowNotifier', () => {
 	test('acknowledges successive prompts even while the wait remains continuous', async () => {
 		const { model, requestNeedsInput, pending } = createModel(store, 'prompts');
 		const host = createNotifier(model, backgroundWidgets());
-		const question = { kind: 'questionCarousel' as const, resolveId: 'second', questions: [], allowSkip: true };
-		pending.set([upcastPartial<ChatResponseConfirmationPart>({ kind: 'planReview', resolveId: 'first' }), question], undefined);
+		const second = question('second');
+		pending.set([upcastPartial<ChatResponseConfirmationPart>({ kind: 'planReview', resolveId: 'first' }), second], undefined);
 		requestNeedsInput.set({ title: 'Input' }, undefined);
 		await flushNotifications();
-		pending.set([question], undefined);
+		pending.set([second], undefined);
 		const first = host.acknowledgedEvent;
 		await flushNotifications();
 		requestNeedsInput.set(undefined, undefined);
@@ -308,15 +308,21 @@ suite('ChatWindowNotifier', () => {
 			[['first', 'second'], 'first', 'second', ['Open Session']]);
 	});
 
-	test('Allow handles only the notified confirmation, and a re-ask gets fresh attention', async () => {
+	function createToolModel(prepared?: IPreparedToolInvocation) {
 		const { model, pending } = createModel(store, 'tool');
-		const prepared = { invocationMessage: 'Running', confirmationMessages: { title: 'Confirm', message: 'Confirm' } };
 		const tool = new ChatToolInvocation(prepared, { id: 'tool', displayName: 'Tool', modelDescription: 'Tool', source: ToolDataSource.Internal }, 'call', undefined, {});
 		pending.set([tool], undefined);
-		const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? { title: 'Approve' } : undefined);
+		const approval = { title: 'Approve' };
+		const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? approval : undefined);
+		return { tool, model: Object.assign(model, { requestNeedsInput }) };
+	}
+
+	test('Allow handles only the notified confirmation, and a re-ask gets fresh attention', async () => {
+		const prepared = { invocationMessage: 'Running', confirmationMessages: { title: 'Confirm', message: 'Confirm' } };
+		const { model, tool } = createToolModel(prepared);
 		const host = new TestHostService();
 		host.toastResult = { supported: true, clicked: false, actionIndex: 0 };
-		createNotifier(Object.assign(model, { requestNeedsInput }), backgroundWidgets(), host);
+		createNotifier(model, backgroundWidgets(), host);
 		await flushNotifications();
 		const approved = tool.state.get().type;
 		host.toastResult = { supported: true, clicked: false };
@@ -327,12 +333,9 @@ suite('ChatWindowNotifier', () => {
 	});
 
 	test('a new approval generation during a pending refresh replaces the old attention', async () => {
-		const { model, pending, requestNeedsInput } = createModel(store, 'refresh');
-		const tool = new ChatToolInvocation(undefined, { id: 'tool', displayName: 'Tool', modelDescription: 'Tool', source: ToolDataSource.Internal }, 'call', undefined, {});
+		const { model, tool } = createToolModel();
 		const prepare = (confirmationGeneration: number) => ({ confirmationMessages: { title: 'Confirm', message: 'Run?', confirmationGeneration } });
 		tool.requestConfirmation(prepare(3));
-		pending.set([tool], undefined);
-		requestNeedsInput.set({ title: 'Approve' }, undefined);
 		const host = createNotifier(model, backgroundWidgets());
 		await flushNotifications();
 		tool.updatePreparedInvocation(prepare(4), tool.parameters);
@@ -343,23 +346,18 @@ suite('ChatWindowNotifier', () => {
 
 	test('Allow survives a presentation refresh but cannot approve a replacement command', async () => {
 		const approve = async (command: string) => {
-			const { model, pending } = createModel(store, 'tool');
 			const prepare = (original: string) => ({
 				confirmationMessages: { title: 'Confirm', message: 'Run?' },
 				toolSpecificData: { kind: 'terminal' as const, commandLine: { original }, language: 'sh' },
 			});
-			const tool = new ChatToolInvocation(prepare('echo one'), { id: 'tool', displayName: 'Tool', modelDescription: 'Tool', source: ToolDataSource.Internal }, 'call', undefined, {});
-			const widgets = backgroundWidgets();
-			widgets.openSession = async () => undefined;
+			const { model, tool } = createToolModel(prepare('echo one'));
 			const host = new class extends TestHostService {
 				override async showToast(): Promise<IToastResult> {
 					tool.updatePreparedInvocation(prepare(command), tool.parameters);
 					return { supported: true, clicked: false, actionIndex: 0 };
 				}
 			}();
-			pending.set([tool], undefined);
-			const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? { title: 'Approve' } : undefined);
-			createNotifier(Object.assign(model, { requestNeedsInput }), widgets, host);
+			createNotifier(model, backgroundWidgets(), host);
 			await flushNotifications();
 			return [tool.state.get().type, host.forcedFocus];
 		};
@@ -369,11 +367,8 @@ suite('ChatWindowNotifier', () => {
 	});
 
 	test('authentication re-entry notifies again but refreshing the server name does not', async () => {
-		const { model, pending } = createModel(store, 'auth');
-		const tool = new ChatToolInvocation(undefined, { id: 'search', displayName: 'Search', modelDescription: 'Search', source: ToolDataSource.Internal }, 'call', undefined, {});
-		pending.set([tool], undefined);
-		const requestNeedsInput = tool.state.map(state => state.type === IChatToolInvocation.StateKind.WaitingForAuthentication || state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? { title: 'Confirm' } : undefined);
-		const host = createNotifier(Object.assign(model, { requestNeedsInput }), backgroundWidgets());
+		const { model, tool } = createToolModel();
+		const host = createNotifier(model, backgroundWidgets());
 		const server = { id: 'mcp', name: 'Example', resource: 'https://mcp.example.com' };
 		tool.setAuthenticationRequired(server, undefined, 8);
 		await flushNotifications();
@@ -395,7 +390,7 @@ suite('ChatWindowNotifier', () => {
 		const { model, requestNeedsInput, pending } = createModel(store, 'reuse');
 		const host = createNotifier(Object.assign(model, { sessionResource: URI.parse('agent-host-copilotcli:/reuse') }), backgroundWidgets());
 		for (let i = 0; i < 2; i++) {
-			pending.set([{ kind: 'questionCarousel', resolveId: 'question', questions: [], allowSkip: true }], undefined);
+			pending.set([question('question')], undefined);
 			requestNeedsInput.set({ title: 'Question' }, undefined);
 			await flushNotifications();
 			requestNeedsInput.set(undefined, undefined);
@@ -415,13 +410,8 @@ suite('ChatWindowNotifier', () => {
 	test('a destination visit acknowledges the pending prompt under its original and moved keys', async () => {
 		const { model, pending, requestNeedsInput } = createModel(store, 'original');
 		const focus = store.add(new Emitter<boolean>());
-		const widgets = backgroundWidgets();
-		const visible = upcastPartial<IChatWidget>({
-			visible: true, viewModel: upcastPartial<IChatViewModel>({ model }),
-			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
-		});
-		const host = createNotifier(model, Object.assign(widgets, { lastFocusedWidget: visible }), new TestHostService(focus.event));
-		pending.set([{ kind: 'questionCarousel', resolveId: 'question', questions: [], allowSkip: true }], undefined);
+		const host = createNotifier(model, backgroundWidgets(visibleWidget(model)), new TestHostService(focus.event));
+		pending.set([question('question')], undefined);
 		requestNeedsInput.set({ title: 'Question' }, undefined);
 		await flushNotifications();
 		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
@@ -434,14 +424,8 @@ suite('ChatWindowNotifier', () => {
 	test('a visible prompt is acknowledged before a background window can request attention', () => {
 		const { model, pending, requestNeedsInput } = createModel(store, 'shown');
 		const focus = store.add(new Emitter<boolean>());
-		const widgets = new class extends TestChatWidgetService {
-			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({
-				visible: true, viewModel: upcastPartial<IChatViewModel>({ model }),
-				domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
-			});
-		}();
-		const host = createNotifier(model, widgets, new TestHostService(focus.event));
-		pending.set([{ kind: 'questionCarousel', resolveId: 'shown-question', questions: [], allowSkip: true }], undefined);
+		const host = createNotifier(model, new TestChatWidgetService(visibleWidget(model)), new TestHostService(focus.event));
+		pending.set([question('shown-question')], undefined);
 		requestNeedsInput.set({ title: 'Question' }, undefined);
 		focus.fire(true);
 		assert.deepStrictEqual([host.attention.length, host.acknowledgedEvent], [0, 'shown-question']);
@@ -449,9 +433,7 @@ suite('ChatWindowNotifier', () => {
 
 	test('a preserved request can notify again after acknowledgment with a new completion revision', async () => {
 		const { model, requestInProgress, endLastResponse } = createModel(store, 'retry');
-		const widgets = backgroundWidgets();
-		widgets.openSession = async () => undefined;
-		const host = createNotifier(model, widgets);
+		const host = createNotifier(model, backgroundWidgets());
 		const response = model.lastRequest!.response!;
 		host.toastResult = { supported: true, clicked: true };
 		response.completionEventId = 'first';
@@ -492,7 +474,7 @@ suite('ChatWindowNotifier', () => {
 	test('a move during the delay retains the original, dispatched and final approval keys', async () => {
 		const { model, requestNeedsInput, pending } = createModel(store, 'original');
 		const host = createNotifier(model, backgroundWidgets());
-		pending.set([{ kind: 'questionCarousel', resolveId: 'question', questions: [], allowSkip: true }], undefined);
+		pending.set([question('question')], undefined);
 		requestNeedsInput.set({ title: 'Question' }, undefined);
 		setChatNotificationResource(model, URI.parse('test:/dispatched'));
 		await flushNotifications();

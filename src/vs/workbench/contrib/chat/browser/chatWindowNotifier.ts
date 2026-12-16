@@ -112,6 +112,20 @@ export function acknowledgeChatSession(host: IHostService, resource: URI, models
 	}
 }
 
+function getApprovalAction(tool: IChatToolInvocation): (() => boolean) | undefined {
+	const state = tool.state.get();
+	if (state.type !== IChatToolInvocation.StateKind.WaitingForConfirmation && state.type !== IChatToolInvocation.StateKind.WaitingForPostApproval) {
+		return undefined;
+	}
+	const details = getApprovalDetails(tool);
+	return () => {
+		const current = tool.state.get();
+		return current.type === state.type && current.confirm === state.confirm
+			&& equals(current.parameters, state.parameters) && equals(current.confirmationMessages, state.confirmationMessages)
+			&& equals(getApprovalDetails(tool), details) && IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+	};
+}
+
 function getApprovalDetails(tool: IChatToolInvocation) {
 	const data = tool.toolSpecificData;
 	if (data?.kind === 'terminal') {
@@ -201,17 +215,11 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			this._chatWidgetService.getAllWidgets().forEach(watch);
 			this._register(this._chatWidgetService.onDidAddWidget(watch));
 			this._register(this._chatWidgetService.onDidRemoveWidget(widget => widgets.deleteAndDispose(widget)));
-			this._register(this._hostService.onDidChangeFocus(focused => {
-				if (focused) {
-					this._acknowledgeFocusedSession();
-				}
-			}));
-			this._register(this._hostService.onDidChangeActiveWindow(() => this._acknowledgeFocusedSession()));
-			this._register(this._chatWidgetService.onDidChangeWidgetVisibility(widget => {
-				if (widget.visible) {
-					this._acknowledgeFocusedSession(widget);
-				}
-			}));
+			this._register(Event.any(
+				Event.filter(this._hostService.onDidChangeFocus, focused => focused),
+				this._hostService.onDidChangeActiveWindow,
+			)(() => this._acknowledgeFocusedSession()));
+			this._register(this._chatWidgetService.onDidChangeWidgetVisibility(widget => this._acknowledgeFocusedSession(widget)));
 		}
 
 		const modelTrackers = this._register(new DisposableResourceMap());
@@ -326,13 +334,11 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 	private async _notifyIfNeeded(model: IChatModel, info: IChatRequestNeedsInputInfo, input: IPendingInputAttention, prompt: ChatResponseConfirmationPart | undefined): Promise<void> {
 		const sessionResource = model.sessionResource;
-		// Check configuration
 		const mode = this._configurationService.getValue<ChatNotificationMode>(ChatConfiguration.NotifyWindowOnConfirmation);
 		if (mode === ChatNotificationMode.Off) {
 			return;
 		}
 
-		// Find the widget to determine the target window
 		const widget = this._chatWidgetService.getWidgetBySessionResource(getChatNotificationResource(model));
 		const targetWindow = widget ? dom.getWindow(widget.domNode) : mainWindow;
 		const cts = new CancellationTokenSource();
@@ -347,27 +353,16 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 			const dedupeKey = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
 			input.keys.add(dedupeKey);
-			const tool = prompt?.kind === 'toolInvocation' ? prompt : undefined;
-			const state = tool?.state.get();
-			const canConfirm = tool && (state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval);
-			const details = canConfirm && getApprovalDetails(tool);
+			const confirm = prompt?.kind === 'toolInvocation' ? getApprovalAction(prompt) : undefined;
 			await showChatSessionToast(this._hostService, targetWindow, isFocused, {
 				title: info.title,
 				body: this._getNotificationBody(info, prompt),
-				action: canConfirm ? localize('allowAction', "Allow") : localize('openChatAction', "Open Session"),
-				handleAction: canConfirm ? () => {
-					const current = tool.state.get();
-					return current.type === state.type && current.confirm === state.confirm
-						&& equals(current.parameters, state.parameters) && equals(current.confirmationMessages, state.confirmationMessages)
-						&& equals(getApprovalDetails(tool), details) && IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
-				} : undefined,
+				action: confirm ? localize('allowAction', "Allow") : localize('openChatAction', "Open Session"),
+				handleAction: confirm,
 				dedupeKey,
 				timestamp: input.timestamp,
 				eventId: input.eventId,
-			}, async () => {
-				const widget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
-				widget?.focusInput();
-			}, cts.token);
+			}, () => this._openSession(model), cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this._clearNotification(sessionResource);
@@ -376,7 +371,8 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 	}
 
 	private async _notifyIdleIfNeeded(model: IChatModel, isIdle: IObservable<boolean>, idleSince: number, busySince: number): Promise<void> {
-		if (model.lastRequest?.response?.completionTimestamp !== idleSince || !isIdle.get() || model.requestNeedsInput.get()) {
+		const stillIdle = () => isIdle.get() && model.lastRequest?.response?.completionTimestamp === idleSince;
+		if (!stillIdle()) {
 			return;
 		}
 		const mode = this._configurationService.getValue<ChatNotificationMode>(ChatConfiguration.NotifyWindowOnResponseReceived);
@@ -386,14 +382,13 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		const widget = this._chatWidgetService.getWidgetBySessionResource(getChatNotificationResource(model));
 		const targetWindow = widget ? dom.getWindow(widget.domNode) : mainWindow;
 		await this._delayForBackgroundWindow(widget?.visible === true);
-		if (model.lastRequest?.response?.completionTimestamp !== idleSince || !isIdle.get() || model.requestNeedsInput.get()) {
+		if (!stillIdle()) {
 			return;
 		}
 		const isFocused = targetWindow.document.hasFocus();
 		if (mode !== ChatNotificationMode.Always && isFocused) {
 			return;
 		}
-		this._clearNotification(model.sessionResource);
 		const cts = new CancellationTokenSource();
 		this._activeNotifications.set(model.sessionResource, toDisposable(() => cts.dispose(true)));
 		try {
@@ -405,15 +400,17 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				timestamp: idleSince,
 				since: busySince,
 				eventId: model.lastRequest?.response?.completionEventId ?? model.lastRequest?.id,
-			}, async () => {
-				const openedWidget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
-				openedWidget?.focusInput();
-			}, cts.token);
+			}, () => this._openSession(model), cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this._clearNotification(model.sessionResource);
 			}
 		}
+	}
+
+	private async _openSession(model: IChatModel): Promise<void> {
+		const widget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
+		widget?.focusInput();
 	}
 
 	private async _delayForBackgroundWindow(isWidgetVisible: boolean): Promise<void> {
