@@ -102,6 +102,7 @@ suite('BrowserViewEmulator', () => {
 		emulator.setDefaultColorScheme('dark');
 		navigate();
 		await emulator.setColorScheme('light');
+		const sentAfterOverride = commands.length;
 		await emulator.setColorScheme('light');
 		emulator.setDefaultColorScheme(undefined);
 		await emulator.setColorScheme(undefined);
@@ -110,8 +111,9 @@ suite('BrowserViewEmulator', () => {
 		emulator.setDefaultColorScheme('light');
 		await Promise.resolve();
 
-		assert.deepStrictEqual({ changes, override: emulator.colorScheme, commands }, {
+		assert.deepStrictEqual({ changes, override: emulator.colorScheme, sentAfterOverride, commands }, {
 			changes: ['light', undefined],
+			sentAfterOverride: 2,
 			override: undefined,
 			commands: [
 				{ method: 'Emulation.setEmulatedMedia', params: { media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] } },

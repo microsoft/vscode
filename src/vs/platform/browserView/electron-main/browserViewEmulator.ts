@@ -242,11 +242,12 @@ export class BrowserViewEmulator extends Disposable {
 		if (!hasEmulatedMedia && !this._hasEmulatedMedia) {
 			return;
 		}
+		// Set before sending, so a call made while this send is in flight still clears it.
+		this._hasEmulatedMedia = hasEmulatedMedia;
 		await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', {
 			media,
 			features: Array.from(features, ([name, value]) => ({ name, value })),
 		});
-		this._hasEmulatedMedia = hasEmulatedMedia;
 	}
 
 	private async _setExternalMedia(params: IEmulatedMedia): Promise<object> {
