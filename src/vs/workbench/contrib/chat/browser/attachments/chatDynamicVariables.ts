@@ -86,6 +86,11 @@ export class ChatDynamicVariableModel extends Disposable implements IChatWidgetC
 					moved = attachment && toAttachedContextDynamicVariable(attachment, ref.range);
 				} else {
 					moved = moveFileDynamicVariable(ref, e.getMovedResource, e.isReservedId);
+					// A reference that was moved onto a resource that is attached stands for that attachment, as one that is added does.
+					const attachment = moved && widget.input.attachmentModel.attachments.find(attachment => attachment.id === moved!.id && !attachment.range);
+					if (attachment) {
+						moved = toAttachedContextDynamicVariable(attachment, ref.range);
+					}
 				}
 				didChange ||= !!moved;
 				return moved ?? ref;

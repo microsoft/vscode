@@ -1208,4 +1208,115 @@ suite('ChatInlineAttachments', () => {
 			pills: ['file:///ws/renamed.ts', 'file:///ws/renamed.ts'],
 		});
 	});
+
+	test('a file that is moved onto the path of an image leaves the snapshot of the image for undo to restore', async () => {
+		const input = createInput('');
+		const [source, target] = [URI.file('/ws/src/logo.png'), URI.file('/ws/dst/logo.png')];
+		input.attachments.addContext({ kind: 'image', id: target.toString(), name: 'logo.png', value: new Uint8Array([1]) });
+		await settle();
+		const model = input.editor.getModel()!;
+		input.editor.executeEdits('test', [{ range: Range.fromPositions(model.getFullModelRange().getEndPosition()), text: 'like #file:logo.png' }]);
+		input.addReference({ id: source.toString(), range: new Range(1, 8, 1, 22), data: source, isFile: true });
+		input.editor.setPosition(model.getFullModelRange().getEndPosition());
+		await settle();
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: new Range(1, 1, 1, 3), text: '' }]);
+		await settle();
+		const removed = input.state().attachments;
+
+		input.moveFile(source, target);
+		await settle();
+		model.undo();
+		await settle();
+
+		assert.deepStrictEqual({
+			removed,
+			restored: input.attachments.attachments.map(attachment => `${attachment.kind} ${attachment.id}`),
+			pills: input.controller.getPillReferences().map(reference => `${reference.id}${URI.isUri(reference.data) ? ` ${reference.data.path}` : ''}`),
+		}, {
+			removed: [],
+			restored: ['image file:///ws/dst/logo.png'],
+			pills: ['vscode.file/file:///ws/dst/logo.png /ws/dst/logo.png', 'file:///ws/dst/logo.png'],
+		});
+	});
+
+	test('removing the reference to a file that was moved onto an attached file leaves the file attached', async () => {
+		const input = createInput('');
+		const [source, target] = [URI.file('/ws/a.ts'), URI.file('/ws/b.ts')];
+		input.attachments.addContext({ kind: 'file', id: target.toString(), name: 'b.ts', value: target });
+		await settle();
+		const model = input.editor.getModel()!;
+		const end = model.getFullModelRange().getEndPosition();
+		input.editor.executeEdits('test', [{ range: Range.fromPositions(end), text: 'like #file:a.ts' }]);
+		input.addReference({ id: source.toString(), range: new Range(1, end.column + 5, 1, end.column + 15), data: source, isFile: true });
+		input.editor.setPosition(model.getFullModelRange().getEndPosition());
+		await settle();
+
+		input.moveFile(source, target);
+		await settle();
+		const moved = { ...input.state(), pills: input.controller.getPillReferences().map(reference => `${reference.id}${reference.isAttachmentReference ? ' attachment' : ''}`) };
+		// The pill of the reference goes, as when the user deletes it.
+		const anchor = model.getValue().lastIndexOf('\uFFFC');
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: Range.fromPositions(model.getPositionAt(anchor), model.getPositionAt(anchor + 1)), text: '' }]);
+		await settle();
+
+		const removed = input.state();
+		// The attachment goes once its own pill goes as well, in either order.
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: new Range(1, 1, 1, 3), text: '' }]);
+		await settle();
+		const removedBoth = { ...input.state(), input: input.editor.getValue() };
+		model.undo();
+		model.undo();
+		await settle();
+		const restored = input.state();
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: new Range(1, 1, 1, 3), text: '' }]);
+		await settle();
+		const removedAttachmentPill = input.state();
+		const mention = model.getValue().lastIndexOf('\uFFFC');
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: Range.fromPositions(model.getPositionAt(mention), model.getPositionAt(mention + 1)), text: '' }]);
+		await settle();
+
+		assert.deepStrictEqual({ moved, removed, removedBoth, restored, removedAttachmentPill, removedBothInOtherOrder: { ...input.state(), input: input.editor.getValue() } }, {
+			moved: { prompt: '#attachment:b.ts like #file:a.ts', attachments: ['file:///ws/b.ts'], pills: ['file:///ws/b.ts attachment', 'file:///ws/b.ts attachment'] },
+			removed: { prompt: '#attachment:b.ts like ', attachments: ['file:///ws/b.ts'] },
+			removedBoth: { prompt: 'like ', attachments: [], input: 'like ' },
+			restored: { prompt: '#attachment:b.ts like #file:a.ts', attachments: ['file:///ws/b.ts'] },
+			removedAttachmentPill: { prompt: 'like #file:a.ts', attachments: ['file:///ws/b.ts'] },
+			removedBothInOtherOrder: { prompt: 'like ', attachments: [], input: 'like ' },
+		});
+	});
+
+	test('removing the reference to a file that was moved onto a file attached above the input leaves that file attached', async () => {
+		const input = createInput('');
+		const [source, target] = [URI.file('/ws/a.ts'), URI.file('/ws/b.ts')];
+		// The input carries the attachment over when it is replaced as a whole, which shows it above the input.
+		input.attachments.addContext({ kind: 'file', id: target.toString(), name: 'b.ts', value: target });
+		input.editor.getModel()!.setValue('like #file:a.ts');
+		input.addReference({ id: source.toString(), range: new Range(1, 6, 1, 16), data: source, isFile: true });
+		input.editor.setPosition(new Position(1, 1));
+		await settle();
+		const above = { input: input.editor.getValue(), shownInline: input.controller.isShownInline(input.attachments.attachments[0]) };
+
+		input.moveFile(source, target);
+		await settle();
+		const moved = { ...input.state(), shownInline: input.controller.isShownInline(input.attachments.attachments[0]), pills: input.controller.getPillReferences().map(reference => `${reference.id}${reference.isAttachmentReference ? ' attachment' : ''}`) };
+		// The attached file is renamed once more, which the reference keeps standing for.
+		input.moveFile(target, URI.file('/ws/c.ts'));
+		await settle();
+		const renamed = { ...input.state(), shownInline: input.controller.isShownInline(input.attachments.attachments[0]) };
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: new Range(1, 6, 1, 7), text: '' }]);
+		await settle();
+
+		assert.deepStrictEqual({ above, moved, renamed, removed: { ...input.state(), input: input.editor.getValue(), shownInline: input.controller.isShownInline(input.attachments.attachments[0]) } }, {
+			above: { input: 'like \uFFFC', shownInline: false },
+			moved: { prompt: 'like #file:a.ts', attachments: ['file:///ws/b.ts'], shownInline: false, pills: ['file:///ws/b.ts attachment'] },
+			renamed: { prompt: 'like #file:a.ts', attachments: ['file:///ws/c.ts'], shownInline: false },
+			removed: { prompt: 'like ', attachments: ['file:///ws/c.ts'], input: 'like ', shownInline: false },
+		});
+	});
 });

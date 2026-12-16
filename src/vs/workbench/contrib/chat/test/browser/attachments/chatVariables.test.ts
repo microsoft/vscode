@@ -272,6 +272,23 @@ suite('ChatDynamicVariableModel', () => {
 		return { editor, model, attachments, onDidMoveResource };
 	}
 
+	test('a reference to a file that was moved onto an attached file stands for that attachment', () => {
+		const { model, attachments, onDidMoveResource } = createDynamicVariableModel('#file:a.ts');
+		const source = URI.file('/ws/a.ts');
+		const target = URI.file('/ws/b.ts');
+		model.addReference({ id: source.toString(), isFile: true, range: new Range(1, 1, 1, 11), data: source });
+		// The file that was attached stays attached when the reference to the moved file goes.
+		attachments.push({ kind: 'file', id: target.toString(), name: 'b.ts', value: target });
+
+		onDidMoveResource.fire({
+			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
+			renamed: new Map(),
+			isReservedId: () => false,
+		});
+
+		assert.deepStrictEqual(model.variables, [toAttachedContextDynamicVariable(attachments[0], new Range(1, 1, 1, 11))]);
+	});
+
 	test('references to a file that was moved refer to where it is now', () => {
 		const { model, attachments, onDidMoveResource } = createDynamicVariableModel('#file:a.ts #file:a.ts:1-2 #attachment:a.ts #file:b.ts');
 		const source = URI.file('/ws/a.ts');
@@ -303,7 +320,8 @@ suite('ChatDynamicVariableModel', () => {
 		}, {
 			changes: 1,
 			references: [
-				{ id: 'file:///ws/renamed.ts', name: undefined, data: '/ws/renamed.ts', range: '[1,1 -> 1,11]' },
+				// The typed reference to the attached file stands for the attachment, as one that is added does.
+				{ id: 'file:///ws/renamed.ts', name: 'renamed.ts', data: undefined, range: '[1,1 -> 1,11]' },
 				{ id: 'vscode.selection', name: undefined, data: '/ws/renamed.ts@[1,1 -> 2,1]', range: '[1,12 -> 1,26]' },
 				{ id: 'file:///ws/renamed.ts', name: 'renamed.ts', data: undefined, range: '[1,27 -> 1,43]' },
 				{ id: 'file:///ws/b.ts', name: undefined, data: '/ws/b.ts', range: '[1,44 -> 1,54]' },

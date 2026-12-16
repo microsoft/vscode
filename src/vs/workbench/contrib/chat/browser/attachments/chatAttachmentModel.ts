@@ -8,7 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { isLocation } from '../../../../../editor/common/languages.js';
-import { combinedDisposable, Disposable, DisposableMap, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IChatRequestFileEntry, IChatRequestVariableEntry, isPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { FileChangeType, FileOperation, IFileService } from '../../../../../platform/files/common/files.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -70,6 +70,7 @@ export class ChatAttachmentModel extends Disposable {
 	private readonly _attachments = new Map<string, IChatRequestVariableEntry>();
 	private readonly _fileWatchers = this._register(new DisposableMap<IChatRequestFileEntry['id'], IDisposable>());
 	private readonly _pendingMoves = new Map<number, IPendingMove>();
+	private readonly _reservedIdProviders = new Set<() => Iterable<string>>();
 
 	private _onDidChange = this._register(new Emitter<IChatAttachmentChangeEvent>());
 	readonly onDidChange = this._onDidChange.event;
@@ -188,6 +189,17 @@ export class ChatAttachmentModel extends Disposable {
 				this.updateContext([id], Iterable.empty());
 			}
 		}
+	}
+
+	/**
+	 * Registers ids that what follows a move does not take, besides those of
+	 * the attachments that are not files or folders: those of such attachments
+	 * that can come back, as when undo restores the snapshot of an image. The
+	 * ids are asked for when a file or folder is moved, rather than kept.
+	 */
+	registerReservedIdProvider(provider: () => Iterable<string>): IDisposable {
+		this._reservedIdProviders.add(provider);
+		return toDisposable(() => this._reservedIdProviders.delete(provider));
 	}
 
 	get attachments(): ReadonlyArray<IChatRequestVariableEntry> {
@@ -347,6 +359,11 @@ export class ChatAttachmentModel extends Disposable {
 		}
 		// What follows the move does not take the id of another kind of attachment, such as the snapshot of an image.
 		const reserved = new Set(Iterable.map(Iterable.filter(this._attachments.values(), attachment => attachment.kind !== 'file' && attachment.kind !== 'directory'), attachment => attachment.id));
+		for (const provider of this._reservedIdProviders) {
+			for (const id of provider()) {
+				reserved.add(id);
+			}
+		}
 		const isReservedId: ReservedIdPredicate = id => reserved.has(id);
 		const mapper: MovedResourceMapper = resource => getMovedResource(resource, source, target, extUri);
 

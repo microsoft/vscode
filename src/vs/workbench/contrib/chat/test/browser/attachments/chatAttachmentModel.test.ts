@@ -344,9 +344,10 @@ suite('ChatAttachmentModel', () => {
 		model.addContext({ kind: 'file', id: file('/ws/src/a.ts').toString(), name: 'file:a.ts', value: file('/ws/src/a.ts'), range: { start: 11, endExclusive: 20 } });
 		await model.addFile(file('/ws/dst/a.ts'));
 
-		// What else refers to the moved file does not take the id of the snapshot either.
+		// What else refers to the moved file does not take the id of the snapshot either, nor that of one that can come back.
 		const reserved: boolean[] = [];
-		store.add(model.onDidMoveResource(e => reserved.push(e.isReservedId(file('/ws/dst/logo.png').toString()))));
+		store.add(model.onDidMoveResource(e => reserved.push(e.isReservedId(file('/ws/dst/logo.png').toString()) && e.isReservedId('restorable'))));
+		const restorable = model.registerReservedIdProvider(() => ['restorable']);
 
 		const results = [
 			await move('/ws/src/config', '/ws/dst/config', { overwrite: true }),
@@ -354,15 +355,18 @@ suite('ChatAttachmentModel', () => {
 			await move('/ws/src/a.ts', '/ws/dst/a.ts', { overwrite: true }),
 		];
 
+		restorable.dispose();
+		results.push(await move('/ws/dst/a.ts', '/ws/dst/b.ts'));
+
 		assert.deepStrictEqual({ results, reserved, ...state() }, {
-			results: ['moved', 'moved', 'moved'],
-			reserved: [true, true, true],
+			results: ['moved', 'moved', 'moved', 'moved'],
+			reserved: [true, true, true, false],
 			attachments: [
 				'image logo.png 1 (file:///ws/dst/logo.png)',
 				'file file:logo.png /ws/dst/logo.png (vscode.file/file:///ws/dst/logo.png) in prompt',
-				'file a.ts /ws/dst/a.ts (file:///ws/dst/a.ts)',
+				'file b.ts /ws/dst/b.ts (file:///ws/dst/b.ts)',
 			],
-			watched: ['/ws/dst/a.ts', '/ws/dst/logo.png'],
+			watched: ['/ws/dst/b.ts', '/ws/dst/logo.png'],
 		});
 	});
 });
