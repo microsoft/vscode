@@ -339,6 +339,44 @@ suite('WebContentsViewHost', () => {
 		}
 	});
 
+	test('hides the page as soon as a drag starts in the workbench and shows it again when the drag ends', async () => {
+		let visible = false;
+		const model = upcastPartial<IBrowserViewModel>({
+			url: 'https://example.test',
+			error: undefined,
+			screenshot: undefined,
+			focused: false,
+			get visible() { return visible; },
+			onDidChangeVisibility: Event.None,
+			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
+			onDidNavigate: Event.None,
+			onDidChangeLoadingState: Event.None,
+			onWillDispose: Event.None,
+			setVisible: async (value: boolean) => { visible = value; },
+			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
+		});
+		const host = createHost();
+		const source = $('div');
+		mainWindow.document.body.appendChild(source);
+		store.add(toDisposable(() => source.remove()));
+		host.setModel(model);
+		host.setVisible(true);
+		const state = async () => {
+			await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+			return visible ? 'shown' : 'hidden';
+		};
+
+		const initial = await state();
+		// The drag moves straight onto the page, so no `dragenter` or `dragover` follows in the workbench.
+		source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+		const started = await state();
+		source.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true }));
+		const ended = await state();
+
+		assert.deepStrictEqual({ initial, started, ended }, { initial: 'shown', started: 'hidden', ended: 'shown' });
+	});
+
 	test('requests DevTools in the placeholder screenshot', () => {
 		const requests: (IBrowserViewCaptureScreenshotOptions | undefined)[] = [];
 		const model = upcastPartial<IBrowserViewModel>({

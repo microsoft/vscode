@@ -264,6 +264,8 @@ export class WebContentsViewHost extends Disposable {
 
 	private _registerDragListeners(): void {
 		const onDrag = (e: DragEvent) => this._onWindowDrag(e);
+		// A drag that starts in the workbench and moves straight onto the page fires no `dragenter` or `dragover` here first.
+		this._register(addDisposableListener(this.targetWindow, EventType.DRAG_START, onDrag, true));
 		this._register(addDisposableListener(this.targetWindow, EventType.DRAG_ENTER, onDrag, true));
 		this._register(addDisposableListener(this.targetWindow, EventType.DRAG_OVER, onDrag, true));
 		this._register(addDisposableListener(this.targetWindow, EventType.DRAG_LEAVE, (e: DragEvent) => {
