@@ -435,7 +435,8 @@ export class DebugSession implements IDebugSession {
 		} else if (this.correlatedTestRun && !this.correlatedTestRun.completedAt && !this.didTerminateTestRun) {
 			this.cancelCorrelatedTestRun();
 		} else if (this.raw) {
-			if (this.raw.capabilities.supportsTerminateRequest && this._configuration.resolved.request === 'launch') {
+			// For attach, only terminate when the adapter would honor terminateDebuggee (#143991)
+			if (this.raw.capabilities.supportsTerminateRequest && (this._configuration.resolved.request === 'launch' || this.raw.capabilities.supportTerminateDebuggee)) {
 				await this.raw.terminate(restart);
 			} else {
 				await this.raw.disconnect({ restart, terminateDebuggee: true });

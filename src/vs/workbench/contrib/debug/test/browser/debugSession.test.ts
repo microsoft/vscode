@@ -266,6 +266,41 @@ suite('DebugSession - exception breakpoints', () => {
 	});
 });
 
+suite('DebugSession - terminate', () => {
+	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	async function terminateAndGetRequests(request: 'launch' | 'attach', capabilities: DebugProtocol.Capabilities) {
+		const session = ds.add(createTestSession(createMockDebugModel(ds)));
+		session.configuration.request = request;
+		const requests: string[] = [];
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				if (message.type === 'request') {
+					requests.push((message as DebugProtocol.Request).command);
+				}
+				super.sendMessage(message);
+			}
+		});
+		const raw = ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!));
+		const initialized = Event.toPromise(raw.onDidInitialize);
+		adapter.sendEventBody('capabilities', { capabilities });
+		adapter.sendEventBody('initialized', {});
+		await initialized;
+		session.initializeForTest(raw);
+		await session.terminate();
+		await session.disconnect();
+		return requests[0];
+	}
+
+	test('sends terminate for attach sessions only when the adapter supports terminateDebuggee', async () => {
+		assert.deepStrictEqual([
+			await terminateAndGetRequests('launch', { supportsTerminateRequest: true }),
+			await terminateAndGetRequests('attach', { supportsTerminateRequest: true, supportTerminateDebuggee: true }),
+			await terminateAndGetRequests('attach', { supportsTerminateRequest: true }),
+		], ['terminate', 'terminate', 'disconnect']);
+	});
+});
+
 suite('DebugSession - stopAll compound', () => {
 	const ds = ensureNoDisposablesAreLeakedInTestSuite();
 
