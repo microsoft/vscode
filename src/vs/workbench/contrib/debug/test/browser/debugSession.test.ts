@@ -126,7 +126,7 @@ suite('DebugSession - continued events', () => {
 
 	const ds = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createSession() {
+	function createSession(onRestartRequest?: (adapter: MockDebugAdapter, request: DebugProtocol.Request) => void) {
 		const model = createMockDebugModel(ds);
 		session = ds.add(createTestSession(model));
 		model.addSession(session);
@@ -134,6 +134,10 @@ suite('DebugSession - continued events', () => {
 			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
 				if (message.type === 'request') {
 					const request = message as DebugProtocol.Request;
+					if (request.command === 'restart' && onRestartRequest) {
+						onRestartRequest(this, request);
+						return;
+					}
 					if (request.command === 'threads') {
 						this.sendResponseBody(request, { threads: [{ id: 1, name: 'first' }, { id: 2, name: 'second' }] });
 						return;
@@ -288,6 +292,43 @@ suite('DebugSession - continued events', () => {
 		await continued;
 
 		assert.strictEqual(session.getStoppedDetails(), undefined);
+	});
+
+	test('clears the stopped state when restarted with a restart request', async () => {
+		const { session, adapter } = createSession();
+		adapter.sendEventBody('capabilities', { capabilities: { supportsRestartRequest: true } });
+		const stopped = Event.toPromise(session.onDidChangeState);
+		adapter.sendEventBody('stopped', { reason: 'breakpoint', threadId: 1 });
+		await stopped;
+		const threads = session.getAllThreads();
+		const thread = session.getThread(1);
+
+		await session.restart();
+
+		assert.deepStrictEqual([session.getStoppedDetails(), session.getAllThreads(), session.getAllThreads().map(thread => thread.stopped)], [undefined, threads, [false, false]]);
+		assert.strictEqual(session.getThread(1), thread);
+	});
+
+	test('preserves the stopped state when the restart request fails', async () => {
+		const { session, adapter } = createSession((adapter, request) => {
+			const response: DebugProtocol.Response = {
+				seq: 0,
+				type: 'response',
+				request_seq: request.seq,
+				command: request.command,
+				success: false,
+				message: 'restart failed'
+			};
+			adapter.acceptMessage(response);
+		});
+		adapter.sendEventBody('capabilities', { capabilities: { supportsRestartRequest: true } });
+		const stopped = Event.toPromise(session.onDidChangeState);
+		adapter.sendEventBody('stopped', { reason: 'breakpoint', threadId: 1 });
+		await stopped;
+
+		await assert.rejects(session.restart(), /restart failed/);
+
+		assert.deepStrictEqual([session.getStoppedDetails()?.reason, session.getThread(1)?.stopped], ['breakpoint', true]);
 	});
 });
 

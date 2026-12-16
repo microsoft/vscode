@@ -485,7 +485,20 @@ export class DebugSession implements IDebugSession {
 		if (this._options.lifecycleManagedByParent && this.parentSession) {
 			await this.parentSession.restart();
 		} else {
-			await this.raw.restart({ arguments: this.configuration });
+			const stoppedDetails = this.stoppedDetails.slice();
+			const restartStoppedDetails: IRawStoppedDetails[] = [];
+			this.stoppedDetails = restartStoppedDetails;
+			this.model.clearThreads(this.getId(), false);
+			this._onDidChangeState.fire();
+			try {
+				await this.raw.restart({ arguments: this.configuration });
+			} catch (error) {
+				if (this.stoppedDetails === restartStoppedDetails && restartStoppedDetails.length === 0) {
+					this.stoppedDetails = [];
+					await Promise.all(stoppedDetails.map(details => this.handleStop(details)));
+				}
+				throw error;
+			}
 		}
 	}
 
@@ -1416,7 +1429,7 @@ export class DebugSession implements IDebugSession {
 			this._waitToResume = this.enableDependentBreakpoints(event.hitBreakpointIds);
 		}
 
-		this.statusQueue.run(
+		await this.statusQueue.run(
 			this.fetchThreads(event).then(() => event.threadId === undefined ? this.threadIds : [event.threadId]),
 			async (threadId, token) => {
 				const hasLotsOfThreads = event.threadId === undefined && this.threadIds.length > 10;
