@@ -236,7 +236,7 @@ export class UriTemplate {
 			}
 			let str = String(value);
 			if (v.prefixLength !== undefined) {
-				str = Array.from(str).slice(0, v.prefixLength).join('');
+				str = UriTemplate._prefix(str, v.prefixLength);
 			}
 			// For simple expansion, encode ! as well (not reserved)
 			// Only + and # are reserved
@@ -281,6 +281,34 @@ export class UriTemplate {
 			joined = vals.join(',');
 		}
 		return joined;
+	}
+
+	private static _prefix(str: string, length: number): string {
+		// RFC 6570 counts decoded Unicode characters without splitting their escapes.
+		const triplet = /^%[0-9A-Fa-f]{2}$/;
+		let end = 0;
+		for (let count = 0; count < length && end < str.length; count++) {
+			const escaped = str.slice(end, end + 3);
+			if (triplet.test(escaped)) {
+				const byte = parseInt(escaped.slice(1), 16);
+				const octets = byte >= 0xF0 && byte <= 0xF4 ? 4 : byte >= 0xE0 && byte <= 0xEF ? 3 : byte >= 0xC2 && byte <= 0xDF ? 2 : 1;
+				let width = 3;
+				if (octets > 1) {
+					const character = str.slice(end, end + octets * 3);
+					try {
+						if (Array.from(decodeURIComponent(character)).length === 1) {
+							width = character.length;
+						}
+					} catch {
+						// An invalid UTF-8 sequence still retains its complete leading triplet.
+					}
+				}
+				end += width;
+			} else {
+				end += str.codePointAt(end)! > 0xFFFF ? 2 : 1;
+			}
+		}
+		return str.slice(0, end);
 	}
 
 	private static _encode(str: string, reserved: boolean): string {

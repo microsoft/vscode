@@ -9,6 +9,7 @@ import { IMcpSandboxConfiguration, McpServerType } from '../../../../../platform
 import { getMcpCollectionProvenance, McpCollectionProvenance, McpResourceURI, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
 import * as assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
+import { UriTemplate } from '../../../../../base/common/uriTemplate.js';
 
 suite('MCP Types', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -29,6 +30,52 @@ suite('MCP Types', () => {
 
 		roundTrip('custom-scheme:///my-path');
 		roundTrip('custom-scheme:///my-path/foo/?with=query&params=here');
+	});
+
+	const templateRoundTrips: Array<{ name: string; template: string; variables: Record<string, unknown>; expected: string }> = [
+		{ name: 'reserved escaped slash', template: 'resource://catalog/{+id}', variables: { id: 'a%2Fb' }, expected: 'resource://catalog/a%2Fb' },
+		{ name: 'reserved escaped percent', template: 'resource://catalog/{+id}', variables: { id: 'a%25b' }, expected: 'resource://catalog/a%25b' },
+		{ name: 'fragment escaped text', template: 'resource://catalog/{#id}', variables: { id: 'page%20two' }, expected: 'resource://catalog/#page%20two' },
+		{ name: 'escaped URI components', template: 'resource://{+host}/{+path}{?query}{#fragment}', variables: { host: 'cat%2Falog', path: 'a%2fb/%61%7e', query: 'a&b=c', fragment: 'part%23one' }, expected: 'resource://cat%2Falog/a%2fb/%61%7e?query=a%26b%3Dc#part%23one' },
+		{ name: 'UTF-8 prefix with lowercase escapes', template: 'resource://catalog/{+id:1}', variables: { id: '%e4%b8%adtail' }, expected: 'resource://catalog/%e4%b8%ad' },
+		{ name: 'simple escaped slash', template: 'resource://catalog/{id}', variables: { id: 'a/b' }, expected: 'resource://catalog/a%2Fb' },
+		{ name: 'simple raw percent', template: 'resource://catalog/{id}', variables: { id: 'a%b' }, expected: 'resource://catalog/a%25b' },
+		{ name: 'simple literal triplet', template: 'resource://catalog/{id}', variables: { id: 'a%2Fb' }, expected: 'resource://catalog/a%252Fb' },
+		{ name: 'reserved list values', template: 'resource://catalog/{+ids*}', variables: { ids: ['a%2Fb', 'c%25d'] }, expected: 'resource://catalog/a%2Fb,c%25d' },
+	];
+	for (const { name, template, variables, expected } of templateRoundTrips) {
+		test(`McpResourceURI - template round trip: ${name}`, () => {
+			const resolved = UriTemplate.parse(template).resolve(variables);
+			const wrapped = McpResourceURI.fromServer({ label: '', id: 'my-id' }, resolved);
+			assert.deepStrictEqual({
+				resolved,
+				roundTrips: [wrapped, wrapped.toString()].map(uri => {
+					const result = McpResourceURI.toServer(uri);
+					return { definitionId: result.definitionId, resourceURI: result.resourceURL.toString() };
+				}),
+			}, {
+				resolved: expected,
+				roundTrips: Array(2).fill({ definitionId: 'my-id', resourceURI: expected }),
+			});
+		});
+	}
+
+	test('McpResourceURI - URI object retains literal percent characters', () => {
+		const original = URI.from({ scheme: 'resource', authority: 'catalog', path: '/a%b' });
+		const wrapped = McpResourceURI.fromServer({ label: '', id: 'my-id' }, original);
+		assert.deepStrictEqual([wrapped, wrapped.toString()].map(uri => McpResourceURI.toServer(uri).resourceURL.toString()), [
+			'resource://catalog/a%25b',
+			'resource://catalog/a%25b',
+		]);
+	});
+
+	test('McpResourceURI - existing serialized wrapper remains readable', () => {
+		const legacy = 'mcp-resource://6d792d6964/resource/catalog/a%20b';
+		const result = McpResourceURI.toServer(legacy);
+		assert.deepStrictEqual({ definitionId: result.definitionId, resourceURI: result.resourceURL.toString() }, {
+			definitionId: 'my-id',
+			resourceURI: 'resource://catalog/a%20b',
+		});
 	});
 
 	suite('McpServerDefinition.equals', () => {
