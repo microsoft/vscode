@@ -238,6 +238,11 @@ export interface IStorageService {
 	 * Other values that were stored in the same scope, and that are not
 	 * written yet, are written at the same time.
 	 *
+	 * On desktop, the underlying storage of a window is the main process.
+	 * "Written" means that the main process has the value. The main
+	 * process saves it to disk after a delay, as it does for `store`,
+	 * and an error at that point is not reported here.
+	 *
 	 * Use this only when other windows need the value immediately. Each
 	 * call causes a separate write and a separate change event in every
 	 * window, so do not use it for values that change often.

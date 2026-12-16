@@ -70,13 +70,13 @@ suite('Storage', () => {
 		]);
 	}));
 
-	test('flushImmediately asks the database to notify immediately, also when nothing is pending', async () => {
+	test('flushImmediately asks the database to notify immediately, also when nothing is pending', () => runWithFakedTimers({}, async () => {
 		const { storage, database } = await createStorage();
 
 		await storage.flushImmediately();
 
 		assert.deepStrictEqual(database.updates, [{ at: 0, insert: {}, delete: [], notifyImmediately: true }]);
-	});
+	}));
 
 	test('flushImmediately rejects when the database cannot write, and the changes are not written later', () => runWithFakedTimers({}, async () => {
 		const { storage, database } = await createStorage();
