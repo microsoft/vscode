@@ -9,7 +9,7 @@ import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
-import { Emitter, Event } from '../../../../base/common/event.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { IAuthorizationServerMetadata, IAuthorizationTokenResponse } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -42,7 +42,7 @@ suite('TokenStore', () => {
 
 	function createStore(initialTokens: IAuthorizationToken[]): TokenStore {
 		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() { }();
-		return disposables.add(new TokenStore('provider', proxy, Event.None, initialTokens, new NullLogger()));
+		return disposables.add(new TokenStore('provider', proxy, initialTokens, new NullLogger()));
 	}
 
 	// Regression for the MCP sign-in loop: an explicit empty `token.scope` must derive empty session scopes, not the granted scopes from the JWT claims, else empty-scope lookups never match their own session.
@@ -174,6 +174,10 @@ suite('DynamicAuthProvider', () => {
 		 * The extension locks of the window. By default, the window gets its own.
 		 */
 		readonly extensionLocks?: IExtHostExtensionLocks;
+		/**
+		 * Tells the window that the stored tokens of a provider have changed.
+		 */
+		readonly onDidChangeStoredTokens?: Emitter<{ authProviderId: string; clientId: string; tokens: IAuthorizationToken[] }>;
 		readonly providerId?: string;
 		readonly fetcher?: typeof fetch;
 		readonly onDidOpenUri?: (uri: string) => void;
@@ -236,7 +240,7 @@ suite('DynamicAuthProvider', () => {
 			{ resource: options.resource },
 			'client-id',
 			undefined,
-			disposables.add(new Emitter()),
+			options.onDidChangeStoredTokens ?? disposables.add(new Emitter()),
 			application.tokens,
 			options.providerId,
 			options.fetcher,
@@ -466,6 +470,25 @@ suite('DynamicAuthProvider', () => {
 				});
 			}));
 		}
+
+		test('a window that is told that its stored tokens have changed has the new sessions', async () => {
+			const onDidChangeStoredTokens = disposables.add(new Emitter<{ authProviderId: string; clientId: string; tokens: IAuthorizationToken[] }>());
+			const window = createProvider({ ...servers.nonMicrosoft, resource, onDidChangeStoredTokens });
+			const changed: string[][] = [];
+			disposables.add(window.onDidChangeSessions(e => changed.push((e.added ?? []).map(session => session.scopes.join()))));
+
+			const tokens: IAuthorizationToken[] = [{ access_token: accessToken(1), token_type: 'Bearer', scope: 'read', created_at: 0 }];
+			onDidChangeStoredTokens.fire({ authProviderId: 'another provider', clientId: 'client-id', tokens });
+			onDidChangeStoredTokens.fire({ authProviderId: window.id, clientId: 'another client', tokens });
+			const before = (await window.getSessions(undefined, {})).length;
+			onDidChangeStoredTokens.fire({ authProviderId: window.id, clientId: 'client-id', tokens });
+
+			assert.deepStrictEqual({ before, sessions: (await window.getSessions(undefined, {})).map(session => session.scopes), changed }, {
+				before: 0,
+				sessions: [['read']],
+				changed: [['read']],
+			});
+		});
 
 		test('two windows that sign in at the same time both keep their session', async () => {
 			const application = createApplication([]);

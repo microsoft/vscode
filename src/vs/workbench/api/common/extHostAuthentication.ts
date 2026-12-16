@@ -557,11 +557,12 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		this._disposable = new DisposableStore();
 		this._disposable.add(this._onDidChangeSessions);
 		this._disposable.add(this._onDidChangeClientId);
-		const scopedEvent = Event.chain(onDidDynamicAuthProviderTokensChange.event, $ => $
-			.filter(e => e.authProviderId === this.id && e.clientId === _clientId)
-			.map(e => e.tokens)
-		);
-		this._tokenStore = this._disposable.add(new TokenStore(this.id, _proxy, scopedEvent, initialTokens, this._logger));
+		this._tokenStore = this._disposable.add(new TokenStore(this.id, _proxy, initialTokens, this._logger));
+		this._disposable.add(onDidDynamicAuthProviderTokensChange.event(e => {
+			if (e.authProviderId === this.id && e.clientId === _clientId) {
+				this._tokenStore.acceptStoredTokens(e.tokens);
+			}
+		}));
 		// This provider is not an extension, but it needs what the lock of an extension does: one
 		// holder at a time across all windows. No extension can have this identifier.
 		this._lock = extensionLocks.createLock(new ExtensionIdentifier(`${DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX}${this.id}`));
@@ -1113,13 +1114,9 @@ export class TokenStore implements Disposable {
 
 	private readonly _disposable: DisposableStore;
 
-	/**
-	 * @param onDidChangeStoredTokens Fires with the stored tokens some time after they have changed, in any window.
-	 */
 	constructor(
 		private readonly _providerId: string,
 		private readonly _proxy: Pick<Proxied<MainThreadAuthenticationShape>, '$getSessionsForDynamicAuthProvider' | '$setSessionsForDynamicAuthProvider'>,
-		onDidChangeStoredTokens: Event<IAuthorizationToken[]>,
 		initialTokens: IAuthorizationToken[],
 		private readonly _logger: ILogger
 	) {
@@ -1130,7 +1127,6 @@ export class TokenStore implements Disposable {
 			(reader) => this._tokensObservable.read(reader).map(t => this._getSessionFromToken(t))
 		);
 		this._disposable.add(this._registerChangeEventAutorun());
-		this._disposable.add(onDidChangeStoredTokens((tokens) => this._tokensObservable.set(tokens, undefined)));
 	}
 
 	get tokens(): IAuthorizationToken[] {
@@ -1153,8 +1149,16 @@ export class TokenStore implements Disposable {
 	}
 
 	/**
-	 * Replaces the tokens this store knows with the ones that are stored for the client id. The
-	 * store learns of a change in another window through an event that comes some time after the change.
+	 * Replaces the tokens this store knows with the stored tokens. The owner of this store calls
+	 * this when it is told that the stored tokens have changed, in any window. It is told some time
+	 * after the change.
+	 */
+	acceptStoredTokens(tokens: IAuthorizationToken[]): void {
+		this._tokensObservable.set(tokens, undefined);
+	}
+
+	/**
+	 * Replaces the tokens this store knows with the ones that are stored for the client id right now.
 	 */
 	async reload(clientId: string): Promise<void> {
 		this._tokensObservable.set(await this._getStoredTokens(clientId), undefined);
