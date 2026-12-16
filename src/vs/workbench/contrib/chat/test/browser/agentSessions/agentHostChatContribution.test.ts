@@ -13350,6 +13350,28 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
+		test('a plan review shares the overall comment the user types as a draft of its question', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-plan-feedback-draft-sync' });
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, {
+				nextActionPrediction: { isServed: () => true },
+			});
+			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire({
+				type: ActionType.ChatInputRequested,
+				request: { id: 'plan', planReview: { title: 'Review Plan', content: 'Plan', canProvideFeedback: true, answerQuestionId: 'action', actions: [{ id: 'interactive', label: 'Implement Plan', default: true }] } },
+			} as ChatAction);
+			await timeout(10);
+			const review = collected.flat().find((part): part is ChatPlanReviewData => part instanceof ChatPlanReviewData)!;
+			agentHostService.dispatchedActions.length = 0;
+			review.onDidChangeDraftFeedback!('Split step two');
+			await timeout(500);
+			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [[action.requestId, action.questionId, action.answer]] : []), [
+				['plan', 'action', { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'Split step two' } }],
+			]);
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+		}));
+
 		test('input request cancellation does not show draft answers as submitted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatWidgetService } = createContribution(disposables);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-cancelled-input-request-test' });

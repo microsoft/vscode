@@ -20946,6 +20946,19 @@ Use the attached image as context.
 			assert.deepStrictEqual(labels, ['Answered by your assistant: stdout']);
 		});
 
+		test('an answer whose record is marked predicted is labeled once: by its record when its call shows no tool events, as in a staged Fusion pass, else by its completion', async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			const record = (toolCallId: string, answer: string) => mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
+			record('staged', 'stdout');
+			mockSession.fire('tool.execution_start', { toolCallId: 'kept', toolName: 'ask_user', arguments: { question: 'stdout or stderr?' } } as SessionEventPayload<'tool.execution_start'>['data']);
+			record('kept', 'stderr');
+			mockSession.fire('tool.execution_complete', { toolCallId: 'kept', success: true, result: { content: 'User responded: stderr' }, toolTelemetry: { properties: { predicted: 'true' } } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const labels = () => getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
+			await waitForSignal(() => labels().length === 2);
+			assert.deepStrictEqual(labels(), ['Answered by your assistant: stdout', 'Answered by your assistant: stderr']);
+		});
+
 		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const published: IAgentNextActionPredictionChange[] = [];
