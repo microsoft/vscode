@@ -17,7 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { isLocation } from '../../../../../../editor/common/languages.js';
-import { FileChangesEvent, FileChangeType, FileSystemProviderCapabilities, IFileOverwriteOptions, IFileService, IFileSystemWatcher } from '../../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileChangeType, FileSystemProviderCapabilities, IFileOpenOptions, IFileOverwriteOptions, IFileService, IFileSystemWatcher } from '../../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -113,11 +113,14 @@ suite('ChatAttachmentModel', () => {
 			fileService,
 			provider,
 			events,
-			/** Moves a resource as the Explorer does. */
-			move: async (source: string, target: string | URI, options?: { overwrite?: boolean; onWillMove?: () => void | Promise<void> }) => {
+			/** Moves a resource as the Explorer does, along with any `others`. */
+			move: async (source: string, target: string | URI, options?: { overwrite?: boolean; onWillMove?: () => void | Promise<void>; others?: [string, URI][] }) => {
 				onWillMove = options?.onWillMove;
 				try {
-					await workingCopyFileService.move([{ file: { source: file(source), target: URI.isUri(target) ? target : file(target) }, overwrite: options?.overwrite }], CancellationToken.None);
+					await workingCopyFileService.move([
+						{ file: { source: file(source), target: URI.isUri(target) ? target : file(target) }, overwrite: options?.overwrite },
+						...(options?.others ?? []).map(([source, target]) => ({ file: { source: file(source), target } })),
+					], CancellationToken.None);
 					return 'moved';
 				} catch {
 					return 'failed';
@@ -244,21 +247,35 @@ suite('ChatAttachmentModel', () => {
 	});
 
 	test('an attachment follows a move to another file system, and a folder that is spelled in another case', async () => {
-		const { model, fileService, move, state } = await createModel(['/ws/a.ts']);
-		const other = store.add(new InMemoryFileSystemProvider());
+		const { model, fileService, move, state } = await createModel(['/ws/a.ts', '/ws/b.ts', '/ws/c.ts']);
+		// Moving to another file system copies the file and then deletes it, which fails for one of the files here.
+		const other = store.add(new class extends InMemoryFileSystemProvider {
+			override async open(resource: URI, opts: IFileOpenOptions): Promise<number> {
+				if (resource.path === '/c.ts') {
+					throw new Error('write failed');
+				}
+				return super.open(resource, opts);
+			}
+		});
 		store.add(fileService.registerProvider('other', other));
+		const target = (path: string) => URI.from({ scheme: 'other', path });
 		await model.addFile(file('/ws/a.ts'));
+		await model.addFile(file('/ws/b.ts'));
+		await model.addFile(file('/ws/c.ts'));
 
-		const result = await move('/ws/a.ts', URI.from({ scheme: 'other', path: '/a.ts' }));
+		const results = [
+			await move('/ws/a.ts', target('/a.ts')),
+			await move('/ws/b.ts', target('/b.ts'), { others: [['/ws/c.ts', target('/c.ts')]] }),
+		];
 
 		assert.deepStrictEqual({
-			result,
+			results,
 			...state(),
 			otherCase: getMovedResource(file('/ws/Dir/a.ts'), file('/ws/dir'), file('/ws/moved'), extUriIgnorePathCase)?.path,
 		}, {
-			result: 'moved',
-			attachments: ['file a.ts /a.ts (other:/a.ts)'],
-			watched: [],
+			results: ['moved', 'failed'],
+			attachments: ['file a.ts /a.ts (other:/a.ts)', 'file b.ts /b.ts (other:/b.ts)', 'file c.ts /ws/c.ts (file:///ws/c.ts)'],
+			watched: ['/ws/c.ts'],
 			otherCase: '/ws/moved/a.ts',
 		});
 	});
@@ -320,16 +337,16 @@ suite('ChatAttachmentModel', () => {
 		const { model, move, state } = await createModel(['/ws/src/config/a.ts', '/ws/dst/config', '/ws/src/logo.png', '/ws/dst/logo.png', '/ws/src/a.ts', '/ws/dst/a.ts']);
 		// A folder takes the place of this file.
 		await model.addFile(file('/ws/dst/config'));
-		// The snapshot of an image is not the file that is moved onto the image.
+		// The snapshot of an image is not the file that is moved onto the image, which takes another id.
 		model.addContext({ kind: 'image', id: file('/ws/dst/logo.png').toString(), name: 'logo.png', value: new Uint8Array([1]) });
 		model.addContext({ kind: 'file', id: file('/ws/src/logo.png').toString(), name: 'file:logo.png', value: file('/ws/src/logo.png'), range: { start: 0, endExclusive: 10 } });
 		// A file that the prompt refers to is moved onto a file that was attached.
 		model.addContext({ kind: 'file', id: file('/ws/src/a.ts').toString(), name: 'file:a.ts', value: file('/ws/src/a.ts'), range: { start: 11, endExclusive: 20 } });
 		await model.addFile(file('/ws/dst/a.ts'));
 
-		// What refers to the file that stays where it was does so as well.
-		const movedLogo: (string | undefined)[] = [];
-		store.add(model.onDidMoveResource(e => movedLogo.push(e.getMovedResource(file('/ws/src/logo.png'))?.path)));
+		// What else refers to the moved file does not take the id of the snapshot either.
+		const reserved: boolean[] = [];
+		store.add(model.onDidMoveResource(e => reserved.push(e.isReservedId(file('/ws/dst/logo.png').toString()))));
 
 		const results = [
 			await move('/ws/src/config', '/ws/dst/config', { overwrite: true }),
@@ -337,15 +354,15 @@ suite('ChatAttachmentModel', () => {
 			await move('/ws/src/a.ts', '/ws/dst/a.ts', { overwrite: true }),
 		];
 
-		assert.deepStrictEqual({ results, movedLogo, ...state() }, {
+		assert.deepStrictEqual({ results, reserved, ...state() }, {
 			results: ['moved', 'moved', 'moved'],
-			movedLogo: [undefined, undefined, undefined],
+			reserved: [true, true, true],
 			attachments: [
 				'image logo.png 1 (file:///ws/dst/logo.png)',
-				'file file:logo.png /ws/src/logo.png (file:///ws/src/logo.png) in prompt',
+				'file file:logo.png /ws/dst/logo.png (vscode.file/file:///ws/dst/logo.png) in prompt',
 				'file a.ts /ws/dst/a.ts (file:///ws/dst/a.ts)',
 			],
-			watched: ['/ws/dst/a.ts', '/ws/src/logo.png'],
+			watched: ['/ws/dst/a.ts', '/ws/dst/logo.png'],
 		});
 	});
 });

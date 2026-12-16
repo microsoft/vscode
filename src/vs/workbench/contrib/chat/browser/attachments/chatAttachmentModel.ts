@@ -21,7 +21,7 @@ import { Iterable } from '../../../../../base/common/iterator.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
-import { getMovedResource, moveFileVariableEntry, MovedResourceMapper } from '../../common/attachments/chatAttachmentMove.js';
+import { getMovedResource, moveFileVariableEntry, MovedResourceMapper, ReservedIdPredicate } from '../../common/attachments/chatAttachmentMove.js';
 
 export interface IChatAttachmentChangeEvent {
 	readonly deleted: readonly string[];
@@ -39,6 +39,8 @@ export interface IChatAttachmentMoveEvent {
 	 * already there when the moved resource was attached twice.
 	 */
 	readonly renamed: ReadonlyMap<string, string>;
+	/** The ids that what follows the move does not take, see {@link ReservedIdPredicate}. */
+	readonly isReservedId: ReservedIdPredicate;
 }
 
 /** A move that is under way, during which the file watchers report what is moved or replaced as deleted. */
@@ -48,6 +50,12 @@ interface IPendingMove {
 	readonly filesBySource: ReadonlyMap<string, readonly IMovedFile[]>;
 	/** The files that the file service reported as moved so far. */
 	readonly completed: Set<IMovedFile>;
+	/**
+	 * The files that the file service reported as copied so far, as it does for
+	 * a move to another file system, which deletes the source afterwards, with
+	 * whether what was copied is a folder.
+	 */
+	readonly copied: Map<IMovedFile, boolean>;
 	/** The attachments that were reported as deleted, by id, with the resource that the report is about. */
 	readonly deleted: Map<string, URI>;
 }
@@ -87,6 +95,10 @@ export class ChatAttachmentModel extends Disposable {
 		this._register(this.fileService.onDidRunOperation(e => {
 			if (e.isOperation(FileOperation.MOVE)) {
 				this._moveResource(e.resource, e.target.resource, e.target.isDirectory);
+			} else if (e.isOperation(FileOperation.COPY)) {
+				for (const { move, file } of this._getPendingFiles(e.resource, e.target.resource)) {
+					move.copied.set(file, e.target.isDirectory);
+				}
 			}
 		}));
 		// The file watchers can report the source of a move as deleted before the move reports its target.
@@ -94,11 +106,26 @@ export class ChatAttachmentModel extends Disposable {
 			if (e.operation === FileOperation.MOVE) {
 				const files = e.files.flatMap(({ source, target }) => source ? [{ source, target }] : []);
 				const filesBySource = groupByMap(files, file => this.uriIdentityService.extUri.getComparisonKey(file.source));
-				this._pendingMoves.set(e.correlationId, { files, filesBySource, completed: new Set(), deleted: new Map() });
+				this._pendingMoves.set(e.correlationId, { files, filesBySource, completed: new Set(), copied: new Map(), deleted: new Map() });
 			}
 		}));
-		this._register(workingCopyFileService.onDidRunWorkingCopyFileOperation(e => this._endPendingMove(e.correlationId, true)));
-		this._register(workingCopyFileService.onDidFailWorkingCopyFileOperation(e => this._endPendingMove(e.correlationId, false)));
+		this._register(workingCopyFileService.onDidRunWorkingCopyFileOperation(e => this._endPendingMove(e.correlationId, true).then(undefined, onUnexpectedError)));
+		this._register(workingCopyFileService.onDidFailWorkingCopyFileOperation(e => this._endPendingMove(e.correlationId, false).then(undefined, onUnexpectedError)));
+	}
+
+	/** The files of the moves under way that move `source` to `target`. */
+	private _getPendingFiles(source: URI, target: URI): { readonly move: IPendingMove; readonly file: IMovedFile }[] {
+		const extUri = this.uriIdentityService.extUri;
+		const sourceKey = extUri.getComparisonKey(source);
+		const result: { readonly move: IPendingMove; readonly file: IMovedFile }[] = [];
+		for (const move of this._pendingMoves.values()) {
+			for (const file of move.filesBySource.get(sourceKey) ?? []) {
+				if (extUri.isEqual(file.target, target)) {
+					result.push({ move, file });
+				}
+			}
+		}
+		return result;
 	}
 
 	/**
@@ -116,21 +143,28 @@ export class ChatAttachmentModel extends Disposable {
 		return false;
 	}
 
-	private _endPendingMove(correlationId: number, succeeded: boolean): void {
+	private async _endPendingMove(correlationId: number, succeeded: boolean): Promise<void> {
 		const move = this._pendingMoves.get(correlationId);
-		this._pendingMoves.delete(correlationId);
 		if (!move) {
 			return;
 		}
-		if (succeeded) {
-			// A move to another file system is reported as a copy, which only the operation tells from one.
+		try {
+			// A move to another file system is reported as a copy, which only the operation tells from one:
+			// it moved the file when it succeeded, or when it failed after the copy took the place of its source.
 			for (const file of move.files) {
-				if (!move.completed.has(file)) {
-					this._moveResource(file.source, file.target);
+				if (move.completed.has(file) || !(succeeded || (move.copied.has(file) && !await this.fileService.exists(file.source)))) {
+					continue;
 				}
+				if (this._store.isDisposed) {
+					return;
+				}
+				this._moveResource(file.source, file.target, move.copied.get(file));
 			}
+		} finally {
+			// Deletions are held back until every file of the move is where it ended up.
+			this._pendingMoves.delete(correlationId);
 		}
-		this._removeDeleted(move.deleted).then(undefined, onUnexpectedError);
+		await this._removeDeleted(move.deleted);
 	}
 
 	/**
@@ -308,27 +342,23 @@ export class ChatAttachmentModel extends Disposable {
 			return;
 		}
 		const extUri = this.uriIdentityService.extUri;
-		const sourceKey = extUri.getComparisonKey(source);
-		for (const move of this._pendingMoves.values()) {
-			for (const file of move.filesBySource.get(sourceKey) ?? []) {
-				if (extUri.isEqual(file.target, target)) {
-					move.completed.add(file);
-				}
-			}
+		for (const { move, file } of this._getPendingFiles(source, target)) {
+			move.completed.add(file);
 		}
+		// What follows the move does not take the id of another kind of attachment, such as the snapshot of an image.
+		const reserved = new Set(Iterable.map(Iterable.filter(this._attachments.values(), attachment => attachment.kind !== 'file' && attachment.kind !== 'directory'), attachment => attachment.id));
+		const isReservedId: ReservedIdPredicate = id => reserved.has(id);
 		const mapper: MovedResourceMapper = resource => getMovedResource(resource, source, target, extUri);
 
 		const moved = new Map<string, IChatRequestVariableEntry>();
 		for (const [id, attachment] of this._attachments) {
-			const movedAttachment = moveFileVariableEntry(attachment, mapper);
+			const movedAttachment = moveFileVariableEntry(attachment, mapper, isReservedId);
 			if (movedAttachment) {
 				moved.set(id, movedAttachment);
 			}
 		}
 
 		const renamed = new Map<string, string>();
-		// The resources of attachments that stay where they were, which what else refers to them does as well.
-		const unmoved: URI[] = [];
 		const deleted: string[] = [];
 		const added: IChatRequestVariableEntry[] = [];
 		const updated: IChatRequestVariableEntry[] = [];
@@ -347,13 +377,6 @@ export class ChatAttachmentModel extends Disposable {
 					continue;
 				}
 				const owner = movedAttachment.id === id ? undefined : attached.get(movedAttachment.id);
-				if (owner && owner.kind !== 'file' && owner.kind !== 'directory') {
-					// Another kind of attachment, such as the snapshot of an image, has the id that the moved one would take.
-					this._attachments.set(id, attachment);
-					attached.set(id, attachment);
-					unmoved.push(IChatRequestVariableEntry.toUri(attachment)!);
-					continue;
-				}
 				// The watcher of the source reports the move as a deletion.
 				this._fileWatchers.deleteAndDispose(id);
 				if (movedAttachment.id === id) {
@@ -409,10 +432,7 @@ export class ChatAttachmentModel extends Disposable {
 			}
 		}
 
-		this._onDidMoveResource.fire({
-			getMovedResource: unmoved.length ? resource => unmoved.some(candidate => extUri.isEqual(candidate, resource)) ? undefined : mapper(resource) : mapper,
-			renamed,
-		});
+		this._onDidMoveResource.fire({ getMovedResource: mapper, renamed, isReservedId });
 		if (deleted.length || added.length || updated.length) {
 			this._onDidChange.fire({ deleted, added, updated });
 		}

@@ -289,6 +289,7 @@ suite('ChatDynamicVariableModel', () => {
 		onDidMoveResource.fire({
 			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
 			renamed: new Map([[source.toString(), target.toString()]]),
+			isReservedId: () => false,
 		});
 
 		assert.deepStrictEqual({

@@ -25,6 +25,7 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
@@ -264,6 +265,12 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.defineInstance(IUpdateService, new class extends mock<IUpdateService>() { override onStateChange = Event.None; override get state() { return { type: StateType.Uninitialized as const }; } }());
 	reg.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 		override readonly extUri = extUri;
+	}());
+	// Attached files and folders follow the moves of the working copy file service.
+	reg.defineInstance(IWorkingCopyFileService, new class extends mock<IWorkingCopyFileService>() {
+		override readonly onWillRunWorkingCopyFileOperation = Event.None;
+		override readonly onDidRunWorkingCopyFileOperation = Event.None;
+		override readonly onDidFailWorkingCopyFileOperation = Event.None;
 	}());
 	reg.defineInstance(IActionWidgetService, new class extends mock<IActionWidgetService>() { override show() { } override hide() { } override get isVisible() { return false; } }());
 	reg.defineInstance(ISharedWebContentExtractorService, new class extends mock<ISharedWebContentExtractorService>() { }());

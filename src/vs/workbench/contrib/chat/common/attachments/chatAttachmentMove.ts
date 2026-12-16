@@ -14,6 +14,27 @@ import { IDynamicVariable } from './chatVariables.js';
 export type MovedResourceMapper = (resource: URI) => URI | undefined;
 
 /**
+ * Whether an attachment that is not a file or folder, such as the snapshot of
+ * an image, has an id. What follows a move does not take such an id, which
+ * would make it stand for that attachment.
+ */
+export type ReservedIdPredicate = (id: string) => boolean;
+
+/** The prefix of the id of a file whose resource has a reserved id, see {@link ReservedIdPredicate}. */
+const movedFileIdPrefix = 'vscode.file/';
+
+/** The id of an attachment or reference of `from` once it is at `to`, or the id that it has when that is not derived from its resource. */
+function getMovedId(id: string, from: URI, to: URI, isReservedId: ReservedIdPredicate | undefined): string {
+	const resourceId = id.startsWith(movedFileIdPrefix) ? id.substring(movedFileIdPrefix.length) : id;
+	const previousId = from.toString();
+	if (!resourceId.startsWith(previousId)) {
+		return id;
+	}
+	const movedId = to.toString() + resourceId.substring(previousId.length);
+	return isReservedId?.(movedId) ? movedFileIdPrefix + movedId : movedId;
+}
+
+/**
  * Where moving `source` to `target` took `resource`: the target when the
  * resource itself was moved, or the same path below the target when a parent
  * folder was.
@@ -47,7 +68,7 @@ function moveValue(value: unknown, getMovedResource: MovedResourceMapper): { rea
  *
  * @returns `undefined` when the attachment is not a file or folder that was moved.
  */
-export function moveFileVariableEntry(entry: IChatRequestVariableEntry, getMovedResource: MovedResourceMapper): IChatRequestVariableEntry | undefined {
+export function moveFileVariableEntry(entry: IChatRequestVariableEntry, getMovedResource: MovedResourceMapper, isReservedId?: ReservedIdPredicate): IChatRequestVariableEntry | undefined {
 	if (entry.kind !== 'file' && entry.kind !== 'directory') {
 		return undefined;
 	}
@@ -55,11 +76,10 @@ export function moveFileVariableEntry(entry: IChatRequestVariableEntry, getMoved
 	if (!moved) {
 		return undefined;
 	}
-	const previousId = moved.from.toString();
 	return {
 		...entry,
 		value: moved.value,
-		id: entry.id.startsWith(previousId) ? moved.to.toString() + entry.id.substring(previousId.length) : entry.id,
+		id: getMovedId(entry.id, moved.from, moved.to, isReservedId),
 		name: entry.name === basename(moved.from) ? basename(moved.to) : entry.name,
 	};
 }
@@ -70,7 +90,7 @@ export function moveFileVariableEntry(entry: IChatRequestVariableEntry, getMoved
  *
  * @returns `undefined` when the reference is not to a file or folder that was moved.
  */
-export function moveFileDynamicVariable(reference: IDynamicVariable, getMovedResource: MovedResourceMapper): IDynamicVariable | undefined {
+export function moveFileDynamicVariable(reference: IDynamicVariable, getMovedResource: MovedResourceMapper, isReservedId?: ReservedIdPredicate): IDynamicVariable | undefined {
 	if (!reference.isFile && !reference.isDirectory) {
 		return undefined;
 	}
@@ -81,6 +101,6 @@ export function moveFileDynamicVariable(reference: IDynamicVariable, getMovedRes
 	return {
 		...reference,
 		data: moved.value,
-		id: reference.id === moved.from.toString() ? moved.to.toString() : reference.id,
+		id: reference.id === moved.from.toString() || reference.id === movedFileIdPrefix + moved.from.toString() ? getMovedId(reference.id, moved.from, moved.to, isReservedId) : reference.id,
 	};
 }

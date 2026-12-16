@@ -811,11 +811,11 @@ export class ChatInlineAttachments extends Disposable {
 	private _moveResources(e: IChatAttachmentMoveEvent): void {
 		const move = (data: IInlineAttachmentPillData, attachment: IChatRequestVariableEntry | undefined): { readonly data: IInlineAttachmentPillData; readonly attachment: IChatRequestVariableEntry | undefined } | undefined => {
 			if (!data.reference?.isAttachmentReference) {
-				const reference = data.reference && moveFileDynamicVariable(data.reference, e.getMovedResource);
-				return reference && { data: { ...data, id: reference.id, reference, entry: moveFileVariableEntry(data.entry, e.getMovedResource) ?? data.entry }, attachment };
+				const reference = data.reference && moveFileDynamicVariable(data.reference, e.getMovedResource, e.isReservedId);
+				return reference && { data: { ...data, id: reference.id, reference, entry: moveFileVariableEntry(data.entry, e.getMovedResource, e.isReservedId) ?? data.entry }, attachment };
 			}
 			// An attachment that went before its pill, which undo restores, is not among those that followed the move.
-			const movedSnapshot = moveFileVariableEntry(attachment ?? data.entry, e.getMovedResource);
+			const movedSnapshot = moveFileVariableEntry(attachment ?? data.entry, e.getMovedResource, e.isReservedId);
 			const id = e.renamed.get(data.id);
 			if (id === undefined && !movedSnapshot) {
 				return undefined;
