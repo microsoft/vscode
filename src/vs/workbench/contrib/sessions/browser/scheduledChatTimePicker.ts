@@ -9,10 +9,12 @@ import { Button } from '../../../../base/browser/ui/button/button.js';
 import { IAnchor } from '../../../../base/browser/ui/contextview/contextview.js';
 import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { SelectBoxNative } from '../../../../base/browser/ui/selectBox/selectBoxNative.js';
+import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { AnchorPosition } from '../../../../base/common/layout.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { ActionListItemKind, IActionListItem } from '../../../../platform/actionWidget/browser/actionList.js';
@@ -470,6 +472,32 @@ export function pickDateTimeAtAnchor(contextViewService: IContextViewService, an
 	return showDateTimePopup(contextViewService, new PopupAnchor(anchor), options, token);
 }
 
+/**
+ * Shows the VS Code scrollbars for `viewport`, which holds `content`, in `popup`. The viewport still scrolls natively,
+ * by touch, by the keyboard and to reveal the focus; the stylesheet hides its native scrollbars.
+ */
+function renderPopupScrollbar(popup: HTMLElement, viewport: HTMLElement, content: HTMLElement, store: DisposableStore): void {
+	const scrollbar = store.add(new DomScrollableElement(viewport, {
+		className: 'scheduled-chat-time-scrollbar',
+		horizontal: ScrollbarVisibility.Auto,
+		vertical: ScrollbarVisibility.Auto,
+	}));
+	// The scrollable element hides the overflow, which would stop the viewport from scrolling natively.
+	viewport.style.overflow = 'auto';
+	popup.appendChild(scrollbar.getDomNode());
+	store.add(addDisposableListener(viewport, EventType.SCROLL, () => scrollbar.setScrollPosition({ scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop })));
+	// The content changes size with the weeks of the month shown and the exact time field, and the viewport with the window.
+	// The scrollbars keep the position the browser scrolled to, which a smaller size may have reduced.
+	const resizeObserver = store.add(new DisposableResizeObserver('ScheduledChatTimePicker.scrollable', () => {
+		const { scrollLeft, scrollTop } = viewport;
+		scrollbar.scanDomNode();
+		scrollbar.setScrollPosition({ scrollLeft, scrollTop });
+	}, getWindow(popup)));
+	store.add(resizeObserver.observe(viewport));
+	store.add(resizeObserver.observe(content));
+	scrollbar.scanDomNode();
+}
+
 async function showDateTimePopup(contextViewService: IContextViewService, anchor: PopupAnchor, options: IDateTimePickerOptions, token: CancellationToken): Promise<Date | undefined> {
 	if (token.isCancellationRequested) {
 		return undefined;
@@ -488,8 +516,11 @@ async function showDateTimePopup(contextViewService: IContextViewService, anchor
 					// Focusable, so that clicking the popup's own surface keeps focus inside it: leaving the popup dismisses it.
 					const popup = append(container, $('.action-widget.scheduled-chat-time-popup', { role: 'dialog', 'aria-labelledby': titleId, tabindex: '-1' }));
 					store.add(toDisposable(() => popup.remove()));
-					append(popup, $('.scheduled-chat-time-title', { id: titleId }, options.title));
-					popup.appendChild(form.element);
+					const viewport = $('.scheduled-chat-time-viewport');
+					const content = append(viewport, $('.scheduled-chat-time-content'));
+					append(content, $('.scheduled-chat-time-title', { id: titleId }, options.title));
+					content.appendChild(form.element);
+					renderPopupScrollbar(popup, viewport, content, store);
 					// The form cancels on Escape, but a click on the popup's own surface moves focus out of the form.
 					store.add(addDisposableListener(popup, EventType.KEY_DOWN, event => {
 						if (event.key === 'Escape') {

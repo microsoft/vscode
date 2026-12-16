@@ -4,13 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { AnchorPosition } from '../../../../../base/common/layout.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -387,6 +388,98 @@ suite('Scheduled chat time picker', () => {
 		const position = fixture.calendarPosition;
 		fixture.contextView.hideContextView();
 		assert.deepStrictEqual({ position, date: await result }, { position: { x: 40, y: 300, width: 200, height: 24 }, date: undefined });
+	});
+
+	/** Resolves once the browser has laid out and reported resizes, which takes up to two frames. */
+	const nextFrames = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+
+	test('an anchored calendar taller than its window scrolls with the workbench\'s scrollbar, which follows the button that takes the focus', async () => {
+		const fixture = createAnchored();
+		const result = fixture.pickDateTime();
+		try {
+			const popup = fixture.popup;
+			// As in a window too short for the calendar.
+			popup.style.maxHeight = '160px';
+			await nextFrames();
+			const select = popup.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!;
+			const scrolled = new Promise<HTMLElement>(resolve => store.add(addDisposableListener(popup, EventType.SCROLL, event => {
+				if (isHTMLElement(event.target)) {
+					resolve(event.target);
+				}
+			}, true)));
+			select.focus();
+			const scroller = await scrolled;
+			// The calendar's own scroll listener runs after this capturing one.
+			await nextFrames();
+			const slider = popup.querySelector<HTMLElement>('.scheduled-chat-time-scrollbar > .scrollbar.vertical > .slider');
+			const view = scroller.getBoundingClientRect();
+			const button = select.getBoundingClientRect();
+			assert.deepStrictEqual({
+				focused: document.activeElement === select,
+				revealed: button.top >= view.top && button.bottom <= view.bottom,
+				scrollsNatively: mainWindow.getComputedStyle(scroller).overflowY,
+				nativeScrollbarWidth: scroller.offsetWidth - scroller.clientWidth,
+				sliderMoved: !!slider && parseFloat(slider.style.top) > 0,
+			}, { focused: true, revealed: true, scrollsNatively: 'auto', nativeScrollbarWidth: 0, sliderMoved: true });
+		} finally {
+			fixture.contextView.hideContextView();
+			await result;
+		}
+	});
+
+	test('the anchored calendar\'s scrollbars follow both directions and remeasure when its content changes size', async () => {
+		const fixture = createAnchored();
+		const result = fixture.pickDateTime();
+		try {
+			const popup = fixture.popup;
+			popup.style.maxHeight = '160px';
+			const viewport = popup.querySelector<HTMLElement>('.scheduled-chat-time-viewport');
+			assert.ok(viewport, 'The calendar scrolls in a viewport of its own.');
+			const content = viewport.querySelector<HTMLElement>('.scheduled-chat-time-content')!;
+			const bar = (axis: 'horizontal' | 'vertical') => {
+				const track = popup.querySelector<HTMLElement>(`.scheduled-chat-time-scrollbar > .scrollbar.${axis}`)!;
+				const slider = track.querySelector<HTMLElement>('.slider')!;
+				const vertical = axis === 'vertical';
+				const start = parseFloat(vertical ? slider.style.top : slider.style.left);
+				const size = parseFloat(vertical ? slider.style.height : slider.style.width);
+				return { size, atEnd: Math.abs(start + size - (vertical ? track.clientHeight : track.clientWidth)) <= 1 };
+			};
+			// Offsets are fractional on a scaled display, extents are not.
+			const state = () => ({
+				left: viewport.scrollLeft,
+				top: viewport.scrollTop,
+				atEnd: Math.abs(viewport.scrollLeft - (viewport.scrollWidth - viewport.clientWidth)) <= 1 && Math.abs(viewport.scrollTop - (viewport.scrollHeight - viewport.clientHeight)) <= 1,
+				horizontal: bar('horizontal'),
+				vertical: bar('vertical'),
+			});
+			// Content wider and taller than the calendar, such as a long label at a large font size.
+			const large = content.appendChild($('div'));
+			large.style.cssText = 'width: 800px; height: 800px';
+			await nextFrames();
+			const scrolled = new Promise<void>(resolve => store.add(addDisposableListener(viewport, EventType.SCROLL, () => resolve())));
+			viewport.scrollLeft = viewport.scrollWidth;
+			viewport.scrollTop = viewport.scrollHeight;
+			await scrolled;
+			const scrolledToEnd = state();
+			large.style.width = '600px';
+			await nextFrames();
+			const narrowed = state();
+			large.remove();
+			await nextFrames();
+			const removed = state();
+			assert.deepStrictEqual({
+				scrolledToEnd: { scrolled: scrolledToEnd.left > 0 && scrolledToEnd.top > 0, atEnd: scrolledToEnd.atEnd, horizontalAtEnd: scrolledToEnd.horizontal.atEnd, verticalAtEnd: scrolledToEnd.vertical.atEnd },
+				narrowed: { left: scrolledToEnd.left - narrowed.left, atEnd: narrowed.atEnd, horizontalGrew: narrowed.horizontal.size > scrolledToEnd.horizontal.size, horizontalAtEnd: narrowed.horizontal.atEnd, verticalKept: narrowed.vertical.size === scrolledToEnd.vertical.size && narrowed.top === scrolledToEnd.top },
+				removed: { left: removed.left, atEnd: removed.atEnd, topReduced: removed.top < narrowed.top, verticalGrew: removed.vertical.size > narrowed.vertical.size, verticalAtEnd: removed.vertical.atEnd },
+			}, {
+				scrolledToEnd: { scrolled: true, atEnd: true, horizontalAtEnd: true, verticalAtEnd: true },
+				narrowed: { left: 200, atEnd: true, horizontalGrew: true, horizontalAtEnd: true, verticalKept: true },
+				removed: { left: 0, atEnd: true, topReduced: true, verticalGrew: true, verticalAtEnd: true },
+			}, JSON.stringify({ scrolledToEnd, narrowed, removed }));
+		} finally {
+			fixture.contextView.hideContextView();
+			await result;
+		}
 	});
 
 	timedTest('the choices and the calendar stay where their control was once a rerender has replaced the control', async () => {
