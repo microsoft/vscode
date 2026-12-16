@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, SharedExclusiveSequencer } from '../../../../base/common/async.js';
 import { VSBuffer, decodeBase64 } from '../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -70,31 +70,6 @@ function getGrantMode(grant: AgentHostPermissionGrant | undefined): AgentHostAcc
 	return undefined;
 }
 
-function settled(promise: Promise<unknown>): Promise<void> {
-	return promise.then(() => undefined, () => undefined);
-}
-
-/**
- * Runs exclusive tasks alone and shared tasks alongside each other, in the
- * order they were queued.
- */
-class SharedExclusiveLock {
-	private _lastExclusive: Promise<void> = Promise.resolve();
-	private _all: Promise<void> = Promise.resolve();
-
-	shared<T>(task: () => Promise<T>): Promise<T> {
-		const result = this._lastExclusive.then(task);
-		this._all = Promise.all([this._all, settled(result)]).then(() => undefined);
-		return result;
-	}
-
-	exclusive<T>(task: () => Promise<T>): Promise<T> {
-		const result = this._all.then(task);
-		this._lastExclusive = this._all = settled(result);
-		return result;
-	}
-}
-
 function normalizeResourceIdentity(identity: AgentHostResourceIdentity): AgentHostResourceIdentity {
 	return identity === LOCAL_AGENT_HOST_RESOURCE_IDENTITY ? identity : normalizeRemoteAgentHostAddress(identity);
 }
@@ -127,7 +102,7 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 
 	private readonly _inMemoryGrants = new Map<string, IInMemoryGrant>();
 	private readonly _pending = observableValue<readonly IInternalPendingRequest[]>('agentHostResources.pending', []);
-	private readonly _remoteOperations = new Map<AgentHostResourceIdentity, SharedExclusiveLock>();
+	private readonly _remoteOperations = new Map<AgentHostResourceIdentity, SharedExclusiveSequencer>();
 
 	readonly allPending: IObservable<readonly IPendingResourceRequest[]> = this._pending;
 
@@ -388,8 +363,8 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 	}
 
 	private _runShared<T>(identity: AgentHostResourceIdentity, task: () => Promise<T>): Promise<T> {
-		const lock = this._getRemoteOperationsLock(identity);
-		return lock ? lock.shared(task) : task();
+		const sequencer = this._getRemoteOperationsSequencer(identity);
+		return sequencer ? sequencer.queueShared(task) : task();
 	}
 
 	/**
@@ -398,21 +373,21 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 	 * operation the same host runs at the same time. Run them alone.
 	 */
 	private _runExclusive<T>(identity: AgentHostResourceIdentity, task: () => Promise<T>): Promise<T> {
-		const lock = this._getRemoteOperationsLock(identity);
-		return lock ? lock.exclusive(task) : task();
+		const sequencer = this._getRemoteOperationsSequencer(identity);
+		return sequencer ? sequencer.queueExclusive(task) : task();
 	}
 
-	private _getRemoteOperationsLock(identity: AgentHostResourceIdentity): SharedExclusiveLock | undefined {
+	private _getRemoteOperationsSequencer(identity: AgentHostResourceIdentity): SharedExclusiveSequencer | undefined {
 		const normalized = normalizeResourceIdentity(identity);
 		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
 			return undefined;
 		}
-		let lock = this._remoteOperations.get(normalized);
-		if (!lock) {
-			lock = new SharedExclusiveLock();
-			this._remoteOperations.set(normalized, lock);
+		let sequencer = this._remoteOperations.get(normalized);
+		if (!sequencer) {
+			sequencer = new SharedExclusiveSequencer();
+			this._remoteOperations.set(normalized, sequencer);
 		}
-		return lock;
+		return sequencer;
 	}
 
 	/**
