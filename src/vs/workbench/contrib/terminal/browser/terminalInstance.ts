@@ -136,6 +136,8 @@ const agentCliTitlePatterns: ReadonlyMap<GeneralShellType, RegExp> = new Map([
 	[GeneralShellType.CommandCode, /command\s*code/i],
 	[GeneralShellType.Copilot, /\bcopilot\b/i],
 	[GeneralShellType.Gemini, /\bgemini\b/i],
+	// Kiro CLI titles are `kiro: <session>`, optionally after a spinner or attention glyph.
+	[GeneralShellType.Kiro, /^(?:\S )?kiro: /u],
 ]);
 
 export class TerminalInstance extends Disposable implements ITerminalInstance {
@@ -2805,6 +2807,7 @@ export class TerminalLabelComputer extends Disposable {
 		GeneralShellType.CommandCode,
 		GeneralShellType.Copilot,
 		GeneralShellType.Gemini,
+		GeneralShellType.Kiro,
 	]);
 
 	constructor(

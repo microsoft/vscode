@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-const agentCliShells: ReadonlySet<string> = new Set(['claude', 'codex', 'commandcode', 'copilot', 'gemini']);
+const agentCliShells: ReadonlySet<string> = new Set(['claude', 'codex', 'commandcode', 'copilot', 'gemini', 'kiro']);
 
 /**
  * Builds a `git commit` command that commits with the given message when typed into a terminal

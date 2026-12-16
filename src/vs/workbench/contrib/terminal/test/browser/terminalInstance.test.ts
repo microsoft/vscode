@@ -632,6 +632,23 @@ suite('Workbench - TerminalInstance', () => {
 			strictEqual(instance.shellType, GeneralShellType.CommandCode);
 		});
 
+		test('should detect Kiro agent shell type from its OSC title', async () => {
+			const instance = await createTerminalInstance() as TerminalInstance;
+			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
+
+			strictEqual(instance.shellType, undefined);
+			onTitleChange('\u25D0 kiro: Fix Parser Bug');
+			strictEqual(instance.shellType, GeneralShellType.Kiro);
+		});
+
+		test('should not detect Kiro agent shell type from a shell title containing kiro', async () => {
+			const instance = await createTerminalInstance() as TerminalInstance;
+			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
+
+			onTitleChange('user@host: ~/src/kiro-cli');
+			strictEqual(instance.shellType, undefined);
+		});
+
 		test('runCommand should wait for prompt input when command detection already exists', async () => {
 			const instance = await createTerminalInstance();
 			await writeP(instance.xterm!.raw, '\x1b]633;A\x07');
@@ -1102,6 +1119,11 @@ suite('Workbench - TerminalInstance', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
 			terminalLabelComputer.refreshLabel(createInstance({ capabilities, shellType: GeneralShellType.CommandCode, sequence: 'Fix Parser Bug', processName: 'node' }));
 			strictEqual(terminalLabelComputer.title, 'Fix Parser Bug');
+		});
+		test('should use ${sequence} for Kiro agent CLI shell type', () => {
+			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
+			terminalLabelComputer.refreshLabel(createInstance({ capabilities, shellType: GeneralShellType.Kiro, sequence: 'kiro: Fix Parser Bug', processName: 'kiro-cli' }));
+			strictEqual(terminalLabelComputer.title, 'kiro: Fix Parser Bug');
 		});
 		test('should prefer shellLaunchConfig.titleTemplate over agent CLI shell type override', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
