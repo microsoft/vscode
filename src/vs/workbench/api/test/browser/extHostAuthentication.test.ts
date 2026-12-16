@@ -678,11 +678,93 @@ suite('DynamicAuthProvider', () => {
 				stored: application.tokens.map(token => token.scope),
 			}, {
 				waitedForLock: 30000,
-				// A refresh that fails removes the session, as before
+				// The token has expired, so there is no session. It stays stored for a later refresh.
 				sessionsOfRefreshingWindow: [],
-				stored: [],
+				stored: ['read'],
 			});
 		}));
+
+		// What a refresh request can end with, other than new tokens
+		const failedRefreshes: Record<string, typeof fetch> = {
+			'the request fails (no network)': async () => { throw new TypeError('fetch failed'); },
+			'the answer is not JSON (an error page)': async () => new Response('<html>Bad Gateway</html>', { status: 502 }),
+			'the server says: server_error': async () => new Response(JSON.stringify({ error: 'server_error' }), { status: 500 }),
+			'the server says: invalid_grant': async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }),
+		};
+		for (const [name, fetcher] of Object.entries(failedRefreshes)) {
+			test(`a refresh that fails: ${name}`, () => runWithFakedTimers({}, async () => {
+				const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: 3600, refresh_token: 'refresh-0', created_at: Date.now() };
+				const application = createApplication([token]);
+				const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher });
+
+				await timeout(3500 * 1000); // the token expires in 100 seconds: it still works, and it is time to refresh it
+				const whileStillValid = (await window.getSessions(['read'], silent)).length;
+				const storedWhileStillValid = application.tokens.length;
+				await timeout(200 * 1000); // the token has expired
+				const afterExpiry = (await window.getSessions(['read'], silent)).length;
+
+				assert.deepStrictEqual({ whileStillValid, storedWhileStillValid, afterExpiry, storedAfterExpiry: application.tokens.length }, name.endsWith('invalid_grant')
+					? { whileStillValid: 0, storedWhileStillValid: 0, afterExpiry: 0, storedAfterExpiry: 0 }
+					: { whileStillValid: 1, storedWhileStillValid: 1, afterExpiry: 0, storedAfterExpiry: 1 });
+			}));
+		}
+
+		test('after a refresh that failed, no window asks the server again for 30 seconds, and the session is back once the server answers', () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
+			const application = createApplication([expiredToken]);
+			const server = new RotatingServer();
+			let isReachable = false;
+			let requests = 0;
+			const fetcher: typeof fetch = async (input, init) => {
+				requests++;
+				if (!isReachable) {
+					throw new TypeError('fetch failed');
+				}
+				return server.fetcher(input, init);
+			};
+			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher }));
+			const getAccessTokens = async () => (await Promise.all(windows.map(window => window.getSessions(['read'], silent)))).map(sessions => sessions.map(session => session.accessToken).join());
+
+			const whileNotReachable = await getAccessTokens();
+			isReachable = true;
+			await timeout(29 * 1000);
+			const after29Seconds = await getAccessTokens();
+			const requestsAfter29Seconds = requests;
+			await timeout(1000);
+			const after30Seconds = await getAccessTokens();
+
+			assert.deepStrictEqual({ whileNotReachable, after29Seconds, requestsAfter29Seconds, after30Seconds, requests, storedRefreshTokens: application.tokens.map(token => token.refresh_token) }, {
+				whileNotReachable: ['', ''],
+				after29Seconds: ['', ''],
+				// The second window read that the refresh failed a moment ago, and did not ask the server
+				requestsAfter29Seconds: 1,
+				after30Seconds: [accessToken(1), accessToken(1)],
+				requests: 2,
+				storedRefreshTokens: ['refresh-1'],
+			});
+		}));
+
+		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
+			const application = createApplication([
+				expiredToken,
+				{ ...expiredToken, access_token: accessToken(10), scope: 'write', refresh_token: 'other scopes' },
+				{ ...expiredToken, access_token: jwt({ sub: 'another account', jti: 'access-20' }), refresh_token: 'another account' },
+				{ access_token: accessToken(30), token_type: 'Bearer', scope: 'read', refresh_token: 'not expired', created_at: 0 },
+			]);
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application });
+
+			window.signInWith({ access_token: accessToken(1), token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-1' });
+			const session = await window.createSession(['read'], {});
+
+			assert.deepStrictEqual({
+				accessToken: session.accessToken,
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+				sessions: (await window.getSessions(undefined, {})).length,
+			}, {
+				accessToken: accessToken(1),
+				storedRefreshTokens: ['other scopes', 'another account', 'not expired', 'refresh-1'],
+				sessions: 4,
+			});
+		});
 
 		test('a window that cannot store the tokens it got for a refresh token has them until it reads the stored tokens again', async () => {
 			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
