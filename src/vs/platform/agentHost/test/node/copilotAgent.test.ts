@@ -4640,18 +4640,24 @@ suite('CopilotAgent', () => {
 
 	test('host harness policy re-queries the runtime so tightened policy applies without a credential change', async () => {
 		const client = new TestCopilotClient([]);
-		const policy: { settings: ManagedSettingsResolveResult['layers'][number]['settings'] } = { settings: {} };
-		client.resolveManagedSettings = async () => ({
-			...client.managedSettingsResolution,
-			resolved: { ...client.managedSettingsResolution.resolved, settings: policy.settings },
-			layers: [{ source: 'device', settings: policy.settings }],
-		});
 		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
 		afterTest(() => disposeAgent(agent));
-		const { deniedHarnesses: before } = await managedSettingsService.resolve();
-		policy.settings = { vscode: { allowedHarnesses: ['claude'] } };
-		const { deniedHarnesses: after } = await managedSettingsService.resolve();
-		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex'] });
+
+		const device = { remoteControl: { mode: 'disabled' } };
+		const defaults = { model: 'fusion', fusionTier: 'high', permissions: { model: 'fusion' } };
+		const restricted = { ...defaults, permissions: { ...defaults.permissions, deny: ['Shell'] } };
+		const claudeOnly = { ...defaults, vscode: { allowedHarnesses: ['claude'] } };
+		const denials = [];
+		for (const server of [defaults, restricted, claudeOnly, defaults]) {
+			client.managedSettingsResolution = {
+				...client.managedSettingsResolution,
+				resolved: { ...client.managedSettingsResolution.resolved, settings: { ...device, ...server } },
+				layers: [{ source: 'device', settings: device }, { source: 'server', settings: server }],
+			};
+			const { deniedHarnesses } = await managedSettingsService.resolve();
+			denials.push([...deniedHarnesses]);
+		}
+		assert.deepStrictEqual(denials, [[], ['claude', 'codex'], ['codex'], []]);
 	});
 
 	test('host harness policy follows a restarted client once policy is in use', async () => {
