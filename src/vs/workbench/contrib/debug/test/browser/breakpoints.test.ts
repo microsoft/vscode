@@ -242,6 +242,12 @@ suite('Debug - Breakpoints', () => {
 			{ originalPath: '/TimeSeriesData/app.js', sourcePath: '/TimeSeriesData/app.js', lineNumber: 3 },
 		]);
 		assert.strictEqual(caseInsensitiveModel.getBreakpoints({ originalUri: renamed }).length, 2);
+
+		caseInsensitiveModel.moveBreakpoints(uri.file('/TimeseriesData'), uri.file('/Archive'));
+		assert.deepStrictEqual(caseInsensitiveModel.getBreakpoints().map(bp => bp.originalUri.path).sort(), [
+			'/Archive/app.js',
+			'/Archive/app.js',
+		]);
 	});
 
 	test('moving a file does not remap breakpoints added to the old path', () => {
@@ -256,6 +262,61 @@ suite('Debug - Breakpoints', () => {
 			{ path: '/target/file.js', sameId: true },
 			{ path: '/source/file.js', sameId: false },
 		]);
+	});
+
+	test('moving breakpoints preserves trigger activation and reports changes', () => {
+		const source = uri.file('/source/file.js');
+		const target = uri.file('/target/file.js');
+		const breakpoint = model.addBreakpoints(source, [{ lineNumber: 1, triggeredBy: 'trigger' }])[0];
+		breakpoint.setSessionDidTrigger('session');
+		let changeEventCount = 0;
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			changeEventCount++;
+			assert.deepStrictEqual({
+				added: e?.added,
+				removed: e?.removed,
+				changed: e?.changed?.map(bp => bp.getId()),
+				sessionOnly: e?.sessionOnly,
+			}, {
+				added: undefined,
+				removed: undefined,
+				changed: [breakpoint.getId()],
+				sessionOnly: false,
+			});
+		}));
+
+		model.moveBreakpoints(source, target);
+
+		assert.strictEqual(changeEventCount, 1);
+		assert.strictEqual(breakpoint.originalUri.path, target.path);
+		assert.strictEqual(breakpoint.getSessionDidTrigger('session'), true);
+	});
+
+	test('moving breakpoints reports duplicates removed at the destination', () => {
+		const source = uri.file('/zsource/file.js');
+		const target = uri.file('/atarget/file.js');
+		const existingBreakpoint = model.addBreakpoints(target, [{ lineNumber: 1 }])[0];
+		const movedBreakpoint = model.addBreakpoints(source, [{ lineNumber: 1 }])[0];
+		let changedIds: string[] | undefined;
+		let removedIds: string[] | undefined;
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			changedIds = e?.changed?.map(bp => bp.getId());
+			removedIds = e?.removed?.map(bp => bp.getId());
+		}));
+
+		model.moveBreakpoints(source, target);
+
+		assert.deepStrictEqual({
+			modelIds: model.getBreakpoints().map(bp => bp.getId()),
+			changedIds,
+			removedIds,
+			added: undefined,
+		}, {
+			modelIds: [movedBreakpoint.getId()],
+			changedIds: [movedBreakpoint.getId()],
+			removedIds: [existingBreakpoint.getId()],
+			added: undefined,
+		});
 	});
 
 	test('function breakpoints', () => {

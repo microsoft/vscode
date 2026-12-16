@@ -143,11 +143,18 @@ export class DebugService implements IDebugService {
 		this.taskRunner = this.instantiationService.createInstance(DebugTaskRunner);
 
 		this.disposables.add(this.fileService.onDidFilesChange(e => this.onFileChanges(e)));
-		this.disposables.add(this.fileService.onDidRunOperation(e => {
-			if (e.isOperation(FileOperation.MOVE)) {
+		this.disposables.add(this.fileService.onDidRunOperation(async e => {
+			if (e.isOperation(FileOperation.MOVE) && !this.uriIdentityService.extUri.isEqual(e.resource, e.target.resource)) {
+				const sourceUris = distinct(
+					this.model.getBreakpoints()
+						.filter(bp => this.uriIdentityService.extUri.isEqualOrParent(bp.originalUri, e.resource))
+						.map(bp => bp.originalUri),
+					uri => uri.toString()
+				);
 				this.model.moveBreakpoints(e.resource, e.target.resource);
 				this.debugStorage.storeBreakpoints(this.model);
-				this.sendAllBreakpoints();
+				await Promise.all(sourceUris.map(uri => this.sendBreakpoints(uri)));
+				await this.sendAllBreakpoints();
 			}
 		}));
 		this.disposables.add(this.lifecycleService.onWillShutdown(this.dispose, this));

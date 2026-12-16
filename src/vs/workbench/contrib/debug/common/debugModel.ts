@@ -12,6 +12,7 @@ import { stringHash } from '../../../../base/common/hash.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { mixin } from '../../../../base/common/objects.js';
 import { autorun } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
 import * as resources from '../../../../base/common/resources.js';
 import { isString, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { URI, URI as uri } from '../../../../base/common/uri.js';
@@ -999,7 +1000,7 @@ export interface IBreakpointOptions extends IBaseBreakpointOptions {
 
 export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 	private sessionsDidTrigger?: Set<string>;
-	private readonly _uri: uri;
+	private _uri: uri;
 	private _adapterData: unknown;
 	private _lineNumber: number;
 	private _column: number | undefined;
@@ -1033,6 +1034,10 @@ export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 
 	get originalUri() {
 		return this._uri;
+	}
+
+	move(uri: uri): void {
+		this._uri = uri;
 	}
 
 	get lineNumber(): number {
@@ -1844,11 +1849,26 @@ export class DebugModel extends Disposable implements IDebugModel {
 			return;
 		}
 
-		const removed = this.breakpoints.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
-		const added = removed.map(bp => new Breakpoint({ ...bp.toJSON(), uri: extUri.joinPath(target, extUri.relativePath(source, bp.originalUri)!) }, this.textFileService, this.uriIdentityService, this.logService, bp.getId()));
-		this.breakpoints = this.breakpoints.filter(bp => !removed.includes(bp)).concat(added);
+		const before = [...this.breakpoints];
+		const moved = before.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
+		if (!moved.length) {
+			return;
+		}
+
+		const movedSet = new Set(moved);
+		this.breakpoints = [...moved, ...before.filter(bp => !movedSet.has(bp))];
+		const sourcePathSegments = source.path.split('/').filter(Boolean);
+		for (const breakpoint of moved) {
+			const relativeSource = source.scheme === Schemas.file
+				? source.with({ path: `/${breakpoint.originalUri.path.split('/').filter(Boolean).slice(0, sourcePathSegments.length).join('/')}` })
+				: source;
+			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
+			breakpoint.move(extUri.joinPath(target, relativePath));
+		}
 		this.sortAndDeDup();
-		this._onDidChangeBreakpoints.fire({ added, removed, sessionOnly: false });
+		const changed = moved.filter(bp => this.breakpoints.includes(bp));
+		const removed = before.filter(bp => !this.breakpoints.includes(bp));
+		this._onDidChangeBreakpoints.fire({ changed, removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
