@@ -106,6 +106,7 @@ class ReplAccessibilityHelpProvider extends Disposable implements IAccessibleVie
 		content.push(localize('repl.settingHistory', "- `debug.console.historySuggestions`: Suggest previously typed input."));
 		content.push(localize('repl.settingCollapse', "- `debug.console.collapseIdenticalLines`: Collapse repeated messages with a count."));
 		content.push(localize('repl.settingMaxLines', "- `debug.console.maximumLines`: Maximum number of messages to keep in the console."));
+		content.push(localize('repl.settingDefaultFilter', "- `debug.console.defaultFilter`: Filter the console starts with when no other filter was entered."));
 		content.push('');
 
 		// Closing

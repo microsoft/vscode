@@ -85,6 +85,7 @@ const $ = dom.$;
 const HISTORY_STORAGE_KEY = 'debug.repl.history';
 const FILTER_HISTORY_STORAGE_KEY = 'debug.repl.filterHistory';
 const FILTER_VALUE_STORAGE_KEY = 'debug.repl.filterValue';
+const DEFAULT_FILTER_SETTING = 'debug.console.defaultFilter';
 const DECORATION_KEY = 'replinputdecoration';
 
 function revealLastElement(tree: WorkbenchAsyncDataTree<any, any, any>) {
@@ -125,6 +126,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private completionItemProvider: IDisposable | undefined;
 	private modelChangeListener: IDisposable = Disposable.None;
 	private filter: ReplFilter;
+	private defaultFilter: string;
 	private multiSessionRepl: IContextKey<boolean>;
 	private menu: IMenu;
 	private replDataSource: IAsyncDataSource<IDebugSession, IReplElement> | undefined;
@@ -151,7 +153,8 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 		@ILanguageFeaturesService private readonly languageFeaturesService: ILanguageFeaturesService,
 		@ILogService private readonly logService: ILogService,
 	) {
-		const filterText = storageService.get(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE, '');
+		const defaultFilter = configurationService.getValue<string>(DEFAULT_FILTER_SETTING) ?? '';
+		const filterText = storageService.get(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE) ?? defaultFilter;
 		super({
 			...options,
 			filterOptions: {
@@ -164,6 +167,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 		this.menu = menuService.createMenu(MenuId.DebugConsoleContext, contextKeyService);
 		this._register(this.menu);
 		this.history = this._register(new HistoryNavigator(new Set(JSON.parse(this.storageService.get(HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]'))), 100));
+		this.defaultFilter = defaultFilter;
 		this.filter = new ReplFilter();
 		this.filter.filterQuery = filterText;
 		this.multiSessionRepl = CONTEXT_MULTI_SESSION_REPL.bindTo(contextKeyService);
@@ -249,6 +253,14 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				this.replInput.updateOptions({
 					acceptSuggestionOnEnter: config.console.acceptSuggestionOnEnter === 'on' ? 'on' : 'off'
 				});
+			}
+			if (e.affectsConfiguration(DEFAULT_FILTER_SETTING)) {
+				// Only replace the filter if the user has not typed their own
+				const previousDefault = this.defaultFilter;
+				this.defaultFilter = this.configurationService.getValue<string>(DEFAULT_FILTER_SETTING) ?? '';
+				if (this.filterWidget.getFilterText() === previousDefault) {
+					this.filterWidget.setFilterText(this.defaultFilter);
+				}
 			}
 		}));
 
@@ -901,7 +913,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 			this.storageService.remove(FILTER_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE);
 		}
 		const filterValue = this.filterWidget.getFilterText();
-		if (filterValue) {
+		if (filterValue && filterValue !== this.defaultFilter) {
 			this.storageService.store(FILTER_VALUE_STORAGE_KEY, filterValue, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		} else {
 			this.storageService.remove(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE);
