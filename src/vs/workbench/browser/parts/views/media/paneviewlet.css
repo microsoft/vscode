@@ -13,7 +13,7 @@
 }
 
 /* The sash covers the top of the centered button. Keep the last row clickable per label, including split buttons. */
-.monaco-workbench:not(.modern-ui) .monaco-pane-view .split-view-view:not(:first-of-type) > .pane.vertical > .pane-header > .actions .action-label.codicon {
+.monaco-workbench:not(.modern-ui) .monaco-pane-view .split-view-view:not(:first-of-type) > .pane.vertical > .pane-header > .actions .action-label:is(.codicon, .icon) {
 	position: relative;
 
 	&::after {

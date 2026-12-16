@@ -16,9 +16,11 @@ import { KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { OS } from '../../../../../base/common/platform.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
+import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -176,15 +178,20 @@ suite('ViewPaneContainer', () => {
 		store.add(toDisposable(() => container.remove()));
 		container.style.cssText = 'position: fixed; top: 0; left: 0; width: 200px; height: 120px; z-index: 1000';
 		const paneView = store.add(new PaneView(container));
-		const run = instantiationService.createInstance(MenuItemAction, { id: 'run', title: 'Run', icon: Codicon.run }, undefined, undefined, undefined, undefined);
+		const runIcon = URI.file('/run.svg');
+		const run = instantiationService.createInstance(MenuItemAction, { id: 'run', title: 'Run', icon: { dark: runIcon, light: runIcon, tint: true } }, undefined, undefined, undefined, undefined);
+		const stopIcon = URI.file('/stop.png');
+		const stop = instantiationService.createInstance(MenuItemAction, { id: 'stop', title: 'Stop', icon: { dark: stopIcon, light: stopIcon } }, undefined, undefined, undefined, undefined);
 		const more = toAction({ id: 'more', label: 'More', run: () => { } });
 		class TestPane extends Pane {
 			protected renderHeader(header: HTMLElement): void {
 				append(header, $('h3.title')).textContent = 'Title';
 				const bar = this._register(new ActionBar(append(header, $('.actions.show-always')), {
-					actionViewItemProvider: () => instantiationService.createInstance(DropdownWithPrimaryActionViewItem, run, more, [], '', undefined)
+					actionViewItemProvider: action => action === run
+						? instantiationService.createInstance(DropdownWithPrimaryActionViewItem, run, more, [], '', undefined)
+						: instantiationService.createInstance(MenuEntryActionViewItem, stop, undefined)
 				}));
-				bar.push(run);
+				bar.push([run, stop]);
 			}
 			protected renderBody(): void { }
 			protected layoutBody(): void { }
@@ -213,7 +220,7 @@ suite('ViewPaneContainer', () => {
 			return mainWindow.document.elementFromPoint(left + width / 2, bottomRow) === label;
 		});
 		assert.deepStrictEqual({ first: firstSeparator.display, separator: [separator.borderTopWidth, separator.borderTopColor, separator.pointerEvents], hits }, {
-			first: 'none', separator: ['1px', 'rgb(255, 0, 0)', 'none'], hits: [true, true]
+			first: 'none', separator: ['1px', 'rgb(255, 0, 0)', 'none'], hits: [true, true, true]
 		});
 		const expanded = panes.map(bounds);
 		panes.forEach(pane => pane.setExpanded(false));
