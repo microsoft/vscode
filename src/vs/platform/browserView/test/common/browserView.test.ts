@@ -8,7 +8,7 @@ import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../agentHost/common/age
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { extUri, extUriIgnorePathCase } from '../../../../base/common/resources.js';
-import { BrowserViewPresentation, getBrowserViewRemoteFile, BrowserViewStorageScope, getAgentBrowserViewCreationDefaults, getBrowserViewPopupAction, remoteUrlToFileUrl, isBrowserViewAssociatedResourceNavigation, isBrowserViewStorageScopeShareableWithAgent, isInMemoryStorageScope, matchesBrowserViewAudience, getBrowserViewAuthenticationOrigin, resolveColorScheme } from '../../common/browserView.js';
+import { BrowserViewPresentation, getBrowserViewRemoteFile, BrowserViewStorageScope, getAgentBrowserViewCreationDefaults, getBrowserViewPopupAction, remoteUrlToFileUrl, isBrowserViewAssociatedResourceNavigation, isBrowserViewStorageScopeShareableWithAgent, isInMemoryStorageScope, matchesBrowserViewAudience, getBrowserViewAuthenticationOrigin } from '../../common/browserView.js';
 
 suite('BrowserView', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -242,16 +242,5 @@ suite('BrowserView', () => {
 				agentHostWithoutMetadata: { scheme: AGENT_HOST_SCHEME, authority: 'host-a', fileUri: URI.file('/repo') },
 			});
 		}
-	});
-
-	test('resolves the four color schemes against the window theme', () => {
-		const schemes = [undefined, 'system', 'theme', 'light', 'dark'] as const;
-		assert.deepStrictEqual(schemes.map(scheme => [resolveColorScheme(scheme, false), resolveColorScheme(scheme, true)]), [
-			[undefined, undefined],
-			[undefined, undefined],
-			['light', 'dark'],
-			['light', 'light'],
-			['dark', 'dark'],
-		]);
 	});
 });

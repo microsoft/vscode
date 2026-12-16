@@ -725,16 +725,6 @@ export function isBrowserViewColorScheme(value: unknown): value is BrowserViewCo
 	return value === 'system' || value === 'theme' || value === 'light' || value === 'dark';
 }
 
-/** The scheme a view reports for `scheme`, or `undefined` to follow the native theme. */
-export function resolveColorScheme(scheme: BrowserViewColorScheme | undefined, isDark: boolean): 'light' | 'dark' | undefined {
-	switch (scheme) {
-		case 'theme': return isDark ? 'dark' : 'light';
-		case 'light':
-		case 'dark': return scheme;
-		default: return undefined;
-	}
-}
-
 /**
  * This should match the isolated world ID defined in `preload-browserView.ts`.
  */
