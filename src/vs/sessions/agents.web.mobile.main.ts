@@ -187,6 +187,7 @@ import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js
 
 // Chat
 import '../workbench/contrib/chat/browser/chat.shared.contribution.js';
+import '../workbench/contrib/chat/browser/sessionObserver/sessionObserver.contribution.js';
 import '../workbench/contrib/mcp/browser/mcp.contribution.js';
 import '../workbench/contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import '../workbench/contrib/chat/browser/contextContrib/chatContext.contribution.js';
@@ -282,6 +283,9 @@ import './contrib/automations/browser/automations.contribution.js';
 
 // Changes
 import './contrib/changes/browser/changes.contribution.js';
+
+// Next Action Prediction notifications open their session here
+import './contrib/sessionObserver/browser/sessionObserver.contribution.js';
 
 // Session file system provider (needed to read files for diffs)
 import './contrib/fileTreeView/browser/fileTreeView.contribution.js';
