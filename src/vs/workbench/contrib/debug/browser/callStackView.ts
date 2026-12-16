@@ -483,6 +483,11 @@ export class CallStackView extends ViewPane {
 			} catch (e) { }
 
 			const toReveal = stackFrame || session;
+			if (stackFrame && isFrameDeemphasized(stackFrame) && !this.tree.hasNode(stackFrame)) {
+				// The data source reads this set when building children, so refresh the tree after exposing the frames.
+				thread.getCallStack().forEach(sf => this.dataSource.deemphasizedStackFramesToShow.add(sf));
+				await this.tree.updateChildren();
+			}
 			if (toReveal) {
 				updateSelectionAndReveal(toReveal);
 			}
