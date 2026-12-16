@@ -857,7 +857,7 @@ export class UnwrappedView extends AbstractCustomView {
 		const first = this.pages.length === 0 || this.index === 0;
 		this.previousButton.disabled = !this.pages.length || this.index === 0;
 		this.nextButton.disabled = !this.pages.length || this.index >= this.pages.length - 1;
-		this.playButton.element.hidden = !this.pages.length || page.kind === 'gift' || page.kind === 'finale';
+		this.playButton.element.hidden = !this.pages.length || !page.duration;
 		DOM.clearNode(this.middle);
 		DOM.clearNode(this.links);
 		this.middle.classList.toggle('share', page.kind === 'finale');

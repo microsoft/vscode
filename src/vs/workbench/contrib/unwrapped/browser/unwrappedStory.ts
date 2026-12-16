@@ -147,7 +147,7 @@ function snakePage(snapshot: IUnwrappedSnapshot, hasChat: boolean): IUnwrappedPa
 		eyebrow,
 		title,
 		caption,
-		duration: 9500,
+		// No duration: a game waits for you, so autoplay never moves on before you've had a chance to play.
 		scene: layout => unwrappedSnakeScene({ daily, year: snapshot.year, last, describe, unit }, layout),
 		text: lines(eyebrow, title, caption, localize('unwrapped.snake.text', "A game of Snake on your calendar, one row per month. Press Enter to play, steer with the arrow keys, and press Escape to stop.")),
 	};
