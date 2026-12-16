@@ -400,7 +400,7 @@ suite('Scheduled chat time picker', () => {
 		const fixture = createAnchored();
 		const result = fixture.pickDateTime();
 		try {
-			const popup = fixture.popup;
+			const popup = fixture.popup.closest<HTMLElement>('.scheduled-chat-time-popup')!;
 			// As in a window too short for the calendar.
 			popup.style.maxHeight = '160px';
 			const select = popup.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!;
@@ -416,6 +416,9 @@ suite('Scheduled chat time picker', () => {
 			const slider = popup.querySelector<HTMLElement>('.scheduled-chat-time-scrollbar > .scrollbar.vertical > .slider');
 			const view = scroller.getBoundingClientRect();
 			const button = select.getBoundingClientRect();
+			// A click on the calendar's own surface, such as its title, focuses the closest focusable element. The browser's
+			// paging keys scroll only the focused element and its ancestors, so that element must be the one that scrolls.
+			const surface = popup.querySelector('.scheduled-chat-time-title')!.closest<HTMLElement>('[tabindex]');
 			assert.deepStrictEqual({
 				focused: document.activeElement === select,
 				revealed: button.top >= view.top && button.bottom <= view.bottom,
@@ -423,7 +426,9 @@ suite('Scheduled chat time picker', () => {
 				nativeScrollbarWidth: scroller.offsetWidth - scroller.clientWidth,
 				nativeScrollbarPainted: mainWindow.getComputedStyle(scroller).getPropertyValue('scrollbar-width') !== 'none',
 				sliderMoved: !!slider && parseFloat(slider.style.top) > 0,
-			}, { focused: true, revealed: true, scrollsNatively: 'auto', nativeScrollbarWidth: 0, nativeScrollbarPainted: false, sliderMoved: true });
+				surfaceScrolls: surface === scroller,
+				surface: { role: surface?.getAttribute('role'), name: surface?.ownerDocument.getElementById(surface.getAttribute('aria-labelledby') ?? '')?.textContent, tabIndex: surface?.tabIndex },
+			}, { focused: true, revealed: true, scrollsNatively: 'auto', nativeScrollbarWidth: 0, nativeScrollbarPainted: false, sliderMoved: true, surfaceScrolls: true, surface: { role: 'dialog', name: 'End Date', tabIndex: -1 } });
 		} finally {
 			fixture.contextView.hideContextView();
 			await result;
@@ -434,7 +439,7 @@ suite('Scheduled chat time picker', () => {
 		const fixture = createAnchored();
 		const result = fixture.pickDateTime();
 		try {
-			const popup = fixture.popup;
+			const popup = fixture.popup.closest<HTMLElement>('.scheduled-chat-time-popup')!;
 			popup.style.maxHeight = '160px';
 			const viewport = popup.querySelector<HTMLElement>('.scheduled-chat-time-viewport');
 			assert.ok(viewport, 'The calendar scrolls in a viewport of its own.');

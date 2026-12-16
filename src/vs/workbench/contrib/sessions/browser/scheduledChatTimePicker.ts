@@ -522,10 +522,11 @@ async function showDateTimePopup(contextViewService: IContextViewService, anchor
 				render: container => {
 					const store = new DisposableStore();
 					const titleId = `scheduled-chat-time-title-${generateUuid()}`;
-					// Focusable, so that clicking the popup's own surface keeps focus inside it: leaving the popup dismisses it.
-					const popup = append(container, $('.action-widget.scheduled-chat-time-popup', { role: 'dialog', 'aria-labelledby': titleId, tabindex: '-1' }));
+					const popup = append(container, $('.action-widget.scheduled-chat-time-popup'));
 					store.add(toDisposable(() => popup.remove()));
-					const viewport = $('.scheduled-chat-time-viewport');
+					// The dialog is the element that scrolls. It is focusable, so that clicking its own surface keeps focus inside it,
+					// where the paging keys still scroll it: leaving the popup dismisses it.
+					const viewport = $('.scheduled-chat-time-viewport', { role: 'dialog', 'aria-labelledby': titleId, tabindex: '-1' });
 					const content = append(viewport, $('.scheduled-chat-time-content'));
 					append(content, $('.scheduled-chat-time-title', { id: titleId }, options.title));
 					content.appendChild(form.element);
