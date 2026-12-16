@@ -288,6 +288,46 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('a router\'s row has a button that edits it with the model router skill\'s ways under its arrow, a remote agent\'s router is edited in a chat, and a route reads across', async () => {
+		const { container, fileService, nextMenu, shows } = createWidget();
+		await fileService.writeFile(URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml'), VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
+		const text = (row: Element, selector: string) => row.querySelector(selector)!.textContent;
+		const moreWays = async (name: string) => {
+			const menu = nextMenu();
+			container.querySelector<HTMLElement>(`[aria-label="More Ways to Edit ${name}"]`)!.click();
+			return menu;
+		};
+		const routers = [...container.querySelectorAll('.model-router-row:not(.model-router-route-row)')].map(row => ({
+			name: text(row, '.model-router-row-label'),
+			count: text(row, '.model-router-row-count'),
+			buttons: [...row.querySelectorAll('.model-router-row-edit .monaco-button')].map(button => button.getAttribute('aria-label')),
+		}));
+		const routes = [...container.querySelectorAll('.model-router-route-row')].map(row => ['.model-router-route-name .model-router-row-label', '.model-router-route-note', '.model-router-route-when', '.model-router-route-model .model-router-row-label', '.model-router-route-settings'].map(selector => text(row, selector)));
+		const menus = [await moreWays('Daily Driver'), await moreWays('broken')];
+		container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+		await shows(() => !!container.querySelector('.model-router-form'));
+
+		const remote = createWidget(false, true, undefined, 'ssh-remote+box');
+		const remoteButtons = [...remote.container.querySelectorAll<HTMLElement>('.model-router-row-edit .monaco-button')];
+		const chat = remote.nextChat();
+		remoteButtons[0].click();
+		assert.deepStrictEqual({ routers, routes, menus, form: container.querySelector('.model-router-form-title')?.textContent, remoteButtons: remoteButtons.map(button => button.textContent), chat: await chat }, {
+			routers: [
+				{ name: 'Daily Driver', count: '2 routes', buttons: ['Edit Daily Driver...', 'More Ways to Edit Daily Driver'] },
+				{ name: 'broken', count: '', buttons: ['Edit broken...', 'More Ways to Edit broken'] },
+			],
+			routes: [
+				['feature', 'Default', 'Building a feature.', 'Opus', 'High'],
+				['Haiku', '', 'Quick questions.', '', ''],
+			],
+			menus: [['Edit with AI...'], ['Edit with AI...', 'Fix with AI']],
+			form: 'Edit Model Router',
+			// The router the agent warns about has Fix with AI under an arrow.
+			remoteButtons: ['Edit with AI...', 'Edit with AI...', ''],
+			chat: '/model-router In daily-driver.model-router.yaml, ',
+		});
+	});
+
 	test('the switch on a router\'s row writes route switching to its file, and a router with nothing to switch between has none to turn on', async () => {
 		const { container, fileService } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');

@@ -227,7 +227,10 @@ export default defineThemedFixtureGroup({ path: 'chat/modelRouters/' }, {
 		render: context => renderRouters(context, {
 			routers: [dailyDriver, teamDemo],
 			height: 600,
-			interact: container => context.focus({ focus: () => container.querySelector<HTMLElement>('.monaco-list')?.focus() }),
+			interact: container => {
+				container.querySelector<HTMLElement>('.monaco-list-row')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+				context.focus({ focus: () => container.querySelector<HTMLElement>('.monaco-list')?.focus() });
+			},
 		}),
 	}),
 	/** From four routers up, the page offers to search them. */

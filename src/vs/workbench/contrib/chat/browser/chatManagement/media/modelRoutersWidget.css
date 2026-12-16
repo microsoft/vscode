@@ -101,35 +101,79 @@
 	min-width: 0;
 }
 
-.model-routers-widget .model-router-row-label,
-.model-routers-widget .model-router-row-detail {
+.model-routers-widget .model-router-row-title {
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-row-label {
 	overflow: hidden;
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 18px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.model-routers-widget .model-router-row-label {
-	font-size: var(--vscode-fontSize-body1);
-	font-weight: var(--vscode-fontWeight-semiBold);
-	line-height: 18px;
-}
-
-.model-routers-widget .model-router-route-row .model-router-row-label {
-	font-weight: var(--vscode-fontWeight-regular);
-}
-
-.model-routers-widget .model-router-row-detail {
+.model-routers-widget .model-router-row-count,
+.model-routers-widget .model-router-route-note,
+.model-routers-widget .model-router-route-settings {
+	flex-shrink: 0;
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body2);
 	line-height: 14px;
+	white-space: nowrap;
+}
+
+/* What a router is for, and when a route is used: two lines, with the rest in the hover. */
+.model-routers-widget .model-router-row-detail,
+.model-routers-widget .model-router-route-when {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	line-height: 16px;
+	/* A list row keeps its text on one line. */
+	white-space: normal;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
 }
 
 .model-routers-widget .model-router-row.has-warning .model-router-row-detail {
 	color: var(--vscode-editorWarning-foreground);
 }
 
-.model-routers-widget .monaco-list-row:is(.selected, .focused) .model-router-row-detail {
+.model-routers-widget .monaco-list-row:is(.selected, .focused) :is(.model-router-row-detail, .model-router-row-count, .model-router-route-note, .model-router-route-settings, .model-router-route-when) {
 	color: inherit;
+}
+
+/* A route reads across: its name, when it is used, and the model it runs on. */
+.model-routers-widget .model-router-route-row {
+	display: grid;
+	grid-template-columns: minmax(80px, 150px) minmax(0, 1fr) fit-content(35%);
+	align-items: start;
+	column-gap: var(--vscode-spacing-size160);
+}
+
+.model-routers-widget .model-router-route-row .model-router-row-label {
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.model-routers-widget .model-router-route-name,
+.model-routers-widget .model-router-route-model {
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-route-model {
+	text-align: right;
+}
+
+.model-routers-widget .model-router-route-settings {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .model-routers-widget .model-router-row-actions {
@@ -137,6 +181,11 @@
 	flex-shrink: 0;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-row-edit .monaco-text-button {
+	width: auto;
+	white-space: nowrap;
 }
 
 .model-routers-widget .model-router-switching-label {
@@ -151,6 +200,22 @@
 
 .model-routers-widget .monaco-list-row:is(.selected, .focused) .model-router-switching-label {
 	color: inherit;
+}
+
+/* In a narrow page a route shows its name and model; the name's hover says when it is used. */
+.model-routers-widget .model-routers-tree {
+	container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+	.model-routers-widget .model-router-route-row {
+		grid-template-columns: minmax(0, 1fr) fit-content(50%);
+	}
+
+	.model-routers-widget .model-router-route-when,
+	.model-routers-widget .model-router-switching-label {
+		display: none;
+	}
 }
 
 /** Nothing to list **/
