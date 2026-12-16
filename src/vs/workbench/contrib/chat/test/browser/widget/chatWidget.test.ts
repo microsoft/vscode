@@ -3745,6 +3745,21 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
+	test('a slash command VS Code runs itself is not the input\'s submit, so its takes wait for the next one', async () => {
+		const fixture = createSubmissionWidget(undefined, '/models');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing(draft.id);
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		fixture.parts.push(new ChatRequestSlashCommandPart(new OffsetRange(0, 7), new Range(1, 1, 1, 8), { command: 'models', detail: 'Open models', locations: [ChatAgentLocation.Chat] }));
+		await fixture.widget.acceptInput();
+		fixture.parts.length = 0;
+		fixture.parsedInput.text = 'Run the tests';
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual(fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options?.fromInput, options?.metadata]), [['/models', false, undefined], ['Run the tests', true, draft.requestMetadata]]);
+	});
+
 	test('invoking a Unicode prompt attaches its original file URI', async () => {
 		// allow-any-unicode-next-line
 		const name = '龩胤𬭳獫㰜〒６0D狛龫龨截茎疄盷㓝㏄ΩFe佨勵)エ㈱㑺惊龬㈨γ8傐𬨎';

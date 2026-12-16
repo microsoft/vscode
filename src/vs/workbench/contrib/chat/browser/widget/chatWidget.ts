@@ -4519,8 +4519,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		const isUserQuery = !query;
 		const inputValue = isUserQuery ? this.getInput() : query.query;
+		// A command VS Code runs itself sends nothing to the agent, so it isn't the input's next submit and leaves its takes.
+		const runsHere = isUserQuery && this.parsedInput.parts.some(part => part instanceof ChatRequestSlashCommandPart);
 		const draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
-			: isUserQuery && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource) : undefined;
+			: isUserQuery && !runsHere && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource) : undefined;
 		if (options.suggestedRequestId && (!draft || !isEqual(draft.session, this.viewModel.sessionResource) || draft.text !== inputValue)) {
 			return;
 		}
@@ -4808,7 +4810,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				modeInfo,
 				agentIdSilent: this._lockedAgent?.id,
 				queue: options?.queue,
-				fromInput: isUserQuery && !options.preserveInput,
+				fromInput: isUserQuery && !options.preserveInput && !runsHere,
 				instructionContext: autoAttachEnabled ? {
 					modeKind,
 					...resolveEditedRequestSelection(editedInstructionRouting, this._getInstructionRouting()),
