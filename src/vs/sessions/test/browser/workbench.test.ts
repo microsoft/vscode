@@ -1476,6 +1476,32 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
+	test('hides the Sessions list at its own width when the opening side pane squeezes it first, as in a single row', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+		toggleSidePane.call(host);
+		const sideBarPartView: object = Reflect.get(host, 'sideBarPartView');
+		const grid = host.workbenchGrid as ITestWorkbench['workbenchGrid'] & { setViewVisible(view: object, visible: boolean): void };
+		const setViewVisible = grid.setViewVisible;
+		// With the center panel alignment, the Sessions list, the chat and the side pane share one row, so revealing the
+		// side pane shrinks the chat to its minimum and then the Sessions list.
+		grid.setViewVisible = (view, visible) => {
+			setViewVisible(view, visible);
+			if (view === host.editorPartView && visible) {
+				grid.resizeView(sideBarPartView, { width: 170, height: 800 });
+			}
+		};
+
+		toggleSidePane.call(host);
+		const whileHidden = { visible: host.partVisibility.sidebar, width: grid.getViewSize(sideBarPartView).width };
+		grid.setViewVisible = setViewVisible;
+		toggleSidePane.call(host);
+
+		assert.deepStrictEqual({ whileHidden, shown: { visible: host.partVisibility.sidebar, width: grid.getViewSize(sideBarPartView).width } }, {
+			whileHidden: { visible: false, width: 280 },
+			shown: { visible: true, width: 280 },
+		});
+	});
+
 	test('leaves the Sessions list to session-switch restores and to the user', () => {
 		const host = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: false });
 
