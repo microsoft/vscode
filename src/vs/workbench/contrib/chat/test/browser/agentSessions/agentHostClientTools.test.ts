@@ -2403,6 +2403,7 @@ suite('AgentHostClientTools', () => {
 					{ id: 'allow-once', label: 'Allow Once', kind: ConfirmationOptionKind.Approve },
 					{ id: 'skip', label: 'Skip', kind: ConfirmationOptionKind.Deny },
 				],
+				_meta: { 'vscode.assistedApprovalFeedbackAccepted': true },
 			};
 
 			connection.applySessionAction(chatURI, chatTurnStarted('turn-1', 'find a calculator', '2025-01-01T00:00:00.000Z'));
@@ -2439,10 +2440,11 @@ suite('AgentHostClientTools', () => {
 		}
 
 		function getToolSearchConfirmationAndCompletionActions(connection: MockAgentHostConnection) {
-			return connection.dispatchedActions.flatMap((entry): { type: ActionType; approved?: boolean; decisionSource?: string; success?: boolean }[] => {
+			return connection.dispatchedActions.flatMap((entry): { type: ActionType; approved?: boolean; decisionSource?: string; userFeedback?: string; success?: boolean }[] => {
 				const action = entry.action;
 				if (action.type === ActionType.ChatToolCallConfirmed && action.toolCallId === 'tool-search-call-1') {
-					return [{ type: action.type, approved: action.approved, decisionSource: readAgentPermissionResponseMeta(action).decisionSource }];
+					const { decisionSource, userFeedback } = readAgentPermissionResponseMeta(action);
+					return [{ type: action.type, approved: action.approved, decisionSource, ...(userFeedback ? { userFeedback } : {}) }];
 				}
 				if (action.type === ActionType.ChatToolCallComplete && action.toolCallId === 'tool-search-call-1') {
 					return [{ type: action.type, success: action.result.success }];
@@ -2458,9 +2460,11 @@ suite('AgentHostClientTools', () => {
 			const beforeApproval = {
 				state: invocation?.state.get().type,
 				title: invocation?.confirmationMessages?.title,
+				offersFeedback: !!invocation?.confirmationMessages?.feedback,
 				invocations: toolsService.invokedToolCalls.length,
 			};
 
+			invocation.confirmationFeedback = 'Searching tools is fine';
 			IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.UserAction, selectedButton: 'allow-once', selectedButtonKind: ConfirmationOptionKind.Approve });
 			await timeout(0);
 			const afterApproval = {
@@ -2496,16 +2500,67 @@ suite('AgentHostClientTools', () => {
 				parameters: toolsService.invokedToolCalls.map(call => call.parameters),
 				actions: getToolSearchConfirmationAndCompletionActions(connection),
 			}, {
-				beforeApproval: { state: IChatToolInvocation.StateKind.WaitingForConfirmation, title: 'Allow Search Tools?', invocations: 0 },
+				beforeApproval: { state: IChatToolInvocation.StateKind.WaitingForConfirmation, title: 'Allow Search Tools?', offersFeedback: true, invocations: 0 },
 				afterApproval: {
 					invocations: 0,
-					actions: [{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response' }],
+					actions: [{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response', userFeedback: 'Searching tools is fine' }],
 				},
 				parameters: [{ query: 'calculator', candidateTools: toolSearchCandidates }],
 				actions: [
-					{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response' },
+					{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response', userFeedback: 'Searching tools is fine' },
 					{ type: ActionType.ChatToolCallComplete, success: true },
 				],
+			});
+		});
+
+		test('settles a tool search confirmation another client approved, then runs the search', async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const chatURI = await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+			const invocation = toolsService.begunToolCalls[0];
+
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), { type: ActionType.SessionInputNeededRemoved, id: 'confirmation-tool-search-call-1' });
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallConfirmed,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				approved: true,
+				confirmed: ToolCallConfirmationReason.UserAction,
+			});
+			await timeout(0);
+			const afterRemoteApproval = invocation?.state.get().type;
+
+			const toolSearchCandidates = [{ name: 'calculator', description: 'Adds numbers' }];
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallReady,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.UserAction,
+				_meta: { toolSearchCandidates },
+			} as ChatAction);
+			applyRunningClientExecution(connection, chatURI.toString(), 'turn-1', {
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.UserAction,
+				_meta: { toolSearchCandidates },
+			});
+			await timeout(0);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				afterRemoteApproval,
+				finalState: invocation?.state.get().type,
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				afterRemoteApproval: IChatToolInvocation.StateKind.Executing,
+				finalState: IChatToolInvocation.StateKind.Completed,
+				invocations: 1,
+				actions: [{ type: ActionType.ChatToolCallComplete, success: true }],
 			});
 		});
 

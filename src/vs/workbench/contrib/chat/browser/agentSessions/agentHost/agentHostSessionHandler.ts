@@ -681,6 +681,18 @@ function confirmedReasonToDecisionSource(reason: ConfirmedReason, cancellationTo
 	}
 }
 
+/**
+ * Takes the feedback typed with a confirmation answer. It goes only with a
+ * person's answer, and only to a host that offered to take it.
+ */
+function takeConfirmationFeedback(invocation: ChatToolInvocation, toolCall: ToolCallState, decisionSource: AgentPermissionDecisionSource | undefined): string | undefined {
+	const userFeedback = decisionSource === 'human_response' && readToolCallMeta(toolCall)['vscode.assistedApprovalFeedbackAccepted']
+		? invocation.confirmationFeedback?.trim() || undefined
+		: undefined;
+	invocation.confirmationFeedback = undefined;
+	return userFeedback;
+}
+
 function getClientToolPreApproval(toolCall: ToolCallState): ConfirmedReason | undefined {
 	if (readToolCallMeta(toolCall).autoApproveBySetting === true) {
 		return { type: ToolConfirmKind.Setting, id: SessionConfigKey.AutoApprove };
@@ -3551,7 +3563,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							if (claimant) {
 								startedRequest = request;
 								unobservedTimer.clear();
-								this._requestToolSearchConfirmation(key, request, backendSession, execution.source.token, itemStore);
+								this._requestToolSearchConfirmation(key, request, backendSession);
 							} else if (!unobservedTimer.value) {
 								const requestGeneration = generation;
 								unobservedTimer.value = disposableTimeout(() => {
@@ -3615,9 +3627,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Asks the user to approve a tool search the host has not run yet. Its
 	 * candidates arrive only after approval, when the host's ready action makes
 	 * the watcher run the search. The turn observer reports the answer through
-	 * the shared invocation's confirmation gate.
+	 * the shared invocation's confirmation gate, and settles the prompt when the
+	 * call is approved or cancelled elsewhere.
 	 */
-	private _requestToolSearchConfirmation(key: string, request: ClientToolExecutionRequest, backendSession: URI, token: CancellationToken, store: DisposableStore): void {
+	private _requestToolSearchConfirmation(key: string, request: ClientToolExecutionRequest, backendSession: URI): void {
 		const invocation = this._clientToolInvocations.get(key);
 		if (!invocation) {
 			this._rejectToolSearchConfirmation(request);
@@ -3629,8 +3642,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return;
 		}
 		this._signalToolConfirmation();
-		// The request is withdrawn when the confirmation is settled elsewhere or the turn ends.
-		store.add(token.onCancellationRequested(() => IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.Denied })));
 	}
 
 	/**
@@ -4468,11 +4479,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			const decisionSource = confirmedReasonToDecisionSource(reason, cancellationToken);
-			// Feedback goes only with a person's answer, and only to a host that offered to take it.
-			const userFeedback = decisionSource === 'human_response' && readToolCallMeta(pendingCall)['vscode.assistedApprovalFeedbackAccepted']
-				? invocation.confirmationFeedback?.trim() || undefined
-				: undefined;
-			invocation.confirmationFeedback = undefined;
+			const userFeedback = takeConfirmationFeedback(invocation, pendingCall, decisionSource);
 			const responseMeta = toAgentPermissionResponseMeta({ decisionSource, sandboxPathGrantSaved, userFeedback });
 			this._logService.info(`[AgentHost] Tool confirmation: toolCallId=${toolCallId}, approved=${approved}, selectedOptionId=${selectedOption?.id}`);
 			const target = this._requireChatURI(chatURI, ActionType.ChatToolCallConfirmed);
@@ -5905,6 +5912,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const selectedOptionId = state.confirmed.type === ToolConfirmKind.UserAction ? state.confirmed.selectedButton : undefined;
 				const approved = state.confirmed.type !== ToolConfirmKind.UserAction
 					|| state.confirmed.selectedButtonKind !== ConfirmationOptionKind.Deny;
+				const decisionSource = confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken);
+				const responseMeta = toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, part$.read(undefined).toolCall, decisionSource) });
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, approved
 					? {
 						type: ActionType.ChatToolCallConfirmed,
@@ -5912,7 +5921,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: true,
 						confirmed: confirmedReasonToProtocol(state.confirmed),
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					}
 					: {
@@ -5921,7 +5930,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: false,
 						reason: ToolCallCancellationReason.Denied,
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					});
 			} else if (state.type === IChatToolInvocation.StateKind.Cancelled) {
@@ -5946,6 +5955,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
+			// A tool search this client asked to approve may be approved by another client first. Settle the
+			// prompt with that approval, without answering the permission again.
+			const remoteApproval = tc.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME ? getClientToolPreApproval(tc) : undefined;
+			if (remoteApproval && invocation.state.read(undefined).type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+				confirmationDispatched = true;
+				IChatToolInvocation.confirmWith(invocation, remoteApproval);
+			}
 			const cancellation = tc.status === ToolCallStatus.Cancelled
 				? {
 					reason: tc.reason === ToolCallCancellationReason.Skipped ? ToolConfirmKind.Skipped : ToolConfirmKind.Denied,
