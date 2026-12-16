@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getWindow, isAncestor } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../base/browser/touch.js';
 import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -1134,6 +1134,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	 */
 	private onDidChangeViewDescriptorStates(): void {
 		const paneview = assertReturnsDefined(this.paneview);
+		// Moving a pane takes it out of the DOM, which takes the focus from what has it in the pane, so that gets it back afterwards
+		const focused = getActiveElement();
 		// A view that is visible can have no pane, as its pane failed to render
 		const ids = this.viewContainerModel.visibleViewDescriptors.map(({ id }) => id).filter(id => this.paneItems.some(({ pane }) => pane.id === id));
 		ids.forEach((id, index) => {
@@ -1145,6 +1147,9 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 				paneview.movePane(paneItem.pane, to);
 			}
 		});
+		if (isHTMLElement(focused) && focused.isConnected && getActiveElement() !== focused) {
+			focused.focus();
+		}
 		for (const { pane } of this.paneItems) {
 			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
 		}

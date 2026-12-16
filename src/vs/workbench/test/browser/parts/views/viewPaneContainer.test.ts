@@ -359,6 +359,9 @@ suite('ViewPaneContainer', () => {
 		container.layout(new Dimension(300, 600));
 		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), size: container.getPaneSize(pane) }));
 		const before = state();
+		// The focus is in a view whose pane moves, and stays expanded
+		const input = append(container.panes[2].element.querySelector<HTMLElement>('.pane-body')!, $('input'));
+		input.focus();
 
 		visibleViewDescriptors = [viewDescriptors[2], viewDescriptors[0], viewDescriptors[1]];
 		collapsed.add('view1');
@@ -366,9 +369,10 @@ suite('ViewPaneContainer', () => {
 		sizes.set('view3', 300).set('view2', 278);
 		onDidChangeVisibleViewDescriptorStates.fire();
 
-		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after: state() }, {
+		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after: state(), focused: getActiveElement() === input }, {
 			before: [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }, { id: 'view3', expanded: true }],
 			after: [{ id: 'view3', expanded: true, size: 300 }, { id: 'view1', expanded: false, size: 22 }, { id: 'view2', expanded: true, size: 278 }],
+			focused: true,
 		});
 	});
 
