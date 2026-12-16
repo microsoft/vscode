@@ -236,6 +236,8 @@ suite('DebugSession - value format', () => {
 		});
 		const raw = ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!));
 		raw.capabilities.supportsValueFormattingOptions = true;
+		raw.capabilities.supportsSetVariable = true;
+		raw.capabilities.supportsSetExpression = true;
 		session.initializeForTest(raw);
 
 		await session.setVariable(1, 'value', '2');
