@@ -7,6 +7,7 @@
 // Run with `node --test scripts/renderMermaidBlocks.browser.test.mts` from this extension's directory.
 
 import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { it } from 'node:test';
 import esbuild from 'esbuild';
@@ -27,12 +28,83 @@ async function bundle(contents: string): Promise<string> {
 		format: 'iife',
 		platform: 'browser',
 		logLevel: 'silent',
+		loader: { '.css': 'text' },
 	});
 	return result.outputFiles[0].text;
 }
 
 function launchBrowser() {
 	return chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+}
+
+const webviewThemeClasses = {
+	vs: 'vscode-light',
+	'vs-dark': 'vscode-dark',
+	'hc-black': 'vscode-high-contrast',
+	'hc-light': 'vscode-high-contrast vscode-high-contrast-light',
+};
+
+interface ThemeContribution {
+	readonly id?: string;
+	readonly label: string;
+	readonly path: string;
+	readonly uiTheme: keyof typeof webviewThemeClasses;
+}
+
+async function loadBuiltInThemePalettes() {
+	const extensionsDir = path.dirname(extensionDir);
+	const { outputFiles } = await esbuild.build({
+		stdin: {
+			contents: `
+				export { ColorThemeData } from '../src/vs/workbench/services/themes/common/colorThemeData';
+				export { getColorRegistry } from '../src/vs/platform/theme/common/colorRegistry';
+				export { URI } from '../src/vs/base/common/uri';
+			`,
+			resolveDir: extensionsDir,
+			loader: 'ts',
+		},
+		bundle: true,
+		write: false,
+		format: 'esm',
+		platform: 'node',
+	});
+	const { ColorThemeData, getColorRegistry, URI }: {
+		ColorThemeData: typeof import('../../../src/vs/workbench/services/themes/common/colorThemeData.js').ColorThemeData;
+		getColorRegistry: typeof import('../../../src/vs/platform/theme/common/colorRegistry.js').getColorRegistry;
+		URI: typeof import('../../../src/vs/base/common/uri.js').URI;
+	} = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+
+	const unexpectedGalleryCall = () => { throw new Error('Built-in themes are loaded from disk, not the extension gallery'); };
+	const resourceLoader = {
+		_serviceBrand: undefined,
+		readExtensionResource: (uri: InstanceType<typeof URI>) => readFile(uri.fsPath, 'utf8'),
+		supportsExtensionGalleryResources: unexpectedGalleryCall,
+		isExtensionGalleryResource: unexpectedGalleryCall,
+		getExtensionGalleryResourceURL: unexpectedGalleryCall,
+	};
+	const palettes: { name: string; themeClass: string; colors: Record<string, string> }[] = [];
+	for (const entry of (await readdir(extensionsDir)).sort()) {
+		if (!entry.startsWith('theme-')) {
+			continue;
+		}
+		const directory = path.join(extensionsDir, entry);
+		const manifest: { contributes?: { themes?: ThemeContribution[] } } = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8'));
+		for (const { id, label, uiTheme, path: themePath } of manifest.contributes?.themes ?? []) {
+			const name = id ?? label;
+			const theme = ColorThemeData.createUnloadedTheme(uiTheme);
+			theme.location = URI.file(path.join(directory, themePath));
+			await theme.ensureLoaded(resourceLoader);
+			const colors: Record<string, string> = {};
+			for (const { id } of getColorRegistry().getColors()) {
+				const color = theme.getColor(id);
+				if (color) {
+					colors[`--vscode-${id.replace('.', '-')}`] = color.toString();
+				}
+			}
+			palettes.push({ name, themeClass: webviewThemeClasses[uiTheme], colors });
+		}
+	}
+	return palettes;
 }
 
 it('shows the failure of a diagram that fails with something other than an Error, unless the render was aborted', async () => {
@@ -78,6 +150,153 @@ it('shows the failure of a diagram that fails with something other than an Error
 			failed: [{ content: '<pre class="mermaid-error">Broken diagram</pre>', isError: true }],
 			aborted: [],
 		});
+	} finally {
+		await browser.close();
+	}
+});
+
+it('keeps sequence diagram labels and activation outlines legible in built-in themes', async () => {
+	const script = await bundle(`
+		import mermaid from 'mermaid';
+		import { buildMermaidConfig, defaultExtensionConfig } from './preview-src/shared';
+		import { VsCodeMermaidThemeTracker } from './preview-src/shared/vsCodeTheme';
+
+		window.renderSequenceDiagram = async () => {
+			mermaid.initialize(buildMermaidConfig(defaultExtensionConfig, new VsCodeMermaidThemeTracker()));
+			const { svg } = await mermaid.render('sequence', [
+				'sequenceDiagram',
+				'Alice->>+John: Hello John',
+				'Alice->>+John: Can you hear me?',
+				'John-->>-Alice: Yes',
+				'John-->>-Alice: Great',
+			].join('\\n'));
+			document.body.innerHTML = svg;
+		};
+	`);
+
+	const themes = await loadBuiltInThemePalettes();
+	const light2026 = themes.find(theme => theme.name === 'Light 2026');
+	assert.ok(light2026, 'The built-in Light 2026 theme must be loaded');
+	themes.push({
+		...light2026,
+		name: 'Light 2026 with a transparent contrast border',
+		colors: { ...light2026.colors, '--vscode-contrastBorder': '#00000000' },
+	});
+
+	const browser = await launchBrowser();
+	try {
+		const page = await browser.newPage();
+		const failures: string[] = [];
+		for (const { name, themeClass, colors } of themes) {
+			await page.setContent(`<!DOCTYPE html><html style="background: var(--vscode-editor-background)"><body class="${themeClass}"></body></html>`);
+			await page.evaluate(colors => {
+				for (const [key, value] of Object.entries(colors)) {
+					document.documentElement.style.setProperty(key, value);
+				}
+			}, colors);
+			await page.addScriptTag({ content: script });
+			await page.evaluate(() => window.renderSequenceDiagram());
+
+			const results = await page.evaluate(theme => {
+				const canvas = getComputedStyle(document.documentElement).backgroundColor;
+				const actor = getComputedStyle(document.querySelector('rect.actor')!).fill;
+				const actors = [...document.querySelectorAll('text.actor tspan')].map(label => getComputedStyle(label).fill);
+				const messages = [...document.querySelectorAll('.messageText')].map(label => getComputedStyle(label).fill);
+				const activations = [...document.querySelectorAll('rect[class^="activation"]')].map((rect, index) => {
+					const { stroke, strokeWidth, strokeOpacity, opacity, fill } = getComputedStyle(rect);
+					if (!stroke.startsWith('rgb(') || !(parseFloat(strokeWidth) > 0) || Number(strokeOpacity) !== 1 || Number(opacity) !== 1) {
+						throw new Error(`${theme} activation ${index + 1}: expected a nonzero, opaque stroke; got ${stroke}, width ${strokeWidth}, stroke opacity ${strokeOpacity}, element opacity ${opacity}`);
+					}
+					return Math.min(contrast(stroke, fill), contrast(stroke, canvas));
+				});
+				return {
+					actors: actors.map(fill => contrast(fill, actor)),
+					messages: messages.map(fill => contrast(fill, canvas)),
+					activations,
+				};
+
+				function contrast(a: string, b: string): number {
+					const luminance = (color: string) => {
+						const [r, g, b] = color.slice(4, -1).split(',').map(channel => {
+							const value = Number(channel) / 255;
+							return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+						});
+						return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+					};
+					const [first, second] = [luminance(a), luminance(b)];
+					return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+				}
+			}, name);
+			assert.deepStrictEqual([results.actors.length, results.messages.length, results.activations.length], [4, 4, 2], name);
+			for (const [role, ratios] of Object.entries(results)) {
+				const minimum = role === 'activations' ? 3 : 4.5;
+				for (const ratio of ratios) {
+					if (!(ratio >= minimum)) {
+						failures.push(`${name} ${role}: ${ratio.toFixed(2)}:1 (expected at least ${minimum}:1)`);
+					}
+				}
+			}
+		}
+		assert.deepStrictEqual(failures, []);
+	} finally {
+		await browser.close();
+	}
+});
+
+it('updates Markdown preview Mermaid colors when the active theme changes', async () => {
+	const script = await bundle(`import './preview-src/markdown/index';`);
+	const themes = await loadBuiltInThemePalettes();
+	const dark = themes.find(theme => theme.name === 'Dark 2026');
+	const light = themes.find(theme => theme.name === 'Light 2026');
+	assert.ok(dark, 'The built-in Dark 2026 theme must be loaded');
+	assert.ok(light, 'The built-in Light 2026 theme must be loaded');
+
+	const browser = await launchBrowser();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(`<!DOCTYPE html><html style="background: var(--vscode-editor-background)"><body class="${dark.themeClass}">
+			<span id="markdown-mermaid" data-config="{}"></span>
+			<div class="mermaid">sequenceDiagram
+				Alice-&gt;&gt;+John: Hello John
+				John--&gt;&gt;-Alice: Hello Alice
+			</div>
+		</body></html>`);
+		await page.evaluate(colors => {
+			for (const [key, value] of Object.entries(colors)) {
+				document.documentElement.style.setProperty(key, value);
+			}
+		}, dark.colors);
+		await page.addScriptTag({ content: script });
+		const message = page.locator('.messageText').first();
+		await message.waitFor();
+		const darkMessageColor = await message.evaluate(label => getComputedStyle(label).fill);
+
+		await page.evaluate(({ colors, themeClass }) => {
+			for (const [key, value] of Object.entries(colors)) {
+				document.documentElement.style.setProperty(key, value);
+			}
+			document.body.className = themeClass;
+		}, { colors: light.colors, themeClass: light.themeClass });
+		await page.waitForFunction(darkMessageColor => {
+			const label = document.querySelector('.messageText');
+			return label !== null && getComputedStyle(label).fill !== darkMessageColor;
+		}, darkMessageColor);
+
+		const contrast = await page.evaluate(() => {
+			const label = document.querySelector('.messageText')!;
+			const foreground = getComputedStyle(label).fill;
+			const background = getComputedStyle(document.documentElement).backgroundColor;
+			const luminance = (color: string) => {
+				const [r, g, b] = color.slice(4, -1).split(',').map(channel => {
+					const value = Number(channel) / 255;
+					return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+				});
+				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			};
+			const [first, second] = [luminance(foreground), luminance(background)];
+			return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+		});
+		assert.ok(contrast >= 4.5, `Expected readable message text after switching to Light 2026, got ${contrast.toFixed(2)}:1`);
 	} finally {
 		await browser.close();
 	}
@@ -180,6 +399,7 @@ interface LabelBox {
 declare global {
 	interface Window {
 		renderBrokenDiagram(aborted: boolean): Promise<WrittenBlock[]>;
+		renderSequenceDiagram(): Promise<void>;
 		renderThemedDiagram(source: string): Promise<LabelBox[]>;
 		measureContrast(screenshot: string, boxes: readonly LabelBox[]): Promise<number[]>;
 	}
