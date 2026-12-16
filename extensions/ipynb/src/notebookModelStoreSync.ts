@@ -5,7 +5,7 @@
 
 import { Disposable, ExtensionContext, NotebookCellKind, NotebookDocument, NotebookDocumentChangeEvent, NotebookEdit, workspace, WorkspaceEdit, type NotebookCell, type NotebookDocumentWillSaveEvent } from 'vscode';
 import { getCellMetadata, getVSCodeCellLanguageId, removeVSCodeCellLanguageId, setVSCodeCellLanguageId, sortObjectPropertiesRecursively, getNotebookMetadata } from './serializers';
-import { CellMetadata } from './common';
+import { CellMetadata, translateKernelLanguageToMonaco } from './common';
 import type * as nbformat from '@jupyterlab/nbformat';
 import { generateUuid } from './helper';
 
@@ -132,7 +132,8 @@ function onDidChangeNotebookCells(e: NotebookDocumentChangeEventEx) {
 	const notebookMetadata = getNotebookMetadata(e.notebook);
 
 	// use the preferred language from document metadata or the first cell language as the notebook preferred cell language
-	const preferredCellLanguage = notebookMetadata.metadata?.language_info?.name;
+	const kernelLanguage = notebookMetadata.metadata?.language_info?.name;
+	const preferredCellLanguage = kernelLanguage ? translateKernelLanguageToMonaco(kernelLanguage) : undefined;
 	const updates: { cell: NotebookCell; metadata: CellMetadata & { vscode?: { languageId: string } } }[] = [];
 	// When we change the language of a cell,
 	// Ensure the metadata in the notebook cell has been updated as well,
