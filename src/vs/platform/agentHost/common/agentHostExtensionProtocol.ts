@@ -238,6 +238,7 @@ const AgentHostDetachedWorktreeCapabilityMetaKey = 'vscode.detachedWorktrees';
  * given in its request metadata.
  */
 const AgentHostPullRequestCheckoutCapabilityMetaKey = 'vscode.checkoutPullRequest';
+const AgentHostCreateBranchCapabilityMetaKey = 'vscode.createBranch';
 
 /** Namespaced VS Code implementation capabilities carried alongside standardized AHP initialize capabilities. */
 export interface IAgentHostExtensionInitializeResultMeta extends Record<string, unknown> {
@@ -252,6 +253,7 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostChatStateFileCapabilityMetaKey]?: true;
 	readonly [AgentHostDetachedWorktreeCapabilityMetaKey]?: true;
 	readonly [AgentHostPullRequestCheckoutCapabilityMetaKey]?: true;
+	readonly [AgentHostCreateBranchCapabilityMetaKey]?: true;
 	/** Present when `createChat` honors a requested chat workspace (folder, worktree or scratch folder). */
 	readonly [AgentHostCreateChatWorkspaceCapabilityMetaKey]?: true;
 	/** Present when side chats can retain their origin without inheriting source context. */
@@ -313,6 +315,7 @@ export function getAgentHostExtensionInitializeResultMeta(artifactRemoval = true
 		[AgentHostChatStateFileCapabilityMetaKey]: true,
 		[AgentHostDetachedWorktreeCapabilityMetaKey]: true,
 		[AgentHostPullRequestCheckoutCapabilityMetaKey]: true,
+		[AgentHostCreateBranchCapabilityMetaKey]: true,
 		[AgentHostCreateChatWorkspaceCapabilityMetaKey]: true,
 		[AgentHostSideChatWithoutContextMetaKey]: true,
 		[AgentHostCreateSessionImportCapabilityMetaKey]: true,
@@ -352,6 +355,12 @@ export function supportsAgentHostDetachedWorktrees(result: IAgentHostExtensionIn
 export function supportsAgentHostPullRequestCheckout(result: IAgentHostExtensionInitializeResult | undefined): boolean {
 	const meta = result?._meta;
 	return meta?.[AgentHostPullRequestCheckoutCapabilityMetaKey] === true;
+}
+
+/** Whether Checkout accepts a new branch name and starting ref. */
+export function supportsAgentHostCreateBranch(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostCreateBranchCapabilityMetaKey] === true;
 }
 
 /** Whether the host honors a workspace requested for a new peer chat on `createChat`. */

@@ -445,10 +445,14 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 */
 	replaceSessionConfig(sessionId: string, values: Record<string, unknown>): Promise<void>;
 	/**
-	 * Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected.
+	 * Returns dynamic completions; concurrent new-session branch requests share an in-flight load.
 	 * Pass `workingDirectory`, a session folder, for the branches of the repository of that folder rather than of the default folder.
 	 */
 	getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]>;
+	/** Returns richer HEAD, branch, remote and tag descriptions for branch creation. */
+	getBranchCreationSources(sessionId: string): Promise<readonly SessionConfigValueItem[]>;
+	/** Returns the workspace of a draft, including drafts not listed in the session switcher. */
+	getDraftWorkspaceUri(sessionId: string): URI | undefined;
 	/**
 	 * The base branch picked for the worktree of `folder`, a folder after the first of the new session `sessionId`, when
 	 * it gets a worktree of its own; `undefined` when none was picked, and the worktree starts from its repository's
@@ -465,6 +469,7 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 * session's folder with its Checkout changeset operation.
 	 */
 	readonly supportsPullRequestCheckout?: boolean;
+	readonly supportsCreateBranch?: boolean;
 	/** Clears dynamic configuration state for an abandoned new session. */
 	clearSessionConfig(sessionId: string): void;
 	/**

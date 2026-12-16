@@ -831,6 +831,8 @@ Sessions started from a pull request record that pull request when the session i
 
 A host that advertises `_meta['vscode.checkoutPullRequest']` in `initialize` starts a draft from a pull request picked after the draft was created. It takes the pull request's URL with the draft's first request, and its Checkout changeset operation checks out the head branch of a pull request named in its request metadata (`checkoutOperationMeta`). Clients pick pull requests on a draft only with this capability; otherwise a pull request a draft starts from is sent when the session is created. A local branch of that name that does not track the pull request's head branch, or has commits of its own, fails the Checkout operation with `branchConflict` error data rather than being checked out; one that is behind is fast-forwarded unless a worktree has it checked out. The branch the pull request targets is fetched too, and becomes the folder's diff base when the first send links the pull request.
 
+A host that advertises `_meta['vscode.createBranch']` in `initialize` accepts `{ branchName, startPoint }` under the same metadata key on Checkout requests. The host offers no standalone branch-creation operation; clients that don't understand the capability continue to use ordinary Checkout. Clients send the source ref as advertised, without rewriting it.
+
 #### Session pre-warming
 
 The workbench checks the exact folders of a draft before creating or reusing its backend. A multi-root draft also requires workspace trust. Codex checks every folder before it prewarms a thread. When it starts or resumes a thread, only trusted folders contribute workspace MCP servers.

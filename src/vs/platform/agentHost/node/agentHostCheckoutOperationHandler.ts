@@ -13,7 +13,7 @@ import type { IAgentHostCredentialSource } from '../common/agentHostCredentials.
 import { CheckoutBlockedByLocalChangesError, GitRefType, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
-import { CheckoutOperationPreAction, checkoutOperationBranchConflictErrorData, checkoutOperationDirtyWorkingTreeErrorData, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, readCheckoutOperationTreeish } from '../common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationBranchConflictErrorData, checkoutOperationDirtyWorkingTreeErrorData, hasCreateBranchOperationMeta, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, readCheckoutOperationTreeish, readCreateBranchOperationMeta } from '../common/meta/agentCheckoutOperationMeta.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { SessionState } from '../common/state/sessionState.js';
@@ -54,6 +54,24 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 		const workingDirectoryValue = scope.workingDirectories[0];
 		if (!workingDirectoryValue) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, `Changeset owner has no working directory: ${parsed.ownerUri}`);
+		}
+		if (hasCreateBranchOperationMeta(params)) {
+			const input = readCreateBranchOperationMeta(params);
+			if (!input) {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.createBranch.invalid', "Enter a branch name and select a starting branch."));
+			}
+			const workingDirectory = URI.parse(workingDirectoryValue);
+			if (await this._gitService.branchExists(workingDirectory, input.branchName)) {
+				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.createBranch.exists', "Branch '{0}' already exists.", input.branchName));
+			}
+			this._throwIfCancelled(token);
+			try {
+				await this._gitService.createBranch(workingDirectory, input.branchName, { checkout: true, startPoint: input.startPoint });
+			} catch (error) {
+				throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.createBranch.failed', "Failed to create branch '{0}': {1}", input.branchName, error instanceof Error ? error.message : String(error)));
+			}
+			this._gitStateService.setDraftPullRequestCheckout?.(sessionUri, undefined);
+			return { message: { markdown: localize('agentHost.changeset.createBranch.created', "Created branch `{0}`.", input.branchName) } };
 		}
 		const treeish = readCheckoutOperationTreeish(params);
 		if (!treeish) {
