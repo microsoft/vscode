@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
@@ -29,7 +30,9 @@ import { getOrMakeSearchEditorInput } from '../../browser/searchEditorInput.js';
 suite('SearchEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('returning to a pending search restores progress without running it again', async () => {
+	teardown(() => sinon.restore());
+
+	test('returning to a pending search preserves the original progress deadline without running it again', async () => {
 		const config = new TestConfigurationService({ editor: { wordSeparators: ' ' }, search: { searchOnType: false, searchEditor: { defaultNumberOfContextLines: 1 } } });
 		store.add(config.onDidChangeConfigurationEmitter);
 		const services = workbenchInstantiationService({ configurationService: () => config }, store);
@@ -55,10 +58,10 @@ suite('SearchEditor', () => {
 				return { syncResults: empty, asyncResults: results.p };
 			}
 		}());
-		const progress: Promise<unknown>[] = [];
+		const progress: { promise: Promise<unknown>; delay: number | undefined }[] = [];
 		services.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() {
-			override async showWhile(promise: Promise<unknown>) {
-				progress.push(promise);
+			override async showWhile(promise: Promise<unknown>, delay?: number) {
+				progress.push({ promise, delay });
 				await promise;
 			}
 		}());
@@ -70,14 +73,23 @@ suite('SearchEditor', () => {
 		const input = store.add(services.invokeFunction(getOrMakeSearchEditorInput, { from: 'rawData', resultsContents: '', config: { query: 'forecast' } }));
 		const open = () => pane.setInput(input, { preserveFocus: true }, { newInGroup: true }, CancellationToken.None);
 		await open();
+		const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
 		const search = pane.triggerSearch();
 		await Promise.race([started.p, search]);
 		pane.clearInput();
+		clock.tick(200);
+		await open();
+		pane.clearInput();
+		clock.tick(400);
 		await open();
 		pane.clearInput();
 		await results.complete(empty);
 		await search;
 		await open();
-		assert.deepStrictEqual({ searches, reports: progress.length, resumed: progress[0] === progress[1] }, { searches: 1, reports: 2, resumed: true });
+		assert.deepStrictEqual({
+			searches,
+			delays: progress.map(report => report.delay),
+			sameSearch: progress.every(report => report.promise === progress[0].promise),
+		}, { searches: 1, delays: [500, 300, 0], sameSearch: true });
 	});
 });
