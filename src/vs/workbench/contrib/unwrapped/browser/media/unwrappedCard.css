@@ -141,6 +141,11 @@
 	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
 }
 
+.monaco-workbench button.unwrapped-water-banner.agents-unwrapped-card {
+	min-height: clamp(90px, 16vh, 144px);
+	margin-block-end: var(--vscode-spacing-size240);
+}
+
 .unwrapped-water {
 	position: absolute;
 	inset: 0;
