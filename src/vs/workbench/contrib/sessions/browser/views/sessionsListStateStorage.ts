@@ -42,20 +42,13 @@ export class SessionsListStateStorage {
 
 	// -- Section collapse persistence --
 
-	getSavedCollapseState(sectionId: string, legacySectionId?: string): boolean | undefined {
+	getSavedCollapseState(sectionId: string): boolean | undefined {
 		const raw = this.storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
 		if (raw) {
 			try {
 				const state: Record<string, boolean> = JSON.parse(raw);
 				if (typeof state[sectionId] === 'boolean') {
 					return state[sectionId];
-				}
-				if (legacySectionId && typeof state[legacySectionId] === 'boolean') {
-					const collapsed = state[legacySectionId];
-					delete state[legacySectionId];
-					state[sectionId] = collapsed;
-					this.storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-					return collapsed;
 				}
 			} catch {
 				// ignore corrupt data

@@ -16,13 +16,12 @@ const SESSION_GROUP_EXPANSION_STATE_KEY = 'sessionsListControl.sessionGroupExpan
 suite('SessionsListStateStorage', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('migrates legacy section collapse key on read, clears aliases on save, merges bulk saves, and removes empty storage', () => {
+	test('reads saved collapse state, clears aliases on save, merges bulk saves, and removes empty storage', () => {
 		const storageService = store.add(new InMemoryStorageService());
-		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ legacy: true, aliasA: true, untouched: false }), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ modern: true, aliasA: true, untouched: false }), StorageScope.PROFILE, StorageTarget.USER);
 		const stateStorage = new SessionsListStateStorage(storageService, sectionId => sectionId === 'current' ? ['aliasA'] : []);
 
-		const migrated = stateStorage.getSavedCollapseState('modern', 'legacy');
-		const afterMigration = stateStorage.readSectionCollapseState();
+		const saved = stateStorage.getSavedCollapseState('modern');
 
 		stateStorage.saveSectionCollapseState('current', false);
 		const afterAliasCleanup = stateStorage.readSectionCollapseState();
@@ -33,9 +32,8 @@ suite('SessionsListStateStorage', () => {
 		stateStorage.writeSectionCollapseState({});
 		const afterClear = storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
 
-		assert.deepStrictEqual({ migrated, afterMigration, afterAliasCleanup, afterBulkSave, afterClear }, {
-			migrated: true,
-			afterMigration: { aliasA: true, untouched: false, modern: true },
+		assert.deepStrictEqual({ saved, afterAliasCleanup, afterBulkSave, afterClear }, {
+			saved: true,
 			afterAliasCleanup: { untouched: false, modern: true, current: false },
 			afterBulkSave: { untouched: false, modern: true, current: false, newSection: true },
 			afterClear: undefined,
