@@ -5302,13 +5302,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * outcomes, so each is tracked separately.
 	 */
 	private _resolveToolCall(chatURI: string, turnId: string, toolCallId: string, action: ClientChatAction): void {
-		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${action.type}`;
-		if (this._resolvedToolCalls.has(key)) {
+		if (!this._markToolCallResolved(chatURI, turnId, toolCallId, action.type)) {
 			this._logService.trace(`[AgentHost] Tool call outcome was already dispatched: ${toolCallId} (${action.type})`);
 			return;
 		}
-		this._resolvedToolCalls.add(key);
 		this._dispatchAction(URI.parse(chatURI), action, chatURI);
+	}
+
+	/** Records a tool-call outcome so no observer dispatches it again. Returns `false` when it was already recorded. */
+	private _markToolCallResolved(chatURI: string, turnId: string, toolCallId: string, actionType: ClientChatAction['type']): boolean {
+		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${actionType}`;
+		if (this._resolvedToolCalls.has(key)) {
+			return false;
+		}
+		this._resolvedToolCalls.add(key);
+		return true;
 	}
 
 	private _forgetResolvedToolCall(toolCallKey: string): void {
@@ -5957,10 +5965,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
 			// A tool search this client asked to approve may be approved by another client first. Settle the
-			// prompt with that approval, without answering the permission again.
+			// prompt with that approval, without answering the permission again from any observer of the call.
 			const remoteApproval = tc.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME ? getClientToolPreApproval(tc) : undefined;
 			if (remoteApproval && invocation.state.read(undefined).type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
 				confirmationDispatched = true;
+				this._markToolCallResolved(opts.chatURI, opts.turnId, toolCallId, ActionType.ChatToolCallConfirmed);
 				IChatToolInvocation.confirmWith(invocation, remoteApproval);
 			}
 			const cancellation = tc.status === ToolCallStatus.Cancelled
