@@ -144,8 +144,7 @@ export class DebugService implements IDebugService {
 
 		this.disposables.add(this.fileService.onDidFilesChange(e => this.onFileChanges(e)));
 		this.disposables.add(this.fileService.onDidRunOperation(e => {
-			if (e.isOperation(FileOperation.MOVE) && this.uriIdentityService.extUri.isEqual(e.resource, e.target.resource)) {
-				// a case-only rename keeps the file, so keep its breakpoints but adopt the new casing
+			if (e.isOperation(FileOperation.MOVE)) {
 				this.model.moveBreakpoints(e.resource, e.target.resource);
 				this.debugStorage.storeBreakpoints(this.model);
 				this.sendAllBreakpoints();

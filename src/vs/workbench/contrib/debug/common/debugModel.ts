@@ -1464,7 +1464,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	private readonly _onDidChangeWatchExpressions = this._register(new Emitter<IExpression | undefined>());
 	private readonly _onDidChangeWatchExpressionValue = this._register(new Emitter<IExpression | undefined>());
 	private readonly _breakpointModes = new Map<string, IBreakpointModeInternal>();
-	private readonly breakpointUriMoves: { source: uri; target: uri }[] = [];
+	private readonly caseOnlyBreakpointUriMoves: { source: uri; target: uri }[] = [];
 	private breakpoints!: Breakpoint[];
 	private functionBreakpoints!: FunctionBreakpoint[];
 	private exceptionBreakpoints!: ExceptionBreakpoint[];
@@ -1840,7 +1840,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	 */
 	moveBreakpoints(source: uri, target: uri): void {
 		const extUri = this.uriIdentityService.extUri;
-		for (const move of this.breakpointUriMoves) {
+		for (const move of this.caseOnlyBreakpointUriMoves) {
 			if (extUri.isEqualOrParent(move.target, source)) {
 				const relativePath = extUri.relativePath(source, move.target);
 				if (relativePath !== undefined) {
@@ -1849,17 +1849,19 @@ export class DebugModel extends Disposable implements IDebugModel {
 			}
 		}
 
-		const existingMove = this.breakpointUriMoves.find(move =>
-			move.source.scheme === source.scheme &&
-			move.source.authority === source.authority &&
-			move.source.path === source.path &&
-			move.source.query === source.query &&
-			move.source.fragment === source.fragment
-		);
-		if (existingMove) {
-			existingMove.target = target;
-		} else {
-			this.breakpointUriMoves.push({ source, target });
+		if (extUri.isEqual(source, target)) {
+			const existingMove = this.caseOnlyBreakpointUriMoves.find(move =>
+				move.source.scheme === source.scheme &&
+				move.source.authority === source.authority &&
+				move.source.path === source.path &&
+				move.source.query === source.query &&
+				move.source.fragment === source.fragment
+			);
+			if (existingMove) {
+				existingMove.target = target;
+			} else {
+				this.caseOnlyBreakpointUriMoves.push({ source, target });
+			}
 		}
 
 		const removed = this.breakpoints.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
@@ -1871,7 +1873,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 	private getCurrentBreakpointUri(uri: uri): uri {
 		const extUri = this.uriIdentityService.extUri;
-		for (const move of this.breakpointUriMoves) {
+		for (const move of this.caseOnlyBreakpointUriMoves) {
 			if (extUri.isEqualOrParent(uri, move.source)) {
 				const relativePath = extUri.relativePath(move.source, uri);
 				if (relativePath !== undefined) {

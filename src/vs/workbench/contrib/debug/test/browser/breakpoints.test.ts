@@ -180,6 +180,20 @@ suite('Debug - Breakpoints', () => {
 		assert.strictEqual(model.getBreakpoints({ lineNumber: 3 })[0].originalUri.path, '/MYFOLDER/d.js');
 	});
 
+	test('moving a file does not remap breakpoints added to the old path', () => {
+		const source = uri.file('/source/file.js');
+		const target = uri.file('/target/file.js');
+		const movedBreakpoint = model.addBreakpoints(source, [{ lineNumber: 1 }])[0];
+
+		model.moveBreakpoints(source, target);
+		model.addBreakpoints(source, [{ lineNumber: 2 }]);
+
+		assert.deepStrictEqual(model.getBreakpoints().map(bp => ({ path: bp.originalUri.path, sameId: bp.getId() === movedBreakpoint.getId() })), [
+			{ path: '/target/file.js', sameId: true },
+			{ path: '/source/file.js', sameId: false },
+		]);
+	});
+
 	test('function breakpoints', () => {
 		model.addFunctionBreakpoint({ name: 'foo' }, '1');
 		model.addFunctionBreakpoint({ name: 'bar' }, '2');
