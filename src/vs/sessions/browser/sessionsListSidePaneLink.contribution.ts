@@ -26,7 +26,7 @@ import { SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbe
 import { AgentsWindowMenus } from './agentsWindowMenus.js';
 import { TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
 
-export const sessionsLayoutLinkedIcon = registerIcon('sessions-layout-linked', Codicon.link, localize('sessionsLayoutLinkedIcon', "Icon on the Sessions list and side panel toggles while opening the side panel hides the Sessions list."));
+const linkedIcon = registerIcon('sessions-layout-linked', Codicon.link, localize('sessionsLayoutLinkedIcon', "Icon on the Sessions list and side panel toggles while opening the side panel hides the Sessions list."));
 
 /**
  * A layout toggle of the title bar that shows a link badge, and says in its tooltip and accessible name what the link
@@ -61,7 +61,7 @@ export class LinkedLayoutToggleActionViewItem extends MenuEntryActionViewItem {
 		super.render(container);
 		container.classList.add('sessions-layout-link-toggle');
 		this.badge = append(container, $('span.sessions-layout-link-badge'));
-		this.badge.classList.add(...ThemeIcon.asClassNameArray(sessionsLayoutLinkedIcon));
+		this.badge.classList.add(...ThemeIcon.asClassNameArray(linkedIcon));
 		this.badge.setAttribute('aria-hidden', 'true');
 		this.updateLink();
 	}

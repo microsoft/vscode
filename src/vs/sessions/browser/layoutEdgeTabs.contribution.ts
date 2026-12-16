@@ -24,13 +24,12 @@ import { IKeybindingService } from '../../platform/keybinding/common/keybinding.
 import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { SessionsWelcomeVisibleContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
-import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
+import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, RESTORE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { CustomViewVisibleContext } from '../common/agentsWindowContextKeys.js';
 import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
-import { sessionsLayoutLinkedIcon } from './sessionsListSidePaneLink.contribution.js';
 import { IAgentWorkbenchLayoutService, SidePaneWidth } from './workbench.js';
 
 const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat to the left."));
@@ -40,6 +39,8 @@ const edgeTabRightIcon = registerIcon('sessions-layout-edge-tab-right', Codicon.
 export const enum LayoutEdgeTabAction {
 	HideSessionsList = 'hideSessionsList',
 	ShowSessionsList = 'showSessionsList',
+	MaximizeSidePanel = 'maximizeSidePanel',
+	RestoreSidePanel = 'restoreSidePanel',
 	WidenChat = 'widenChat',
 	WidenSidePanel = 'widenSidePanel',
 	CloseSidePanel = 'closeSidePanel',
@@ -50,6 +51,9 @@ export const enum LayoutEdgeTabAction {
 export interface ILayoutEdgeTabsState {
 	readonly sessionsListVisible: boolean;
 	readonly sidePaneVisible: boolean;
+	/** Whether the side pane shows editor content, which it can maximize. */
+	readonly sidePaneShowsEditor: boolean;
+	readonly sidePaneMaximized: boolean;
 	readonly sidePaneWidth: SidePaneWidth | undefined;
 	/** Whether opening the side pane hides the Sessions list, as `sessions.sidePane.autoHideSessionsList` sets. */
 	readonly linked: boolean;
@@ -62,21 +66,38 @@ export interface ILayoutEdgeTabSegment {
 }
 
 export interface ILayoutEdgeTab {
-	/** Whether the tab sits at an outer edge of the chat because the part beyond it is hidden, rather than on a boundary with that part. */
+	/**
+	 * Whether the tab sits at an outer edge of the chat because the part beyond it is hidden, rather than on a boundary
+	 * with that part. The tab of a maximized side pane sits at the side pane's left edge.
+	 */
 	readonly edge: boolean;
 	readonly segments: readonly ILayoutEdgeTabSegment[];
 }
 
 export interface ILayoutEdgeTabs {
-	readonly left: ILayoutEdgeTab;
+	/** The tab of the Sessions list, which a maximized side pane covers. */
+	readonly left: ILayoutEdgeTab | undefined;
 	readonly right: ILayoutEdgeTab;
 }
 
 /**
- * The tabs on the boundaries of the chat. A single chevron moves a boundary to the other width of the side pane, and a
- * double chevron moves it all the way: it closes the side pane, or opens it wide from the edge of the chat.
+ * The tabs on the boundaries of the chat. A single chevron moves a boundary one stop, to the other width of the side
+ * pane or back from its maximized width, and a double chevron moves it all the way: it maximizes or closes the side
+ * pane, or opens it wide from the edge of the chat.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
+	if (state.sidePaneMaximized) {
+		return {
+			left: undefined,
+			right: {
+				edge: true,
+				segments: [
+					{ action: LayoutEdgeTabAction.RestoreSidePanel, linked: false },
+					{ action: LayoutEdgeTabAction.CloseSidePanel, linked: false },
+				],
+			},
+		};
+	}
 	const left: ILayoutEdgeTab = state.sessionsListVisible
 		? { edge: false, segments: [{ action: LayoutEdgeTabAction.HideSessionsList, linked: false }] }
 		: { edge: true, segments: [{ action: LayoutEdgeTabAction.ShowSessionsList, linked: state.linked && state.sidePaneVisible }] };
@@ -84,6 +105,7 @@ export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs 
 		? {
 			edge: false,
 			segments: [
+				...(state.sidePaneShowsEditor ? [{ action: LayoutEdgeTabAction.MaximizeSidePanel, linked: false }] : []),
 				...(state.sidePaneWidth ? [{ action: state.sidePaneWidth === 'wide' ? LayoutEdgeTabAction.WidenChat : LayoutEdgeTabAction.WidenSidePanel, linked: false }] : []),
 				{ action: LayoutEdgeTabAction.CloseSidePanel, linked: state.linked && !state.sessionsListVisible },
 			],
@@ -113,6 +135,10 @@ function getActionPresentation(action: LayoutEdgeTabAction): ILayoutEdgeTabActio
 			return { icon: edgeTabLeftIcon, double: false, label: localize('layoutEdgeTab.hideSessionsList', "Hide Sessions List"), keybindingCommandId: TOGGLE_SESSIONS_LIST_COMMAND_ID };
 		case LayoutEdgeTabAction.ShowSessionsList:
 			return { icon: edgeTabRightIcon, double: false, label: localize('layoutEdgeTab.showSessionsList', "Show Sessions List"), keybindingCommandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.showSessionsListLinked', "Linked to the side panel: showing the Sessions list closes the side panel.") };
+		case LayoutEdgeTabAction.MaximizeSidePanel:
+			return { icon: edgeTabLeftIcon, double: true, label: localize('layoutEdgeTab.maximizeSidePanel', "Maximize Side Panel"), keybindingCommandId: MAXIMIZE_EDITOR_AREA_COMMAND_ID };
+		case LayoutEdgeTabAction.RestoreSidePanel:
+			return { icon: edgeTabRightIcon, double: false, label: localize('layoutEdgeTab.restoreSidePanel', "Restore Side Panel"), keybindingCommandId: RESTORE_EDITOR_AREA_COMMAND_ID };
 		case LayoutEdgeTabAction.WidenChat:
 			return { icon: edgeTabRightIcon, double: false, label: localize('layoutEdgeTab.widenChat', "Widen Chat"), keybindingCommandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
 		case LayoutEdgeTabAction.WidenSidePanel:
@@ -139,8 +165,8 @@ interface IVerticalExtent {
 
 /**
  * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
- * pane, and swap the widths of the chat and the side pane. They are pointer shortcuts for commands, so they stay out
- * of the Tab order and keep the focus where it is.
+ * pane, swap the widths of the chat and the side pane, and maximize and restore the side pane. They are pointer
+ * shortcuts for commands, so they stay out of the Tab order and keep the focus where it is.
  */
 export class LayoutEdgeTabs extends Disposable {
 
@@ -208,8 +234,9 @@ export class LayoutEdgeTabs extends Disposable {
 	layout(): void {
 		this.scheduledLayout.clear();
 		const tabs = this.getTabs();
-		const sessions = tabs && this.getPartRect(Parts.SESSIONS_PART);
-		if (!tabs || !sessions) {
+		// A maximized side pane covers the chat, so its tab sits at its own left edge.
+		const anchor = tabs && this.getPartRect(tabs.left ? Parts.SESSIONS_PART : Parts.EDITOR_PART);
+		if (!tabs || !anchor) {
 			this.element.classList.add('hidden');
 			return;
 		}
@@ -218,10 +245,15 @@ export class LayoutEdgeTabs extends Disposable {
 
 		const origin = this.container.getBoundingClientRect();
 		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
+		if (!tabs.left) {
+			this.leftTab.classList.add('hidden');
+			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position);
+			return;
+		}
 		const sidebar = tabs.left.edge ? undefined : this.getPartRect(Parts.SIDEBAR_PART);
 		const editor = tabs.right.edge ? undefined : this.getPartRect(Parts.EDITOR_PART);
-		this.place(this.leftTab, sidebar ? (sidebar.right + sessions.left) / 2 : sessions.left, intersect(sessions, sidebar), origin, position);
-		this.place(this.rightTab, editor ? (sessions.right + editor.left) / 2 : sessions.right, intersect(sessions, editor), origin, position);
+		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, position);
+		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, position);
 	}
 
 	private scheduleLayout(): void {
@@ -232,9 +264,9 @@ export class LayoutEdgeTabs extends Disposable {
 
 	private getTabs(): ILayoutEdgeTabs | undefined {
 		const layoutService = this.layoutService;
+		const sidePaneMaximized = layoutService.isEditorMaximized();
 		if (layoutService.viewportClass.get() === 'phone'
-			|| layoutService.isEditorMaximized()
-			|| !layoutService.isVisible(Parts.SESSIONS_PART)
+			|| (!sidePaneMaximized && !layoutService.isVisible(Parts.SESSIONS_PART))
 			|| this.contextKeyService.getContextKeyValue<boolean>(CustomViewVisibleContext.key)
 			|| this.contextKeyService.getContextKeyValue<boolean>(SessionsWelcomeVisibleContext.key)) {
 			return undefined;
@@ -242,6 +274,8 @@ export class LayoutEdgeTabs extends Disposable {
 		return getLayoutEdgeTabs({
 			sessionsListVisible: layoutService.isVisible(Parts.SIDEBAR_PART),
 			sidePaneVisible: layoutService.isSidePaneVisible(),
+			sidePaneShowsEditor: layoutService.isVisible(Parts.EDITOR_PART, mainWindow),
+			sidePaneMaximized,
 			sidePaneWidth: layoutService.getSidePaneWidth(),
 			linked: this.configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true,
 		});
@@ -263,10 +297,10 @@ export class LayoutEdgeTabs extends Disposable {
 		this.renderTab(this.rightTab, tabs.right);
 	}
 
-	private renderTab(element: HTMLElement, tab: ILayoutEdgeTab): void {
+	private renderTab(element: HTMLElement, tab: ILayoutEdgeTab | undefined): void {
 		clearNode(element);
-		element.classList.toggle('edge', tab.edge);
-		for (const segment of tab.segments) {
+		element.classList.toggle('edge', !!tab?.edge);
+		for (const segment of tab?.segments ?? []) {
 			const presentation = getActionPresentation(segment.action);
 			const linkDescription = segment.linked ? presentation.linkDescription : undefined;
 			const button = append(element, $('button.sessions-layout-edge-tab-segment', {
@@ -278,10 +312,6 @@ export class LayoutEdgeTabs extends Disposable {
 			const icon = append(button, $('span.sessions-layout-edge-tab-icon', { 'aria-hidden': 'true' }));
 			for (let i = presentation.double ? 2 : 1; i > 0; i--) {
 				append(icon, $(ThemeIcon.asCSSSelector(presentation.icon)));
-			}
-			if (linkDescription) {
-				const badge = append(button, $('span.sessions-layout-edge-tab-link', { 'aria-hidden': 'true' }));
-				badge.classList.add(...ThemeIcon.asClassNameArray(sessionsLayoutLinkedIcon));
 			}
 			this.renderedSegments.add(this.hoverService.setupDelayedHover(button, () => ({ content: this.getTooltip(presentation, linkDescription), style: HoverStyle.Pointer }), this.hoverLifecycleOptions));
 			// Keep the focus where it is, such as in the chat input.
@@ -326,6 +356,12 @@ export class LayoutEdgeTabs extends Disposable {
 			case LayoutEdgeTabAction.ShowSessionsList:
 				await this.commandService.executeCommand(TOGGLE_SESSIONS_LIST_COMMAND_ID);
 				break;
+			case LayoutEdgeTabAction.MaximizeSidePanel:
+				await this.commandService.executeCommand(MAXIMIZE_EDITOR_AREA_COMMAND_ID);
+				break;
+			case LayoutEdgeTabAction.RestoreSidePanel:
+				await this.commandService.executeCommand(RESTORE_EDITOR_AREA_COMMAND_ID);
+				break;
 			case LayoutEdgeTabAction.WidenChat:
 			case LayoutEdgeTabAction.WidenSidePanel:
 				await this.commandService.executeCommand(SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID);
@@ -344,10 +380,10 @@ export class LayoutEdgeTabs extends Disposable {
 	}
 }
 
-/** The vertical extent that the chat shares with the part beside it, or the chat's own without one. */
-function intersect(sessions: DOMRect, other: DOMRect | undefined): IVerticalExtent | undefined {
-	const top = Math.max(sessions.top, other?.top ?? sessions.top);
-	const bottom = Math.min(sessions.bottom, other?.bottom ?? sessions.bottom);
+/** The vertical extent that a part shares with the part beside it, or its own without one. */
+function intersect(part: DOMRect, other: DOMRect | undefined): IVerticalExtent | undefined {
+	const top = Math.max(part.top, other?.top ?? part.top);
+	const bottom = Math.min(part.bottom, other?.bottom ?? part.bottom);
 	return bottom > top ? { top, bottom } : undefined;
 }
 

@@ -20,7 +20,7 @@
 	position: absolute;
 	display: flex;
 	flex-direction: column;
-	width: 16px;
+	width: 14px;
 	box-sizing: border-box;
 	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
 	border-radius: var(--vscode-cornerRadius-circle);
@@ -30,11 +30,10 @@
 }
 
 .monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment {
-	position: relative;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	height: 24px;
+	height: 20px;
 	margin: 0;
 	padding: 0;
 	border: none;
@@ -79,20 +78,4 @@
 /* Two overlapping chevrons read as a double chevron. */
 .monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon + .codicon {
 	margin-left: -7px;
-}
-
-/* Cut out of the tab's edge, like the link badge of the title bar's layout toggles. */
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-link {
-	position: absolute;
-	top: -5px;
-	right: -6px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 11px;
-	height: 11px;
-	border-radius: var(--vscode-cornerRadius-circle);
-	background-color: var(--vscode-agentsPanel-background);
-	font-size: 9px;
-	pointer-events: none;
 }

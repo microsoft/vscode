@@ -16,7 +16,7 @@ import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullHoverService } from '../../../platform/hover/test/browser/nullHoverService.js';
 import { MockContextKeyService, MockKeybindingService } from '../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../../workbench/services/layout/browser/layoutService.js';
 import { getLayoutEdgeTabs, ILayoutEdgeTab, ILayoutEdgeTabsState, LayoutEdgeTabs } from '../../browser/layoutEdgeTabs.contribution.js';
@@ -26,25 +26,27 @@ import { IAgentWorkbenchLayoutService, SidePaneWidth } from '../../browser/workb
 suite('Sessions - Layout edge tabs', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('a single chevron swaps the side pane width and a double chevron closes or opens it wide, with links where the Sessions list follows', () => {
-		const describe = (tab: ILayoutEdgeTab) => `${tab.edge ? 'edge' : 'boundary'}: ${tab.segments.map(segment => segment.action + (segment.linked ? ' (linked)' : '')).join(', ')}`;
-		const tabs = (state: ILayoutEdgeTabsState) => {
-			const { left, right } = getLayoutEdgeTabs(state);
+	test('a single chevron moves a boundary one stop and a double chevron all the way, with links where the Sessions list follows', () => {
+		const describe = (tab: ILayoutEdgeTab | undefined) => tab ? `${tab.edge ? 'edge' : 'boundary'}: ${tab.segments.map(segment => segment.action + (segment.linked ? ' (linked)' : '')).join(', ')}` : 'none';
+		const tabs = (state: Partial<ILayoutEdgeTabsState>) => {
+			const { left, right } = getLayoutEdgeTabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneShowsEditor: false, sidePaneMaximized: false, sidePaneWidth: undefined, linked: false, ...state });
 			return { left: describe(left), right: describe(right) };
 		};
 
 		assert.deepStrictEqual({
-			sessionsListAndChat: tabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneWidth: undefined, linked: false }),
-			sessionsListAndChatLinked: tabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneWidth: undefined, linked: true }),
-			wideSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneWidth: 'wide', linked: true }),
-			narrowSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneWidth: 'narrow', linked: true }),
-			allPartsWithoutRoomToSwap: tabs({ sessionsListVisible: true, sidePaneVisible: true, sidePaneWidth: undefined, linked: true }),
+			sessionsListAndChat: tabs({}),
+			sessionsListAndChatLinked: tabs({ linked: true }),
+			wideSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneWidth: 'wide', linked: true }),
+			narrowSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneWidth: 'narrow', linked: true }),
+			detailsOnly: tabs({ sidePaneVisible: true, linked: true }),
+			maximizedSidePane: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneMaximized: true, linked: true }),
 		}, {
 			sessionsListAndChat: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel, openSidePanelWide' },
 			sessionsListAndChatLinked: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel (linked), openSidePanelWide (linked)' },
-			wideSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: widenChat, closeSidePanel (linked)' },
-			narrowSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: widenSidePanel, closeSidePanel (linked)' },
-			allPartsWithoutRoomToSwap: { left: 'boundary: hideSessionsList', right: 'boundary: closeSidePanel' },
+			wideSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenChat, closeSidePanel (linked)' },
+			narrowSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenSidePanel, closeSidePanel (linked)' },
+			detailsOnly: { left: 'boundary: hideSessionsList', right: 'boundary: closeSidePanel' },
+			maximizedSidePane: { left: 'none', right: 'edge: restoreSidePanel, closeSidePanel' },
 		});
 	});
 
@@ -62,7 +64,7 @@ suite('Sessions - Layout edge tabs', () => {
 			[Parts.SESSIONS_PART, createPart(280, 420)],
 			[Parts.EDITOR_PART, createPart(700, 300)],
 		]);
-		const state = { sessionsListVisible: true, sidePaneVisible: true, sidePaneWidth: 'wide' as SidePaneWidth | undefined };
+		const state = { sessionsListVisible: true, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneMaximized: false, sidePaneWidth: 'wide' as SidePaneWidth | undefined };
 		const calls: string[] = [];
 
 		const layoutService = new class extends mock<IAgentWorkbenchLayoutService>() {
@@ -76,12 +78,17 @@ suite('Sessions - Layout edge tabs', () => {
 				return part === undefined ? container : parts.get(part);
 			}
 			override isVisible(part: Parts): boolean {
-				return part !== Parts.SIDEBAR_PART || state.sessionsListVisible;
+				switch (part) {
+					case Parts.SIDEBAR_PART: return state.sessionsListVisible;
+					case Parts.SESSIONS_PART: return !state.sidePaneMaximized;
+					case Parts.EDITOR_PART: return state.sidePaneShowsEditor;
+					default: return true;
+				}
 			}
 			override isSidePaneVisible(): boolean { return state.sidePaneVisible; }
 			override getSidePaneWidth(): SidePaneWidth | undefined { return state.sidePaneWidth; }
 			override setSidePaneWidth(width: SidePaneWidth): void { calls.push(`setSidePaneWidth: ${width}`); }
-			override isEditorMaximized(): boolean { return false; }
+			override isEditorMaximized(): boolean { return state.sidePaneMaximized; }
 		};
 		const commandService = new class extends mock<ICommandService>() {
 			override executeCommand<R>(commandId: string): Promise<R | undefined> {
@@ -98,7 +105,7 @@ suite('Sessions - Layout edge tabs', () => {
 
 	test('places each tab on its boundary of the chat, or at an edge of the chat while the part beyond it is hidden, at the chosen position', async () => {
 		const { tabs, parts, state, configurationService, leftTab, rightTab } = createTabs();
-		const describe = (tab: HTMLElement) => ({
+		const describe = (tab: HTMLElement) => tab.classList.contains('hidden') ? 'hidden' : ({
 			left: tab.style.left,
 			top: tab.style.top,
 			segments: [...tab.querySelectorAll('.sessions-layout-edge-tab-segment')].map(segment => segment.getAttribute('aria-label')),
@@ -121,28 +128,36 @@ suite('Sessions - Layout edge tabs', () => {
 		parts.get(Parts.SESSIONS_PART)!.style.cssText = 'position: absolute; left: 280px; top: 40px; width: 720px; height: 560px;';
 		await configurationService.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, true);
 		const sessionsListAndChatLinked = await placed('middle');
+		// A maximized side pane covers the Sessions list and the chat.
+		Object.assign(state, { sessionsListVisible: false, sidePaneVisible: true, sidePaneMaximized: true });
+		parts.get(Parts.EDITOR_PART)!.style.cssText = 'position: absolute; left: 0; top: 40px; width: 1000px; height: 560px;';
+		const maximized = await placed('middle');
 
-		// 16px wide tabs centered on the boundaries at 280px and 700px of a chat from 40px to 600px; 24px per segment.
-		assert.deepStrictEqual({ middle, top, bottom, chatOnly, sessionsListAndChatLinked }, {
+		// 14px wide tabs centered on the boundaries at 280px and 700px of a chat from 40px to 600px; 20px per segment.
+		assert.deepStrictEqual({ middle, top, bottom, chatOnly, sessionsListAndChatLinked, maximized }, {
 			middle: {
-				left: { left: '272px', top: '308px', segments: ['Hide Sessions List'] },
-				right: { left: '692px', top: '296px', segments: ['Widen Chat', 'Close Side Panel'] },
+				left: { left: '273px', top: '310px', segments: ['Hide Sessions List'] },
+				right: { left: '693px', top: '290px', segments: ['Maximize Side Panel', 'Widen Chat', 'Close Side Panel'] },
 			},
 			top: {
-				left: { left: '272px', top: '88px', segments: ['Hide Sessions List'] },
-				right: { left: '692px', top: '88px', segments: ['Widen Chat', 'Close Side Panel'] },
+				left: { left: '273px', top: '88px', segments: ['Hide Sessions List'] },
+				right: { left: '693px', top: '88px', segments: ['Maximize Side Panel', 'Widen Chat', 'Close Side Panel'] },
 			},
 			bottom: {
-				left: { left: '272px', top: '552px', segments: ['Hide Sessions List'] },
-				right: { left: '692px', top: '528px', segments: ['Widen Chat', 'Close Side Panel'] },
+				left: { left: '273px', top: '556px', segments: ['Hide Sessions List'] },
+				right: { left: '693px', top: '516px', segments: ['Maximize Side Panel', 'Widen Chat', 'Close Side Panel'] },
 			},
 			chatOnly: {
-				left: { left: '0px', top: '308px', segments: ['Show Sessions List'] },
-				right: { left: '984px', top: '296px', segments: ['Open Side Panel', 'Open Side Panel Wide'] },
+				left: { left: '0px', top: '310px', segments: ['Show Sessions List'] },
+				right: { left: '986px', top: '300px', segments: ['Open Side Panel', 'Open Side Panel Wide'] },
 			},
 			sessionsListAndChatLinked: {
-				left: { left: '272px', top: '308px', segments: ['Hide Sessions List'] },
-				right: { left: '984px', top: '296px', segments: ['Open Side Panel. Linked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Side Panel Wide. Linked to the Sessions list: opening the side panel hides the Sessions list.'] },
+				left: { left: '273px', top: '310px', segments: ['Hide Sessions List'] },
+				right: { left: '986px', top: '300px', segments: ['Open Side Panel. Linked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Side Panel Wide. Linked to the Sessions list: opening the side panel hides the Sessions list.'] },
+			},
+			maximized: {
+				left: 'hidden',
+				right: { left: '0px', top: '300px', segments: ['Restore Side Panel', 'Close Side Panel'] },
 			},
 		});
 	});
@@ -154,12 +169,14 @@ suite('Sessions - Layout edge tabs', () => {
 			await timeout(0);
 		};
 
-		await clickSegment(1);
+		await clickSegment(0);
+		await clickSegment(2);
 		Object.assign(state, { sidePaneVisible: false, sidePaneWidth: undefined });
 		tabs.layout();
 		await clickSegment(1);
 
 		assert.deepStrictEqual(calls, [
+			MAXIMIZE_EDITOR_AREA_COMMAND_ID,
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
 			'setSidePaneWidth: wide',
