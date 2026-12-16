@@ -137,8 +137,11 @@ suite('ChatPlanReviewPart', () => {
 				onSubmit?.();
 			}
 		};
-		widget = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
-		mainWindow.document.body.appendChild(widget.domNode);
+		const created = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
+		mainWindow.document.body.appendChild(created.domNode);
+		// A test can create several widgets, and teardown only removes the last one from the page.
+		store.add(toDisposable(() => created.domNode.remove()));
+		widget = created;
 		return widget;
 	}
 
