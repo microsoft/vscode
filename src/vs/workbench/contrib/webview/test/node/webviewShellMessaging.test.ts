@@ -329,6 +329,104 @@ suite('Webview shell messaging', () => {
 		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
 	});
 
+	test('reports with a forwarded wheel event whether the content has room to scroll for it', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const startMarker = '// #region Wheel forwarding';
+		const endMarker = '// #endregion Wheel forwarding';
+		const start = html.indexOf(startMarker);
+		const end = html.indexOf(endMarker, start + startMarker.length);
+		assert.ok(start !== -1 && end > start, 'Wheel forwarding markers must delimit the preload handler');
+		const messages: { readonly scrollsContent: boolean; readonly timeStamp: number }[] = [];
+		const handleWheel: (event: { readonly deltaY: number; readonly timeStamp: number; readonly currentTarget: object; composedPath(): object[] }) => void = new Function('hostMessaging', 'isHandlingScroll', `${html.slice(start + startMarker.length, end)}\nreturn handleWheel;`)(
+			{ postMessage: (_channel: string, data: { readonly scrollsContent: boolean; readonly timeStamp: number }) => messages.push(data) },
+			false,
+		);
+
+		class FakeElement {
+			scrollTop = 0;
+			readonly style: { readonly overflowY: string; readonly display: string; readonly flexDirection: string; readonly overscrollBehaviorY: string };
+
+			/**
+			 * @param endsScrollChainAt Keeps the element at this offset and makes it contain its overscroll.
+			 */
+			constructor(overflowY: string, readonly scrollHeight: number, readonly clientHeight: number, readonly isReversed = false, readonly endsScrollChainAt?: number) {
+				this.style = { overflowY, display: isReversed ? 'flex' : 'block', flexDirection: isReversed ? 'column-reverse' : 'row', overscrollBehaviorY: endsScrollChainAt === undefined ? 'auto' : 'contain' };
+			}
+
+			/** Scrolls as far from the top as `progress`, which is 0 at the top and 1 at the bottom. */
+			scrollTo(progress: number): void {
+				const range = this.scrollHeight - this.clientHeight;
+				this.scrollTop = this.endsScrollChainAt ?? (this.isReversed ? range * (progress - 1) : range * progress);
+			}
+		}
+
+		/**
+		 * Whether a wheel event at the top, in the middle and at the bottom of the scroll range is reported to scroll
+		 * the content, for a document as tall as `documentHeight` in a frame 100 high with the given elements around
+		 * the target of the event.
+		 */
+		const scrollsContent = (documentHeight: number, rootOverflowY: string, bodyOverflowY: string | FakeElement, ...ancestors: FakeElement[]) => {
+			const documentElement = new FakeElement(rootOverflowY, documentHeight, 100);
+			const body = bodyOverflowY instanceof FakeElement ? bodyOverflowY : new FakeElement(bodyOverflowY, documentHeight, documentHeight);
+			const contentWindow = {
+				Element: FakeElement,
+				performance: { timeOrigin: 1000 },
+				document: { documentElement, body, scrollingElement: documentElement },
+				getComputedStyle: (element: FakeElement) => element.style,
+			};
+			return [0, 0.5, 1].map(progress => {
+				for (const scroller of [documentElement, ...ancestors]) {
+					scroller.scrollTo(progress);
+				}
+				return [-10, 10, 0].map(deltaY => {
+					messages.length = 0;
+					handleWheel({
+						deltaY,
+						timeStamp: 5,
+						currentTarget: contentWindow,
+						composedPath: () => [new FakeElement('visible', 0, 0), ...ancestors, body, documentElement, {}, contentWindow],
+					});
+					// Events are timed since the Unix epoch rather than since their window was created.
+					assert.strictEqual(messages[0].timeStamp, 1005);
+					return messages[0].scrollsContent ? (deltaY < 0 ? 'up' : deltaY > 0 ? 'down' : 'none') : undefined;
+				}).filter(direction => direction !== undefined).join('+');
+			});
+		};
+
+		assert.deepStrictEqual({
+			// The document of a tall Mermaid diagram in chat: only the document scrolls, around a clipping wrapper.
+			tallDocument: scrollsContent(500, 'visible', 'visible', new FakeElement('hidden', 500, 500)),
+			shortDocument: scrollsContent(100, 'visible', 'visible', new FakeElement('hidden', 100, 100)),
+			almostFittingDocument: scrollsContent(101, 'visible', 'visible'),
+			clippedDocument: scrollsContent(500, 'hidden', 'visible'),
+			documentClippedByBody: scrollsContent(500, 'visible', 'hidden'),
+			documentScrolledByBody: scrollsContent(500, 'visible', 'auto'),
+			documentWithReversedBody: scrollsContent(500, 'visible', new FakeElement('visible', 500, 500, true)),
+			scrollableElement: scrollsContent(100, 'visible', 'visible', new FakeElement('auto', 300, 50)),
+			reversedScrollableElement: scrollsContent(100, 'visible', 'visible', new FakeElement('auto', 300, 50, true)),
+			clippingElement: scrollsContent(100, 'visible', 'visible', new FakeElement('hidden', 300, 50)),
+			scrollableElementInClippedDocument: scrollsContent(500, 'hidden', 'visible', new FakeElement('scroll', 300, 50)),
+			elementAtItsEndThatEndsScrollChain: scrollsContent(500, 'visible', 'visible', new FakeElement('auto', 300, 50, false, 250)),
+			clippingElementThatEndsScrollChain: scrollsContent(500, 'visible', 'visible', new FakeElement('hidden', 50, 50, false, 0)),
+		}, {
+			tallDocument: ['down', 'up+down', 'up'],
+			shortDocument: ['', '', ''],
+			almostFittingDocument: ['', 'up', 'up'],
+			clippedDocument: ['', '', ''],
+			documentClippedByBody: ['', '', ''],
+			documentScrolledByBody: ['down', 'up+down', 'up'],
+			documentWithReversedBody: ['down', 'up+down', 'up'],
+			scrollableElement: ['down', 'up+down', 'up'],
+			reversedScrollableElement: ['down', 'up+down', 'up'],
+			clippingElement: ['', '', ''],
+			scrollableElementInClippedDocument: ['down', 'up+down', 'up'],
+			elementAtItsEndThatEndsScrollChain: ['up', 'up', 'up'],
+			clippingElementThatEndsScrollChain: ['', '', ''],
+		});
+	});
+
 	test('matches the preload script CSP hash', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');

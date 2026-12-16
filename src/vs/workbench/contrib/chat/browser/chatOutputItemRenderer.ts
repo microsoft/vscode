@@ -19,7 +19,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { ExtensionKeyedWebviewOriginStore, IWebview, IWebviewService, WebviewContentPurpose } from '../../../contrib/webview/browser/webview.js';
+import { ExtensionKeyedWebviewOriginStore, IWebview, IWebviewService, IWebviewWheelEvent, WebviewContentPurpose } from '../../../contrib/webview/browser/webview.js';
 import { IExtensionService, isProposedApiEnabled } from '../../../services/extensions/common/extensions.js';
 import { ExtensionsRegistry, IExtensionPointUser } from '../../../services/extensions/common/extensionsRegistry.js';
 import { IChatWidgetService } from './chat.js';
@@ -251,8 +251,180 @@ export class ChatOutputRendererService extends Disposable implements IChatOutput
 	}
 }
 
+/** How long a pause ends a wheel gesture that scrolled the content of a webview. */
+const CONTENT_SCROLL_GESTURE_TIMEOUT_MS = 300;
+/** How long after the content last scrolled the rest of a gesture can be trackpad inertia. */
+const INERTIA_DETECTION_DELAY_MS = 400;
+/** Inertia emits wheel events rapidly, so a short pause ends the gesture. */
+const INERTIA_TIMEOUT_MS = 50;
+/**
+ * A gesture is taken to be inertia when it got slower from each of its most recent periods of this length to the
+ * next. Its speed is taken over periods rather than from single wheel events, whose times and deltas are not exact
+ * and which follow each other at a rate that depends on the display. It takes more than three periods to tell
+ * slowing down steadily from slowing down once, which is part of two periods at most.
+ */
+const INERTIA_DECELERATION_PERIOD_MS = 50;
+const INERTIA_DECELERATION_PERIODS = 4;
+/** How much of its speed inertia keeps from one period to the next, at most. */
+const INERTIA_DECELERATION_RATIO = 0.93;
+/** How long a gesture is still taken to be inertia: the first wheel events of a new gesture are not always faster than inertia yet. */
+const INERTIA_HOLD_MS = 150;
+/** How much faster than inertia a wheel event must be to start a new gesture: as a ratio and, on top of it, in pixels per millisecond. */
+const NEW_GESTURE_SPEED_RATIO = 1.25;
+const NEW_GESTURE_SPEED_THRESHOLD = 0.5;
+
+interface IWebviewContentScrollGestureState {
+	/** When the content last scrolled. */
+	contentScrolledAt: number;
+	lastEventAt: number;
+	/** When a wheel event last had a delta: the next delta took the time since then. */
+	lastDeltaAt: number;
+	expiresAt: number;
+	/** Until when the gesture is taken to be inertia, and at which signed speed in pixels per millisecond. */
+	inertia: { readonly until: number; readonly speed: number } | undefined;
+	/** The most recent wheel events with a delta, and the time that each delta took. */
+	readonly deltas: { readonly time: number; readonly deltaY: number; readonly elapsed: number }[];
+}
+
+/**
+ * Tells whether wheel events in a webview belong to a gesture that scrolls the content of the webview. As in a
+ * browser, such a gesture keeps belonging to the content when it reaches the end of the content, until a pause
+ * or, during trackpad inertia, a wheel event that is faster again starts a new gesture.
+ *
+ * Time alone does not tell inertia from input that goes on at the end of the content: inertia slows down
+ * steadily, which is what the most recent wheel events are checked for. Without that, only a pause starts a
+ * new gesture.
+ */
+class WebviewContentScrollGesture {
+
+	private state: IWebviewContentScrollGestureState | undefined;
+
+	/**
+	 * @returns Whether the wheel event belongs to a gesture that scrolls the content.
+	 */
+	accept(e: IWebviewWheelEvent): boolean {
+		const now = e.timeStamp;
+		if (this.state && now < this.state.lastEventAt) {
+			// Time does not go backwards within a gesture.
+			this.state = undefined;
+		}
+
+		if (e.scrollsContent) {
+			if (!this.state || now >= this.state.expiresAt) {
+				this.state = { contentScrolledAt: now, lastEventAt: now, lastDeltaAt: now, expiresAt: now, inertia: undefined, deltas: [] };
+			}
+			this.state.contentScrolledAt = now;
+			this.state.expiresAt = now + CONTENT_SCROLL_GESTURE_TIMEOUT_MS;
+			this.state.inertia = undefined;
+			this.record(this.state, e);
+			return true;
+		}
+		if (!this.state) {
+			return false;
+		}
+
+		if (now - this.state.contentScrolledAt > INERTIA_DETECTION_DELAY_MS) {
+			const speed = this.getDeceleratingSpeed(this.state, now);
+			if (speed !== undefined) {
+				this.state.inertia = { until: now + INERTIA_HOLD_MS, speed };
+			}
+		}
+		const inertia = this.state.inertia && now <= this.state.inertia.until ? this.state.inertia : undefined;
+		const speed = this.getSpeed(this.state, e);
+		const isNewGesture = !!inertia && speed !== undefined && this.isFaster(speed, inertia.speed);
+		if (now >= this.state.expiresAt || isNewGesture) {
+			this.state = undefined;
+			return false;
+		}
+
+		this.state.expiresAt = now + (inertia ? INERTIA_TIMEOUT_MS : CONTENT_SCROLL_GESTURE_TIMEOUT_MS);
+		this.record(this.state, e);
+		return true;
+	}
+
+	/**
+	 * The signed speed of a wheel event and the one before it, as a single wheel event that follows another one
+	 * closely seems to be faster than it is.
+	 */
+	private getSpeed(state: IWebviewContentScrollGestureState, e: IWebviewWheelEvent): number | undefined {
+		const elapsed = e.timeStamp - state.lastDeltaAt;
+		if (e.deltaY === 0 || elapsed <= 0) {
+			return undefined;
+		}
+		const previous = state.deltas.at(-1);
+		return previous && Math.sign(previous.deltaY) === Math.sign(e.deltaY)
+			? (e.deltaY + previous.deltaY) / (elapsed + previous.elapsed)
+			: e.deltaY / elapsed;
+	}
+
+	/**
+	 * Inertia can emit wheel events without a delta and several wheel events can share a time, neither of which
+	 * says anything about the speed of the gesture.
+	 */
+	private record(state: IWebviewContentScrollGestureState, e: IWebviewWheelEvent): void {
+		const now = e.timeStamp;
+		state.lastEventAt = now;
+		if (e.deltaY === 0) {
+			return;
+		}
+		const elapsed = now - state.lastDeltaAt;
+		state.lastDeltaAt = now;
+		if (elapsed > 0) {
+			state.deltas.push({ time: now, deltaY: e.deltaY, elapsed });
+		}
+		while (state.deltas.length && state.deltas[0].time <= now - INERTIA_DECELERATION_PERIOD_MS * INERTIA_DECELERATION_PERIODS) {
+			state.deltas.shift();
+		}
+	}
+
+	/**
+	 * The signed speed of the most recent period before a time, if the gesture kept its direction and got slower
+	 * from each of the most recent periods to the next.
+	 */
+	private getDeceleratingSpeed(state: IWebviewContentScrollGestureState, now: number): number | undefined {
+		const periods = Array.from({ length: INERTIA_DECELERATION_PERIODS }, () => ({ deltaY: 0, elapsed: 0 }));
+		for (const delta of state.deltas) {
+			// The most recent period comes last.
+			const period = periods[INERTIA_DECELERATION_PERIODS - 1 - Math.floor((now - delta.time) / INERTIA_DECELERATION_PERIOD_MS)];
+			if (period) {
+				period.deltaY += delta.deltaY;
+				period.elapsed += delta.elapsed;
+			}
+		}
+		if (periods.some(period => period.elapsed === 0)) {
+			return undefined;
+		}
+
+		const speeds = periods.map(period => period.deltaY / period.elapsed);
+		for (let i = 1; i < speeds.length; i++) {
+			if (Math.sign(speeds[i]) !== Math.sign(speeds[0]) || Math.abs(speeds[i]) > Math.abs(speeds[i - 1]) * INERTIA_DECELERATION_RATIO) {
+				return undefined;
+			}
+		}
+		return speeds[speeds.length - 1];
+	}
+
+	/**
+	 * Whether a wheel event is faster than inertia by more than inertia varies, or goes the other way.
+	 */
+	private isFaster(speed: number, inertiaSpeed: number): boolean {
+		return Math.sign(speed) === Math.sign(inertiaSpeed)
+			? Math.abs(speed) > Math.abs(inertiaSpeed) * NEW_GESTURE_SPEED_RATIO + NEW_GESTURE_SPEED_THRESHOLD
+			: Math.abs(speed) > NEW_GESTURE_SPEED_THRESHOLD;
+	}
+}
+
+/**
+ * Scrolls the chat widget for wheel events in a webview, except for those of a gesture that scrolls the content
+ * of the webview.
+ */
 export function delegateWebviewScrollToChatWidget(webview: IWebview, chatSessionResource: URI, chatWidgetService: IChatWidgetService): IDisposable {
+	const contentGesture = new WebviewContentScrollGesture();
+
 	return webview.onDidWheel(e => {
+		if (contentGesture.accept(e)) {
+			return;
+		}
 		chatWidgetService.getWidgetBySessionResource(chatSessionResource)?.delegateScrollFromMouseWheelEvent({
 			...e,
 			preventDefault: () => { },

@@ -84,6 +84,10 @@ class MermaidChatOutputRenderer implements vscode.ChatOutputRenderer {
 					.mermaid {
 						visibility: hidden;
 					}
+					/* Mermaid keeps its tooltip in the body while hidden, below the diagram or where it last showed, where it could make the document scroll. */
+					.mermaidTooltip[style*="opacity: 0;"] {
+						display: none !important;
+					}
 					.mermaid.rendered {
 						visibility: visible;
 					}
