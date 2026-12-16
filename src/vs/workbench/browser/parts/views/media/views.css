@@ -334,9 +334,13 @@
 	position: absolute;
 	top: 0px;
 	bottom: 0;
-	right: 2px;
+	right: 0px;
 	display: flex;
 	align-items: center;
+}
+
+.viewpane-filter.debug-console-filter > .viewpane-filter-controls {
+	right: 2px;
 }
 
 .viewpane-filter-container > .viewpane-filter > .viewpane-filter-controls > .viewpane-filter-badge {
