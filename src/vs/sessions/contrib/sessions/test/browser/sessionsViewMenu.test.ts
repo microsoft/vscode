@@ -38,7 +38,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
-import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
@@ -50,11 +50,12 @@ import { findOnboardingTarget } from '../../../../../workbench/contrib/onboardin
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { ChatEntitlementContextKeys } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { sessionsListConfigurationProperties } from '../../../../../workbench/contrib/sessions/browser/sessionsConfiguration.js';
 import { IAgentHostSessionsProvider, LocalAgentHostRegistration } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
-import { AutomationSessionsListMode, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { AutomationSessionsListMode, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISession, ISessionChangeset, ISessionChangesetOperation, ISessionEnvironment, ISessionWorkspace, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionAttentionService, IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -968,6 +969,93 @@ suite('Sessions - View Menu', () => {
 		});
 	});
 
+	test('high priority is available by default in Inbox Mode and is hidden when disabled', async () => {
+		const sessions = ['older', 'newer'].map((id, index) => buildTestSession({ id, title: id, minutesAgo: 1 - index, status: SessionStatus.NeedsInput }).session);
+		const harness = createListHarness(store, sessions);
+		const services = harness.instantiationService;
+		const configuration = services.get(IConfigurationService) as TestConfigurationService;
+		await configuration.setUserConfiguration(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING].default);
+		const context = store.add(new ContextKeyService(configuration));
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		const grouping = SessionsViewGroupingContext.bindTo(context);
+		grouping.set(SessionsGrouping.Inbox);
+		services.stub(IContextKeyService, context);
+		services.stub(ISessionsListModelService, store.add(services.createInstance(SessionsListModelService)));
+		services.stub(IMenuService, store.add(services.createInstance(MenuService)));
+		services.stub(ICommandService, 'executeCommand', async (id: string, ...args: unknown[]) => CommandsRegistry.getCommand(id)!.handler(services, ...args));
+		let menu: IContextMenuDelegate | undefined;
+		services.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { menu = delegate; } });
+		const opened: URI[] = [];
+		const list = store.add(services.createInstance(TestSessionsList, harness.createContainer(), {
+			grouping: () => grouping.get() === SessionsGrouping.Inbox ? SessionsGrouping.Inbox : SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: resource => { opened.push(resource); },
+		}));
+		list.layout(600, 400);
+		const action = () => {
+			list.getItemRow({ session: sessions[0].resource })!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			return menu!.getActions().find(a => a.id === 'sessionsViewPane.toggleInboxHighPriority');
+		};
+		const flags = () => sessions.map(session => {
+			const row = list.getItemRow({ session: session.resource })!;
+			return [!!row.querySelector('.session-high-priority'), !!row.getAttribute('aria-label')?.includes('high priority')];
+		});
+		const enable = async (value: boolean) => {
+			const key = SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING;
+			await configuration.setUserConfiguration(key, value);
+			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: id => id === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
+		};
+		const mark = action()!;
+		await mark.run();
+		await retry(async () => {
+			const inbox = list.getTreeSnapshot().find(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou);
+			assert.deepStrictEqual(inbox?.children?.flatMap(child => child.type === 'session' ? [child.session.sessionId] : []), ['older', 'newer']);
+		}, 10, 100);
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		const mixed = action()!;
+		await mixed.run();
+		const marked = flags();
+		list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
+		const item = { session: sessions[1].resource };
+		const row = list.getItemRow(item)!;
+		const flag = row.querySelector<HTMLElement>('.session-high-priority')!;
+		const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar')!;
+		const flagInset = () => row.getBoundingClientRect().right - flag.getBoundingClientRect().right;
+		const restingFlagInset = flagInset();
+		const restingToolbarWidth = toolbar.getBoundingClientRect().width;
+		list.setFocusedItem(item);
+		list.focus();
+		const focusedToolbar = toolbar.getBoundingClientRect();
+		const focusedFlag = flag.getBoundingClientRect();
+		assert.deepStrictEqual({
+			restingToolbarWidth, actionsBeforeFlag: focusedToolbar.width > 0 && focusedToolbar.right <= focusedFlag.left,
+			keepsRightEdge: flagInset() === restingFlagInset,
+		}, { restingToolbarWidth: 0, actionsBeforeFlag: true, keepsRightEdge: true });
+		const inlineRemove = flag.querySelector<HTMLElement>('[role="button"][aria-label="Remove High Priority"]')!;
+		inlineRemove.focus();
+		inlineRemove.click();
+		await retry(async () => assert.deepStrictEqual({ flags: flags(), opened, treeFocused: getActiveElement()?.getAttribute('role') }, {
+			flags: [[true, true], [false, false]], opened: [], treeFocused: 'tree',
+		}), 10, 100);
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		await action()!.run();
+		await enable(false);
+		const disabled = { label: action()?.label, flags: flags() };
+		await enable(true);
+		grouping.set(SessionsGrouping.Date);
+		list.update();
+		list.setFocusedItem({ session: sessions[0].resource });
+		const outsideInbox = { label: action()?.label, flags: flags() };
+		grouping.set(SessionsGrouping.Inbox);
+		list.update();
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		const remove = action()!;
+		await remove.run();
+		assert.deepStrictEqual({ mark: mark.label, mixed: mixed.label, marked, disabled, outsideInbox, remove: remove.label, cleared: flags() }, {
+			mark: 'Mark as High Priority', mixed: 'Mark as High Priority', marked: [[true, true], [true, true]],
+			disabled: { label: undefined, flags: [[false, false], [false, false]] }, outsideInbox: { label: undefined, flags: [[false, false], [false, false]] },
+			remove: 'Remove High Priority', cleared: [[false, false], [false, false]],
+		});
+	});
+
 	test('bulk Acknowledge quietly changes local Inbox triage without changing read or archive state', async () => {
 		const sessions = [
 			...['unread', 'read', 'held'].map(id => buildTestSession({ id, title: id, isRead: id === 'read' }).session),
@@ -1472,43 +1560,67 @@ suite('Sessions - View Menu', () => {
 		});
 	});
 
-	test('inbox snooze handles cancellation, timed presets, and validated custom dates', async () => {
+	// Local midday mid-month, so the picker's quarter-hour rounding never moves its calendar to another month.
+	test('inbox snooze handles cancellation, timed presets, and custom dates from the calendar', () => runWithFakedTimers({ useFakeTimers: true, startTime: new Date(2030, 4, 15, 12, 0).getTime() }, async () => {
 		const session = buildTestSession({ id: 'first', title: 'First' }).session;
 		const harness = createListHarness(store, [session]);
 		const model = store.add(harness.instantiationService.createInstance(SessionsListModelService));
 		harness.instantiationService.stub(ISessionsListModelService, model);
 		harness.instantiationService.stub(IViewsService, upcastPartial<IViewsService>({}), 'getViewWithId', () => undefined);
+		const container = mainWindow.document.body.appendChild($('div'));
+		store.add(toDisposable(() => container.remove()));
 		let choice: string | undefined;
-		let input: string | undefined = undefined;
-		const validation: (string | undefined | null)[] = [];
+		let shown = new DeferredPromise<void>();
+		let title: string | undefined;
 		harness.instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({}), 'pick', async (items: IQuickPickItem[]) => items.find(item => item.label === choice));
-		harness.instantiationService.stub(IQuickInputService, 'input', async (options: IInputOptions) => {
-			for (const value of ['not a date', '2000-01-01 09:00', '2099-02-30 09:00', '2099-12-01 09:00']) {
-				const result = await options.validateInput!(value);
-				validation.push(typeof result === 'object' && result ? result.content : result);
-			}
-			return input;
+		harness.instantiationService.stub(IQuickInputService, 'createQuickWidget', () => {
+			const onDidHide = store.add(new Emitter<IQuickInputHideEvent>());
+			const widget = upcastPartial<IQuickWidget>({
+				onDidHide: onDidHide.event,
+				show: () => {
+					title = widget.title;
+					container.appendChild(widget.widget as HTMLElement);
+					shown.complete();
+				},
+				hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
+				dispose: () => container.replaceChildren(),
+			});
+			return widget;
 		});
 		const run = () => CommandsRegistry.getCommand('sessionsViewPane.inboxSnooze')!.handler(harness.instantiationService, session);
+		const runCustom = async (interact: (snooze: HTMLElement, cancel: HTMLElement) => void) => {
+			shown = new DeferredPromise<void>();
+			choice = 'Pick a Date and Time...';
+			const result = run();
+			await shown.p;
+			const [snooze, cancel] = container.querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button');
+			interact(snooze, cancel);
+			await result;
+		};
 		await run();
 		const cancelled = model.getInboxState(session);
 		choice = 'Tomorrow Morning';
-		const now = new Date();
 		await run();
 		const timed = model.getInboxState(session);
-		choice = 'Pick a Date and Time...';
-		await run();
+		await runCustom((_snooze, cancel) => cancel.click());
 		const cancelledCustom = model.getInboxState(session);
-		input = '2099-12-01 09:00';
-		await run();
-		assert.deepStrictEqual({ cancelled, timed, cancelledCustom, custom: model.getInboxState(session), validation: validation.map(Boolean), archived: session.isArchived.get() }, {
-			cancelled: undefined,
-			timed: { kind: 'snoozed', until: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9).getTime() },
-			cancelledCustom: timed,
-			custom: { kind: 'snoozed', until: new Date(2099, 11, 1, 9).getTime() },
-			validation: [true, true, true, false, true, true, true, false], archived: false,
+		await runCustom(snooze => {
+			container.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
+			[...container.querySelectorAll<HTMLElement>('[role="gridcell"]')].find(cell => cell.textContent === '15')!.click();
+			const time = container.querySelector('select')!;
+			time.selectedIndex = 38;
+			time.dispatchEvent(new InputEvent('change'));
+			snooze.click();
 		});
-	});
+		assert.deepStrictEqual({ cancelled, timed, cancelledCustom, custom: model.getInboxState(session), title, archived: session.isArchived.get() }, {
+			cancelled: undefined,
+			timed: { kind: 'snoozed', until: new Date(2030, 4, 16, 9).getTime() },
+			cancelledCustom: timed,
+			custom: { kind: 'snoozed', until: new Date(2030, 5, 15, 9, 30).getTime() },
+			title: 'Snooze Until',
+			archived: false,
+		});
+	}));
 
 	for (const minutes of [10, 30]) {
 		test(`inbox snooze for ${minutes} minutes applies the deadline to every selected session`, () => runWithFakedTimers({ useFakeTimers: true, startTime: new Date(2026, 10, 20, 23, 55).getTime() }, async () => {

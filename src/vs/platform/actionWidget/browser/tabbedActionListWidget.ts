@@ -169,8 +169,8 @@ export interface ITabbedActionListShowOptions<T> {
 	renderWidget?(container: HTMLElement): IDisposable;
 	/** Tab whose contents fix the popup's height, so switching tabs scrolls instead of resizing. */
 	readonly sizingTab?: string;
-	/** Remeasures the popup when its content mode changes, without dismissing it or changing its anchor side. */
-	readonly sizingKey?: string;
+	/** Budget the sizing tab's height for the rows, header and footer together, with room for controls even on short lists. */
+	readonly fixedBody?: { readonly minHeight: number };
 	/** Show the checked item's hover after the popup has been positioned. */
 	readonly showCheckedItemHover?: boolean;
 	/** Optional icon buttons rendered after the tabs. */
@@ -244,6 +244,7 @@ export class TabbedActionListWidget extends Disposable {
 	private _hideDetails: (() => void) | undefined;
 	private _focusItemAction: ((itemId: string, actionId: string) => boolean) | undefined;
 	private _focusItem: ((itemId: string) => boolean) | undefined;
+	private _getFocusedItemId: (() => string | undefined) | undefined;
 	private _detailsVisible = false;
 	/** Boxes and labels from the last render, so the next one can animate from them. */
 	private _previousTabBoxes: Map<string, ITabBox> | undefined;
@@ -254,7 +255,6 @@ export class TabbedActionListWidget extends Disposable {
 	private _fixedListHeight: number | undefined;
 	private _fixedPopupHeight: number | undefined;
 	private _hasMeasuredSizingTab = false;
-	private _sizingKey: string | undefined;
 	/** Side of the anchor the popup opened on, kept across tab swaps so it cannot jump sides. */
 	private _anchorPosition: AnchorPosition | undefined;
 
@@ -299,12 +299,6 @@ export class TabbedActionListWidget extends Disposable {
 			this._hasMeasuredSizingTab = false;
 			this._anchorPosition = undefined;
 		}
-		if (this._sizingKey !== options.sizingKey) {
-			this._fixedListHeight = undefined;
-			this._fixedPopupHeight = undefined;
-			this._hasMeasuredSizingTab = false;
-		}
-		this._sizingKey = options.sizingKey;
 
 		let activeTab = options.initialTab;
 		const popupDisposables = new DisposableStore();
@@ -642,7 +636,10 @@ export class TabbedActionListWidget extends Disposable {
 					options.anchor,
 				));
 				listRef = list;
-				const measureSizing = (sizing: ITabbedActionListBuildResult<T>) => list.computeHeightForItems(sizing.items, sizing.listOptions?.collapsedByDefault, sizing.listOptions) || undefined;
+				const measureSizing = (sizing: ITabbedActionListBuildResult<T>) => {
+					const height = list.computeHeightForItems(sizing.items, sizing.listOptions?.collapsedByDefault, sizing.listOptions);
+					return height ? Math.max(options.fixedBody?.minHeight ?? 0, height) : undefined;
+				};
 				this._focusItemAction = (itemId, actionId) => !body.inert && list.focusItemAction(itemId, actionId);
 				this._focusItem = itemId => {
 					if (body.inert) {
@@ -651,6 +648,7 @@ export class TabbedActionListWidget extends Disposable {
 					list.focusItemById(itemId);
 					return dom.isAncestorOfActiveElement(list.domNode);
 				};
+				this._getFocusedItemId = () => (list.getFocusedElement()?.item as { id?: string } | undefined)?.id;
 				// Rebuilding has to ask the consumer again, since what the popup shows can
 				// depend on state that changed while it stayed open.
 				this._refreshActiveList = refreshOptions => {
@@ -715,6 +713,7 @@ export class TabbedActionListWidget extends Disposable {
 					this._hideDetails = undefined;
 					this._focusItemAction = undefined;
 					this._focusItem = undefined;
+					this._getFocusedItemId = undefined;
 					this._detailsVisible = false;
 				}));
 
@@ -751,9 +750,13 @@ export class TabbedActionListWidget extends Disposable {
 					if (this._detailsVisible) {
 						return;
 					}
-					const contentHeight = this._fixedPopupHeight === undefined
-						? this._fixedListHeight
-						: Math.max(0, this._fixedPopupHeight - getChromeHeight(list.domNode));
+					let contentHeight = this._fixedListHeight;
+					if (this._fixedPopupHeight !== undefined) {
+						contentHeight = Math.max(0, this._fixedPopupHeight - getChromeHeight(list.domNode));
+					} else if (options.fixedBody && contentHeight !== undefined) {
+						const headerHeight = list.headerContainer ? dom.getTotalHeight(list.headerContainer) : 0;
+						contentHeight = Math.max(0, Math.min(contentHeight, list.viewportMaxHeight) - headerHeight - (footer?.offsetHeight ?? 0));
+					}
 					const width = list.layout(0, contentHeight);
 					widget.style.width = `${options.width ?? width}px`;
 					fitTabs();
@@ -1194,6 +1197,11 @@ export class TabbedActionListWidget extends Disposable {
 	/** Focuses a list row by its item's `id`. Returns whether the list took focus. */
 	focusItem(itemId: string): boolean {
 		return this._focusItem?.(itemId) ?? false;
+	}
+
+	/** The `id` of the item of the active list's focused row, which Enter would act on. */
+	get focusedItemId(): string | undefined {
+		return this._getFocusedItemId?.();
 	}
 
 	/** Renders the caller's empty body, or nothing when it declines to handle the empty tab. */

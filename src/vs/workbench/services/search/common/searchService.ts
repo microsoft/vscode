@@ -13,7 +13,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { randomChance } from '../../../../base/common/numbers.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { isNumber } from '../../../../base/common/types.js';
-import { URI, URI as uri } from '../../../../base/common/uri.js';
+import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -22,7 +22,7 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { EditorResourceAccessor, SideBySideEditor } from '../../../common/editor.js';
 import { IEditorService } from '../../editor/common/editorService.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
-import { DEFAULT_MAX_SEARCH_RESULTS, deserializeSearchError, FileMatch, IAITextQuery, ICachedSearchStats, IFileMatch, IFileQuery, IFileSearchStats, IFolderQuery, IProgressMessage, isAIKeyword, ISearchComplete, ISearchEngineStats, ISearchProgressItem, ISearchQuery, ISearchResultProvider, ISearchService, isFileMatch, isProgressMessage, ITextQuery, pathIncludedInQuery, getExcludeExceptionCounts, QueryType, SEARCH_RESULT_LANGUAGE_ID, SearchError, SearchErrorCode, SearchProviderType } from './search.js';
+import { createQueryResourceFilter, DEFAULT_MAX_SEARCH_RESULTS, deserializeSearchError, FileMatch, IAITextQuery, ICachedSearchStats, IFileMatch, IFileQuery, IFileSearchStats, IFolderQuery, IProgressMessage, isAIKeyword, ISearchComplete, ISearchEngineStats, ISearchProgressItem, ISearchQuery, ISearchResultProvider, ISearchService, isFileMatch, isProgressMessage, ITextQuery, getExcludeExceptionCounts, QueryType, SEARCH_RESULT_LANGUAGE_ID, SearchError, SearchErrorCode, SearchProviderType } from './search.js';
 import { getTextSearchMatchWithModelContext, editorMatchesToTextSearchResults } from './searchHelpers.js';
 
 export class SearchService extends Disposable implements ISearchService {
@@ -524,6 +524,7 @@ export class SearchService extends Disposable implements ISearchService {
 			}
 
 			const models = this.modelService.getModels();
+			const includesResource = createQueryResourceFilter(query);
 			models.forEach((model) => {
 				const resource = model.uri;
 				if (!resource) {
@@ -555,7 +556,7 @@ export class SearchService extends Disposable implements ISearchService {
 					return;
 				}
 
-				if (!this.matches(originalResource, query)) {
+				if (!includesResource(originalResource)) {
 					return; // respect user filters
 				}
 
@@ -583,10 +584,6 @@ export class SearchService extends Disposable implements ISearchService {
 			results: openEditorResults,
 			limitHit
 		};
-	}
-
-	private matches(resource: uri, query: ITextQuery): boolean {
-		return pathIncludedInQuery(query, resource.fsPath);
 	}
 
 	async clearCache(cacheKey: string): Promise<void> {

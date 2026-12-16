@@ -14,11 +14,11 @@ import { IConfigurationChangeEvent } from '../../../../../../platform/configurat
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { AGENTS_WINDOW_BANNER_DESCRIPTION_TREATMENT, AGENTS_WINDOW_BANNER_TITLE_TREATMENT, AgentsWindowGraphic, AgentsWindowGraphicDesign, renderAgentsWindowGraphic, resetAgentsWindowGraphicHidden } from '../../../browser/agentSessions/agentsWindowGraphic.js';
+import { AGENTS_WINDOW_BANNER_DESCRIPTION_TREATMENT, AGENTS_WINDOW_BANNER_TITLE_TREATMENT, AgentsWindowGraphic, AgentsWindowGraphicDesign, renderAgentsWindowGraphic, resetAgentsWindowGraphicState } from '../../../browser/agentSessions/agentsWindowGraphic.js';
 import { AgentsWindowGraphicVariant, AgentsWindowSectionStyle, ChatConfiguration } from '../../../common/constants.js';
 
 suite('AgentsWindowGraphic', () => {
@@ -69,6 +69,10 @@ suite('AgentsWindowGraphic', () => {
 			},
 			sectionStyle: () => graphic.sectionStyle.get(),
 			hide: () => graphic.hide(),
+			markBannerSeen: () => graphic.markBannerSeen(),
+			markAgentsWindowOpened: () => graphic.markAgentsWindowOpened(),
+			/** The text of the "New" badge, or `undefined` when none is shown. */
+			newBadge: () => graphic.element.querySelector('.agents-window-graphic-badge')?.textContent,
 			bannerCopy: () => ({
 				resolved: graphic.bannerCopyResolved.get(),
 				title: graphic.element.querySelector('.agents-window-banner-title')?.textContent,
@@ -184,7 +188,7 @@ suite('AgentsWindowGraphic', () => {
 		states.push(shown());
 		const otherPage = createGraphic(AgentsWindowGraphicVariant.Banner, { storageService });
 		states.push({ design: otherPage.state().design, shown: otherPage.state().shown, display: otherPage.state().display });
-		resetAgentsWindowGraphicHidden(storageService);
+		resetAgentsWindowGraphicState(storageService);
 		states.push(shown());
 
 		assert.deepStrictEqual(states, [
@@ -194,6 +198,43 @@ suite('AgentsWindowGraphic', () => {
 			{ design: 'banner', shown: undefined, display: 'none' },
 			{ design: 'windowComparison', shown: 'windowComparison', display: '' },
 		]);
+	});
+
+	test('shows the banner\'s New badge until a week after the banner was first seen or until the Agents window was opened, kept in the profile until it is reset', async () => {
+		const day = 24 * 60 * 60 * 1000;
+		const storageWithFirstSeen = (daysAgo: number) => {
+			const storageService = store.add(new InMemoryStorageService());
+			storageService.store('chat.welcomePage.agentsWindowBanner.firstSeen', Date.now() - daysAgo * day, StorageScope.PROFILE, StorageTarget.USER);
+			return storageService;
+		};
+		const storageService = store.add(new InMemoryStorageService());
+		const graphic = createGraphic(AgentsWindowGraphicVariant.Banner, { storageService });
+		const badges: Record<string, string | undefined> = { notSeen: graphic.newBadge() };
+		graphic.markBannerSeen();
+		badges.seen = graphic.newBadge();
+		badges.seenSixDaysAgo = createGraphic(AgentsWindowGraphicVariant.Banner, { storageService: storageWithFirstSeen(6) }).newBadge();
+		const seenEightDaysAgo = storageWithFirstSeen(8);
+		createGraphic(AgentsWindowGraphicVariant.Banner, { storageService: seenEightDaysAgo }).markBannerSeen();
+		badges.seenEightDaysAgoAndAgain = createGraphic(AgentsWindowGraphicVariant.Banner, { storageService: seenEightDaysAgo }).newBadge();
+		graphic.markAgentsWindowOpened();
+		badges.opened = graphic.newBadge();
+		badges.openedOtherPage = createGraphic(AgentsWindowGraphicVariant.Banner, { storageService }).newBadge();
+		badges.openedWindowComparison = createGraphic(AgentsWindowGraphicVariant.WindowComparison, { storageService }).newBadge();
+		resetAgentsWindowGraphicState(storageService);
+		badges.reset = graphic.newBadge();
+
+		assert.deepStrictEqual(badges, {
+			notSeen: 'New',
+			seen: 'New',
+			seenSixDaysAgo: 'New',
+			// Seeing the banner again doesn't restart the week.
+			seenEightDaysAgoAndAgain: undefined,
+			opened: undefined,
+			openedOtherPage: undefined,
+			// The window comparison keeps its badge.
+			openedWindowComparison: 'New',
+			reset: 'New',
+		});
 	});
 
 	test('reads the section style and updates it when the setting changes', async () => {

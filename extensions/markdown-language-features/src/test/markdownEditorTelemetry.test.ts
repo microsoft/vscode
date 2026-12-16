@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { MAX_SCANNED_DOCUMENT_LENGTH, scanMarkdownFeatures } from '../preview/markdownDocumentFeatures';
 import { MarkdownEditorSessionTelemetry } from '../preview/markdownEditorTelemetry';
 import type { TelemetryReporter } from '../telemetryReporter';
@@ -74,6 +73,26 @@ suite('Markdown editor telemetry', () => {
 			sessionId: events[0].properties?.sessionId, scheme: 'file', sizeBucket: '<1k', initialMode: 'read', finalMode: 'read', ended: 'closed',
 			hasMermaid: 'true', hasMath: 'false', hasHtmlBlock: 'false', hasFrontMatter: 'false', hasTable: 'false', hasFootnote: 'false', hasTaskList: 'false', headingCountBucket: '1-5',
 		});
+	});
+	test('reports insert action menu opens and executions with session correlation', () => {
+		const { session, events, clock, sessionId } = createSession({ scheme: 'file', textLength: 50, mode: 'edit' });
+		clock.now += 120;
+		session.recordInsertAction({ kind: 'opened', trigger: 'button' });
+		clock.now += 80;
+		session.recordInsertAction({ kind: 'executed', trigger: 'button', actionId: 'link' });
+		clock.now += 50;
+		session.recordInsertAction({ kind: 'opened', trigger: 'shortcut' });
+		session.recordInsertAction({ kind: 'executed', trigger: 'shortcut', actionId: 'codeBlock.ts' });
+		session.end('closed');
+		session.recordInsertAction({ kind: 'opened', trigger: 'button' });
+
+		assert.deepStrictEqual(events.slice(0, 4), [
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'opened', trigger: 'button' }, measurements: { msSinceOpen: 120 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'executed', trigger: 'button', actionId: 'link' }, measurements: { msSinceOpen: 200 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'opened', trigger: 'shortcut' }, measurements: { msSinceOpen: 250 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'executed', trigger: 'shortcut', actionId: 'codeBlock.ts' }, measurements: { msSinceOpen: 250 } },
+		]);
+		assert.strictEqual(events.length, 5);
 	});
 });
 

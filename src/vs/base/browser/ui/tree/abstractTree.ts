@@ -13,7 +13,7 @@ import { ActionBar } from '../actionbar/actionbar.js';
 import { IContextViewProvider } from '../contextview/contextview.js';
 import { FindInput } from '../findinput/findInput.js';
 import { IInputBoxStyles, IMessage, MessageType, unthemedInboxStyles } from '../inputbox/inputBox.js';
-import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate } from '../list/list.js';
+import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupId } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
@@ -1013,6 +1013,14 @@ class FindWidget<T, TFilterData> extends Disposable {
 		this.findInput.clearMessage();
 	}
 
+	/**
+	 * Keeps the input's validation message anchored to the input when the
+	 * widget moves with the tree without being resized.
+	 */
+	layout(): void {
+		this.findInput.inputBox.layout();
+	}
+
 	override async dispose(): Promise<void> {
 		this.elements.root.classList.add('disabled');
 		await timeout(300);
@@ -1077,6 +1085,10 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 	isOpened(): boolean {
 		return !!this.widget;
+	}
+
+	layout(): void {
+		this.widget?.layout();
 	}
 
 	open(initialPattern?: string): void {
@@ -3116,6 +3128,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	layout(height?: number, width?: number): void {
 		this.view.layout(height, width);
+		this.findController?.layout();
 	}
 
 	withScrollAnchorAtBottom(fn: () => void): void {
@@ -3137,6 +3150,9 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container { background-color: ${stickyScrollBackground}; }`);
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row { background-color: ${stickyScrollBackground}; }`);
 		}
+
+		// Keep hovered sticky rows opaque by inheriting the sticky container background, overriding the list's per-instance hover color, which can be translucent and reveal the rows underneath. The hover color is layered on top in tree.css.
+		content.push(`.monaco-list${suffix}:not(.drop-target):not(.dragging) .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row.monaco-list-row:hover { background-color: inherit; }`);
 
 		// Sticky Scroll Border
 		if (styles.treeStickyScrollBorder) {
@@ -3280,6 +3296,16 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			const indexes = elements.map(e => this.model.getListIndex(e)).filter(i => i > -1);
 			this.view.setSelection(indexes, browserEvent, true);
 		});
+	}
+
+	/**
+	 * Returns whether a rendered element can be selected, which is not the case when the identity
+	 * provider puts it in the {@link NotSelectableGroupId} group. Elements that are not rendered,
+	 * for example because their parent is collapsed, are considered selectable.
+	 */
+	isSelectable(element: TRef): boolean {
+		const index = this.model.getListIndex(element);
+		return index === -1 || this.view.getElementGroupId(index) !== NotSelectableGroupId;
 	}
 
 	getSelection(): T[] {

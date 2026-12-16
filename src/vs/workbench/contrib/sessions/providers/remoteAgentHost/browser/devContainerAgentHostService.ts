@@ -9,8 +9,9 @@ import { raceCancellationError, raceTimeout, SequencerByKey } from '../../../../
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { basename, getComparisonKey } from '../../../../../../base/common/resources.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { combinedDisposable, Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { IObservable, observableFromEvent, observableValue, runOnChange, waitForState } from '../../../../../../base/common/observable.js';
+import { derived, IObservable, ISettableObservable, observableFromEvent, observableValue, runOnChange, waitForState } from '../../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { DevContainerEngine, isDevContainerEngine } from '../../../../../../platform/agentHost/common/devContainerAgentHost.js';
@@ -20,14 +21,19 @@ import { localize } from '../../../../../../nls.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, fromAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { agentsWindowAgentHostClientInfo } from '../../../../../../platform/agentHost/common/agentHostClientInfo.js';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
+import { AgentHostTransportFailureReason } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
 import { getEntryAddress, getEntryTypeConfig, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostCreatedConnection } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEngineOptions, IDevContainerEnvironment, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerStopReason, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerAgentHostTarget, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
+import { IAgentHostStoppedState } from '../../../common/agentHostSessionsProvider.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
 import { devContainerSourcePath, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
 import { DevContainerEnvironments } from './devContainerEnvironments.js';
@@ -43,6 +49,16 @@ interface IStoredDevContainerAgentHost {
 	readonly sandboxEnabled?: boolean;
 	/** The engine of the workspace's container, which later connections request, so a failed lookup cannot replace it in the other engine. */
 	readonly engine?: DevContainerEngine;
+	/** Why the container last stopped; an idle-stopped container starts again only on input or a request, not on restore or open. */
+	readonly lastStopReason?: 'idle';
+	/** The idle timeout, in seconds, that stopped the container, which its copy names even after the setting changes. */
+	readonly idleTimeoutSeconds?: number;
+}
+
+/** A container stopped by the idle timeout. */
+interface IDevContainerIdleStop {
+	/** The timeout in effect when it stopped, if known. */
+	readonly timeoutSeconds?: number;
 }
 
 function isStoredDevContainerAgentHost(value: unknown): value is IStoredDevContainerAgentHost {
@@ -89,6 +105,13 @@ function devContainerAddress(workspaceUri: URI): string {
 	const sha = new StringSHA1();
 	sha.update(getComparisonKey(workspaceUri));
 	return `devcontainer:${sha.digest()}`;
+}
+
+const LOG_PREFIX = '[DevContainerAgentHost]';
+
+/** Names a connection's container in log messages. */
+function describeActive(active: IActiveDevContainerAgentHost): string {
+	return `the Dev Container of ${basename(active.workspaceUri)} (${active.address}${active.engine ? `, ${active.engine}` : ''})`;
 }
 
 async function createDevContainerConnection(connector: IDevContainerAgentHostConnector, workspaceUri: URI, address: string, token: CancellationToken, options: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection> {
@@ -188,6 +211,7 @@ class DevContainerConnectionFactory extends Disposable implements IRemoteAgentHo
 				...(entry.connection.environmentId !== undefined ? { name: staged.entry.name } : {}),
 				...(staged.sandboxEnabled !== undefined ? { sandboxEnabled: staged.sandboxEnabled } : {}),
 				...(staged.requireRunning && !options.userInitiated ? { requireRunning: true } : {}),
+				...(!options.userInitiated ? { automatic: true } : {}),
 				engine: staged.engine,
 			},
 		);
@@ -243,6 +267,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 	private readonly _knownSandboxSupport = new Map<string, boolean>();
 	private readonly _pendingConnections = new Map<string, IPendingDevContainerAgentHost>();
 	private readonly _storedConnections = new Map<string, IStoredDevContainerAgentHost>();
+	private readonly _idleStops = new Map<string, ISettableObservable<IDevContainerIdleStop | undefined>>();
 	private readonly _connectionFactory: DevContainerConnectionFactory;
 	private readonly _lifecycleOperations = new SequencerByKey<string>();
 	private readonly _lifecycleTokenSource = this._register(new CancellationTokenSource());
@@ -276,14 +301,18 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@ITelemetryService telemetryService: ITelemetryService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
+		// Only the Agents window reports how its Dev Container environments and folder discovery are used.
+		const agentsWindowTelemetryService = environmentService.isSessionsWindow ? telemetryService : NullTelemetryService;
 		this._connectionFactory = this._register(new DevContainerConnectionFactory(this._instantiationService));
 		this._register(this._remoteAgentHostService.registerConnectionFactory(this._connectionFactory));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcileConnections()));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._onDidChangeAvailability.fire()));
 		this._register(this._sessionsProvidersService.onDidChangeProviders(() => this._initializeProviders()));
-		this._folderDiscovery = this._register(new DevContainerFolderDiscovery(() => this._connector, this._remoteAgentHostService, this._configurationService, this._logService));
+		this._folderDiscovery = this._register(new DevContainerFolderDiscovery(() => this._connector, this._remoteAgentHostService, this._configurationService, this._logService, agentsWindowTelemetryService));
 		this._restoreProviders();
 		this._initializeProviders();
 		this._register(this._storageService.onDidChangeValue(StorageScope.APPLICATION, DEV_CONTAINER_AGENT_HOSTS_STORAGE_KEY, this._store)(() => this._restoreProviders()));
@@ -294,7 +323,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			unstageConnection: address => this._connectionFactory.unstageConnection(address),
 			createProvider: config => this._createProvider(config),
 			getAddress: devContainerAddress,
-		}, this._remoteAgentHostService, this._sessionsProvidersService, this._storageService, this._configurationService, this._logService));
+		}, this._remoteAgentHostService, this._sessionsProvidersService, this._storageService, this._configurationService, this._logService, agentsWindowTelemetryService));
 		this.environments = this._environments.environments;
 		this.environmentHosts = this._environments.environmentHosts;
 		this._register(this._folderDiscovery.onDidChange(() => this._onDidDiscoverFolders()));
@@ -332,7 +361,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}));
 	}
 
-	createEnvironment(sourceAddress: string, options?: IDevContainerEngineOptions & { readonly onWillConnect?: (environment: IDevContainerEnvironment) => void }): Promise<ICreatedDevContainerEnvironment> {
+	createEnvironment(sourceAddress: string, options: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment> {
 		return this._environments.create(sourceAddress, options);
 	}
 
@@ -409,7 +438,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!trusted || !shouldConnect()) {
 				return;
 			}
-			await this._ensureConnection(workspaceUri, this._lifecycleTokenSource.token, undefined, true);
+			await this._ensureConnection(workspaceUri, this._lifecycleTokenSource.token, undefined, true, true);
 		} catch (error) {
 			// Even if a failed listing meanwhile left its running state unknown.
 			if (!isCancellationError(error)) {
@@ -505,7 +534,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		await connector.showLog(workspaceUri);
 	}
 
-	private _ensureConnection(workspaceUri: URI, token: CancellationToken, sandboxEnabled?: boolean, requireRunning?: boolean): Promise<IActiveDevContainerAgentHost> {
+	private _ensureConnection(workspaceUri: URI, token: CancellationToken, sandboxEnabled?: boolean, requireRunning?: boolean, automatic?: boolean): Promise<IActiveDevContainerAgentHost> {
 		const key = getComparisonKey(workspaceUri);
 		sandboxEnabled ??= this._storedConnections.get(key)?.sandboxEnabled;
 		const active = this._activeConnections.get(key);
@@ -513,7 +542,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (active.state === 'running' && this._isConnectedOrReconnecting(active.address)) {
 				return this._waitForReconnection(active, token);
 			}
-			return raceCancellationError(this._ensureActiveConnection(key, active, sandboxEnabled, requireRunning), token).then(() => active);
+			return raceCancellationError(this._ensureActiveConnection(key, active, sandboxEnabled, requireRunning, automatic), token).then(() => active);
 		}
 		const pending = this._pendingConnections.get(key);
 		if (pending) {
@@ -522,7 +551,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 
 		this._providers.get(key)?.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
 		const tokenSource = new CancellationTokenSource(token);
-		const promise = this._connectWhenReady(workspaceUri, key, tokenSource.token, sandboxEnabled, requireRunning);
+		const promise = this._connectWhenReady(workspaceUri, key, tokenSource.token, sandboxEnabled, requireRunning, automatic);
 		const pendingConnection = { promise, tokenSource };
 		this._pendingConnections.set(key, pendingConnection);
 		void promise.then(
@@ -554,7 +583,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			this._pendingConnections.delete(key);
 		}
 		if (!this._activeConnections.has(key)) {
-			this._providers.get(key)?.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+			this._providers.get(key)?.setConnectionStatus(this._disconnectedStatus(key));
 		}
 		pending.tokenSource.dispose();
 	}
@@ -565,9 +594,10 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		token: CancellationToken,
 		sandboxEnabled?: boolean,
 		requireRunning?: boolean,
+		automatic?: boolean,
 	): Promise<IActiveDevContainerAgentHost> {
 		const connector = this._connector ?? await this._waitForConnector(token);
-		return this._connect(connector, workspaceUri, key, token, sandboxEnabled, requireRunning);
+		return this._connect(connector, workspaceUri, key, token, sandboxEnabled, requireRunning, automatic);
 	}
 
 	private async _waitForConnector(token: CancellationToken): Promise<IDevContainerAgentHostConnector> {
@@ -586,12 +616,12 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}
 	}
 
-	private async _connect(connector: IDevContainerAgentHostConnector, workspaceUri: URI, key: string, token: CancellationToken, sandboxEnabled?: boolean, requireRunning = false): Promise<IActiveDevContainerAgentHost> {
+	private async _connect(connector: IDevContainerAgentHostConnector, workspaceUri: URI, key: string, token: CancellationToken, sandboxEnabled?: boolean, requireRunning = false, automatic = false): Promise<IActiveDevContainerAgentHost> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		const engine = this._storedConnections.get(key)?.engine;
-		const connected = await createDevContainerConnection(connector, workspaceUri, devContainerAddress(workspaceUri), token, { resume: true, ...(sandboxEnabled !== undefined ? { sandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(engine ? { engine } : {}) });
+		const connected = await createDevContainerConnection(connector, workspaceUri, devContainerAddress(workspaceUri), token, { resume: true, ...(sandboxEnabled !== undefined ? { sandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(automatic ? { automatic } : {}), ...(engine ? { engine } : {}) });
 		if (token.isCancellationRequested) {
 			connected.transportDisposable?.dispose();
 			throw new CancellationError();
@@ -625,6 +655,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			const target = { providerId: provider.id, workspaceUri: connected.workspaceUri };
 			const active: IActiveDevContainerAgentHost = { address, provider, target, connector, workspaceUri, state: 'running', references: 0, sandboxEnabled, sandboxSupported: this.getSandboxSupported(workspaceUri), engine: connected.engine };
 			this._activeConnections.set(key, active);
+			this._setIdleStopped(key, undefined);
 			this._onDidChangeAvailability.fire();
 			return active;
 		} catch (error) {
@@ -708,6 +739,29 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		// Names the container like its workspaces, so groupings that show the environment, not the workspace, still say Dev Container.
 		const workspaceHostLabel = this._workspaceHostLabel(workspaceUri);
 		const providerLabel = (hostLabel: string) => devContainerWorkspaceLabel(workspaceUri, hostLabel);
+		const storedConnection = this._storedConnections.get(key);
+		const idleStop = observableValue<IDevContainerIdleStop | undefined>(this, storedConnection?.lastStopReason === 'idle' ? { timeoutSeconds: storedConnection.idleTimeoutSeconds } : undefined);
+		this._idleStops.set(key, idleStop);
+		const idleStopped = derived(this, reader => !!idleStop.read(reader));
+		const stoppedState = derived<IAgentHostStoppedState | undefined>(this, reader => {
+			const stop = idleStop.read(reader);
+			if (!stop) {
+				return undefined;
+			}
+			const label = providerLabel(workspaceHostLabel.read(reader));
+			// Short or unknown timeouts don't claim a duration.
+			const minutes = stop.timeoutSeconds !== undefined && stop.timeoutSeconds >= 120 ? Math.round(stop.timeoutSeconds / 60) : undefined;
+			return {
+				title: localize('devContainerAgentHost.stoppedTitle', "{0} Stopped", label),
+				description: minutes === undefined
+					? localize('devContainerAgentHost.stoppedDescriptionInactive', "Stopped after a period of inactivity. Start it to continue.")
+					: localize('devContainerAgentHost.stoppedDescription', "Stopped after {0} minutes of inactivity. Start it to continue.", minutes),
+				message: minutes === undefined
+					? localize('devContainerAgentHost.stoppedInactive', "{0} stopped after a period of inactivity. Start it to continue.", label)
+					: localize('devContainerAgentHost.stopped', "{0} stopped after {1} minutes of inactivity. Start it to continue.", label, minutes),
+				icon: Codicon.debugPause,
+			};
+		});
 		const provider = store.add(this._createProvider({
 			address,
 			name: providerLabel(workspaceHostLabel.get()),
@@ -720,14 +774,16 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			workspaceHostLabel,
 			devContainerLifecycle: {
 				connect: connectOnDemand,
-				stop: () => this._stopContainer(key),
-				remove: () => this._removeContainer(key),
+				stop: reason => this._stopContainer(key, reason),
+				remove: reason => this._removeContainer(key, reason),
+				idleStopped,
 			},
+			stoppedState,
 			connectOnDemand,
 			disconnectOnDemand: () => this.disconnect(workspaceUri),
 			showConnectionLog: () => this.showLog(workspaceUri),
 		}));
-		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		provider.setConnectionStatus(this._disconnectedStatus(key));
 		store.add(runOnChange(workspaceHostLabel, hostLabel => provider.setLabel(providerLabel(hostLabel))));
 		store.add(this._sessionsProvidersService.registerProvider(provider));
 		store.add(provider.onDidChangeSessions(event => {
@@ -742,6 +798,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		store.add(toDisposable(() => {
 			this._providers.delete(key);
 			this._activeConnections.delete(key);
+			this._idleStops.delete(key);
 			this._onDidChangeAvailability.fire();
 			this._updateFolderContainers();
 		}));
@@ -777,6 +834,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		const key = getComparisonKey(workspaceUri);
 		// Even while the container's state is unknown, for example after a failed listing.
 		this._skipFolder(key, workspaceUri);
+		this._setIdleStopped(key, undefined);
 		const pending = this._pendingConnections.get(key);
 		if (pending) {
 			pending.tokenSource.cancel();
@@ -789,6 +847,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		if (!active) {
 			return;
 		}
+		this._logService.info(`${LOG_PREFIX} Disconnecting from ${describeActive(active)} at the user's request.`);
 		await this._disconnectActiveConnection(key, active);
 		if (active.provider.getSessions().length === 0) {
 			this._removeStoredConnection(key);
@@ -804,7 +863,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		active.provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
 	}
 
-	private _stopContainer(key: string): Promise<boolean> {
+	private _stopContainer(key: string, reason: DevContainerStopReason): Promise<boolean> {
 		return this._lifecycleOperations.queue(key, async () => {
 			const active = this._activeConnections.get(key);
 			if (!active || active.state === 'stopped' || active.state === 'removed') {
@@ -813,15 +872,22 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!active.connector.stopContainer) {
 				return false;
 			}
+			this._logService.info(`${LOG_PREFIX} Stopping ${describeActive(active)} (reason: ${reason}).`);
 			active.state = 'stopping';
 			try {
 				const stopped = await active.connector.stopContainer(active.workspaceUri);
 				if (!stopped) {
+					this._logService.info(`${LOG_PREFIX} Did not stop ${describeActive(active)} (reason: ${reason}): other VS Code windows use it.`);
 					active.state = 'running';
 					return false;
 				}
 				await this._disconnectActiveTransport(active);
 				active.state = 'stopped';
+				this._logService.info(`${LOG_PREFIX} Stopped ${describeActive(active)} (reason: ${reason}).`);
+				if (reason === 'idle') {
+					this._setIdleStopped(key, { timeoutSeconds: this._configurationService.getValue<number>(DevContainerIdleTimeoutSettingId) });
+					active.provider.setConnectionStatus(this._disconnectedStatus(key));
+				}
 				this._didStopFolderContainer(key);
 				if (active.references === 0 && active.provider.getSessions().length === 0) {
 					this._removeStoredConnection(key);
@@ -829,7 +895,9 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				}
 				return stopped;
 			} catch (error) {
-				await this._connectActive(active);
+				this._logService.warn(`${LOG_PREFIX} Failed to stop ${describeActive(active)} (reason: ${reason}); reconnecting.`, error);
+				// Restores the connection without the user asking for it, also after the idle timeout stopped the container.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});
@@ -846,7 +914,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		}
 	}
 
-	private _removeContainer(key: string): Promise<boolean> {
+	private _removeContainer(key: string, reason: DevContainerStopReason): Promise<boolean> {
 		return this._lifecycleOperations.queue(key, async () => {
 			const active = this._activeConnections.get(key);
 			if (!active || active.state === 'removed') {
@@ -855,49 +923,57 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			if (!active.connector.removeContainer) {
 				return false;
 			}
+			this._logService.info(`${LOG_PREFIX} Removing ${describeActive(active)} (reason: ${reason}).`);
 			active.state = 'removing';
 			try {
 				const removed = await active.connector.removeContainer(active.workspaceUri);
 				if (!removed) {
+					this._logService.info(`${LOG_PREFIX} Did not remove ${describeActive(active)} (reason: ${reason}): other VS Code windows use it.`);
 					active.state = 'running';
 					return false;
 				}
 				await this._disconnectActiveTransport(active);
 				active.state = 'removed';
+				this._logService.info(`${LOG_PREFIX} Removed ${describeActive(active)} (reason: ${reason}).`);
 				this._didStopFolderContainer(key);
 				active.sandboxSupported = undefined;
 				// A new container gets the engine of the setting.
 				active.engine = undefined;
 				this._forgetStoredEngine(key);
+				this._setIdleStopped(key, undefined);
 				this._knownSandboxSupport.delete(key);
 				active.provider.setDevContainerSandboxSupported(undefined);
 				this._onDidChangeAvailability.fire();
 				return removed;
 			} catch (error) {
-				await this._connectActive(active);
+				this._logService.warn(`${LOG_PREFIX} Failed to remove ${describeActive(active)} (reason: ${reason}); reconnecting.`, error);
+				// Restores the connection without the user asking for it.
+				await this._connectActive(active, undefined, false, true);
 				throw error;
 			}
 		});
 	}
 
-	private _ensureActiveConnection(key: string, active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning?: boolean): Promise<void> {
+	private _ensureActiveConnection(key: string, active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning?: boolean, automatic?: boolean): Promise<void> {
 		return this._lifecycleOperations.queue(key, async () => {
 			if (this._isConnectedOrReconnecting(active.address)) {
 				active.state = 'running';
 				return;
 			}
-			await this._connectActive(active, active.state === 'removed' ? sandboxEnabled : undefined, requireRunning);
+			await this._connectActive(active, active.state === 'removed' ? sandboxEnabled : undefined, requireRunning, automatic);
 		});
 	}
 
-	private async _connectActive(active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning = false): Promise<void> {
+	private async _connectActive(active: IActiveDevContainerAgentHost, sandboxEnabled?: boolean, requireRunning = false, automatic = false): Promise<void> {
 		const previousState = active.state;
 		const requestedSandboxEnabled = sandboxEnabled ?? active.sandboxEnabled;
 		// Disconnecting doesn't wait for this, so a connection that completes afterwards is dropped.
 		const isCurrent = () => this._activeConnections.get(getComparisonKey(active.workspaceUri)) === active;
 		active.state = 'connecting';
+		// Shows progress while an idle-stopped container starts again.
+		active.provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
 		try {
-			const connected = await createDevContainerConnection(active.connector, active.workspaceUri, active.address, this._lifecycleTokenSource.token, { resume: true, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(active.engine ? { engine: active.engine } : {}) });
+			const connected = await createDevContainerConnection(active.connector, active.workspaceUri, active.address, this._lifecycleTokenSource.token, { resume: true, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(requireRunning ? { requireRunning } : {}), ...(automatic ? { automatic } : {}), ...(active.engine ? { engine: active.engine } : {}) });
 			if (!isCurrent()) {
 				connected.transportDisposable?.dispose();
 				throw new CancellationError();
@@ -922,12 +998,14 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 				this._storeConnection(active.workspaceUri, connected.name, requestedSandboxEnabled, active.engine);
 			}
 			active.state = 'running';
+			this._setIdleStopped(getComparisonKey(active.workspaceUri), undefined);
 			this._onDidChangeAvailability.fire();
 		} catch (error) {
 			// After disconnecting, the address may already have a replacement connection, which this must not tear down.
 			if (isCurrent()) {
 				this._connectionFactory.unstageConnection(active.address);
 				await this._remoteAgentHostService.removeRemoteAgentHost(active.address);
+				active.provider.setConnectionStatus(this._disconnectedStatus(getComparisonKey(active.workspaceUri)));
 			}
 			active.state = previousState;
 			throw error;
@@ -952,10 +1030,15 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		for (const [key, active] of this._activeConnections) {
 			const connectionInfo = this._remoteAgentHostService.connections.find(connection => connection.address === active.address);
 			if (!connectionInfo) {
-				if (active.state !== 'running') {
-					active.provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+				// A pending start owns the status until it settles, so unrelated connection changes don't report it disconnected.
+				if (active.state === 'connecting') {
 					continue;
 				}
+				if (active.state !== 'running') {
+					active.provider.setConnectionStatus(this._disconnectedStatus(key));
+					continue;
+				}
+				this._logService.warn(`${LOG_PREFIX} Lost the connection to ${describeActive(active)}: its Agent Host connection was removed while the container was running.`);
 				this._activeConnections.delete(key);
 				this._connectionFactory.unstageConnection(active.address);
 				active.provider.clearConnection();
@@ -1021,6 +1104,7 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 					name: candidate.name,
 					...(candidate.sandboxEnabled !== undefined ? { sandboxEnabled: candidate.sandboxEnabled } : {}),
 					...(isDevContainerEngine(candidate.engine) ? { engine: candidate.engine } : {}),
+					...(candidate.lastStopReason === 'idle' ? { lastStopReason: 'idle' as const, ...(typeof candidate.idleTimeoutSeconds === 'number' ? { idleTimeoutSeconds: candidate.idleTimeoutSeconds } : {}) } : {}),
 				});
 			}
 		} catch {
@@ -1035,8 +1119,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		const requestedSandboxEnabled = sandboxEnabled ?? this._activeConnections.get(key)?.sandboxEnabled ?? existing?.sandboxEnabled;
 		// When a session appears, the active connection tells the engine, which a workspace stored then must not miss.
 		const storedEngine = engine ?? this._activeConnections.get(key)?.engine ?? existing?.engine;
-		const stored = { workspaceUri: workspaceUri.toString(), name, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(storedEngine ? { engine: storedEngine } : {}) };
-		if (existing?.workspaceUri === stored.workspaceUri && existing.name === stored.name && existing.sandboxEnabled === stored.sandboxEnabled && existing.engine === stored.engine) {
+		const stored: IStoredDevContainerAgentHost = { workspaceUri: workspaceUri.toString(), name, ...(requestedSandboxEnabled !== undefined ? { sandboxEnabled: requestedSandboxEnabled } : {}), ...(storedEngine ? { engine: storedEngine } : {}), ...(existing?.lastStopReason ? { lastStopReason: existing.lastStopReason } : {}), ...(existing?.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: existing.idleTimeoutSeconds } : {}) };
+		if (existing?.workspaceUri === stored.workspaceUri && existing.name === stored.name && existing.sandboxEnabled === stored.sandboxEnabled && existing.engine === stored.engine && existing.lastStopReason === stored.lastStopReason && existing.idleTimeoutSeconds === stored.idleTimeoutSeconds) {
 			return;
 		}
 		this._storedConnections.set(key, stored);
@@ -1050,6 +1134,26 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			this._storedConnections.set(key, stored);
 			this._writeStoredConnections();
 		}
+	}
+
+	/** Records whether the container stopped after the idle timeout, which survives reloads so restoring doesn't start it again. */
+	private _setIdleStopped(key: string, idleStop: IDevContainerIdleStop | undefined): void {
+		const timeoutSeconds = typeof idleStop?.timeoutSeconds === 'number' ? idleStop.timeoutSeconds : undefined;
+		this._idleStops.get(key)?.set(idleStop ? { timeoutSeconds } : undefined, undefined);
+		const existing = this._storedConnections.get(key);
+		if (!existing || ((existing.lastStopReason === 'idle') === !!idleStop && existing.idleTimeoutSeconds === timeoutSeconds)) {
+			return;
+		}
+		const { lastStopReason: _lastStopReason, idleTimeoutSeconds: _idleTimeoutSeconds, ...stored } = existing;
+		this._storedConnections.set(key, idleStop ? { ...stored, lastStopReason: 'idle', ...(timeoutSeconds !== undefined ? { idleTimeoutSeconds: timeoutSeconds } : {}) } : stored);
+		this._writeStoredConnections();
+	}
+
+	/** An idle-stopped container reports that its host isn't running rather than that it is unreachable. */
+	private _disconnectedStatus(key: string): RemoteAgentHostConnectionStatus {
+		return this._idleStops.get(key)?.get()
+			? RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning)
+			: RemoteAgentHostConnectionStatus.disconnected;
 	}
 
 	private _removeStoredConnection(key: string): void {

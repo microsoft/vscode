@@ -15,10 +15,11 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { IRemoteAuthorityResolverService, ResolverResult } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { getRemoteAuthority } from '../../../../platform/remote/common/remoteHosts.js';
 import { isVirtualResource } from '../../../../platform/workspace/common/virtualWorkspace.js';
-import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, isAgentHostFileUri } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { canonicalizeSSHRemoteAuthority, getAlternateSSHRemoteAuthority } from '../../../../platform/agentHost/common/remoteAgentHostAuthority.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorkspaceIdentifier, isTemporaryWorkspace, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
-import { WorkspaceTrustRequestOptions, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { WorkspaceTrustRequestOptions, IWorkspaceTrustAuthorityMapping, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { Memento } from '../../../common/memento.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -127,6 +128,7 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 	private _trustStateInfo: IWorkspaceTrustInfo;
 	private _remoteAuthority: ResolverResult | undefined;
 	private readonly _trustedAuthorities = new Set<{ readonly scheme: string; readonly authority: string }>();
+	private readonly _authorityMappings = new Set<IWorkspaceTrustAuthorityMapping>();
 	private readonly _resolvedVirtualUris = new ResourceMap<URI>();
 	private readonly _unresolvedVirtualUris = new ResourceSet();
 	private _canonicalUriProviderVersion = 0;
@@ -157,7 +159,10 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 		this._storedTrustState = new WorkspaceTrustMemento(isWeb && this.isEmptyWorkspace() ? undefined : this.storageService);
 		this._trustTransitionManager = this._register(new WorkspaceTrustTransitionManager());
-		this._register(toDisposable(() => this._trustedAuthorities.clear()));
+		this._register(toDisposable(() => {
+			this._trustedAuthorities.clear();
+			this._authorityMappings.clear();
+		}));
 
 		this._trustStateInfo = this.loadTrustInfo();
 		this._isTrusted = this.calculateWorkspaceTrust();
@@ -283,8 +288,70 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 			this._unresolvedVirtualUris.add(resource);
 		}
 
+		const authorityMapping = this.findAuthorityMapping(canonicalUri);
+		if (authorityMapping && (canonicalUri.scheme !== AGENT_HOST_SCHEME || isAgentHostFileUri(canonicalUri))) {
+			canonicalUri = canonicalUri.with({ scheme: authorityMapping.targetScheme, authority: authorityMapping.targetAuthority });
+		}
+		if (canonicalUri.scheme === Schemas.vscodeRemote) {
+			const canonicalSSH = canonicalizeSSHRemoteAuthority(canonicalUri.authority);
+			if (canonicalSSH) {
+				canonicalUri = canonicalUri.with({ authority: canonicalSSH });
+			}
+		}
+
 		// Ignore query and fragment sections of URIs.
 		return this.normalizeTrustUri(canonicalUri).with({ query: null, fragment: null });
+	}
+
+	private findAuthorityMapping(uri: URI): IWorkspaceTrustAuthorityMapping | undefined {
+		let matched: IWorkspaceTrustAuthorityMapping | undefined;
+		for (const mapping of this._authorityMappings) {
+			if (mapping.scheme === uri.scheme && isEqualAuthority(mapping.authority, uri.authority)) {
+				matched = mapping;
+			}
+		}
+		return matched;
+	}
+
+	private getEquivalentTrustUris(uri: URI): URI[] {
+		const candidates: URI[] = [uri];
+		const addCandidate = (candidate: URI) => {
+			const normalized = this.normalizeTrustUri(candidate).with({ query: null, fragment: null });
+			if (!candidates.some(existing => this.uriIdentityService.extUri.isEqual(existing, normalized))) {
+				candidates.push(normalized);
+			}
+		};
+
+		if (uri.scheme === Schemas.vscodeRemote) {
+			const canonicalSSH = canonicalizeSSHRemoteAuthority(uri.authority);
+			if (canonicalSSH) {
+				addCandidate(uri.with({ authority: canonicalSSH }));
+			}
+			const alternateSSH = getAlternateSSHRemoteAuthority(uri.authority);
+			if (alternateSSH) {
+				addCandidate(uri.with({ authority: alternateSSH }));
+			}
+		}
+
+		for (const mapping of this._authorityMappings) {
+			const matchesTarget = uri.scheme === mapping.targetScheme && (
+				isEqualAuthority(uri.authority, mapping.targetAuthority)
+				|| mapping.alternateTargetAuthorities?.some(alt => isEqualAuthority(uri.authority, alt)) === true
+			);
+			if (!matchesTarget) {
+				continue;
+			}
+			addCandidate(uri.with({ scheme: mapping.targetScheme, authority: mapping.targetAuthority }));
+			if (mapping.alternateTargetAuthorities) {
+				for (const alt of mapping.alternateTargetAuthorities) {
+					addCandidate(uri.with({ scheme: mapping.targetScheme, authority: alt }));
+				}
+			}
+			// Honor legacy trust entries persisted under the source scheme/authority and clear them on revocation.
+			addCandidate(uri.with({ scheme: mapping.scheme, authority: mapping.authority }));
+		}
+
+		return candidates;
 	}
 
 	private isCanonicalUriResolutionCurrent(providerVersion: number, uri: URI): boolean {
@@ -486,8 +553,11 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 			return { trusted: true, uri };
 		}
 
-		if (this.isTrustedByRemote(uri)) {
-			return { trusted: true, uri };
+		const equivalentUris = this.getEquivalentTrustUris(uri);
+		for (const candidate of equivalentUris) {
+			if (this.isTrustedByRemote(candidate)) {
+				return { trusted: true, uri: candidate };
+			}
 		}
 
 		let resultState = false;
@@ -495,13 +565,15 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 		let resultUri = uri;
 
-		for (const trustInfo of this._trustStateInfo.uriTrustInfo) {
-			if (this.uriIdentityService.extUri.isEqualOrParent(uri, trustInfo.uri)) {
-				const fsPath = trustInfo.uri.fsPath;
-				if (fsPath.length > maxLength) {
-					maxLength = fsPath.length;
-					resultState = trustInfo.trusted;
-					resultUri = trustInfo.uri;
+		for (const candidate of equivalentUris) {
+			for (const trustInfo of this._trustStateInfo.uriTrustInfo) {
+				if (this.uriIdentityService.extUri.isEqualOrParent(candidate, trustInfo.uri)) {
+					const fsPath = trustInfo.uri.fsPath;
+					if (fsPath.length > maxLength) {
+						maxLength = fsPath.length;
+						resultState = trustInfo.trusted;
+						resultUri = trustInfo.uri;
+					}
 				}
 			}
 		}
@@ -528,8 +600,11 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 					changed = true;
 				}
 			} else {
+				const equivalentUris = this.getEquivalentTrustUris(uri);
 				const previousLength = this._trustStateInfo.uriTrustInfo.length;
-				this._trustStateInfo.uriTrustInfo = this._trustStateInfo.uriTrustInfo.filter(trustInfo => !this.uriIdentityService.extUri.isEqual(trustInfo.uri, uri));
+				this._trustStateInfo.uriTrustInfo = this._trustStateInfo.uriTrustInfo.filter(
+					trustInfo => !equivalentUris.some(candidate => this.uriIdentityService.extUri.isEqual(trustInfo.uri, candidate))
+				);
 				if (previousLength !== this._trustStateInfo.uriTrustInfo.length) {
 					changed = true;
 				}
@@ -817,6 +892,20 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		updateTrust();
 		return toDisposable(() => {
 			if (this._trustedAuthorities.delete(entry)) {
+				updateTrust();
+			}
+		});
+	}
+
+	registerTrustAuthorityMapping(mapping: IWorkspaceTrustAuthorityMapping): IDisposable {
+		this._authorityMappings.add(mapping);
+		const updateTrust = () => {
+			this._onDidChangeTrustedFolders.fire();
+			this.updateWorkspaceTrust().catch(onUnexpectedError);
+		};
+		updateTrust();
+		return toDisposable(() => {
+			if (this._authorityMappings.delete(mapping)) {
 				updateTrust();
 			}
 		});

@@ -152,16 +152,44 @@
 	max-width: 300px;
 }
 
+/* The search box, Refresh, and More share the 26px button height used by the other management modals. */
+.remotes-widget .remotes-search-container .monaco-inputbox {
+	box-sizing: border-box;
+	height: 26px;
+}
+
+.remotes-widget .remotes-search-container .monaco-inputbox > .ibwrapper > .input {
+	box-sizing: border-box;
+	height: 24px;
+}
+
 .remotes-widget .remotes-header-actions {
 	display: flex;
 	flex-shrink: 0;
 	align-items: center;
-	gap: var(--vscode-spacing-size40);
+	gap: var(--vscode-spacing-size80);
 }
 
 .remotes-widget .remotes-header-actions > .monaco-button {
+	box-sizing: border-box;
+	height: 26px;
 	width: auto;
 	white-space: nowrap;
+}
+
+.remotes-widget .remotes-header-actions .action-label.codicon-toolbar-more {
+	box-sizing: border-box;
+	width: 26px;
+	height: 26px;
+	padding: var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+
+	&:hover {
+		background-color: var(--vscode-button-secondaryHoverBackground);
+	}
 }
 
 .remotes-widget .remotes-group-by-type .remotes-type-column,
@@ -339,17 +367,22 @@
 .remotes-widget .monaco-table-th {
 	padding-inline: 0;
 	font-weight: var(--vscode-fontWeight-semiBold);
-	background-color: var(--vscode-keybindingTable-headerBackground);
 }
 
+/* Header labels start where their cells' content starts. */
+.remotes-widget .monaco-table-th.remotes-static-header {
+	padding-inline: var(--vscode-spacing-size120);
+}
+
+/* Fills the header cell, so its hover background meets the column borders without a gap. */
 .remotes-widget .monaco-table-th > .remotes-sort-header {
 	box-sizing: border-box;
 	justify-content: flex-start;
 	gap: var(--vscode-spacing-size40);
-	width: calc(100% - var(--vscode-spacing-size80));
-	height: calc(100% - var(--vscode-spacing-size80));
-	margin: var(--vscode-spacing-size40);
-	padding: 0 var(--vscode-spacing-size80);
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0 var(--vscode-spacing-size120);
 	border: none;
 	border-radius: 0;
 	color: inherit;
@@ -370,6 +403,11 @@
 
 .remotes-widget .remotes-sort-header:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+/* Draws the focus outline inside the cell, where neighboring headers and the table cannot clip it. */
+.remotes-widget .monaco-table-th > .remotes-sort-header:focus {
+	outline-offset: -1px !important;
 }
 
 .remotes-widget .monaco-table-tr {
@@ -514,7 +552,7 @@
 }
 
 .remotes-widget .monaco-table-th[data-col-index='0'] > .remotes-sort-header {
-	padding-inline-start: calc(var(--vscode-spacing-size80, 8px) + var(--vscode-spacing-size200, 20px));
+	padding-inline-start: calc(var(--vscode-spacing-size120, 12px) + var(--vscode-spacing-size200, 20px));
 }
 
 .remotes-widget .remotes-name-row > .remotes-name {
@@ -948,14 +986,32 @@
 	display: none;
 }
 
-.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-picker {
+.remotes-widget .remotes-sandboxProfile-column {
+	gap: var(--vscode-spacing-size40);
+}
+
+.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-picker,
+.remotes-widget .remotes-sandboxProfile-column.remotes-cell-action-hidden .remotes-sandbox-profile-sync,
+.remotes-widget .remotes-sandbox-profile-sync[hidden] {
 	display: none;
 }
 
 .remotes-widget .remotes-sandbox-profile-picker {
-	width: 100%;
+	flex: 1 1 auto;
 	max-width: 220px;
 	min-width: 0;
+}
+
+.remotes-widget .remotes-sandbox-profile-sync {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border-radius: var(--vscode-cornerRadius-small);
 }
 
 .remotes-widget .remotes-sandbox-profile-picker.disabled {

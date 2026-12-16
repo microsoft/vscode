@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { ApiPaginationOptions, ApiRequestOptions, ApiResponse } from '../client/request.js';
+import { ApiPaginationOptions, ApiQueryOptions, ApiRequestOptions, ApiResponse } from '../client/request.js';
 import { JsonObject, JsonValue, PageOptions, RepositoryRef } from '../client/types.js';
 import type { EnvironmentKind, PaginatedResponse, User } from './missionControl.js';
 
@@ -589,6 +589,28 @@ export interface AhpEvent {
 	readonly payload: AhpPayload;
 }
 
+/** A session listed across the authenticated user's tasks, with the fields that locate it. */
+export type SessionSummary = Pick<Session, 'id' | 'task_id' | 'environment_id' | 'ahp_resource_uri'>;
+
+/** Query parameters and request options for the authenticated user's sessions. */
+export type ListSessionsOptions = ApiQueryOptions<{
+	/** Only list the sessions bound to this environment. */
+	readonly environment_id?: string;
+	/** The number of sessions per page. */
+	readonly page_size?: number;
+}> & {
+	/** The {@link ListSessionsResponse.nextPath} of the previous page, to read the page after it with the same query. */
+	readonly continuation?: string;
+};
+
+/** One page of sessions, most recently updated first. */
+export interface ListSessionsResponse {
+	/** The sessions on this page. */
+	readonly sessions: readonly SessionSummary[];
+	/** The continuation of the next page, omitted on the last page. */
+	readonly nextPath?: string;
+}
+
 /** The complete AHP event stream across all sessions in a task. */
 export interface TaskAHPEventsResponse {
 	/** Raw frames in emission order per session. */
@@ -635,4 +657,7 @@ export interface ITasksClient {
 
 	/** GET /agents/tasks/{task_id}/events as application/vnd.github.ahp+json: read the complete AHP event stream. */
 	getAhpEvents(taskId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<TaskAHPEventsResponse>;
+
+	/** GET /agents/sessions: list one page of the sessions of the authenticated user's tasks, most recently updated first. */
+	listSessions(cancellationToken: CancellationToken, options?: ListSessionsOptions): Promise<ListSessionsResponse>;
 }

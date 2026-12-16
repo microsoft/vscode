@@ -150,8 +150,7 @@ suite('computeSessionDiffs', () => {
 			beforeContent: encodeString('bye'),
 		});
 
-		// A diff service that counts a line for the empty side, as a line diff against empty content does.
-		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new TestDiffComputeService({ added: 1, removed: 1, changes: [] }));
+		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new InProcessDiffComputeService());
 
 		assert.deepStrictEqual(result.map(diff => [getDiffUri(diff)?.split('/').at(-1), diff.diff]).sort(), [
 			['created.txt', { added: 1, removed: 0 }],
@@ -783,7 +782,7 @@ suite('computeTurnDiffs', () => {
 		);
 	});
 
-	test('counts the lines of a created file that ends with a line break as Git does', async () => {
+	test('counts the lines of a turn as git does, in the turn, the session and the Working Set', async () => {
 		const db = new TestSessionDatabase();
 		db.addEdit({
 			turnId: 't1', toolCallId: 'tc1', filePath: '/repo/math.js', kind: FileEditKind.Edit,
@@ -796,14 +795,16 @@ suite('computeTurnDiffs', () => {
 			addedLines: undefined, removedLines: undefined,
 			afterContent: encodeString('multiply returns the product of two numbers.\n'),
 		});
+		// The real diff worker, since a fake one cannot show how lines are counted.
+		const diffService = new InProcessDiffComputeService();
+		const sorted = (diffs: readonly ISessionFileDiff[]) => diffs.map(simplify).sort((x, y) => (x.uri ?? '').localeCompare(y.uri ?? ''));
 
-		// The real diff worker: a fake one cannot show how a final line break is counted.
-		const result = await computeTurnDiffs(TEST_SESSION_URI, db, new InProcessDiffComputeService(), 't1');
-
-		assert.deepStrictEqual(
-			result.map(simplify).sort((x, y) => (x.uri ?? '').localeCompare(y.uri ?? '')),
-			[simpleDiff('/repo/math.js', 4, 0), simpleDiff('/repo/notes.md', 1, 0)],
-		);
+		const expected = [simpleDiff('/repo/math.js', 4, 0), simpleDiff('/repo/notes.md', 1, 0)];
+		assert.deepStrictEqual({
+			turn: sorted(await computeTurnDiffs(TEST_SESSION_URI, db, diffService, 't1')),
+			session: sorted(await computeSessionDiffs(TEST_SESSION_URI, db, diffService)),
+			workingSet: sorted(await computeWorkingSetDiffs([{ sessionUri: TEST_SESSION_URI, db }], diffService)),
+		}, { turn: expected, session: expected, workingSet: expected });
 	});
 
 	// ---- Folder-scope filtering --------------------------------------------

@@ -497,7 +497,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const paneCount = this.panes.length;
 
 						if (viewsToMove.length > 0) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, ViewVisibilityState.Preserve, 'dnd');
 						}
 
 						if (paneCount > 0) {
@@ -643,15 +643,9 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 				this.paneview.flipOrientation(dimension.height, dimension.width);
 			}
 
-			// In Modern UI (floating panels) reserve a small bottom gap so the last
-			// pane does not sit flush against the part edge, matching the 4px
-			// horizontal margins on the pane headers. Add 1px for the part's bottom
-			// border so the visible gap lines up with the horizontal margins.
-			// Exception: when the panel is at the TOP, its bottom faces the editor
-			// card, so the tighter inner card gap is sufficient.
-			const bottomGap = !this.layoutService.isFloatingPanelsEnabled() ? 0
-				: (this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel
-					&& this.layoutService.getPanelPosition() === Position.TOP) ? 1
+			const isPanel = this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel;
+			const bottomGap = !isPanel || !this.layoutService.isFloatingPanelsEnabled() ? 0
+				: this.layoutService.getPanelPosition() === Position.TOP ? 1
 					: (this.layoutService.isModernUICompact() ? COMPACT_FLOATING_PANEL_MARGIN : FLOATING_PANEL_MARGIN) + 1;
 			this.paneview.layout(Math.max(0, dimension.height - bottomGap), dimension.width);
 		}
@@ -982,14 +976,17 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const dropData = e.dragAndDropData.getData();
 						const viewsToMove: IViewDescriptor[] = [];
 						let anchorView: IViewDescriptor | undefined;
+						let visibilityState: ViewVisibilityState | undefined;
 
 						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
 							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-							const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+							const containerModel = this.viewDescriptorService.getViewContainerModel(container);
+							const allViews = containerModel.allViewDescriptors;
 
 							if (allViews.length > 0 && !allViews.some(v => !v.canMoveView)) {
 								viewsToMove.push(...allViews);
-								anchorView = allViews[0];
+								anchorView = allViews.find(v => containerModel.isVisible(v.id)) ?? allViews[0];
+								visibilityState = ViewVisibilityState.Preserve;
 							}
 						} else if (dropData.type === 'view') {
 							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
@@ -1004,7 +1001,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						}
 
 						if (viewsToMove) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, visibilityState, 'dnd');
 						}
 
 						if (anchorView) {

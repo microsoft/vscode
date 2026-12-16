@@ -9,6 +9,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { browserChatToolReferenceNames } from '../../../../../platform/browserView/common/browserChatToolReferenceNames.js';
+import { CopilotConnectorToolName } from '../../../../../platform/agentHost/common/copilotConnectorToolNames.js';
 import { IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { ILanguageModelToolsService, IToolData, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
 
@@ -105,6 +106,18 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				'configureAutomation',
 				'runAutomation',
 				'deleteAutomation',
+			],
+		}));
+
+		this._register(this._registerDynamicToolSet(toolsService, {
+			id: 'vscode-connectors',
+			referenceName: 'vscodeConnectors',
+			icon: Codicon.plug,
+			description: localize('clientToolSet.connectors.description', "Connectors"),
+			detail: localize('clientToolSet.connectors.detail', "List Copilot connectors and suggest connecting a service that would help with a request."),
+			members: [
+				CopilotConnectorToolName.List,
+				CopilotConnectorToolName.Suggest,
 			],
 		}));
 

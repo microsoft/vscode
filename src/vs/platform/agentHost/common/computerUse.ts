@@ -184,8 +184,10 @@ export interface IComputerUseHelperAppV1 {
  * - `on`: turned on with `/computer on`, the agent's card, or a client's request. Saved for Copilot on that machine.
  * - `blocked`: the user's organization turned it off through managed settings. Wins over every other state.
  * - `notInstalled`: the runtime has no built-in plugin, e.g. while it downloads, or on a platform without a build.
+ * - `disabled`: the host's own setting doesn't offer it, and the user's organization allows it. Turning the setting on
+ *   offers it.
  */
-export const computerUseAvailabilityStates = ['off', 'on', 'blocked', 'notInstalled'] as const;
+export const computerUseAvailabilityStates = ['off', 'on', 'blocked', 'notInstalled', 'disabled'] as const;
 export type ComputerUseAvailabilityState = typeof computerUseAvailabilityStates[number];
 
 export interface IComputerUseAvailabilityV1 {

@@ -20,7 +20,7 @@ import { IEditorGroupView, IEditorPartsView } from './editor.js';
 import { EditorPart, IEditorPartUIState } from './editorPart.js';
 import { IAuxiliaryTitlebarPart } from '../titlebar/titlebarPart.js';
 import { WindowTitle } from '../titlebar/windowTitle.js';
-import { IAuxiliaryWindowOpenOptions, IAuxiliaryWindowService } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { AuxiliaryWindowMode, IAuxiliaryWindowOpenOptions, IAuxiliaryWindowService } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { GroupsOrder, IAuxiliaryEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
 import { EditorCloseContext } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -39,6 +39,26 @@ export interface IAuxiliaryEditorPartOpenOptions extends IAuxiliaryWindowOpenOpt
 	readonly state?: IEditorPartUIState;
 	/** A compact window stays compact when it is split (e.g. a chat with a document beside it), instead of leaving compact mode. */
 	readonly compactAllowsSplit?: boolean;
+}
+
+const NEW_WINDOW_DIMENSIONS_SETTING = 'workbench.editor.newWindowDimensions';
+
+/**
+ * Applies `workbench.editor.newWindowDimensions` to editor windows that open
+ * without an explicit size or mode (for example "Move Editor into New Window").
+ * Windows with bounds (a dragged-out tab), a restored mode or compact windows
+ * keep their own size.
+ */
+export function withConfiguredWindowMode(options: IAuxiliaryEditorPartOpenOptions | undefined, configurationService: IConfigurationService): IAuxiliaryEditorPartOpenOptions | undefined {
+	if (options?.bounds || options?.mode !== undefined || options?.compact) {
+		return options;
+	}
+
+	if (configurationService.getValue<'default' | 'maximized'>(NEW_WINDOW_DIMENSIONS_SETTING) === 'maximized') {
+		return { ...options, mode: AuxiliaryWindowMode.Maximized };
+	}
+
+	return options;
 }
 
 export interface ICreateAuxiliaryEditorPartResult {
@@ -192,7 +212,7 @@ export class AuxiliaryEditorPart {
 		}
 
 		// Auxiliary Window
-		const auxiliaryWindow = disposables.add(await this.auxiliaryWindowService.open(options));
+		const auxiliaryWindow = disposables.add(await this.auxiliaryWindowService.open(withConfiguredWindowMode(options, this.configurationService)));
 
 		// Editor Part
 		const editorPartContainer = $('.part.editor', { role: 'main' });

@@ -7,6 +7,7 @@ import assert from 'assert';
 import { EventType } from '../../../base/browser/dom.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { timeout } from '../../../base/common/async.js';
+import { autorun } from '../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { SessionHarnessPickerVisibleContext, SessionIsolationPickerVisibleContext, SessionWorkspacePickerVisibleContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
 import { noSessionPickerVisibility } from '../../../workbench/contrib/sessions/common/sessionPickerVisibility.js';
@@ -499,6 +500,32 @@ suite('Sessions - Sessions Part', () => {
 			partHidden: 0,
 			partShown: 3,
 		});
+	});
+
+	test('a pane is maximized before the panes it hides stop showing, and stops only once they show again', () => {
+		const { part, content } = createSessionsPartTestHarness(store);
+		const [a, b] = ['a', 'b'].map(id => createTestActiveSession(id));
+		const [paneA] = renderTestPanes(content, [a, b], a);
+		part.layout(1202, 802, 0, 0);
+		const states: { readonly shown: number; readonly maximized: boolean }[] = [];
+		store.add(autorun(reader => states.push({ shown: content.shownChatCount.read(reader), maximized: content.isPaneMaximized.read(reader) })));
+
+		content.toggleMaximizePane(paneA);
+		content.toggleMaximizePane(paneA);
+		content.toggleMaximizePane(paneA);
+		// Closing the pane a maximized pane hides leaves one pane shown, which is no longer maximized.
+		renderTestPanes(content, [a], a);
+
+		assert.deepStrictEqual(states, [
+			{ shown: 2, maximized: false },
+			{ shown: 2, maximized: true },
+			{ shown: 1, maximized: true },
+			{ shown: 2, maximized: true },
+			{ shown: 2, maximized: false },
+			{ shown: 2, maximized: true },
+			{ shown: 1, maximized: true },
+			{ shown: 1, maximized: false },
+		]);
 	});
 
 	for (const maximized of [false, true]) {

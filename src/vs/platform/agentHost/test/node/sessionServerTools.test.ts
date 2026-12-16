@@ -110,7 +110,7 @@ suite('SessionServerTools', () => {
 			getModelsForCredentials: overrides?.getModelsForCredentials ?? (async () => []),
 			getCreationDefaults: overrides?.getCreationDefaults ?? (() => undefined),
 			restoreChat: overrides?.restoreChat ?? (async () => { }),
-			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials); }),
+			startPrompt: overrides?.startPrompt ?? (async (session, chat, prompt, delegation, credentials, model) => { overrides?.onPrompt?.(session, chat, prompt, delegation, credentials, model); }),
 			createChat: overrides?.createChat ?? (async (session, chat, options, credentials) => { overrides?.onCreateChat?.(session, chat, options, credentials); }),
 			prepareChatWorkingDirectory: overrides?.prepareChatWorkingDirectory ?? (async (_session, directory) => prepared(directory)),
 			renameChat: overrides?.renameChat ?? (async (session, chat, title) => { overrides?.onRenameChat?.(session, chat, title); return { title }; }),
@@ -2701,6 +2701,19 @@ suite('SessionServerTools', () => {
 			}, { independent: expected, currentSession: expected, offIndependent: expectedOff, offCurrentSession: expectedOff });
 		});
 
+		test('starts a chat requested with a model router on that router, so its first turn is routed', async () => {
+			const prompted = async (relationship: 'currentSession' | 'independent') => {
+				const models: (ModelSelection | undefined)[] = [];
+				const { accessor } = recordingAccessor({ startPrompt: async (_session, _chat, _prompt, _delegation, _credentials, model) => { models.push(model); } });
+				for (const model of [modelRouterModelId('daily'), 'gpt-other', undefined]) {
+					await applyCreateSessionTool(accessor, { relationship, prompt: 'p', title: 'T', ...(model !== undefined ? { model } : {}) }, source);
+				}
+				return models;
+			};
+			const expected = [{ id: modelRouterModelId('daily') }, undefined, undefined];
+			assert.deepStrictEqual({ independent: await prompted('independent'), currentSession: await prompted('currentSession') }, { independent: expected, currentSession: expected });
+		});
+
 		const explicit = (key: string) => ({ [modelConfigurationSourceKey(key)]: 'explicit' });
 
 		test('applies requested options as explicit choices over the inherited or explicit model\'s selection', async () => {
@@ -3896,6 +3909,29 @@ suite('SessionServerTools', () => {
 		test('transcriptLimit drops older turns and flags truncated', () => {
 			const limited = JSON.parse(serializeSessionContext(URI.parse('copilot:/s1'), undefined, snapshot, 'summary', 1));
 			assert.deepStrictEqual({ turns: limited.transcript.map((t: { turn: number }) => t.turn), truncated: limited.truncated }, { turns: [2], truncated: true });
+		});
+
+		test('the active turn counts toward transcriptLimit without reading dropped turns', () => {
+			const context: IChatContextSnapshot = {
+				turns: [{
+					...snapshot.turns[0],
+					get responseParts() { return assert.fail('Dropped turn should not be read'); },
+				}, snapshot.turns[1]],
+				activeTurn: {
+					message: { text: 'one more thing', origin: { kind: MessageKind.User } },
+					responseParts: [md('In progress.')],
+				},
+				hasMoreHistory: false,
+			};
+			const { transcript, truncated, hasMoreHistory } = JSON.parse(serializeSessionContext(URI.parse('copilot:/s1'), undefined, context, 'summary', 2));
+			assert.deepStrictEqual({ transcript, truncated, hasMoreHistory }, {
+				transcript: [
+					{ turn: 2, state: 'complete', user: 'now finish it', assistant: 'Here is the result.' },
+					{ turn: 3, state: 'inProgress', user: 'one more thing', assistant: 'In progress.' },
+				],
+				truncated: true,
+				hasMoreHistory: false,
+			});
 		});
 
 		test('pages complete replies with identical introductions and different conclusions', async () => {

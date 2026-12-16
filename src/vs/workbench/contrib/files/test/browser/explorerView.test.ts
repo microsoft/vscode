@@ -5,12 +5,14 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
-import { CompressedNavigationController, ExplorerDataSource, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
+import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
@@ -21,7 +23,7 @@ import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
-import { joinPath } from '../../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -32,12 +34,15 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
 import { IExplorerService } from '../../browser/files.js';
-import { ResourceLabels } from '../../../../browser/labels.js';
+import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/labels.js';
+import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
+import { IDecorationData, IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { LabelService } from '../../../../services/label/common/labelService.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import '../../browser/media/explorerviewlet.css';
 
 class TestExplorerView extends ExplorerView {
 	lastTreeInput: Promise<void> | undefined;
@@ -127,10 +132,10 @@ suite('Files - ExplorerView', () => {
 		const root = new ExplorerItem(alternate, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
 		const child = new ExplorerItem(URI.file('/work/project-alt/a'), fileService, configService, NullFilesConfigurationService, root, false, false, false, false, 'a', 0, false);
 		const staleRoot = new ExplorerItem(primary, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
-		const switchedLabels = [renderer.getAriaLabel(root), renderer.getAriaLabel(child), renderer.getAriaLabel(staleRoot)];
+		const switchedLabels = [root, child, staleRoot].map(item => renderer.getAriaLabel(item).get());
 		switched = false;
 		assert.deepStrictEqual(
-			[switchedLabels, renderer.getAriaLabel(root)],
+			[switchedLabels, renderer.getAriaLabel(root).get()],
 			[['project (Alternate · feature/x)', 'a', 'project'], 'project']);
 	});
 
@@ -144,7 +149,132 @@ suite('Files - ExplorerView', () => {
 			undefined!));
 		const roots = folders.map((uri, index) => new ExplorerItem(uri, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, `name${index}`, 0, false));
 
-		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root)), ['name0', 'name1']);
+		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root).get()), ['name0', 'name1']);
+	});
+
+	test('large folder row announces both the expansion action and its warning', () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, $('div'), labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const folder = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const warning = new LargeFolderExplorerItem(fileService, configService, NullFilesConfigurationService, folder);
+
+		assert.strictEqual(renderer.getAriaLabel(warning).get(), `${warning.name}. ${warning.warning}`);
+	});
+
+	test('decoration changes update existing file rows and compact folder active descendants', async () => {
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => new TestConfigurationService({ explorer: { decorations: { badges: true, colors: true } } })
+		}, ds);
+		instantiationService.stub(IExplorerService, { isEditable: () => false, getEditableData: () => undefined, isCut: () => false });
+		const decorations = ds.add(instantiationService.createInstance(DecorationsService));
+		instantiationService.stub(IDecorationsService, decorations);
+		const changes = ds.add(new Emitter<readonly URI[]>());
+		const root = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const src = new ExplorerItem(joinPath(root.resource, 'src'), fileService, configService, NullFilesConfigurationService, root, true);
+		const lib = new ExplorerItem(joinPath(src.resource, 'lib'), fileService, configService, NullFilesConfigurationService, src, true);
+		const file = new ExplorerItem(joinPath(lib.resource, 'app.ts'), fileService, configService, NullFilesConfigurationService, lib);
+		root.addChild(src);
+		src.addChild(lib);
+		lib.addChild(file);
+		let decoration: IDecorationData | undefined;
+		ds.add(decorations.registerDecorationsProvider({
+			label: 'Test',
+			onDidChange: changes.event,
+			provideDecorations: uri => isEqual(uri, file.resource) ? decoration : undefined,
+		}));
+
+		const container = dom.append(document.body, $('div'));
+		ds.add(toDisposable(() => container.remove()));
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const tree = ds.add(instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem, ExplorerItem, FuzzyScore>,
+			'ExplorerAriaTest', container, new ExplorerDelegate(), new ExplorerCompressionDelegate(), [renderer],
+			{ hasChildren: item => item.isDirectory, getChildren: item => item.children.values() },
+			{ compressionEnabled: true, collapseByDefault: () => false, accessibilityProvider: renderer }));
+		tree.layout(300, 400);
+		await tree.setInput(root);
+
+		const rows = [...container.querySelectorAll('.monaco-list-row')];
+		const snapshot = () => [...rows, ...renderer.getCompressedNavigationController(lib)![0].labels].map(element => element.getAttribute('aria-label'));
+		const update = async (data: IDecorationData | undefined) => {
+			const rendered = Event.toPromise(labels.onDidChangeDecorations);
+			decoration = data;
+			changes.fire([file.resource]);
+			await rendered;
+		};
+		const plain = ['lib', 'app.ts', 'src', 'lib, compact, src'];
+		const initial = snapshot();
+		await update({ ariaLabel: '1 error', bubble: true, bubbleAriaLabel: 'contains errors' });
+		const withError = snapshot();
+		await update({ ariaLabel: '2 warnings', bubble: true, bubbleAriaLabel: 'contains warnings' });
+		const withWarnings = snapshot();
+		tree.collapse(lib);
+		await update(undefined);
+		const collapsed = rows[0].getAttribute('aria-label');
+		await tree.expand(lib);
+		const reopened = [...container.querySelectorAll('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
+		assert.deepStrictEqual([initial, withError, withWarnings, collapsed, reopened], [
+			plain,
+			['lib, contains errors', 'app.ts, 1 error', 'src, contains errors', 'lib, compact, src, contains errors'],
+			['lib, contains warnings', 'app.ts, 2 warnings', 'src, contains warnings', 'lib, compact, src, contains warnings'],
+			'lib',
+			['lib', 'app.ts'],
+		]);
+	});
+
+	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {
+			getEditableData: () => ({ validationMessage: () => null, onFinish: async () => { } }),
+		});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const container = dom.append(document.body, $('.show-file-icons.explorer-folders-view'));
+		ds.add(toDisposable(() => container.remove()));
+		container.style.width = '300px';
+		const stylesheet = dom.append(container, $('style'));
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, undefined!, () => { }));
+		const templateDisposables = ds.add(new DisposableStore());
+		const template = {
+			templateDisposables,
+			elementDisposables: templateDisposables.add(new DisposableStore()),
+			label: templateDisposables.add(labels.create(container)),
+			container,
+			contribs: [],
+		};
+		const parent = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const stat = new ExplorerItem(URI.file('/project/file.csv'), fileService, configService, NullFilesConfigurationService, parent, false, false, false, false, 'file.csv');
+		const node = new class extends mock<ITreeNode<ExplorerItem, FuzzyScore>>() { override readonly element = stat; };
+		renderer.renderElement(node, 0, template);
+		const edited = container.querySelector<HTMLElement>('.explorer-item-edited')!;
+		const icon = edited.querySelector<HTMLElement>('.monaco-file-icon')!;
+		const label = edited.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+		const input = edited.querySelector<HTMLInputElement>('input')!;
+		const snapshot = () => ({
+			icon: mainWindow.getComputedStyle(icon).display,
+			legacyIcon: mainWindow.getComputedStyle(edited, '::before').content,
+			label: mainWindow.getComputedStyle(label).display,
+			inputWidth: input.getBoundingClientRect().width > 250,
+			extension: edited.classList.contains('svg-ext-file-icon'),
+		});
+		const before = snapshot();
+		input.value = 'file.svg';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		const after = snapshot();
+		stylesheet.textContent = '.show-file-icons .file-icon::before { content: "x"; }';
+		const legacy = snapshot();
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const restored = snapshot();
+		assert.deepStrictEqual([before, after, legacy, restored], [
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: false },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'none', legacyIcon: '"x"', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+		]);
+		templateDisposables.dispose();
+		await timeout(0);
 	});
 
 	test('getContext', async function () {
