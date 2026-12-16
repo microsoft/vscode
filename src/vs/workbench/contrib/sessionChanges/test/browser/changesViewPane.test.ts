@@ -31,14 +31,16 @@ suite('ChangesViewPane', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('selects the file the user scrolls to in the active Changes editor of its session, also once its rows are rebuilt, without revealing it again or narrowing a selection that has it', () => {
+	test('selects the file the user scrolls to in an active Changes editor showing the diffs of its session, also once its rows are rebuilt, without revealing it again or narrowing a selection that has it', () => {
 		const session = URI.parse('agent-session:/one');
 		const file = (path: string): IChangesFileItem => ({ type: 'file', uri: URI.file(path), state: ModifiedFileEntryState.Modified, isDeletion: false, changeType: 'modified', linesAdded: 1, linesRemoved: 0 });
 		const rowsByUri = (rows: readonly IChangesFileItem[]) => new ResourceMap(rows.map(row => [row.uri, row] as const));
 		const rows = [file('/repo/src/app.ts'), file('/repo/src/util.ts'), file('/repo/test/app.test.ts')];
-		const changesEditor = (sessionResource: URI) => ({
+		// As in the main window, the scope of a Changes editor is the session the window shows, whichever session its diffs show
+		const changesEditor = (shownSession: URI) => ({
 			getId: () => SessionChangesEditorInput.EDITOR_ID,
-			changesScope: { changes: { resourceObs: constObservable(sessionResource) } },
+			changesScope: { changes: { resourceObs: constObservable(session) } },
+			shownSession: constObservable(shownSession),
 			currentFile: observableValue<URI | undefined>('currentFile', undefined),
 		});
 		const ofSession = changesEditor(session);

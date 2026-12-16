@@ -264,6 +264,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		return this._inputChangesObs.read(reader)?.changes.read(reader) ?? lastValue ?? [];
 	});
 	private readonly _inputChangesLoadingObs = derived(this, reader => !!this._inputChangesSource.read(reader)?.chat && (this._inputChangesObs.read(reader)?.loading.read(reader) ?? false));
+	readonly shownSession = derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => this._inputChangesSource.read(reader)?.session);
 	/** The file of the diff the user is looking at (see {@link MultiDiffEditorWidget.currentDiffItem}), as the Changes view names it. */
 	readonly currentFile = derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => {
 		const item = this.widget?.currentDiffItem.read(reader);

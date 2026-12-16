@@ -170,8 +170,11 @@ export function createChangesSessionScope(changesViewService: IChangesViewServic
  * and shows the changes of the session of a Changes view, that view selects the file the user is looking at in it.
  */
 export interface IChangesEditorPane {
-	/** The session whose changes it shows. */
-	readonly changesScope: IChangesSessionScope;
+	/**
+	 * The session whose changes its diffs show, from its input. In the main window its scope is the session the window shows
+	 * instead, which it keeps showing the diffs of until it is given another input.
+	 */
+	readonly shownSession: IObservable<URI | undefined>;
 	/** The file of the diff the user is looking at, as {@link IChangesFileItem.uri} names it. */
 	readonly currentFile: IObservable<URI | undefined>;
 }
@@ -1424,7 +1427,7 @@ export class ChangesViewPane extends ViewPane {
 		const activeEditorPane = observableFromEvent(this, this.editorService.onDidActiveEditorChange, () => this.editorService.activeEditorPane);
 		return autorun(reader => {
 			const pane = activeEditorPane.read(reader);
-			if (!isChangesEditorPane(pane) || !isEqual(pane.changesScope.changes.resourceObs.read(reader), this.scope.changes.resourceObs.read(reader))) {
+			if (!isChangesEditorPane(pane) || !isEqual(pane.shownSession.read(reader), this.scope.changes.resourceObs.read(reader))) {
 				return;
 			}
 			const file = pane.currentFile.read(reader);
