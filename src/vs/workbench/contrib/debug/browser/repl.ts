@@ -44,7 +44,7 @@ import { getFlatContextMenuActions } from '../../../../platform/actions/browser/
 import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { registerAndCreateHistoryNavigationContext } from '../../../../platform/history/browser/contextScopedHistoryWidget.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -86,6 +86,7 @@ const HISTORY_STORAGE_KEY = 'debug.repl.history';
 const FILTER_HISTORY_STORAGE_KEY = 'debug.repl.filterHistory';
 const FILTER_VALUE_STORAGE_KEY = 'debug.repl.filterValue';
 const DECORATION_KEY = 'replinputdecoration';
+const CONTEXT_REPL_FILTER_FOCUS = new RawContextKey<boolean>('debugConsoleFilterFocus', false);
 
 function revealLastElement(tree: WorkbenchAsyncDataTree<any, any, any>) {
 	tree.scrollTop = tree.scrollHeight - tree.renderHeight;
@@ -158,6 +159,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				placeholder: localize({ key: 'workbench.debug.filter.placeholder', comment: ['Text in the brackets after e.g. is not localizable'] }, "Filter (e.g. text, !exclude, \\escape)"),
 				text: filterText,
 				history: JSON.parse(storageService.get(FILTER_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]')) as string[],
+				focusContextKey: CONTEXT_REPL_FILTER_FOCUS.key,
 			}
 		}, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
@@ -262,6 +264,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				this.tree.refilter();
 				revealLastElement(this.tree);
 			}
+			this.updateFilterBadge();
 		}));
 	}
 
@@ -653,9 +656,13 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				}
 			}
 			// Repl elements count changed, need to update filter stats on the badge
-			const { total, filtered } = this.getFilterStats();
-			this.filterWidget.updateBadge(total === filtered || total === 0 ? undefined : localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total));
+			this.updateFilterBadge();
 		}, Repl.REFRESH_DELAY);
+	}
+
+	private updateFilterBadge(): void {
+		const { total, filtered } = this.getFilterStats();
+		this.filterWidget.updateBadge(this.filterWidget.getFilterText() && total ? localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total) : undefined);
 	}
 
 	// --- Creation
@@ -1069,6 +1076,19 @@ registerEditorAction(AcceptReplInputAction);
 registerEditorAction(ReplCopyAllAction);
 registerAction2(FilterReplAction);
 registerAction2(FindReplAction);
+registerAction2(class extends ViewAction<Repl> {
+	constructor() {
+		super({
+			viewId: REPL_VIEW_ID,
+			id: 'repl.action.clearFilterText',
+			title: localize('repl.action.clearFilterText', "Debug Console: Clear Filter Text"),
+			keybinding: { when: CONTEXT_REPL_FILTER_FOCUS, weight: KeybindingWeight.WorkbenchContrib, primary: KeyCode.Escape }
+		});
+	}
+	runInView(_accessor: ServicesAccessor, view: Repl): void {
+		view.filterWidget.setFilterText('');
+	}
+});
 
 class SelectReplActionViewItem extends FocusSessionActionViewItem {
 
