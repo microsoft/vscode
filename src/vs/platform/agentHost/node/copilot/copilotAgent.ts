@@ -10039,7 +10039,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			cause: refreshReason,
 			firstTurn: !entry.hasCompletedTurn,
 			phase: isIdleRefreshOperation(operation) ? 'idle' : 'turnPrepare',
-		}, entry.completedTurnHistory);
+		}, () => entry.getCompletedTurnHistory());
 		const canvasHandoff = entry.takeCanvasProjection() ?? this._canvasHandoffs.get(entry.chatChannelUri);
 		if (canvasHandoff) {
 			this._canvasHandoffs.set(entry.chatChannelUri, canvasHandoff);

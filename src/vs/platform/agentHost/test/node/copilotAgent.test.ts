@@ -34481,6 +34481,7 @@ suite('CopilotAgent', () => {
 			requiresMcpLaunchConfigurationRefresh: boolean;
 			requiresControlPlaneResync: boolean;
 			canvasRuntimeEnabled: boolean;
+			getCompletedTurnHistory(): Promise<boolean> | undefined;
 			clientToolsRequireRestart(tools: readonly ToolDefinition[]): boolean;
 			updateClientTools(tools: readonly ToolDefinition[]): Promise<void>;
 			toolUpdates: (readonly ToolDefinition[])[];
@@ -34504,6 +34505,7 @@ suite('CopilotAgent', () => {
 				requiresRestartAfterWorkingDirectoryChange: false,
 				requiresMcpLaunchConfigurationRefresh: false,
 				requiresControlPlaneResync: false,
+				getCompletedTurnHistory: () => undefined,
 				clientToolsRequireRestart: () => false,
 				canvasRuntimeEnabled: false,
 				toolUpdates: [],
@@ -34646,13 +34648,22 @@ suite('CopilotAgent', () => {
 			});
 		}
 
-		test('reports the bounded SDK session refresh reason during turn preparation', async () => {
+		test('reports the SDK session refresh reason without reading history after a completed turn', async () => {
 			const telemetryService = new RecordingTelemetryService();
 			const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), telemetryService });
 			const sessionId = 'config-refresh-session';
 			const session = AgentSession.uri('copilotcli', sessionId);
 			const chat = defaultChatUri(session);
-			const previousSession = { ...refreshSessionStub([]), requiresRestartAfterWorkingDirectoryChange: true };
+			let historyReads = 0;
+			const previousSession = {
+				...refreshSessionStub([]),
+				requiresRestartAfterWorkingDirectoryChange: true,
+				hasCompletedTurn: true,
+				getCompletedTurnHistory: async () => {
+					historyReads++;
+					return false;
+				},
+			};
 			const replacement = refreshSessionStub([]);
 			const internals = agent as unknown as {
 				_resumeSession: (id: string, chatChannelUri: URI, workspaceless: boolean, workingDirectories?: readonly URI[]) => Promise<CopilotAgentSession>;
@@ -34664,10 +34675,14 @@ suite('CopilotAgent', () => {
 			};
 			afterTest(() => disposeAgent(agent));
 			await agent.chats.sendMessage(chat, 'hello', undefined, undefined, 'refresh-turn');
-			assert.deepStrictEqual(telemetryService.events.filter(event => event.eventName === 'agentHost.copilot.runtimeRestart').map(event => {
+			const restarts = telemetryService.events.filter(event => event.eventName === 'agentHost.copilot.runtimeRestart').map(event => {
 				const { kind, cause, firstTurn, phase } = event.data as { kind: string; cause: string; firstTurn: boolean; phase: string };
 				return { kind, cause, firstTurn, phase };
-			}), [{ kind: 'sdkSession', cause: 'workingDirectoryChanged', firstTurn: true, phase: 'turnPrepare' }]);
+			});
+			assert.deepStrictEqual({ historyReads, restarts }, {
+				historyReads: 0,
+				restarts: [{ kind: 'sdkSession', cause: 'workingDirectoryChanged', firstTurn: false, phase: 'turnPrepare' }],
+			});
 		});
 
 		test('re-applies the uncommitted model selection to the session a turn-preparation refresh replaces it with', async () => {
