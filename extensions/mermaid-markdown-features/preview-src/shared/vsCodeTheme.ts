@@ -205,10 +205,10 @@ function computeVsCodeMermaidThemeVariables(): VsCodeMermaidThemeVariables {
 	set('secondaryTextColor', '--vscode-input-foreground', '--vscode-foreground');
 	set('secondaryBorderColor', '--vscode-input-border', '--vscode-editorWidget-border');
 
-	// Sequence activations need a visible outline even when their fill matches the canvas.
+	// Sequence activations need a visible outline even when their fill matches the canvas, so skip translucent tokens.
 	const activationBorderColor = pickColor(
 		['--vscode-contrastBorder', '--vscode-charts-foreground', '--vscode-editor-foreground', '--vscode-foreground'],
-		color => color.length === 7 || !color.endsWith('00'),
+		color => color.length === 7,
 	);
 	if (activationBorderColor) {
 		variables.activationBorderColor = activationBorderColor;

@@ -181,6 +181,10 @@ it('keeps sequence diagram labels and activation outlines legible in built-in th
 		...light2026,
 		name: 'Light 2026 with a transparent contrast border',
 		colors: { ...light2026.colors, '--vscode-contrastBorder': '#00000000' },
+	}, {
+		...light2026,
+		name: 'Light 2026 with a translucent contrast border',
+		colors: { ...light2026.colors, '--vscode-contrastBorder': '#00000001' },
 	});
 
 	const browser = await launchBrowser();
@@ -297,6 +301,24 @@ it('updates Markdown preview Mermaid colors when the active theme changes', asyn
 			return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 		});
 		assert.ok(contrast >= 4.5, `Expected readable message text after switching to Light 2026, got ${contrast.toFixed(2)}:1`);
+
+		const lightMessageColor = await message.evaluate(label => getComputedStyle(label).fill);
+		await page.evaluate(({ colors, themeClass }) => {
+			for (const [key, value] of Object.entries(colors)) {
+				document.documentElement.style.setProperty(key, value);
+			}
+			document.body.className = themeClass;
+		}, { colors: dark.colors, themeClass: dark.themeClass });
+		await page.waitForFunction(lightMessageColor => {
+			const label = document.querySelector('.messageText');
+			return label !== null && getComputedStyle(label).fill !== lightMessageColor;
+		}, lightMessageColor);
+		assert.deepStrictEqual(await page.evaluate(() => ({
+			wrappers: document.querySelectorAll('.mermaid-wrapper').length,
+			contents: document.querySelectorAll('.mermaid-content').length,
+			controls: document.querySelectorAll('.mermaid-zoom-controls').length,
+			diagrams: document.querySelectorAll('.mermaid svg').length,
+		})), { wrappers: 1, contents: 1, controls: 1, diagrams: 1 });
 	} finally {
 		await browser.close();
 	}

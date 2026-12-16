@@ -45,8 +45,18 @@ function rememberRenderedHeight(block: Element, mermaidContainer: HTMLElement): 
 	renderedHeights.set(block, rendered.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom));
 }
 
+/**
+ * Returns rendered diagrams to their source text in place, so that they can be rendered again without a content update.
+ */
 function restoreMermaidSources(): void {
 	for (const mermaidContainer of document.querySelectorAll<HTMLElement>('.mermaid')) {
+		// Remove the pan and zoom wrapper so that setting up the diagram again does not nest another one.
+		const content = mermaidContainer.parentElement;
+		const wrapper = content?.parentElement;
+		if (content?.classList.contains('mermaid-content') && wrapper?.classList.contains('mermaid-wrapper')) {
+			wrapper.replaceWith(mermaidContainer);
+		}
+
 		let context: unknown;
 		try {
 			context = JSON.parse(mermaidContainer.dataset.vscodeContext ?? '{}');
