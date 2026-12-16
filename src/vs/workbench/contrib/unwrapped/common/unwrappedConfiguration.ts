@@ -19,6 +19,13 @@ export function affectsUnwrappedEnabled(event: IConfigurationChangeEvent): boole
 	return event.affectsConfiguration(unwrappedEnabledSetting) || legacyUnwrappedEnabledSettings.some(setting => event.affectsConfiguration(setting));
 }
 
+/** An experiment: Reflections as an immersive experience that fills the editor, with a mirage that opens it from Chat. */
+export const unwrappedImmersiveSetting = 'workbench.reflections.immersive';
+
+export function isUnwrappedImmersive(configurationService: IConfigurationService): boolean {
+	return !!configurationService.getValue<boolean>(unwrappedImmersiveSetting);
+}
+
 export function isUnwrappedEnabled(configurationService: IConfigurationService): boolean {
 	return !!configurationService.getValue<boolean>(unwrappedEnabledSetting) && legacyUnwrappedEnabledSettings.every(setting => configurationService.getValue<boolean>(setting) !== false);
 }

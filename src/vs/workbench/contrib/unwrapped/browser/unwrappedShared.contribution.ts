@@ -13,7 +13,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ConfigurationKeyValuePairs, ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry, workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
-import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting } from '../common/unwrappedConfiguration.js';
+import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting, unwrappedImmersiveSetting } from '../common/unwrappedConfiguration.js';
 import { IUnwrappedHistoryService, UnwrappedHistory } from './unwrappedHistory.js';
 import { UnwrappedUsageTracker } from './unwrappedUsage.js';
 import { UnwrappedFocused, getFocusedUnwrappedView } from './unwrappedView.js';
@@ -28,6 +28,13 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('workbench.reflections.enabled', "Controls whether VS Code Reflections is available. Turning this off hides Reflections and stops it from tracking editor and extension usage. It does not delete existing history."),
+		},
+		[unwrappedImmersiveSetting]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			description: localize('workbench.reflections.immersive', "Shows VS Code Reflections as an immersive experience that fills the editor, opened from Chat with a mirage. This is an early prototype."),
 		},
 		...Object.fromEntries(legacyUnwrappedEnabledSettings.map(setting => [setting, {
 			type: 'boolean',
