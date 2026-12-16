@@ -32,7 +32,7 @@ export function renderUnwrappedCard(
 	configurationService: IConfigurationService,
 	instantiationService: IInstantiationService,
 	restoreFocus: () => void,
-	className?: string,
+	onRender?: (card: HTMLElement, store: DisposableStore) => void,
 ): IDisposable {
 	const store = new DisposableStore();
 	const cardStore = store.add(new DisposableStore());
@@ -57,9 +57,7 @@ export function renderUnwrappedCard(
 				container.prepend(element);
 				cardStore.add(toDisposable(() => element.remove()));
 			}
-			if (className) {
-				card.classList.add(className);
-			}
+			onRender?.(card, cardStore);
 		}
 	};
 	store.add(configurationService.onDidChangeConfiguration(event => {

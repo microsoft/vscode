@@ -7,6 +7,7 @@ import './media/unwrappedMirage.css';
 import * as DOM from '../../../../base/browser/dom.js';
 import { DeferredPromise, disposableTimeout } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { clamp } from '../../../../base/common/numbers.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -82,6 +83,16 @@ export class UnwrappedMirage extends Disposable {
 			event.stopPropagation();
 			this.run(button, logo, () => commandService.executeCommand<void>(commandId, { entrance: 'mirage' })).catch(onUnexpectedError);
 		}));
+		// Chat otherwise consumes Enter for Edit Request before the browser activates the button.
+		this._register(DOM.addStandardDisposableListener(button, DOM.EventType.KEY_DOWN, event => {
+			if (event.equals(KeyCode.Enter)) {
+				event.preventDefault();
+				event.stopPropagation();
+				if (!event.browserEvent.repeat) {
+					button.click();
+				}
+			}
+		}));
 	}
 
 	private async run(button: HTMLButtonElement, logo: HTMLImageElement, open: () => Promise<void>): Promise<void> {
@@ -94,6 +105,11 @@ export class UnwrappedMirage extends Disposable {
 		const store = this.pending.value = new DisposableStore();
 		store.add(toDisposable(() => activeWindows.delete(root)));
 		store.add(DOM.addDisposableListener(targetWindow, 'pagehide', () => store.dispose()));
+		store.add(DOM.addDisposableListener(targetWindow.document, 'visibilitychange', () => {
+			if (targetWindow.document.hidden) {
+				store.dispose();
+			}
+		}));
 		store.add(DOM.addDisposableListener(targetWindow, 'keydown', event => {
 			if (event.key === 'Escape') {
 				store.dispose();
@@ -128,8 +144,8 @@ export class UnwrappedMirage extends Disposable {
 			store.add(toDisposable(() => overlay.remove()));
 			await this.flood(button, logo, panel, overlay, store);
 			await handoff();
-			if (!store.isDisposed) {
-				const fade = overlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: 'ease-out' });
+			if (!store.isDisposed && overlay.isConnected) {
+				const fade = overlay.animate([{ opacity: 1 }, { opacity: 0 }], { delay: 45, duration: 280, easing: 'ease-out', fill: 'both' });
 				store.add(toDisposable(() => fade.cancel()));
 				await fade.finished.catch(() => undefined);
 			}
