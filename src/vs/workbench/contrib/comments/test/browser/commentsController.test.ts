@@ -18,7 +18,7 @@ import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CommentThread } from '../../../../../editor/common/languages.js';
 import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -37,7 +37,7 @@ import { ICommentInfo, ICommentService, CommentUserAction } from '../../browser/
 import { ReviewZoneWidget } from '../../browser/commentThreadZoneWidget.js';
 import { ReviewFloatingWidget } from '../../browser/commentThreadFloatingWidget.js';
 import { ICommentThreadChangedEvent } from '../../common/commentModel.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING } from '../../common/commentsConfiguration.js';
+import { COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING } from '../../common/commentsConfiguration.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 
@@ -98,7 +98,7 @@ suite('CommentController', () => {
 		IsSessionsWindowContext.bindTo(contextKeyService).set(!!options?.isAgentsWindow);
 		const services = new ServiceCollection(
 			[ICommentService, commentService],
-			[IConfigurationService, new TestExperimentConfigurationService({ 'diffEditor.renderSideBySide': true, [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, ...options?.assignedSettings }, options?.userSettings)],
+			[IConfigurationService, new TestExperimentConfigurationService({ 'diffEditor.renderSideBySide': true, ...options?.assignedSettings }, options?.userSettings)],
 			[IContextKeyService, contextKeyService],
 			[IContextMenuService, options?.contextMenuService ?? new class extends mock<IContextMenuService>() { }()],
 			[IMenuService, options?.menuService ?? new class extends mock<IMenuService>() { }()],
@@ -343,8 +343,8 @@ suite('CommentController', () => {
 		});
 	});
 
-	test('shows comments in the Agents window only while its setting is enabled', async () => {
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: false });
+	test('shows comments in the Agents window', async () => {
+		const configurationService = new TestConfigurationService();
 		const contextKeyService = new MockContextKeyService();
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
 		const commentService = new class extends mock<ICommentService>() {
@@ -383,25 +383,12 @@ suite('CommentController', () => {
 				hasCommentingRanges: editor.getModel().getAllDecorations().some(decoration => decoration.options.description === 'commenting-range-decorator'),
 				reservesSpace: editor.getRawOptions().extraEditorClassName?.split(' ').includes('inline-comment') ?? false,
 			});
-			const setEnabled = async (enabled: boolean) => {
-				configurationService.setUserConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, enabled);
-				configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === AGENTS_WINDOW_EDITOR_COMMENTS_SETTING }));
-				await timeout(0);
-			};
 
 			const controller = instantiationService.createInstance(CommentController, editor);
 			try {
 				await timeout(0);
-				const initiallyDisabled = getState();
-				await setEnabled(true);
-				const enabled = getState();
-				await setEnabled(false);
 
-				assert.deepStrictEqual({ initiallyDisabled, enabled, disabled: getState() }, {
-					initiallyDisabled: { hasCommentingRanges: false, reservesSpace: false },
-					enabled: { hasCommentingRanges: true, reservesSpace: true },
-					disabled: { hasCommentingRanges: false, reservesSpace: false },
-				});
+				assert.deepStrictEqual(getState(), { hasCommentingRanges: true, reservesSpace: true });
 			} finally {
 				controller.dispose();
 			}

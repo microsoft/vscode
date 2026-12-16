@@ -268,6 +268,7 @@ import { ExploreAgentDefaultModel } from './exploreAgentDefaultModel.js';
 import { ChatDefaultModelNames } from './chatDefaultModelNames.js';
 import { HasByokModelsContribution } from './hasByokModelsContribution.js';
 import { PlanAgentDefaultModel } from './planAgentDefaultModel.js';
+import './planReviewFeedback/planReviewFeedbackComments.js';
 import './planReviewFeedback/planReviewFeedbackEditorOverlay.js';
 import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from './planReviewFeedback/planReviewFeedbackService.js';
 import { PluginAutoUpdate } from './pluginAutoUpdate.js';

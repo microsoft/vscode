@@ -4,15 +4,53 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { IPlanReviewFeedbackRegistration, IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../browser/planReviewFeedback/planReviewFeedbackService.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { IPlanReviewFeedbackItem, IPlanReviewFeedbackRegistration, IPlanReviewFeedbackService, IPlanReviewRelatedFeedbackSource, PlanReviewFeedbackService } from '../../browser/planReviewFeedback/planReviewFeedbackService.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AgentEditorCommentsBridge, IAgentEditorComment } from '../../../../services/agentEditorComments/common/agentEditorComments.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter } from '../../../../../base/common/event.js';
 
-function createService(store: DisposableStore): PlanReviewFeedbackService {
-	return store.add(new PlanReviewFeedbackService(store.add(new AgentEditorCommentsBridge())));
+function createService(store: Pick<DisposableStore, 'add'>): PlanReviewFeedbackService {
+	return store.add(new PlanReviewFeedbackService());
+}
+
+/** A related feedback source, such as the agent feedback of the Agents window, that records what the service asks of it. */
+class TestRelatedFeedbackSource implements IPlanReviewRelatedFeedbackSource {
+	readonly onDidChangeFeedbackEmitter = new Emitter<void>();
+	readonly onDidChangeFeedback = this.onDidChangeFeedbackEmitter.event;
+	/** All feedback of the session; `ready` is whether it is ready to be submitted. */
+	feedback: (IPlanReviewFeedbackItem & { readonly ready?: boolean })[] = [];
+	readonly log: string[] = [];
+
+	takeComments(planUri: URI, sessionResource: URI) {
+		this.log.push(`take:${sessionResource.path.slice(1)}`);
+		return toDisposable(() => this.log.push(`release:${sessionResource.path.slice(1)}`));
+	}
+
+	getFeedbackIds(): readonly string[] {
+		return this.feedback.map(item => item.id);
+	}
+
+	getFeedback(): readonly IPlanReviewFeedbackItem[] {
+		return this.feedback.filter(item => item.ready !== false);
+	}
+
+	removeFeedback(_sessionResource: URI, feedbackId: string): void {
+		this.log.push(`remove:${feedbackId}`);
+		this.feedback = this.feedback.filter(item => item.id !== feedbackId);
+	}
+
+	revealFeedback(_sessionResource: URI, item: IPlanReviewFeedbackItem): void {
+		this.log.push(`reveal:${item.id}`);
+	}
+
+	dispose(): void {
+		this.onDidChangeFeedbackEmitter.dispose();
+	}
+}
+
+function feedbackItem(id: string, resource: URI, line: number, ready?: boolean): IPlanReviewFeedbackItem & { readonly ready?: boolean } {
+	return { id, resource, range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 2 }, line, column: 1, text: id, ready };
 }
 
 function feedbackSummary(items: readonly { line: number; column: number }[]): string[] {
@@ -128,13 +166,12 @@ suite('PlanReviewFeedbackService - Ordering', () => {
 			endColumn: 12,
 		};
 
-		(service as PlanReviewFeedbackService).addComment(planUri, range, 'selected text');
+		const id = service.addFeedbackForRange(planUri, range, 'selected text');
 
-		assert.deepStrictEqual((service as PlanReviewFeedbackService).getComments(planUri), [{
-			id: service.getFeedback(planUri)[0].id,
-			resource: planUri,
+		assert.deepStrictEqual(service.getOwnFeedback(planUri).map(item => ({ id: item.id, range: item.range, text: item.text })), [{
+			id,
 			range,
-			body: 'selected text',
+			text: 'selected text',
 		}]);
 	});
 });
@@ -300,24 +337,28 @@ suite('PlanReviewFeedbackService - Registration', () => {
 		assert.strictEqual(fireCount, 2);
 	});
 
-	test('comment eligibility changes when a review is registered or disposed', () => {
+	test('takes comments on the plan while a review is registered, unless a related feedback source does', () => {
 		const planUri = URI.parse('file:///plan.md');
-		const planService = createService(store);
-		let fireCount = 0;
-		store.add(planService.onDidChangeComments(() => fireCount++));
-
-		const registration = planService.registerPlanReview(planUri, createRegistration());
+		const accepts = () => service.acceptsComments(planUri);
+		const before = accepts();
+		const registration = service.registerPlanReview(planUri, createRegistration());
+		const registered = accepts();
+		const source = store.add(new TestRelatedFeedbackSource());
+		const sourceRegistration = service.registerRelatedFeedbackSource(source);
+		const withSource = accepts();
+		sourceRegistration.dispose();
+		const withoutSource = accepts();
 		registration.dispose();
 
-		assert.strictEqual(fireCount, 2);
+		assert.deepStrictEqual([before, registered, withSource, withoutSource, accepts()], [false, true, false, true, false]);
 	});
 
 	test('disposing a superseded registration leaves the active registration intact', () => {
 		const planUri = URI.parse('file:///plan.md');
 		const firstSession = URI.parse('test://session/first');
 		const secondSession = URI.parse('test://session/second');
-		const scopes: string[] = [];
-		store.add(service.onDidChangePlanReviewScope(event => scopes.push(`${event.active ? 'active' : 'inactive'}:${event.sessionResource.path.slice(1)}`)));
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
 
 		const first = service.registerPlanReview(planUri, createRegistration({ sessionResource: firstSession }));
 		store.add(service.registerPlanReview(planUri, createRegistration({ sessionResource: secondSession })));
@@ -325,13 +366,13 @@ suite('PlanReviewFeedbackService - Registration', () => {
 
 		assert.deepStrictEqual({
 			activeSession: service.getPlanReview(planUri)?.sessionResource.toString(),
-			scopes,
+			log: source.log,
 		}, {
 			activeSession: secondSession.toString(),
-			scopes: [
-				'active:first',
-				'inactive:first',
-				'active:second',
+			log: [
+				'take:first',
+				'release:first',
+				'take:second',
 			],
 		});
 	});
@@ -340,8 +381,8 @@ suite('PlanReviewFeedbackService - Registration', () => {
 		const planUri = URI.parse('file:///plan.md');
 		const firstSession = URI.parse('test://session/first');
 		const secondSession = URI.parse('test://session/second');
-		const scopes: string[] = [];
-		store.add(service.onDidChangePlanReviewScope(event => scopes.push(`${event.active ? 'active' : 'inactive'}:${event.sessionResource.path.slice(1)}`)));
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
 
 		store.add(service.registerPlanReview(planUri, createRegistration({ sessionResource: firstSession })));
 		const second = service.registerPlanReview(planUri, createRegistration({ sessionResource: secondSession }));
@@ -349,15 +390,15 @@ suite('PlanReviewFeedbackService - Registration', () => {
 
 		assert.deepStrictEqual({
 			activeSession: service.getPlanReview(planUri)?.sessionResource.toString(),
-			scopes,
+			log: source.log,
 		}, {
 			activeSession: firstSession.toString(),
-			scopes: [
-				'active:first',
-				'inactive:first',
-				'active:second',
-				'inactive:second',
-				'active:first',
+			log: [
+				'take:first',
+				'release:first',
+				'take:second',
+				'release:second',
+				'take:first',
 			],
 		});
 	});
@@ -468,119 +509,85 @@ suite('PlanReviewFeedbackService - Submit', () => {
 	});
 });
 
-suite('PlanReviewFeedbackService - Provider-backed navigation', () => {
+suite('PlanReviewFeedbackService - Related feedback', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('navigation and bearings use comments from the selected provider', () => {
+	test('navigation and bearings include the related feedback, which the source reveals', () => {
 		const planUri = URI.parse('file:///plan.md');
 		const relatedUri = URI.parse('file:///related.ts');
-		const bridge = store.add(new AgentEditorCommentsBridge());
-		const service = store.add(new PlanReviewFeedbackService(bridge));
+		const service = createService(store);
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
 		const reveals: string[] = [];
-		store.add(bridge.onDidRevealComment(event => reveals.push(`${event.resource.toString()}:${event.id}`)));
+		store.add(service.onDidRevealFeedback(event => reveals.push(event.feedbackId)));
 		store.add(service.registerPlanReview(planUri, createRegistration()));
-		store.add(bridge.registerProvider({
-			priority: 100,
-			onDidChangeComments: Event.None,
-			onDidRevealComment: Event.None,
-			acceptsComments: resource => resource.toString() === planUri.toString(),
-			getComments: () => [
-				{ id: 'plan', resource: planUri, range: { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 2 }, body: 'Plan' },
-				{ id: 'related', resource: relatedUri, range: { startLineNumber: 7, startColumn: 1, endLineNumber: 7, endColumn: 2 }, body: 'Related' },
-			],
-			addComment: () => { },
-			deleteComment: () => { },
-		}));
+		const own = service.addFeedback(planUri, 1, 1, 'Own');
+		source.feedback.push(feedbackItem('related', relatedUri, 7));
+
 		const first = service.getNextFeedback(planUri, true);
 		const second = service.getNextFeedback(planUri, true);
 
 		assert.deepStrictEqual({
-			first: first?.id,
-			second: second?.id,
+			ids: [first?.id, second?.id],
 			bearing: service.getNavigationBearing(planUri),
-			reveals,
+			ownReveals: reveals,
+			sourceLog: source.log.filter(entry => entry.startsWith('reveal:')),
 		}, {
-			first: 'plan',
-			second: 'related',
+			ids: [own, 'related'],
 			bearing: { activeIdx: 1, totalCount: 2 },
-			reveals: [
-				`${planUri.toString()}:plan`,
-				`${relatedUri.toString()}:related`,
-			],
+			ownReveals: [own],
+			sourceLog: ['reveal:related'],
 		});
 	});
 
-	test('pre-existing hidden comments remain excluded after becoming visible', () => {
+	test('feedback that the session had before the review started is not the review\'s', () => {
 		const planUri = URI.parse('file:///plan.md');
-		const bridge = store.add(new AgentEditorCommentsBridge());
-		const service = store.add(new PlanReviewFeedbackService(bridge));
-		const comments: IAgentEditorComment[] = [];
-		store.add(bridge.registerProvider({
-			priority: 100,
-			onDidChangeComments: Event.None,
-			onDidRevealComment: Event.None,
-			acceptsComments: () => true,
-			getComments: () => comments,
-			getCommentIds: () => ['existing'],
-			addComment: () => { },
-			deleteComment: () => { },
-		}));
+		const service = createService(store);
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
+		source.feedback.push(feedbackItem('existing', planUri, 3, false));
 		store.add(service.registerPlanReview(planUri, createRegistration()));
-		comments.push(
-			{ id: 'existing', resource: planUri, range: { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 2 }, body: 'Existing' },
-			{ id: 'new', resource: planUri, range: { startLineNumber: 7, startColumn: 1, endLineNumber: 7, endColumn: 2 }, body: 'New' },
-		);
+		source.feedback = [feedbackItem('existing', planUri, 3), feedbackItem('new', planUri, 7)];
 
 		assert.deepStrictEqual(service.getFeedback(planUri).map(item => item.id), ['new']);
 	});
 
-	test('submission feedback excludes and preserves comments that predate the review', () => {
+	test('clearing removes the review\'s related feedback and keeps the feedback that predates it', () => {
 		const planUri = URI.parse('file:///plan.md');
 		const relatedUri = URI.parse('file:///related.ts');
-		const bridge = store.add(new AgentEditorCommentsBridge());
-		const service = store.add(new PlanReviewFeedbackService(bridge));
-		const comments = [{
-			id: 'existing',
-			resource: relatedUri,
-			range: { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 2 },
-			body: 'Existing session feedback',
-		}];
-		const deleted: string[] = [];
-		store.add(bridge.registerProvider({
-			priority: 100,
-			onDidChangeComments: Event.None,
-			onDidRevealComment: Event.None,
-			acceptsComments: resource => resource.toString() === planUri.toString(),
-			getComments: () => comments,
-			addComment: () => { },
-			deleteComment: (_resource, id) => {
-				deleted.push(id);
-				const index = comments.findIndex(comment => comment.id === id);
-				if (index !== -1) {
-					comments.splice(index, 1);
-				}
-			},
-		}));
+		const service = createService(store);
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
+		source.feedback.push(feedbackItem('existing', relatedUri, 3));
 		store.add(service.registerPlanReview(planUri, createRegistration()));
-		comments.push({
-			id: 'plan-review',
-			resource: planUri,
-			range: { startLineNumber: 7, startColumn: 1, endLineNumber: 7, endColumn: 2 },
-			body: 'Plan review feedback',
-		});
+		source.feedback.push(feedbackItem('plan-review', planUri, 7));
 
 		const feedback = service.getFeedback(planUri);
 		service.clearFeedback(planUri);
 
 		assert.deepStrictEqual({
 			feedback: feedback.map(item => item.id),
-			deleted,
-			remaining: comments.map(comment => comment.id),
+			removed: source.log.filter(entry => entry.startsWith('remove:')),
+			remaining: source.feedback.map(item => item.id),
 		}, {
 			feedback: ['plan-review'],
-			deleted: ['plan-review'],
+			removed: ['remove:plan-review'],
 			remaining: ['existing'],
 		});
+	});
+
+	test('a change of the related feedback is a change of the feedback of every plan under review', () => {
+		const planUri = URI.parse('file:///plan.md');
+		const service = createService(store);
+		const source = store.add(new TestRelatedFeedbackSource());
+		store.add(service.registerRelatedFeedbackSource(source));
+		store.add(service.registerPlanReview(planUri, createRegistration()));
+		const changes: string[] = [];
+		store.add(service.onDidChangeFeedback(uri => changes.push(uri.toString())));
+
+		source.onDidChangeFeedbackEmitter.fire();
+
+		assert.deepStrictEqual(changes, [planUri.toString()]);
 	});
 });

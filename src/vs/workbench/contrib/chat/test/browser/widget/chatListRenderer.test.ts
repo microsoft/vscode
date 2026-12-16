@@ -153,7 +153,6 @@ import { ChatElicitationRequestPart } from '../../../common/model/chatProgressTy
 import { MockChatEditingSession } from '../../common/mockChatEditingSession.js';
 import { IChatEditingService, IChatEditingSession } from '../../../common/editing/chatEditingService.js';
 import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../../browser/planReviewFeedback/planReviewFeedbackService.js';
-import { AgentEditorCommentsBridge, IAgentEditorCommentsBridge } from '../../../../../services/agentEditorComments/common/agentEditorComments.js';
 import { IAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ChatPlanReviewPart, IChatPlanReviewPartOptions } from '../../../browser/widget/chatContentParts/chatPlanReviewPart.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalService } from '../../../../terminal/browser/terminal.js';
@@ -2660,9 +2659,7 @@ suite('ChatListRenderer', () => {
 		instantiationService.stub(IChatAgentService, disposables.add(instantiationService.createInstance(ChatAgentService)));
 		instantiationService.stub(ILanguageModelToolsService, disposables.add(new MockLanguageModelToolsService()));
 		instantiationService.stub(ILanguageModelToolsConfirmationService, new MockLanguageModelToolsConfirmationService());
-		const commentsBridge = disposables.add(new AgentEditorCommentsBridge());
-		instantiationService.stub(IAgentEditorCommentsBridge, commentsBridge);
-		instantiationService.stub(IPlanReviewFeedbackService, disposables.add(new PlanReviewFeedbackService(commentsBridge)));
+		instantiationService.stub(IPlanReviewFeedbackService, disposables.add(new PlanReviewFeedbackService()));
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
 			override getMcpServers() { return []; }

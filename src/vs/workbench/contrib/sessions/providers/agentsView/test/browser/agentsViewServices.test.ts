@@ -62,13 +62,9 @@ import { AgentFeedbackEditorOverlay, AgentFeedbackOverlayController } from '../.
 import { AgentFeedbackAttachmentContribution } from '../../../../browser/agentFeedback/agentFeedbackAttachment.js';
 import { AgentFeedbackAttachmentWidget, AgentFeedbackAttachmentWidgetContribution } from '../../../../browser/agentFeedback/agentFeedbackAttachmentWidget.js';
 import { AgentFeedbackWorkbenchCommentsContribution } from '../../../../browser/agentFeedback/agentFeedbackWorkbenchComments.js';
-import { AgentFeedbackEditorWidgetContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorWidgetContribution.js';
-import { AgentFeedbackEditorWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorWidget.js';
-import { AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorCommentButtonContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackContextView } from '../../../../browser/agentFeedback/agentFeedbackContextView.js';
 import { EditorWindowAgentFeedbackShownChat } from '../../../../browser/agentFeedback/editorWindowAgentFeedbackShownChat.js';
-import { AgentFeedbackOverviewRulerContribution } from '../../../../browser/agentFeedback/agentFeedbackOverviewRulerContribution.js';
 
 /**
  * The services that an editor window provides without registering them here: those of the workbench's main service
@@ -132,7 +128,7 @@ const SESSIONS_UI = [
 const AGENT_FEEDBACK = [
 	AgentFeedbackService, AnnotationsAgentFeedbackItemsBackend, ActiveSessionFeedbackContextContribution, AgentFeedbackEditorOverlay, AgentFeedbackOverlayController,
 	AgentFeedbackAttachmentContribution, AgentFeedbackAttachmentWidgetContribution, AgentFeedbackAttachmentWidget, AgentFeedbackContextView, AgentFeedbackWorkbenchCommentsContribution,
-	AgentFeedbackEditorWidgetContribution, AgentFeedbackEditorWidget, AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget, AgentFeedbackEditorCommentButtonContribution, AgentFeedbackOverviewRulerContribution, EditorWindowAgentFeedbackShownChat,
+	AgentFeedbackEditorCommentButtonContribution, EditorWindowAgentFeedbackShownChat,
 ];
 
 /**

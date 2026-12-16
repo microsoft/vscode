@@ -9,7 +9,7 @@ import { coalesce } from '../../../../base/common/arrays.js';
 import { findFirstIdxMonotonousOrArrLen } from '../../../../base/common/arraysFind.js';
 import { CancelablePromise, createCancelablePromise, Delayer } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { combinedDisposable, Disposable, DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, dispose, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import './media/review.css';
@@ -39,7 +39,7 @@ import { EditorOption } from '../../../../editor/common/config/editorOptions.js'
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { COMMENTS_VIEW_ID } from './commentsTreeViewer.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, COMMENTS_SECTION, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING, CommentThreadStyle, ICommentsConfiguration } from '../common/commentsConfiguration.js';
+import { COMMENTS_SECTION, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING, CommentThreadStyle, ICommentsConfiguration } from '../common/commentsConfiguration.js';
 import { COMMENTEDITOR_DECORATION_KEY } from './commentReply.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -585,26 +585,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		}
 
 		const isInMultiDiffEditor = !!EditorContextKeys.inMultiDiffEditor.getValue(contextKeyService);
-		if (!IsSessionsWindowContext.getValue(contextKeyService)) {
-			this._register(this.attach(editor, isInMultiDiffEditor));
-			return;
-		}
-
-		// The Agents window shows comment widgets only while its setting opts in.
-		const attachment = this._register(new MutableDisposable());
-		const updateAttachment = () => {
-			if (!this.configurationService.getValue<boolean>(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
-				attachment.clear();
-			} else if (!attachment.value) {
-				attachment.value = combinedDisposable(toDisposable(() => this.detach(editor)), this.attach(editor, isInMultiDiffEditor));
-			}
-		};
-		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
-				updateAttachment();
-			}
-		}));
-		updateAttachment();
+		this._register(this.attach(editor, isInMultiDiffEditor));
 	}
 
 	private attach(editor: ICodeEditor, isInMultiDiffEditor: boolean): IDisposable {
@@ -709,25 +690,6 @@ export class CommentController extends Disposable implements IEditorContribution
 			})
 		);
 		return store;
-	}
-
-	/**
-	 * Removes everything {@link attach} shows in the editor, keeping pending comments for when it is attached again.
-	 */
-	private detach(editor: ICodeEditor): void {
-		this.localToDispose.clear();
-		this.clearEditorListeners();
-		this.removeCommentWidgetsAndStoreCache();
-		this._commentInfos = [];
-		this._commentingRangeDecorator.update(editor, []);
-		this._commentThreadRangeDecorator.update(editor, []);
-		this.releaseReservedSpace(editor);
-		this._activeCursorHasCommentingRange.set(false);
-		this._activeCursorHasComment.set(false);
-		this._activeEditorHasCommentingRange.set(false);
-		this._commentWidgetVisible.set(false);
-		this._floatingWidgetRoom = undefined;
-		this.editor = undefined;
 	}
 
 	private registerEditorListeners() {

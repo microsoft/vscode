@@ -3,12 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, runOnChange } from '../../../../../base/common/observable.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { runOnChange } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
@@ -33,18 +35,21 @@ import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js
 import { ICommentController, ICommentInfo, ICommentService, INotebookCommentInfo } from '../../../comments/browser/commentService.js';
 import { CommentController } from '../../../comments/browser/commentsController.js';
 import { CommentContextKeys } from '../../../comments/common/commentContextKeys.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../comments/common/commentsConfiguration.js';
 import { ICellRange } from '../../../notebook/common/notebookRange.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { IGitHubPullRequestRef } from '../../../../services/sessions/common/session.js';
 import { AGENTS_WINDOW_PR_COMMENTS_SETTING, createAgentFeedbackContext, getDraftFeedbackSessionResource, getPRCommentPullRequests } from './agentFeedbackEditorUtils.js';
-import { acceptIcon, deleteIcon, editIcon, hideIcon } from './agentFeedbackEditorWidget.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { getSessionEditorComments, ISessionEditorComment, SessionEditorCommentSource, toSessionEditorCommentId } from './sessionEditorComments.js';
 
 export const AGENT_FEEDBACK_COMMENT_CONTROLLER_ID = 'vscode.agentFeedback';
+
+const acceptIcon = registerIcon('agent-feedback-accept', Codicon.check, localize('agentFeedback.acceptIcon', "Icon for sharing a comment with the agent."));
+const deleteIcon = registerIcon('agent-feedback-delete', Codicon.trash, localize('agentFeedback.deleteIcon', "Icon for deleting a comment."));
+const editIcon = registerIcon('agent-feedback-edit', Codicon.edit, localize('agentFeedback.editIcon', "Icon for editing a comment."));
+const hideIcon = registerIcon('agent-feedback-hide', Codicon.close, localize('agentFeedback.hideIcon', "Icon for hiding a resolved comment."));
 
 
 function getThreadKey(sessionResource: URI, commentId: string): string {
@@ -278,7 +283,6 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	private readonly _commentThreads = this._register(new DisposableMap<string, AgentFeedbackCommentThread>());
 	private readonly _templates = this._register(new DisposableMap<string, AgentFeedbackCommentThread>());
 	private readonly _prReviewStateListeners = this._register(new DisposableMap<string>());
-	private readonly _controllerRegistration = this._register(new MutableDisposable());
 	private _nextThreadHandle = 1;
 	private _nextTemplateId = 1;
 	/** A revealed comment whose thread has not been created yet. */
@@ -294,21 +298,19 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	) {
 		super();
 
-		const enabled = observableConfigValue(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, false, _configurationService);
 		this._register(runOnChange(observableConfigValue(AGENTS_WINDOW_PR_COMMENTS_SETTING, false, _configurationService), () => {
 			for (const template of this._templates.values()) {
 				void this._updatePullRequests(template);
 			}
 		}));
-		this._register(autorun(reader => {
-			if (enabled.read(reader)) {
-				this._registerController();
-			} else {
-				this._controllerRegistration.clear();
+		this._registerController();
+		this._register(toDisposable(() => {
+			if (this._commentService.getCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID) === this) {
+				this._commentService.unregisterCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID);
 			}
 		}));
 		this._register(this._commentService.onDidDeleteDataProvider(owner => {
-			if (owner === undefined && this._controllerRegistration.value) {
+			if (owner === undefined) {
 				this._registerController();
 			}
 		}));
@@ -318,7 +320,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			}
 		}));
 		this._register(this._agentFeedbackService.onDidRevealSessionComment(({ sessionResource, commentId }) => {
-			if (this._controllerRegistration.value && commentId) {
+			if (commentId) {
 				this._revealCommentThread(getThreadKey(sessionResource, commentId));
 			}
 		}));
@@ -327,9 +329,7 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 			this._agentFeedbackService.onDidChangeFeedbackVisibility,
 			this._agentFeedbackService.onDidChangeFeedbackScope,
 		)(() => {
-			if (this._controllerRegistration.value) {
-				this._commentService.updateCommentingRanges(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID);
-			}
+			this._commentService.updateCommentingRanges(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID);
 		}));
 	}
 
@@ -722,17 +722,6 @@ export class AgentFeedbackWorkbenchCommentsContribution extends Disposable imple
 	private _registerController(): void {
 		if (this._commentService.getCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID) !== this) {
 			this._commentService.registerCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID, this);
-		}
-		if (!this._controllerRegistration.value) {
-			this._controllerRegistration.value = toDisposable(() => {
-				if (this._commentService.getCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID) === this) {
-					this._commentService.unregisterCommentController(AGENT_FEEDBACK_COMMENT_CONTROLLER_ID);
-				}
-				this._prReviewStateListeners.clearAndDisposeAll();
-				this._commentThreads.clearAndDisposeAll();
-				this._templates.clearAndDisposeAll();
-				this._pendingRevealThreadKey = undefined;
-			});
 		}
 	}
 

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
-import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IModelService } from '../../../../../../../editor/common/services/model.js';
@@ -14,7 +14,7 @@ import { TestDialogService } from '../../../../../../../platform/dialogs/test/co
 import { FileChangesEvent, FileChangeType, IFileService } from '../../../../../../../platform/files/common/files.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../../../browser/planReviewFeedback/planReviewFeedbackService.js';
+import { IPlanReviewFeedbackItem, IPlanReviewFeedbackService, IPlanReviewRelatedFeedbackSource, PlanReviewFeedbackService } from '../../../../browser/planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewPart, IChatPlanReviewPartOptions } from '../../../../browser/widget/chatContentParts/chatPlanReviewPart.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { IChatPlanApprovalAction, IChatPlanReview, IChatPlanReviewResult } from '../../../../common/chatService/chatService.js';
@@ -26,12 +26,47 @@ import sinon from 'sinon';
 import { IResourceEditorInput, ITextEditorOptions } from '../../../../../../../platform/editor/common/editor.js';
 import { ITextFileContent, ITextFileService } from '../../../../../../services/textfile/common/textfiles.js';
 import { DeferredPromise } from '../../../../../../../base/common/async.js';
-import { AgentEditorCommentsBridge, IAgentEditorComment, IAgentEditorCommentsBridge } from '../../../../../../services/agentEditorComments/common/agentEditorComments.js';
 import { Emitter, Event as VSCodeEvent } from '../../../../../../../base/common/event.js';
 import { IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { toAgentHostUri, fromAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
+
+/** Related feedback of the plan's session, such as the agent feedback of the Agents window. */
+class TestRelatedFeedbackSource implements IPlanReviewRelatedFeedbackSource {
+	readonly changed = new Emitter<void>();
+	readonly onDidChangeFeedback = this.changed.event;
+	readonly items: IPlanReviewFeedbackItem[] = [];
+
+	takeComments() {
+		return Disposable.None;
+	}
+
+	getFeedbackIds(): readonly string[] {
+		return this.items.map(item => item.id);
+	}
+
+	getFeedback(): readonly IPlanReviewFeedbackItem[] {
+		return this.items;
+	}
+
+	removeFeedback(_sessionResource: URI, feedbackId: string): void {
+		const index = this.items.findIndex(item => item.id === feedbackId);
+		if (index !== -1) {
+			this.items.splice(index, 1);
+		}
+	}
+
+	revealFeedback(): void { }
+
+	dispose(): void {
+		this.changed.dispose();
+	}
+}
+
+function relatedItem(id: string, resource: URI, range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }, text: string): IPlanReviewFeedbackItem {
+	return { id, resource, range, line: range.startLineNumber, column: range.startColumn, text };
+}
 
 function createMockReview(overrides?: Partial<IChatPlanReview>): IChatPlanReview {
 	return {
@@ -98,7 +133,6 @@ suite('ChatPlanReviewPart', () => {
 	let lastEditorService: IEditorService | undefined;
 	let lastTextFileService: ITextFileService | undefined;
 	let lastModelService: IModelService | undefined;
-	let lastCommentsBridge: AgentEditorCommentsBridge | undefined;
 	let lastContextMenuService: IContextMenuService | undefined;
 	let fileChangesEmitter: Emitter<FileChangesEvent> | undefined;
 	const notificationErrors: string[] = [];
@@ -109,9 +143,7 @@ suite('ChatPlanReviewPart', () => {
 		sinon.stub(instantiationService.get(INotificationService), 'error').callsFake(message => {
 			notificationErrors.push(String(message));
 		});
-		const commentsBridge = store.add(new AgentEditorCommentsBridge());
-		const feedbackService = store.add(new PlanReviewFeedbackService(commentsBridge));
-		instantiationService.stub(IAgentEditorCommentsBridge, commentsBridge);
+		const feedbackService = store.add(new PlanReviewFeedbackService());
 		instantiationService.stub(IPlanReviewFeedbackService, feedbackService); instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
 
 		lastFeedbackService = feedbackService;
@@ -119,7 +151,6 @@ suite('ChatPlanReviewPart', () => {
 		lastEditorService = instantiationService.get(IEditorService);
 		lastTextFileService = instantiationService.get(ITextFileService);
 		lastModelService = instantiationService.get(IModelService);
-		lastCommentsBridge = commentsBridge;
 		lastContextMenuService = instantiationService.get(IContextMenuService);
 		if (fileChangesEmitter) {
 			sinon.stub(instantiationService.get(IFileService), 'createWatcher').returns({
@@ -153,7 +184,6 @@ suite('ChatPlanReviewPart', () => {
 		lastEditorService = undefined;
 		lastTextFileService = undefined;
 		lastModelService = undefined;
-		lastCommentsBridge = undefined;
 		lastContextMenuService = undefined;
 		fileChangesEmitter = undefined;
 		notificationErrors.length = 0;
@@ -690,28 +720,10 @@ suite('ChatPlanReviewPart', () => {
 			await tick();
 
 			const planUri = URI.revive(review.planUri!);
-			const changed = store.add(new Emitter<void>());
-			const comments = [{
-				id: 'live-comment',
-				resource: planUri,
-				range: {
-					startLineNumber: 5,
-					startColumn: 1,
-					endLineNumber: 5,
-					endColumn: 10,
-				},
-				body: 'New live comment',
-			}];
-			store.add(lastCommentsBridge!.registerProvider({
-				priority: 100,
-				onDidChangeComments: changed.event,
-				onDidRevealComment: VSCodeEvent.None,
-				acceptsComments: () => true,
-				getComments: () => comments,
-				addComment: () => { },
-				deleteComment: () => { },
-			}));
-			changed.fire();
+			const source = store.add(new TestRelatedFeedbackSource());
+			store.add(lastFeedbackService!.registerRelatedFeedbackSource(source));
+			source.items.push(relatedItem('live-comment', planUri, { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 10 }, 'New live comment'));
+			source.changed.fire();
 
 			assert.deepStrictEqual({
 				rows: widget.domNode.querySelectorAll('.chat-plan-review-comment-row').length,
@@ -730,22 +742,10 @@ suite('ChatPlanReviewPart', () => {
 
 			const planUri = URI.revive(review.planUri!);
 			const relatedUri = URI.parse('file:///related.ts');
-			const changed = store.add(new Emitter<void>());
-			store.add(lastCommentsBridge!.registerProvider({
-				priority: 100,
-				onDidChangeComments: changed.event,
-				onDidRevealComment: VSCodeEvent.None,
-				acceptsComments: () => true,
-				getComments: () => [{
-					id: 'related-comment',
-					resource: relatedUri,
-					range: { startLineNumber: 7, startColumn: 3, endLineNumber: 7, endColumn: 8 },
-					body: 'Update this source',
-				}],
-				addComment: () => { },
-				deleteComment: () => { },
-			}));
-			changed.fire();
+			const source = store.add(new TestRelatedFeedbackSource());
+			store.add(lastFeedbackService!.registerRelatedFeedbackSource(source));
+			source.items.push(relatedItem('related-comment', relatedUri, { startLineNumber: 7, startColumn: 3, endLineNumber: 7, endColumn: 8 }, 'Update this source'));
+			source.changed.fire();
 			const openEditorSpy = sinon.spy(lastEditorService!, 'openEditor');
 
 			(widget.domNode.querySelector('.chat-plan-review-comment-reveal') as HTMLButtonElement).click();
@@ -789,7 +789,7 @@ suite('ChatPlanReviewPart', () => {
 			const planUri = URI.revive(review.planUri!);
 			service.addFeedback(planUri, 5, 1, 'Fix this step');
 			let commentsChanged = 0;
-			store.add(lastCommentsBridge!.onDidChangeComments(() => commentsChanged++));
+			store.add(VSCodeEvent.any(service.onDidChangeFeedback, service.onDidChangeRegistrations)(() => commentsChanged++));
 
 			const didSubmit = await service.submitAllFeedback(planUri);
 
@@ -797,7 +797,7 @@ suite('ChatPlanReviewPart', () => {
 				submitResult: lastSubmitResult,
 				didSubmit,
 				commentsChanged,
-				remainingComments: lastCommentsBridge!.getComments(planUri),
+				remainingComments: service.getFeedback(planUri),
 			}, {
 				submitResult: {
 					rejected: false,
@@ -834,47 +834,24 @@ suite('ChatPlanReviewPart', () => {
 			const review = createMockReviewWithPlan();
 			createWidget(review);
 			const planUri = URI.revive(review.planUri!);
-			const changed = store.add(new Emitter<void>());
-			const comments: IAgentEditorComment[] = [{
-				id: 'submitted',
-				resource: planUri,
-				range: { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 2 },
-				body: 'Submit this',
-			}];
-			store.add(lastCommentsBridge!.registerProvider({
-				priority: 100,
-				onDidChangeComments: changed.event,
-				onDidRevealComment: VSCodeEvent.None,
-				acceptsComments: () => true,
-				getComments: () => comments,
-				addComment: () => { },
-				deleteComment: (_resource, id) => {
-					const index = comments.findIndex(comment => comment.id === id);
-					if (index !== -1) {
-						comments.splice(index, 1);
-					}
-				},
-			}));
-			changed.fire();
+			const source = store.add(new TestRelatedFeedbackSource());
+			store.add(lastFeedbackService!.registerRelatedFeedbackSource(source));
+			source.items.push(relatedItem('submitted', planUri, { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 2 }, 'Submit this'));
+			source.changed.fire();
 			const saveDeferred = new DeferredPromise<URI | undefined>();
 			sinon.stub(lastTextFileService!, 'isDirty').returns(true);
 			sinon.stub(lastTextFileService!, 'save').returns(saveDeferred.p);
 
 			const submitButton = getFooterButtons(widget).find(button => button.textContent?.includes('Submit Feedback'))!;
 			submitButton.click();
-			comments.push({
-				id: 'added-during-save',
-				resource: planUri,
-				range: { startLineNumber: 8, startColumn: 1, endLineNumber: 8, endColumn: 2 },
-				body: 'Keep this',
-			});
-			changed.fire();
+			source.items.push(relatedItem('added-during-save', planUri, { startLineNumber: 8, startColumn: 1, endLineNumber: 8, endColumn: 2 }, 'Keep this'));
+			source.changed.fire();
 			saveDeferred.complete(planUri);
 			await tick();
 
 			assert.deepStrictEqual({
 				submittedFeedback: lastSubmitResult?.feedback,
-				remainingCommentIds: lastCommentsBridge!.getComments(planUri, true).map(comment => comment.id),
+				remainingCommentIds: source.items.map(item => item.id),
 			}, {
 				submittedFeedback: 'Inline comments on `plan.md`:\n- **Line 5:** Submit this',
 				remainingCommentIds: ['added-during-save'],

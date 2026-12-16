@@ -22,11 +22,8 @@ import { AgentFeedbackAttachmentContribution } from './agentFeedbackAttachment.j
 import { AgentFeedbackAttachmentWidgetContribution } from './agentFeedbackAttachmentWidget.js';
 import { ActiveSessionFeedbackContextContribution, registerAgentFeedbackEditorActions } from './agentFeedbackEditorActions.js';
 import { AgentFeedbackEditorCommentButtonContribution } from './agentFeedbackEditorCommentButton.js';
-import { AgentFeedbackEditorInputContribution, registerAgentFeedbackEditorInputActions } from './agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorOverlay } from './agentFeedbackEditorOverlay.js';
 import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from './agentFeedbackEditorUtils.js';
-import { AgentFeedbackEditorWidgetContribution } from './agentFeedbackEditorWidgetContribution.js';
-import { AgentFeedbackOverviewRulerContribution } from './agentFeedbackOverviewRulerContribution.js';
 import { registerAgentFeedbackReviewCommands } from './agentFeedbackReviewCommands.js';
 import { AgentFeedbackWorkbenchCommentsContribution, registerAgentFeedbackWorkbenchCommentActions } from './agentFeedbackWorkbenchComments.js';
 
@@ -45,12 +42,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 });
 
 /** The editor contributions of agent feedback, which editor windows create only while it is on. */
-const editorContributionIds = [AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackOverviewRulerContribution.ID];
+const editorContributionIds = [AgentFeedbackEditorCommentButtonContribution.ID];
 
 /**
  * Offers agent feedback in an editor window while it is on (see {@link observeEditorWindowAgentFeedbackEnabled}): the
- * feedback widgets of the code editors, the toolbar of editors with feedback, the feedback attachment of chat
- * inputs, the comment widgets of the feedback, and its commands. Code editors get the editor contributions of agent
+ * comment widgets of the feedback, the button that comments on a selection, the toolbar of editors with feedback, the
+ * feedback attachment of chat inputs, and its commands. Code editors get the editor contributions of agent
  * feedback once it is on, and keep them, without feedback, after it turns off. Chat inputs keep their feedback attachments
  * in sync with the feedback once it is on, so that turning it off removes them. Pull request reviews, which only the Agents
  * window loads, are not offered.
@@ -82,7 +79,6 @@ export class EditorWindowAgentFeedbackContribution extends Disposable implements
 				return;
 			}
 			reader.store.add(registerAgentFeedbackEditorActions());
-			reader.store.add(registerAgentFeedbackEditorInputActions());
 			reader.store.add(registerAgentFeedbackWorkbenchCommentActions());
 			reader.store.add(registerAgentFeedbackReviewCommands());
 			reader.store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));
@@ -100,8 +96,5 @@ export class EditorWindowAgentFeedbackContribution extends Disposable implements
 }
 
 // Created only on request: every code editor of every editor window would otherwise create them, while the setting is off by default
-registerEditorContribution(AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorWidgetContribution, EditorContributionInstantiation.Lazy);
-registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Lazy);
 registerEditorContribution(AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackEditorCommentButtonContribution, EditorContributionInstantiation.Lazy);
-registerEditorContribution(AgentFeedbackOverviewRulerContribution.ID, AgentFeedbackOverviewRulerContribution, EditorContributionInstantiation.Lazy);
 registerWorkbenchContribution2(EditorWindowAgentFeedbackContribution.ID, EditorWindowAgentFeedbackContribution, WorkbenchPhase.AfterRestored);

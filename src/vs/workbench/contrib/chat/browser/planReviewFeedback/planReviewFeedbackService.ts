@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
+import { IRange } from '../../../../../editor/common/core/range.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IChatPlanApprovalAction } from '../../common/chatService/chatService.js';
 import { ChatPlanReviewFeedback, IChatPlanReviewFeedbackItem } from '../../common/model/chatProgressTypes/chatPlanReviewData.js';
-import { IRange } from '../../../../../editor/common/core/range.js';
-import { IAgentEditorComment, IAgentEditorCommentsBridge, IAgentEditorCommentsProvider } from '../../../../services/agentEditorComments/common/agentEditorComments.js';
 
 export type IPlanReviewFeedbackItem = IChatPlanReviewFeedbackItem;
 
@@ -29,6 +29,29 @@ export interface IPlanReviewFeedbackRegistration {
 	readonly feedback?: ChatPlanReviewFeedback;
 }
 
+/**
+ * Feedback that another feature keeps for the session of a plan review, such as the agent feedback of the Agents window.
+ * While it is registered, it takes the new comments on the plans under review, and the feedback of a plan includes the
+ * feedback of the source that is ready to be submitted.
+ */
+export interface IPlanReviewRelatedFeedbackSource {
+	readonly onDidChangeFeedback: Event<void>;
+	/** Takes the new comments on the plan of an active review until the returned disposable is disposed. */
+	takeComments(planUri: URI, sessionResource: URI): IDisposable;
+	/** The ids of all feedback of the session, including feedback that is not ready to be submitted. */
+	getFeedbackIds(sessionResource: URI): readonly string[];
+	/** The feedback of the session that is ready to be submitted. */
+	getFeedback(sessionResource: URI): readonly IPlanReviewFeedbackItem[];
+	removeFeedback(sessionResource: URI, feedbackId: string): void;
+	/** Reveals a feedback item in the editors that show it. */
+	revealFeedback(sessionResource: URI, item: IPlanReviewFeedbackItem): void;
+}
+
+export interface IPlanReviewFeedbackRevealEvent {
+	readonly resource: URI;
+	readonly feedbackId: string;
+}
+
 export const IPlanReviewFeedbackService = createDecorator<IPlanReviewFeedbackService>('planReviewFeedbackService');
 
 export interface IPlanReviewFeedbackService {
@@ -37,15 +60,23 @@ export interface IPlanReviewFeedbackService {
 	readonly onDidChangeFeedback: Event<URI>;
 	readonly onDidChangeNavigation: Event<URI>;
 	readonly onDidChangeRegistrations: Event<void>;
-	readonly onDidChangePlanReviewScope: Event<{ readonly planUri: URI; readonly sessionResource: URI; readonly active: boolean }>;
+	/** Fires when navigation moves to a comment, so that editors that show it can reveal it. */
+	readonly onDidRevealFeedback: Event<IPlanReviewFeedbackRevealEvent>;
 
 	registerPlanReview(planUri: URI, registration: IPlanReviewFeedbackRegistration): IDisposable;
+	registerRelatedFeedbackSource(source: IPlanReviewRelatedFeedbackSource): IDisposable;
 	isActivePlanReview(uri: URI): boolean;
 	getPlanReview(uri: URI): IPlanReviewFeedbackRegistration | undefined;
+	/** Whether the plan review takes new comments on the plan itself, rather than a related feedback source. */
+	acceptsComments(planUri: URI): boolean;
 	notifyFeedbackChanged(planUri: URI): void;
 	addFeedback(planUri: URI, line: number, column: number, text: string): string;
+	addFeedbackForRange(planUri: URI, range: IRange, text: string): string;
 	removeFeedback(planUri: URI, feedbackId: string): void;
 	updateFeedback(planUri: URI, feedbackId: string, newText: string): void;
+	/** The comments on the plan that the plan review keeps itself, without those of a related feedback source. */
+	getOwnFeedback(planUri: URI): readonly IPlanReviewFeedbackItem[];
+	/** All feedback that submitting the review includes: the plan review's own and the related feedback. */
 	getFeedback(planUri: URI): readonly IPlanReviewFeedbackItem[];
 	clearFeedback(planUri: URI): void;
 	getNextFeedback(planUri: URI, next: boolean): IPlanReviewFeedbackItem | undefined;
@@ -61,12 +92,15 @@ interface IPlanReviewRegistration {
 	readonly feedback: ChatPlanReviewFeedback;
 }
 
-export class PlanReviewFeedbackService extends Disposable implements IPlanReviewFeedbackService, IAgentEditorCommentsProvider {
+export class PlanReviewFeedbackService extends Disposable implements IPlanReviewFeedbackService {
 
 	declare readonly _serviceBrand: undefined;
-	readonly priority = 0;
 
-	private readonly _registrations = new Map<string, IPlanReviewRegistration[]>();
+	/** The registrations of each plan; the last one is active. */
+	private readonly _registrations = new ResourceMap<IPlanReviewRegistration[]>();
+	private _relatedFeedbackSource: IPlanReviewRelatedFeedbackSource | undefined;
+	/** The plans whose comments the related feedback source takes. */
+	private readonly _relatedFeedbackScopes = this._register(new DisposableMap<string>());
 
 	private readonly _onDidChangeFeedback = this._register(new Emitter<URI>());
 	readonly onDidChangeFeedback: Event<URI> = this._onDidChangeFeedback.event;
@@ -76,35 +110,23 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 
 	private readonly _onDidChangeRegistrations = this._register(new Emitter<void>());
 	readonly onDidChangeRegistrations: Event<void> = this._onDidChangeRegistrations.event;
-	private readonly _onDidChangePlanReviewScope = this._register(new Emitter<{ readonly planUri: URI; readonly sessionResource: URI; readonly active: boolean }>());
-	readonly onDidChangePlanReviewScope = this._onDidChangePlanReviewScope.event;
-	readonly onDidChangeComments = Event.signal(Event.any(this.onDidChangeFeedback, this.onDidChangeRegistrations));
-	readonly onDidRevealComment = Event.None;
 
-	constructor(
-		@IAgentEditorCommentsBridge private readonly _commentsBridge: IAgentEditorCommentsBridge,
-	) {
-		super();
-		this._register(this._commentsBridge.registerProvider(this));
-	}
+	private readonly _onDidRevealFeedback = this._register(new Emitter<IPlanReviewFeedbackRevealEvent>());
+	readonly onDidRevealFeedback: Event<IPlanReviewFeedbackRevealEvent> = this._onDidRevealFeedback.event;
 
 	registerPlanReview(planUri: URI, review: IPlanReviewFeedbackRegistration): IDisposable {
-		const key = planUri.toString();
-		const registrations = this._registrations.get(key) ?? [];
-		const previous = registrations.at(-1);
-		if (previous) {
-			this._onDidChangePlanReviewScope.fire({ planUri, sessionResource: previous.review.sessionResource, active: false });
-		}
+		const registrations = this._registrations.get(planUri) ?? [];
 		const registration: IPlanReviewRegistration = { review, feedback: review.feedback ?? new ChatPlanReviewFeedback() };
 		registrations.push(registration);
-		this._registrations.set(key, registrations);
-		this._onDidChangePlanReviewScope.fire({ planUri, sessionResource: review.sessionResource, active: true });
-		// The plan's comments as the review starts are not its own: once it has its own, the comments include them
+		this._registrations.set(planUri, registrations);
+		// The related feedback that the session has as the review starts is not the review's: once it has its own, the
+		// feedback includes it.
 		if (registration.feedback.items.length === 0) {
-			for (const commentId of this._commentsBridge.getCommentIds(planUri, true)) {
-				registration.feedback.existingCommentIds.add(commentId);
+			for (const id of this._relatedFeedbackSource?.getFeedbackIds(review.sessionResource) ?? []) {
+				registration.feedback.existingCommentIds.add(id);
 			}
 		}
+		this._updateRelatedFeedbackScope(planUri);
 		this._onDidChangeRegistrations.fire();
 		return toDisposable(() => {
 			const index = registrations.indexOf(registration);
@@ -114,16 +136,32 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 			const wasActive = index === registrations.length - 1;
 			registrations.splice(index, 1);
 			if (registrations.length === 0) {
-				this._registrations.delete(key);
+				this._registrations.delete(planUri);
 			}
 			if (wasActive) {
-				this._onDidChangePlanReviewScope.fire({ planUri, sessionResource: review.sessionResource, active: false });
-				const active = registrations.at(-1);
-				if (active) {
-					this._onDidChangePlanReviewScope.fire({ planUri, sessionResource: active.review.sessionResource, active: true });
-				}
+				this._updateRelatedFeedbackScope(planUri);
 			}
 			this._onDidChangeRegistrations.fire();
+		});
+	}
+
+	registerRelatedFeedbackSource(source: IPlanReviewRelatedFeedbackSource): IDisposable {
+		if (this._relatedFeedbackSource) {
+			throw new Error('A related feedback source is already registered');
+		}
+		this._relatedFeedbackSource = source;
+		const listener = source.onDidChangeFeedback(() => {
+			for (const planUri of this._registrations.keys()) {
+				this._onDidChangeFeedback.fire(planUri);
+			}
+		});
+		this._updateAllRelatedFeedbackScopes();
+		return toDisposable(() => {
+			if (this._relatedFeedbackSource === source) {
+				listener.dispose();
+				this._relatedFeedbackSource = undefined;
+				this._updateAllRelatedFeedbackScopes();
+			}
 		});
 	}
 
@@ -135,6 +173,10 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 		return this._getRegistration(uri)?.review;
 	}
 
+	acceptsComments(planUri: URI): boolean {
+		return this.isActivePlanReview(planUri) && !this._relatedFeedbackSource;
+	}
+
 	notifyFeedbackChanged(planUri: URI): void {
 		if (this.isActivePlanReview(planUri)) {
 			this._onDidChangeFeedback.fire(planUri);
@@ -142,7 +184,7 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 	}
 
 	addFeedback(planUri: URI, line: number, column: number, text: string): string {
-		return this._addFeedback(planUri, {
+		return this.addFeedbackForRange(planUri, {
 			startLineNumber: line,
 			startColumn: column,
 			endLineNumber: line,
@@ -150,7 +192,7 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 		}, text);
 	}
 
-	private _addFeedback(planUri: URI, range: IRange, text: string): string {
+	addFeedbackForRange(planUri: URI, range: IRange, text: string): string {
 		const registration = this._getRegistration(planUri);
 		if (!registration) {
 			return '';
@@ -182,9 +224,8 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 			this._onDidChangeFeedback.fire(planUri);
 			return;
 		}
-		const item = this.getFeedback(planUri).find(candidate => candidate.id === feedbackId);
-		if (item) {
-			this._commentsBridge.deleteComment(planUri, item.id);
+		if (this._getRelatedFeedback(registration).some(item => item.id === feedbackId)) {
+			this._relatedFeedbackSource?.removeFeedback(registration.review.sessionResource, feedbackId);
 		}
 	}
 
@@ -202,21 +243,16 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 		}
 	}
 
+	getOwnFeedback(planUri: URI): readonly IPlanReviewFeedbackItem[] {
+		return this._getRegistration(planUri)?.feedback.items ?? [];
+	}
+
 	getFeedback(planUri: URI): readonly IPlanReviewFeedbackItem[] {
 		const registration = this._getRegistration(planUri);
 		if (!registration) {
 			return [];
 		}
-		return this._commentsBridge.getComments(planUri, true)
-			.filter(comment => !registration.feedback.existingCommentIds.has(comment.id))
-			.map(comment => ({
-				id: comment.id,
-				resource: comment.resource,
-				range: comment.range,
-				line: comment.range.startLineNumber,
-				column: comment.range.startColumn,
-				text: comment.body,
-			}));
+		return [...registration.feedback.items, ...this._getRelatedFeedback(registration)];
 	}
 
 	clearFeedback(planUri: URI): void {
@@ -224,14 +260,11 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 		if (!registration) {
 			return;
 		}
-		const feedback = this.getFeedback(planUri);
-		const localIds = new Set(registration.feedback.items.map(item => item.id));
+		const relatedFeedback = this._getRelatedFeedback(registration);
 		registration.feedback.items.length = 0;
 		registration.feedback.navigationAnchor = undefined;
-		for (const item of feedback) {
-			if (!localIds.has(item.id)) {
-				this._commentsBridge.deleteComment(planUri, item.id);
-			}
+		for (const item of relatedFeedback) {
+			this._relatedFeedbackSource?.removeFeedback(registration.review.sessionResource, item.id);
 		}
 		this._onDidChangeFeedback.fire(planUri);
 	}
@@ -258,7 +291,11 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 
 		const target = items[targetIdx];
 		this.setNavigationAnchor(planUri, target.id);
-		this._commentsBridge.revealComment(target.resource, target.id);
+		if (registration.feedback.items.some(item => item.id === target.id)) {
+			this._onDidRevealFeedback.fire({ resource: target.resource, feedbackId: target.id });
+		} else {
+			this._relatedFeedbackSource?.revealFeedback(registration.review.sessionResource, target);
+		}
 		return target;
 	}
 
@@ -303,32 +340,30 @@ export class PlanReviewFeedbackService extends Disposable implements IPlanReview
 		return this._getRegistration(planUri)?.review.reject() ?? Promise.resolve();
 	}
 
-	acceptsComments(resource: URI): boolean {
-		return this.isActivePlanReview(resource);
+	private _getRelatedFeedback(registration: IPlanReviewRegistration): readonly IPlanReviewFeedbackItem[] {
+		return this._relatedFeedbackSource?.getFeedback(registration.review.sessionResource)
+			.filter(item => !registration.feedback.existingCommentIds.has(item.id)) ?? [];
 	}
 
-	getComments(resource: URI): readonly IAgentEditorComment[] {
-		return this._getRegistration(resource)?.feedback.items.map(item => ({
-			id: item.id,
-			resource,
-			range: item.range,
-			body: item.text,
-		})) ?? [];
+	/** Lets the related feedback source take the comments on the plan while it has an active review. */
+	private _updateRelatedFeedbackScope(planUri: URI): void {
+		const key = planUri.toString();
+		// Released first: a scope for the same session must not end the new one.
+		this._relatedFeedbackScopes.deleteAndDispose(key);
+		const active = this._getRegistration(planUri);
+		if (active && this._relatedFeedbackSource) {
+			this._relatedFeedbackScopes.set(key, this._relatedFeedbackSource.takeComments(planUri, active.review.sessionResource));
+		}
 	}
 
-	getCommentIds(resource: URI): readonly string[] {
-		return this._getRegistration(resource)?.feedback.items.map(item => item.id) ?? [];
-	}
-
-	addComment(resource: URI, range: IRange, body: string): void {
-		this._addFeedback(resource, range, body);
-	}
-
-	deleteComment(resource: URI, id: string): void {
-		this.removeFeedback(resource, id);
+	private _updateAllRelatedFeedbackScopes(): void {
+		this._relatedFeedbackScopes.clearAndDisposeAll();
+		for (const planUri of this._registrations.keys()) {
+			this._updateRelatedFeedbackScope(planUri);
+		}
 	}
 
 	private _getRegistration(planUri: URI): IPlanReviewRegistration | undefined {
-		return this._registrations.get(planUri.toString())?.at(-1);
+		return this._registrations.get(planUri)?.at(-1);
 	}
 }

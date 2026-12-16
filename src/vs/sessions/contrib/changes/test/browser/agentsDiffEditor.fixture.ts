@@ -4,10 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../../../../workbench/contrib/sessionChanges/browser/media/sessionChangesEditor.css';
-import '../../../../../workbench/contrib/sessions/browser/agentFeedback/media/agentFeedbackEditorInput.css';
 import '../../../../../workbench/browser/media/feedbackInputWidget.css';
 import '../../../../../base/browser/ui/codicons/codiconStyles.js';
-import { $, Dimension, getWindow } from '../../../../../base/browser/dom.js';
+import { $, Dimension } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -37,7 +36,6 @@ import { INotebookDocumentService } from '../../../../../workbench/services/note
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, FixtureTextModelService, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { TestEditorInput } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { AgentFeedbackEditorInputContribution } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackOverlayController, IAgentFeedbackOverlayEditorGroup } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorOverlay.js';
 import { clearAllFeedbackActionId, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorActions.js';
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
@@ -322,17 +320,6 @@ async function renderAgentsDiffEditor({ container, disposableStore, disposableSt
 		disposableStackStore.add(instantiationService.createInstance(AgentFeedbackOverlayController, group, undefined));
 		return;
 	}
-
-	const targetWindow = getWindow(container);
-	await new Promise<void>(resolve => targetWindow.requestAnimationFrame(() => targetWindow.requestAnimationFrame(() => resolve())));
-
-	const editor = widget.tryGetCodeEditor(MODIFIED_FIRST_RESOURCE)?.editor;
-	if (editor) {
-		disposableStackStore.add(widget.getScopedInstantiationService().createInstance(AgentFeedbackEditorInputContribution, editor));
-	}
-	const lineNumber = editor?.getDomNode()?.querySelector<HTMLElement>('.line-numbers');
-	lineNumber?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: lineNumber.getBoundingClientRect().left + 1, clientY: lineNumber.getBoundingClientRect().top + 1 }));
-	await new Promise<void>(resolve => targetWindow.requestAnimationFrame(() => resolve()));
 }
 
 function renderDockedDetailPanel(editorPart: HTMLElement): void {

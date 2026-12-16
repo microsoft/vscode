@@ -10,7 +10,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { EditorContributionInstantiation } from '../../../../../../editor/browser/editorExtensions.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
@@ -18,14 +18,13 @@ import { Range } from '../../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../../editor/common/core/selection.js';
 import { IEditorContribution } from '../../../../../../editor/common/editorCommon.js';
 import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { MockContextKeyService, MockKeybindingService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { CommentController, ID as commentControllerId } from '../../../../comments/browser/commentsController.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../../comments/common/commentsConfiguration.js';
 import { IAgentFeedbackService } from '../../../browser/agentFeedback.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
 import { AgentFeedbackEditorCommentButtonContribution } from '../../../browser/agentFeedback/agentFeedbackEditorCommentButton.js';
@@ -57,7 +56,7 @@ suite('AgentFeedbackEditorCommentButtonContribution', () => {
 			dispose(): void { }
 		}
 
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const keybindingService = new class extends MockKeybindingService {
 			override inChordMode = false;
 		}();
@@ -119,11 +118,6 @@ suite('AgentFeedbackEditorCommentButtonContribution', () => {
 				button.focus();
 				const escape = pressKey(button, 'Escape', 27);
 				record(`escape on the focused button (default prevented: ${escape.defaultPrevented}, editor focused: ${editor.hasTextFocus()})`);
-
-				configurationService.setUserConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, false);
-				configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === AGENTS_WINDOW_EDITOR_COMMENTS_SETTING }));
-				editor.setSelection(new Selection(1, 1, 1, 6));
-				record('select with the setting off');
 			} finally {
 				contribution?.dispose();
 				disposables.dispose();
@@ -142,7 +136,6 @@ suite('AgentFeedbackEditorCommentButtonContribution', () => {
 			{ step: 'keybinding as the second key of a chord (default prevented: false)', button: label, addedComments: [first] },
 			{ step: 'keybinding (default prevented: true)', button: undefined, addedComments: [first, second] },
 			{ step: 'escape on the focused button (default prevented: true, editor focused: true)', button: undefined, addedComments: [first, second] },
-			{ step: 'select with the setting off', button: undefined, addedComments: [first, second] },
 		]);
 	});
 });

@@ -23,7 +23,6 @@ import '../../../../../workbench/contrib/sessions/browser/media/sessionsList.css
 import '../../../../browser/media/style.css';
 import '../../../automations/browser/media/automationDialog.css';
 import '../../../automations/browser/media/defaultAutomationDialog.css';
-import '../../../../../workbench/contrib/sessions/browser/agentFeedback/media/agentFeedbackEditorWidget.css';
 import '../../../../browser/media/workbench.css';
 import '../../../../browser/media/floatingAuxiliaryBar.css';
 
@@ -42,15 +41,6 @@ suite('Agents frosted glass styles', () => {
 			...overlays,
 			backgrounds: [...overlays.backgrounds, overlays.pickerFilter, overlays.pickerFooter, titlebar, header, html, listRows, treeRows],
 		};
-	}
-
-	function createCommentCard(root: HTMLElement) {
-		const widget = append(root, 'agent-feedback-widget visible');
-		const body = append(widget, 'agent-feedback-widget-body');
-		const card = append(body, 'agent-feedback-widget-item');
-		const content = append(card, 'agent-feedback-widget-text');
-		content.textContent = 'A review comment above the editor.';
-		return { card, content };
 	}
 
 	function createSessionHover(content: HTMLElement) {
@@ -254,141 +244,6 @@ suite('Agents frosted glass styles', () => {
 			fixedPosition: { left: 15, top: 20 },
 		});
 	});
-
-	(supportsGlass(document.body) ? test : test.skip)('aligns feedback card glass with its default, focused, and borderless curves', () => {
-		const { root } = createOverlays();
-		root.style.setProperty('--vscode-focusBorder', '#ffdd11');
-		const { card } = createCommentCard(root);
-		card.style.width = '120px';
-		card.style.height = '60px';
-		root.classList.add('modern-ui-frosted-glass');
-
-		const state = () => {
-			const targetWindow = getWindow(card);
-			const host = targetWindow.getComputedStyle(card);
-			const paint = targetWindow.getComputedStyle(card, '::before');
-			const bounds = card.getBoundingClientRect();
-			const paintWidth = parseFloat(paint.width) + parseFloat(paint.borderLeftWidth) + parseFloat(paint.borderRightWidth);
-			const paintHeight = parseFloat(paint.height) + parseFloat(paint.borderTopWidth) + parseFloat(paint.borderBottomWidth);
-			return {
-				hostRadius: host.borderTopLeftRadius,
-				hostBorder: `${host.borderTopStyle} ${host.borderTopWidth}`,
-				hostBorderColor: host.borderTopStyle === 'none' ? undefined : host.borderTopColor,
-				paintRadius: paint.borderTopLeftRadius,
-				paintBorder: `${paint.borderTopStyle} ${paint.borderTopWidth}`,
-				paintBorderColor: paint.borderTopColor,
-				paintClip: paint.clipPath,
-				paintBackgroundClip: paint.backgroundClip,
-				sharesBorderBox: Math.abs(paintWidth - bounds.width) < 0.01 && Math.abs(paintHeight - bounds.height) < 0.01,
-			};
-		};
-		const regular = state();
-		card.classList.add('focused');
-		const focused = state();
-		card.classList.remove('focused');
-		root.style.setProperty('--vscode-editorWidget-border', 'initial');
-
-		assert.deepStrictEqual({ regular, focused, borderless: state() }, {
-			regular: {
-				hostRadius: '8px',
-				hostBorder: 'solid 1px',
-				hostBorderColor: 'rgb(90, 123, 157)',
-				paintRadius: '8px',
-				paintBorder: 'solid 1px',
-				paintBorderColor: 'rgba(0, 0, 0, 0)',
-				paintClip: 'padding-box',
-				paintBackgroundClip: 'padding-box',
-				sharesBorderBox: true,
-			},
-			focused: {
-				hostRadius: '8px',
-				hostBorder: 'solid 1px',
-				hostBorderColor: 'rgb(255, 221, 17)',
-				paintRadius: '8px',
-				paintBorder: 'solid 1px',
-				paintBorderColor: 'rgba(0, 0, 0, 0)',
-				paintClip: 'padding-box',
-				paintBackgroundClip: 'padding-box',
-				sharesBorderBox: true,
-			},
-			borderless: {
-				hostRadius: '8px',
-				hostBorder: 'none 0px',
-				hostBorderColor: undefined,
-				paintRadius: '8px',
-				paintBorder: 'none 0px',
-				paintBorderColor: 'rgba(0, 0, 0, 0)',
-				paintClip: 'padding-box',
-				paintBackgroundClip: 'padding-box',
-				sharesBorderBox: true,
-			},
-		});
-	});
-
-	for (const customBackground of [undefined, '#304050']) {
-		test(`frosts comment cards using their ${customBackground ? 'custom' : 'menu'} background and configured opacity`, () => {
-			const { root } = createOverlays();
-			if (customBackground) {
-				root.style.setProperty('--vscode-agentFeedbackEditorWidget-background', customBackground);
-			}
-			const { card, content } = createCommentCard(root);
-			const solid = readColor(card).rgba;
-			const supported = supportsGlass(root);
-			root.classList.add('modern-ui-frosted-glass');
-			const percentages = [50, 75, 100];
-
-			assert.deepStrictEqual(percentages.map(percentage => {
-				root.style.setProperty('--modern-ui-glass-opacity', `${percentage}%`);
-				const paint = readColor(card, '::before').rgba;
-				return {
-					background: readColor(card).rgba,
-					tint: Math.round(paint.a * 100),
-					matchesTheme: !supported || Math.abs(paint.r - solid.r) <= 1 && Math.abs(paint.g - solid.g) <= 1 && Math.abs(paint.b - solid.b) <= 1,
-					filter: getWindow(card).getComputedStyle(card).backdropFilter,
-					paintFilter: getWindow(card).getComputedStyle(card, '::before').backdropFilter,
-					cardOpacity: getWindow(card).getComputedStyle(card).opacity,
-					contentOpacity: getWindow(content).getComputedStyle(content).opacity,
-				};
-			}), percentages.map(percentage => ({
-				background: supported ? new RGBA(0, 0, 0, 0) : solid,
-				tint: supported ? percentage : 0,
-				matchesTheme: true,
-				filter: 'none',
-				paintFilter: supported ? 'blur(12px)' : 'none',
-				cardOpacity: '1',
-				contentOpacity: '1',
-			})));
-		});
-	}
-
-	test('restores solid comment cards when frosted glass is disabled', () => {
-		const { root } = createOverlays();
-		const { card } = createCommentCard(root);
-		const state = () => ({
-			background: readColor(card).rgba,
-			paintFilter: getWindow(card).getComputedStyle(card, '::before').backdropFilter,
-		});
-		const before = state();
-		root.classList.add('modern-ui-frosted-glass');
-		root.classList.remove('modern-ui-frosted-glass');
-
-		assert.deepStrictEqual(state(), before);
-	});
-
-	for (const themeClass of ['hc-black', 'hc-light']) {
-		test(`keeps comment cards solid in ${themeClass}`, () => {
-			const { root } = createOverlays();
-			root.classList.add(themeClass);
-			const { card } = createCommentCard(root);
-			const before = readColor(card).rgba;
-			root.classList.add('modern-ui-frosted-glass');
-
-			assert.deepStrictEqual({
-				background: readColor(card).rgba,
-				paintFilter: getWindow(card).getComputedStyle(card, '::before').backdropFilter,
-			}, { background: before, paintFilter: 'none' });
-		});
-	}
 
 	function createFloatingPanel() {
 		const { root } = createOverlays();

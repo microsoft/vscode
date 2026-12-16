@@ -7,9 +7,9 @@
 
 import { localize } from '../../nls.js';
 import { Color } from '../../base/common/color.js';
-import { darken, lighten, registerColor, transparent } from '../../platform/theme/common/colorUtils.js';
+import { registerColor, transparent } from '../../platform/theme/common/colorUtils.js';
 import { contrastBorder, focusBorder } from '../../platform/theme/common/colorRegistry.js';
-import { editorWidgetBackground, editorWidgetBorder, editorBackground, editorWarningForeground, toolbarHoverBackground } from '../../platform/theme/common/colors/editorColors.js';
+import { editorBackground, editorWarningForeground, toolbarHoverBackground } from '../../platform/theme/common/colors/editorColors.js';
 import { foreground } from '../../platform/theme/common/colors/baseColors.js';
 import { buttonBackground, buttonSecondaryBorder, inputBackground, inputBorder, inputForeground, inputPlaceholderForeground } from '../../platform/theme/common/colors/inputColors.js';
 import { listWarningForeground } from '../../platform/theme/common/colors/listColors.js';
@@ -84,28 +84,6 @@ export const agentsActivityBarBorder = registerColor(
 export const agentsGradientTintColor = registerColor(
 	'agentsGradient.tintColor', buttonBackground,
 	localize('agentsGradient.tintColor', 'Tint color used in the background gradient of the agent sessions window shell.')
-);
-
-// ============================================================================
-// Agent feedback editor widgets
-// ============================================================================
-
-export const agentFeedbackEditorWidgetBackground = registerColor(
-	'agentFeedbackEditorWidget.background',
-	{ dark: lighten(editorWidgetBackground, 0.08), light: darken(editorWidgetBackground, 0.04), hcDark: Color.black, hcLight: Color.white },
-	localize('agentFeedbackEditorWidget.background', 'Background color of the agent feedback widget shown in the editor.')
-);
-
-export const agentFeedbackEditorWidgetBorder = registerColor(
-	'agentFeedbackEditorWidget.border',
-	{ dark: transparent(foreground, 0.35), light: transparent(foreground, 0.35), hcDark: contrastBorder, hcLight: contrastBorder },
-	localize('agentFeedbackEditorWidget.border', 'Border color of the agent feedback widget shown in the editor.')
-);
-
-export const agentFeedbackInputWidgetBorder = registerColor(
-	'agentFeedbackInputWidget.border',
-	{ dark: editorWidgetBorder, light: editorWidgetBorder, hcDark: contrastBorder, hcLight: contrastBorder },
-	localize('agentFeedbackInputWidget.border', 'Border color of the agent feedback input widget shown in the editor.')
 );
 
 // ============================================================================

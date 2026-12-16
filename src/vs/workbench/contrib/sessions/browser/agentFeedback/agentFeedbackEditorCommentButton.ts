@@ -17,14 +17,16 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { Selection, SelectionDirection } from '../../../../../editor/common/core/selection.js';
 import { IEditorContribution } from '../../../../../editor/common/editorCommon.js';
 import { localize } from '../../../../../nls.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { CommentController } from '../../../comments/browser/commentsController.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../comments/common/commentsConfiguration.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
-import { agentFeedbackEnabledForEditor } from './agentFeedbackEditorInputContribution.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR } from '../../../chat/browser/aiCustomization/aiCustomizationManagement.js';
 import { getAddFeedbackLabel, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
+
+// Editors embedded in the Customizations editor inherit its context key; feedback is not offered there.
+const agentFeedbackEnabledForEditor = ContextKeyExpr.and(ChatContextKeys.enabled, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR.negate());
 
 const addCommentKeybinding = KeyMod.CtrlCmd | KeyCode.KeyI;
 
@@ -98,8 +100,8 @@ class AgentFeedbackCommentButtonWidget extends Disposable implements IOverlayWid
 }
 
 /**
- * Offers to comment on the selection in an editor when agent feedback is written with the editor's comment widgets
- * ({@link AGENTS_WINDOW_EDITOR_COMMENTS_SETTING}), which otherwise only start a comment from the gutter.
+ * Offers to comment on the selection in an editor that takes agent feedback, as the editor's comment widgets otherwise
+ * only start a comment from the gutter.
  */
 export class AgentFeedbackEditorCommentButtonContribution extends Disposable implements IEditorContribution {
 
@@ -117,7 +119,6 @@ export class AgentFeedbackEditorCommentButtonContribution extends Disposable imp
 		private readonly _editor: ICodeEditor,
 		@IAgentFeedbackService private readonly _agentFeedbackService: IAgentFeedbackService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
-		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 	) {
 		super();
@@ -144,11 +145,6 @@ export class AgentFeedbackEditorCommentButtonContribution extends Disposable imp
 			}
 		}));
 		this._register(Event.any(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => this._layout()));
-		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)) {
-				this._update();
-			}
-		}));
 		this._register(this._agentFeedbackService.onDidChangeFeedbackScope(() => this._update()));
 		// The commenting ranges are computed after the editor's model or the comments change, such as after a selection
 		// that is restored when the editor opens.
@@ -181,7 +177,6 @@ export class AgentFeedbackEditorCommentButtonContribution extends Disposable imp
 	private _canComment(selection: Selection): boolean {
 		const model = this._editor.getModel();
 		return !!model
-			&& this._configurationService.getValue<boolean>(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING) === true
 			&& this._contextKeyService.contextMatchesRules(agentFeedbackEnabledForEditor)
 			&& !!this._agentFeedbackService.getFeedbackSessionResource(model.uri)
 			&& !!CommentController.get(this._editor)?.getCommentingOwners(Range.lift(selection)).length;

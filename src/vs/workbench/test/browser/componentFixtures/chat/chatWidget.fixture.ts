@@ -59,7 +59,6 @@ import { IDetachedXTermOptions, ITerminalChatService, ITerminalConfigurationServ
 import { createFakeDetachedTerminal } from '../../../../contrib/terminal/test/browser/chatTerminalMirrorTestUtils.js';
 import { ChatPetWidget } from '../../../../contrib/chat/browser/widget/chatPetWidget.js';
 import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../../../contrib/chat/browser/planReviewFeedback/planReviewFeedbackService.js';
-import { AgentEditorCommentsBridge, IAgentEditorCommentsBridge } from '../../../../services/agentEditorComments/common/agentEditorComments.js';
 import type { IChatRequestVariableEntry } from '../../../../contrib/chat/common/attachments/chatVariableEntries.js';
 import { IAutostartResult, IMcpService } from '../../../../contrib/mcp/common/mcpTypes.js';
 
@@ -256,7 +255,6 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 			if (hasSubagents) {
 				registerSubagentFixtureServices(reg);
 			}
-			reg.define(IAgentEditorCommentsBridge, AgentEditorCommentsBridge);
 			reg.define(IPlanReviewFeedbackService, PlanReviewFeedbackService);
 			if (hasLocalMcpAutostart(options.messages)) {
 				reg.defineInstance(IMcpService, new class extends mock<IMcpService>() {
