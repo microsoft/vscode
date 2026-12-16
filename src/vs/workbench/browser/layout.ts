@@ -1616,6 +1616,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const config = getZenModeConfiguration(this.configurationService);
 		const zenModeExitInfo = this.stateModel.getRuntimeValue(LayoutStateKeys.ZEN_MODE_EXIT_INFO);
 
+		if (restoring) {
+			// Older sessions only recorded whether Zen Mode turned centering on.
+			zenModeExitInfo.wasEditorCentered ??= !zenModeExitInfo.transitionedToCenteredEditorLayout && this.isMainEditorLayoutCentered();
+		}
+
 		// Zen Mode Active
 		if (this.isZenModeActive()) {
 
@@ -1734,7 +1739,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (zenModeExitInfo.transitionedToCenteredEditorLayout || zenModeExitInfo.centerLayoutChangedInZenMode) {
-				this.centerMainEditorLayout(zenModeExitInfo.wasEditorCentered ?? false, true);
+				this.centerMainEditorLayout(zenModeExitInfo.wasEditorCentered, true);
 			}
 
 			if (zenModeExitInfo.handleNotificationsDoNotDisturbMode) {

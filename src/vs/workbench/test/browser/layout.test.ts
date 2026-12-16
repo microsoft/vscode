@@ -1957,8 +1957,8 @@ suite('Workbench layout chat part', () => {
 suite('Workbench layout Zen Mode centering', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createLayout(centered: boolean) {
-		const zenMode = { centerLayout: false, fullScreen: false };
+	function createLayout(centered: boolean, centerLayout = false) {
+		const zenMode = { centerLayout, fullScreen: false };
 		const configurationService = new TestConfigurationService({ zenMode });
 		const runtime = new Map<string, unknown>();
 		const layout = store.add(new class extends Layout {
@@ -1988,7 +1988,7 @@ suite('Workbench layout Zen Mode centering', () => {
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ZenModeSettings.CENTER_LAYOUT }));
 			return layout.isMainEditorLayoutCentered();
 		};
-		return { layout, changeSetting };
+		return { layout, changeSetting, runtime };
 	}
 
 	test('restores the original width after enabling centering while in Zen Mode', () => {
@@ -2005,6 +2005,20 @@ suite('Workbench layout Zen Mode centering', () => {
 		const inZenMode = [changeSetting(true), changeSetting(false)];
 		layout.toggleZenMode(true);
 		assert.deepStrictEqual({ inZenMode, after: layout.isMainEditorLayoutCentered() }, { inZenMode: [true, false], after: true });
+	});
+
+	test('restores centering after live changes in a Zen Mode session saved before the original layout was tracked', () => {
+		function restore(transitionedToCenteredEditorLayout: boolean) {
+			const { layout, changeSetting, runtime } = createLayout(true, true);
+			runtime.set('zenMode.exitInfo', { transitionedToCenteredEditorLayout, wasVisible: {} });
+			layout.toggleZenMode(true, true);
+			changeSetting(false);
+			changeSetting(true);
+			layout.toggleZenMode(true);
+			return layout.isMainEditorLayoutCentered();
+		}
+
+		assert.deepStrictEqual({ alreadyCentered: restore(false), centeredByZen: restore(true) }, { alreadyCentered: true, centeredByZen: false });
 	});
 
 	test('a manual toggle does not replace the pre-Zen layout when the setting changes', () => {
