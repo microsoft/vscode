@@ -1843,9 +1843,9 @@ export class ListView<T> implements IListView<T> {
 			throw new BugIndicatingError('Missing renderer for templateId: ' + item.templateId);
 		}
 
-		renderer.renderElement(item.element, index, row.templateData);
+		renderer.renderElement(item.element, index, row.templateData, { height: item.size });
 		item.size = row.domNode.offsetHeight;
-		renderer.disposeElement?.(item.element, index, row.templateData);
+		renderer.disposeElement?.(item.element, index, row.templateData, { height: item.size });
 
 		item.lastDynamicHeightWidth = this.renderWidth;
 		this.publishDynamicHeight(item);

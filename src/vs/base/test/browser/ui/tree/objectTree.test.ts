@@ -331,6 +331,77 @@ suite('ObjectTree', function () {
 		}
 	});
 
+	test('remeasures a wrapped sticky parent when the tree width changes', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		const delegate = new class extends Delegate {
+			hasDynamicHeight(element: number) { return element === 1; }
+		};
+		const renderer = new class extends Renderer {
+			override renderElement(node: ITreeNode<number, void>, index: number, template: HTMLElement): void {
+				template.style.whiteSpace = 'normal';
+				template.style.lineHeight = '20px';
+				template.textContent = node.element === 1 ? 'wrapped parent' : `${node.element}`;
+				template.style.fontFamily = 'monospace';
+				template.style.fontSize = '16px';
+			}
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], {
+			enableStickyScroll: true,
+			supportDynamicHeights: true,
+			setRowLineHeight: false,
+		});
+		const resize = (width: number, height = 200) => {
+			container.style.width = `${width}px`;
+			container.style.height = `${height}px`;
+			tree.layout(height, width);
+			return tree.stickyScrollDomNode?.querySelector<HTMLElement>('.monaco-tree-sticky-row')?.style.height;
+		};
+		try {
+			resize(130);
+			tree.setChildren(null, [{ element: 1, children: Array.from({ length: 30 }, (_, i) => ({ element: i + 2 })) }]);
+			tree.scrollTop = 180;
+			const tall = [resize(400), resize(130), resize(400)];
+			// In an 80px tree the 40% limit allows one line, but not two.
+			const short = [resize(400, 80), resize(130, 80), resize(400, 80)];
+			assert.deepStrictEqual({ tall, short }, {
+				tall: ['20px', '40px', '20px'],
+				short: ['20px', undefined, '20px']
+			});
+		} finally {
+			tree.dispose();
+			container.remove();
+		}
+	});
+
+	test('releases off-screen rows after measuring their dynamic height', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		const delegate = new class extends Delegate {
+			hasDynamicHeight() { return true; }
+		};
+		const rendered: number[] = [];
+		const renderer = new class extends Renderer {
+			renderTwistie(element: number) {
+				rendered.push(element);
+				return false;
+			}
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], { supportDynamicHeights: true });
+		try {
+			tree.layout(20, 200);
+			tree.setChildren(null, [{ element: 1 }, { element: 2 }, { element: 3 }]);
+			rendered.length = 0;
+			tree.updateElementHeight(3, undefined);
+			const measured = rendered.slice();
+			tree.setChildren(null, []);
+			rendered.length = 0;
+			tree.updateOptions({ indent: 20 });
+			assert.deepStrictEqual({ measured, afterClear: rendered }, { measured: [3], afterClear: [] });
+		} finally {
+			tree.dispose();
+			container.remove();
+		}
+	});
+
 	test('tracks the sticky scroll DOM node across runtime toggles', function () {
 		const disabledContainer = document.createElement('div');
 		disabledContainer.style.width = '200px';
