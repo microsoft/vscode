@@ -31,7 +31,7 @@ import { IProgressStep } from '../../../platform/progress/common/progress.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { disposableTimeout, raceCancellationError, SequencerByKey } from '../../../base/common/async.js';
-import { XaaifyAuthProvider } from './extHostXaaAuthProvider.js';
+import { getXaaAuthProviderId, XaaifyAuthProvider } from './extHostXaaAuthProvider.js';
 import { ExtensionLock, IExtHostExtensionLocks } from './extHostExtensionLock.js';
 
 export interface IExtHostAuthentication extends ExtHostAuthentication { }
@@ -403,7 +403,8 @@ export class ExtHostAuthentication implements ExtHostAuthenticationShape {
 			clientId,
 			clientSecret,
 			this._onDidDynamicAuthProviderTokensChange,
-			initialTokens || []
+			initialTokens || [],
+			getXaaAuthProviderId(issuer)
 		);
 
 		await this._providerOperations.queue(provider.id, async () => {
@@ -498,7 +499,10 @@ const REFRESH_REQUEST_TIMEOUT = 30 * 1000;
 class InvalidClientError extends Error { }
 
 export class DynamicAuthProvider implements vscode.AuthenticationProvider {
-	id: string;
+	/**
+	 * The stored tokens and the lock of this provider are named after this id, so it never changes.
+	 */
+	readonly id: string;
 	readonly label: string;
 
 	private _onDidChangeSessions = new Emitter<vscode.AuthenticationProviderAuthenticationSessionsChangeEvent>();
