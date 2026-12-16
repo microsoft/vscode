@@ -82,7 +82,7 @@ import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } fro
 import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
-import { type IAgentPluginInstallation, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult, AgentModelResponseError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest } from '../../common/agent.js';
+import { type IAgentPluginInstallation, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatForkSource, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult, AgentModelResponseError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest } from '../../common/agent.js';
 import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
@@ -11062,96 +11062,36 @@ export class CopilotAgent extends Disposable implements IAgent {
 			forkTiming?.startStage('client');
 			const client = await this._ensureClientForChat(chat, workingDirectory);
 			const chatSdkId = generateUuid();
-			// Chat backings share the owning session's ActiveClient so that
-			// client tool / customization updates (which are keyed by the
-			// session URI via the active-client handles) reach the addressed
-			// SDK chat. Keying it by the chat URI instead would
-			// snapshot empty/stale tools and never see subsequent updates, and
-			// would also leak (nothing disposes a chat-keyed ActiveClient).
-			// Discovery, though, is the chat's own: it anchors to the chat's
-			// working directory, not to the session's folders.
-			forkTiming?.startStage('customizationAnchors');
-			const anchors = await this._getSessionCustomizationAnchors(session, context.sessionSettings);
-			const activeClient = this._getOrCreateActiveClient(session, anchors.directory ?? workingDirectory);
-			if (anchors.applyAdditional) {
-				activeClient.pluginController.setAdditionalDirectories(anchors.additionalDirectories);
-			}
-			// Held until the chat's entry holds it so the set is discovered only once.
-			forkTiming?.startStage('customizationDiscovery');
-			anchor = await this._acquireChatCustomizationAnchor(activeClient, workingDirectory, undefined, context.workspaceless);
-			forkTiming?.startStage('customizationSnapshot');
-			const snapshot = await activeClient.snapshot(chatKey, anchor?.object, agent?.uri);
-			const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, session, chat, context.resource, workingDirectory) : undefined;
 			// The database copy lands in the storage scope Agent Host chose for
 			// this chat, which is also the scope its runtime reads and writes.
 			const storageScope = context.resource;
 			// The host-owned flag resume reads too, so this chat's system prompt matches its parent's and survives resume.
 			const workspaceless = context.workspaceless;
 
-			// Forking: mint the new chat's backing by forking the source chat's
-			// SDK conversation at the requested turn (copying its database into
-			// this chat's storage scope), then resume it. Otherwise spin up a
-			// fresh empty chat.
-			let launchPlan: CopilotSessionLaunchPlan;
 			let sdkSessionId: string;
 			let inheritedTurnId: string | undefined;
 			let sourceEntry: CopilotAgentSession | undefined;
+			let project: IAgentSessionProjectInfo | undefined;
 			let inheritedWorkingDirectories: readonly URI[] | undefined;
-			if (fork) {
+
+			const forkFromSource = async (forkSource: IAgentCreateChatForkSource) => {
 				forkTiming?.startStage('sourceSession');
-				const sourceOwner = this._resolveChatOwnerRef(fork.source);
+				const sourceOwner = this._resolveChatOwnerRef(forkSource.source);
 				// A cold source resumes from its own stored marker, or its session's; the flag only makes sure its scratch folder exists.
-				sourceEntry = await this._ensureResolvedChatSession(this._resolveChatContext(fork.source, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: this._sessionSettings.get(sourceOwner.get())?.workspaceless === true, owner: sourceOwner, resource: this._resolveChatStorageScope(fork.source) }));
+				sourceEntry = await this._ensureResolvedChatSession(this._resolveChatContext(forkSource.source, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: this._sessionSettings.get(sourceOwner.get())?.workspaceless === true, owner: sourceOwner, resource: this._resolveChatStorageScope(forkSource.source) }));
 				if (!sourceEntry) {
-					throw new Error(`[Copilot] createChat fork: source chat ${fork.source.toString()} not found`);
+					throw new Error(`[Copilot] createChat fork: source chat ${forkSource.source.toString()} not found`);
 				}
-				const forked = await this._forkSdkChat(client, sourceEntry, fork.turnId, this._sessionDataService.getSessionDataDir(storageScope), forkTiming);
-				sdkSessionId = forked.sessionId;
-				inheritedTurnId = forked.inheritedTurnId;
-				forkTiming?.startStage('runtimeConfiguration');
-				launchPlan = {
-					kind: 'resume',
-					client,
-					extensionSdkPath: this._extensionSdkPathByClient.get(client),
-					sessionId: sdkSessionId,
-					workingDirectory,
-					resolvedAgentName: undefined,
-					snapshot,
-					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
-					activeClientToolSet: activeClient.toolSet,
-					shellManager,
-					...this._getSessionCredentials(chat),
-					workspaceless,
-					fallback: { model, longContextWindow: this._longContextWindowFor(model?.id), freeLongContext: this._isFreeLongContext(model?.id) },
-					...(options.isEphemeral ? { isEphemeral: true } : {}),
-				};
-			} else {
-				sdkSessionId = chatSdkId;
-				launchPlan = {
-					kind: 'create',
-					client,
-					extensionSdkPath: this._extensionSdkPathByClient.get(client),
-					sessionId: chatSdkId,
-					workingDirectory,
-					resolvedAgentName: undefined,
-					snapshot,
-					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
-					activeClientToolSet: activeClient.toolSet,
-					shellManager,
-					...this._getSessionCredentials(chat),
-					workspaceless,
-					model,
-					longContextWindow: this._longContextWindowFor(model?.id),
-					freeLongContext: this._isFreeLongContext(model?.id),
-					...(options.isEphemeral ? { isEphemeral: true } : {}),
-				};
-			}
+				return this._forkSdkChat(client, sourceEntry, forkSource.turnId, this._sessionDataService.getSessionDataDir(storageScope), forkTiming);
+			};
 
 			// The inherited history now lives in a session the agent has no
 			// metadata for, so persist what a later resume needs before the
 			// runtime starts.
-			let project: IAgentSessionProjectInfo | undefined;
-			if (inheritsFromOtherSession) {
+			const persistInheritedMetadata = async () => {
+				if (!inheritsFromOtherSession) {
+					return;
+				}
 				forkTiming?.startStage('project');
 				project = await (workingDirectory.scheme === Schemas.file ? projectFromCopilotContext({ cwd: workingDirectory.fsPath }, this._gitService) : Promise.resolve(undefined));
 				inheritedWorkingDirectories = sourceMetadata?.workingDirectories
@@ -11161,46 +11101,129 @@ export class CopilotAgent extends Disposable implements IAgent {
 				if (agent !== undefined) {
 					await this._storeSessionAgentMetadata(session, agent);
 				}
+			};
+
+			const deferRuntime = !!fork?.deferRuntime && !fork.turnIdMapping && !options.isEphemeral;
+			if (deferRuntime && fork) {
+				const forked = await forkFromSource(fork);
+				sdkSessionId = forked.sessionId;
+				inheritedTurnId = forked.inheritedTurnId;
+				await persistInheritedMetadata();
+				// The forked SDK session already exists on disk; defer resuming its
+				// runtime until the first send so the chat surfaces immediately.
+				this._copilotChatDiscovery.ignoreSession(sdkSessionId);
+			} else {
+				// Chat backings share the owning session's ActiveClient so that
+				// client tool / customization updates (which are keyed by the
+				// session URI via the active-client handles) reach the addressed
+				// SDK chat. Keying it by the chat URI instead would
+				// snapshot empty/stale tools and never see subsequent updates, and
+				// would also leak (nothing disposes a chat-keyed ActiveClient).
+				// Discovery, though, is the chat's own: it anchors to the chat's
+				// working directory, not to the session's folders.
+				forkTiming?.startStage('customizationAnchors');
+				const anchors = await this._getSessionCustomizationAnchors(session, context.sessionSettings);
+				const activeClient = this._getOrCreateActiveClient(session, anchors.directory ?? workingDirectory);
+				if (anchors.applyAdditional) {
+					activeClient.pluginController.setAdditionalDirectories(anchors.additionalDirectories);
+				}
+				// Held until the chat's entry holds it so the set is discovered only once.
+				forkTiming?.startStage('customizationDiscovery');
+				anchor = await this._acquireChatCustomizationAnchor(activeClient, workingDirectory, undefined, context.workspaceless);
+				forkTiming?.startStage('customizationSnapshot');
+				const snapshot = await activeClient.snapshot(chatKey, anchor?.object, agent?.uri);
+				const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, session, chat, context.resource, workingDirectory) : undefined;
+
+				// Forking: mint the new chat's backing by forking the source chat's
+				// SDK conversation at the requested turn (copying its database into
+				// this chat's storage scope), then resume it. Otherwise spin up a
+				// fresh empty chat.
+				let launchPlan: CopilotSessionLaunchPlan;
+				if (fork) {
+					const forked = await forkFromSource(fork);
+					sdkSessionId = forked.sessionId;
+					inheritedTurnId = forked.inheritedTurnId;
+					forkTiming?.startStage('runtimeConfiguration');
+					launchPlan = {
+						kind: 'resume',
+						client,
+						extensionSdkPath: this._extensionSdkPathByClient.get(client),
+						sessionId: sdkSessionId,
+						workingDirectory,
+						resolvedAgentName: undefined,
+						snapshot,
+						disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
+						activeClientToolSet: activeClient.toolSet,
+						shellManager,
+						...this._getSessionCredentials(chat),
+						workspaceless,
+						fallback: { model, longContextWindow: this._longContextWindowFor(model?.id), freeLongContext: this._isFreeLongContext(model?.id) },
+						...(options.isEphemeral ? { isEphemeral: true } : {}),
+					};
+				} else {
+					sdkSessionId = chatSdkId;
+					launchPlan = {
+						kind: 'create',
+						client,
+						extensionSdkPath: this._extensionSdkPathByClient.get(client),
+						sessionId: chatSdkId,
+						workingDirectory,
+						resolvedAgentName: undefined,
+						snapshot,
+						disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
+						activeClientToolSet: activeClient.toolSet,
+						shellManager,
+						...this._getSessionCredentials(chat),
+						workspaceless,
+						model,
+						longContextWindow: this._longContextWindowFor(model?.id),
+						freeLongContext: this._isFreeLongContext(model?.id),
+						...(options.isEphemeral ? { isEphemeral: true } : {}),
+					};
+				}
+
+				await persistInheritedMetadata();
+
+				let agentSession: CopilotAgentSession | undefined;
+				let remapped: Promise<void> | undefined;
+				try {
+					forkTiming?.startStage('runtimeInitialization');
+					agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
+					const initializingSession = agentSession;
+					// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
+					remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
+					remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
+					await this._initializeAndRegisterSession(initializingSession, () => {
+						this._throwIfClientReplaced(client, initializingSession);
+						this._registerLiveChat(chat, initializingSession, activeClient);
+					}, async () => {
+						if (remapped) {
+							forkTiming?.startStage('remapTurnIds');
+							await remapped;
+						}
+						forkTiming?.startStage('runtimeRegistration');
+					});
+				} catch (error) {
+					// The creation queue is released next, so the copied database is no longer written to after this.
+					await remapped?.catch(() => { /* The creation's own error is reported. */ });
+					agentSession?.dispose();
+					throw error;
+				}
 			}
 
-			let agentSession: CopilotAgentSession | undefined;
-			let remapped: Promise<void> | undefined;
-			try {
-				forkTiming?.startStage('runtimeInitialization');
-				agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.owner, chatChannelUri: chat, resource: storageScope });
-				const initializingSession = agentSession;
-				// The copied database is this host's own, so its turn ids are remapped while the runtime starts.
-				remapped = fork?.turnIdMapping ? initializingSession.remapTurnIds(fork.turnIdMapping) : undefined;
-				remapped?.catch(() => { /* Awaited before registration, or drained on failure. */ });
-				await this._initializeAndRegisterSession(initializingSession, () => {
-					this._throwIfClientReplaced(client, initializingSession);
-					this._registerLiveChat(chat, initializingSession, activeClient);
-				}, async () => {
-					if (remapped) {
-						forkTiming?.startStage('remapTurnIds');
-						await remapped;
-					}
-					forkTiming?.startStage('runtimeRegistration');
-				});
-				forkTiming?.startStage('recordBacking');
-				const backing: IPersistedChat = {
-					sdkSessionId,
-					...(model ? { model } : {}),
-					...(agent ? { agent } : {}),
-				};
-				this._chatBackings.set(chatKey, backing);
-				result = {
-					...(inheritsFromOtherSession ? { resolvedWorkingDirectory: workingDirectory, ...(project ? { project } : {}) } : {}),
-					...(inheritedTurnId !== undefined ? { inheritedTurnId } : {}),
-					...this._chatBackingResult(sessionId, backing),
-				};
-				this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? ' (forked)' : ''}`);
-			} catch (error) {
-				// The creation queue is released next, so the copied database is no longer written to after this.
-				await remapped?.catch(() => { /* The creation's own error is reported. */ });
-				agentSession?.dispose();
-				throw error;
-			}
+			forkTiming?.startStage('recordBacking');
+			const backing: IPersistedChat = {
+				sdkSessionId,
+				...(model ? { model } : {}),
+				...(agent ? { agent } : {}),
+			};
+			this._chatBackings.set(chatKey, backing);
+			result = {
+				...(inheritsFromOtherSession ? { resolvedWorkingDirectory: workingDirectory, ...(project ? { project } : {}) } : {}),
+				...(inheritedTurnId !== undefined ? { inheritedTurnId } : {}),
+				...this._chatBackingResult(sessionId, backing),
+			};
+			this._logService.info(`[Copilot] Created chat backing ${chatKey} for context ${session.toString()}${fork ? (deferRuntime ? ' (forked, deferred runtime)' : ' (forked)') : ''}`);
 
 			if (inheritsFromOtherSession) {
 				// Copy the source session's reviewed ref so the fork starts with

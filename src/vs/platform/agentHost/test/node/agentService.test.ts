@@ -35317,11 +35317,12 @@ suite('AgentService (node dispatcher)', () => {
 					source: agent.lastCreateOptions.fork.source.toString(),
 					turnId: agent.lastCreateOptions.fork.turnId,
 					independentQueue: agent.lastCreateOptions.fork.independentQueue,
+					deferRuntime: agent.lastCreateOptions.fork.deferRuntime,
 				},
 			}, {
 				origin: { kind: ChatOriginKind.SideChat, chat: defaultChatUri, turnId: 't1', selection },
 				copiedTurns: 0,
-				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true },
+				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true, deferRuntime: true },
 			});
 		});
 
