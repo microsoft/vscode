@@ -7,20 +7,25 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import '../../browser/unwrapped.contribution.js';
 import { OPEN_UNWRAPPED_COMMAND_ID, renderUnwrappedCard } from '../../browser/unwrappedCard.js';
 import { UnwrappedEditor, UnwrappedEditorInput } from '../../browser/unwrappedEditor.js';
-import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting } from '../../common/unwrappedConfiguration.js';
+import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting, unwrappedImmersiveSetting } from '../../common/unwrappedConfiguration.js';
 
 suite('VS Code Unwrapped opening', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -36,13 +41,13 @@ suite('VS Code Unwrapped opening', () => {
 		return instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_UNWRAPPED_COMMAND_ID)!.handler);
 	}
 
-	async function setEnabled(enabled: boolean) {
-		await configurationService.setUserConfiguration(unwrappedEnabledSetting, enabled);
+	async function setEnabled(enabled: boolean, setting = unwrappedEnabledSetting) {
+		await configurationService.setUserConfiguration(setting, enabled);
 		configurationService.onDidChangeConfigurationEmitter.fire({
 			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([unwrappedEnabledSetting]),
-			change: { keys: [unwrappedEnabledSetting], overrides: [] },
-			affectsConfiguration: key => key === unwrappedEnabledSetting,
+			affectedKeys: new Set([setting]),
+			change: { keys: [setting], overrides: [] },
+			affectsConfiguration: key => key === setting,
 		});
 	}
 
@@ -137,15 +142,38 @@ suite('VS Code Unwrapped opening', () => {
 		await setEnabled(false);
 		const container = mainWindow.document.createElement('div');
 		const otherContent = container.appendChild(mainWindow.document.createElement('p'));
-		store.add(renderUnwrappedCard(container, new class extends mock<ICommandService>() { }, configurationService, () => { }));
+		store.add(renderUnwrappedCard(container, new class extends mock<ICommandService>() { }, configurationService, store.add(new TestInstantiationService()), () => { }));
 
-		const cardCounts = [container.querySelectorAll('.welcome-unwrapped-card').length];
+		const cards = container.getElementsByClassName('welcome-unwrapped-card');
+		const cardCounts = [cards.length];
 		for (const enabled of [true, false, true]) {
 			await setEnabled(enabled);
-			cardCounts.push(container.querySelectorAll('.welcome-unwrapped-card').length);
+			cardCounts.push(cards.length);
 		}
 
 		assert.deepStrictEqual({ cardCounts, neighborPreserved: container.lastElementChild === otherContent },
 			{ cardCounts: [0, 1, 0, 1], neighborPreserved: true });
+	});
+
+	test('switches a mounted card to a single banner target and disconnects its action on opt-out', async () => {
+		const services = store.add(new TestInstantiationService());
+		const executeCommand = sinon.stub().resolves();
+		const commands = services.stub(ICommandService, { executeCommand });
+		services.stub(IThemeService, { getColorTheme: () => new TestColorTheme(), onDidColorThemeChange: Event.None });
+		services.stub(IAccessibilityService, new TestAccessibilityService());
+		const container = mainWindow.document.createElement('div');
+		const neighbor = container.appendChild(mainWindow.document.createElement('p'));
+		store.add(renderUnwrappedCard(container, commands, configurationService, services, () => { }));
+		await setEnabled(true, unwrappedImmersiveSetting);
+		const banner = container.firstElementChild;
+		assert.ok(banner instanceof mainWindow.HTMLButtonElement);
+		banner.click();
+		await setEnabled(false, unwrappedImmersiveSetting);
+		banner.click();
+		assert.deepStrictEqual({
+			calls: executeCommand.args,
+			legacy: container.firstElementChild?.classList.contains('welcome-unwrapped-card'),
+			neighbor: neighbor.previousElementSibling === container.firstElementChild,
+		}, { calls: [[OPEN_UNWRAPPED_COMMAND_ID, { entrance: 'mirage' }]], legacy: true, neighbor: true });
 	});
 });
