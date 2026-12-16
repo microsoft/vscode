@@ -982,7 +982,8 @@ registerAction2(class AddConfigurationAction extends Action2 {
 				id: MenuId.EditorContent,
 				when: ContextKeyExpr.and(
 					ContextKeyExpr.regex(ResourceContextKey.Path.key, /\.vscode[/\\]launch\.json$/),
-					ActiveEditorContext.isEqualTo(TEXT_FILE_EDITOR_ID))
+					ActiveEditorContext.isEqualTo(TEXT_FILE_EDITOR_ID),
+					EditorContextKeys.inDiffEditor.negate())
 			}
 		});
 	}
