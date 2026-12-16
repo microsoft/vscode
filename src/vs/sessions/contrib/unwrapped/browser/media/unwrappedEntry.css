@@ -1,0 +1,12 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.unwrapped-immersive-host .custom-view-node[data-view-id="sessions.unwrapped"] > .custom-view-header {
+	display: none;
+}
+
+.unwrapped-immersive-host .custom-view-node[data-view-id="sessions.unwrapped"] .custom-view-content {
+	padding: 0;
+}

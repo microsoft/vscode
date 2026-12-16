@@ -20,11 +20,13 @@ import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContaine
 import { EditorExtensions, EditorsOrder } from '../../../common/editor.js';
 import { ActiveEditorContext, SideBarVisibleContext } from '../../../common/contextkeys.js';
 import { Extensions as ViewExtensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
-import { affectsUnwrappedEnabled, isUnwrappedEnabled, UnwrappedEnabled } from '../common/unwrappedConfiguration.js';
+import { affectsUnwrappedEnabled, isUnwrappedEnabled, isUnwrappedImmersive, UnwrappedEnabled } from '../common/unwrappedConfiguration.js';
 import { UnwrappedEditor, UnwrappedEditorInput, unwrappedIcon } from './unwrappedEditor.js';
+import { captureUnwrappedLayout } from './unwrappedEditorLayout.js';
 import { OPEN_UNWRAPPED_COMMAND_ID } from './unwrappedCard.js';
 import { UnwrappedChatWelcome } from './unwrappedChatWelcome.js';
 
@@ -49,17 +51,28 @@ registerAction2(class OpenUnwrappedAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
+	async run(accessor: ServicesAccessor, options?: { entrance?: 'mirage' }): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
 		if (!isUnwrappedEnabled(configurationService)) {
 			return;
 		}
 		const editorService = accessor.get(IEditorService);
 		const layoutService = accessor.get(IWorkbenchLayoutService);
-		const editor = await editorService.openEditor(UnwrappedEditorInput.instance, { pinned: true, revealIfOpened: true });
+		const immerse = options?.entrance === 'mirage' && isUnwrappedImmersive(configurationService)
+			? captureUnwrappedLayout(layoutService, accessor.get(IEditorGroupsService), configurationService)
+			: undefined;
+		const input = UnwrappedEditorInput.instance;
+		const editor = await editorService.openEditor(input, { pinned: true, revealIfOpened: true });
 		if (editor instanceof UnwrappedEditor) {
 			if (isUnwrappedEnabled(configurationService)) {
-				layoutService.setPartHidden(true, Parts.SIDEBAR_PART);
+				if (immerse) {
+					if (editor.group.activeEditor !== input || !isUnwrappedImmersive(configurationService)) {
+						return;
+					}
+					immerse(editor.group);
+				} else {
+					layoutService.setPartHidden(true, Parts.SIDEBAR_PART);
+				}
 				editor.restart();
 			} else {
 				await closeUnwrappedEditors(editorService);
