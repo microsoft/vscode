@@ -30,7 +30,7 @@ import { DockedAuxiliaryBarController, IDockedAuxiliaryBarHost } from '../../bro
 import { upcastPartial } from '../../../base/test/common/mock.js';
 import { IAuxiliaryWindow, IAuxiliaryWindowOpenEvent } from '../../../workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart.js';
-import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
+import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, SidePaneWidth, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
 import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS, getSessionsPartFrameInset, getSidePaneFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
@@ -179,6 +179,8 @@ suite('Sessions - Workbench', () => {
 	const toggleSidePane = DesktopWorkbench.prototype.toggleSidePane as (this: ITestWorkbench) => boolean;
 	const setAutoHideSessionsList = Workbench.prototype.setAutoHideSessionsList as (this: ITestWorkbench, enabled: boolean) => void;
 	const toggleSessionsList = Workbench.prototype.toggleSessionsList as (this: ITestWorkbench) => boolean;
+	const getSidePaneWidth = DesktopWorkbench.prototype.getSidePaneWidth as (this: ITestWorkbench) => SidePaneWidth | undefined;
+	const setSidePaneWidth = DesktopWorkbench.prototype.setSidePaneWidth as (this: ITestWorkbench, width: SidePaneWidth) => void;
 	const suppressEditorPartAutoVisibility = Workbench.prototype.suppressEditorPartAutoVisibility as (this: ITestWorkbench) => IDisposable;
 	const hideSidePane = Workbench.prototype.hideSidePane as (this: ITestWorkbench) => void;
 	const captureSidePaneComposition = Workbench.prototype.captureSidePaneComposition as (this: ITestWorkbench) => ISidePaneState;
@@ -1542,6 +1544,57 @@ suite('Sessions - Workbench', () => {
 			sessionsListVisible: false,
 			editor: true,
 			editorWidth: 1339,
+		});
+	});
+
+	test('swaps a side pane showing editor content between two mirrored widths, remembering the choice like a drag without the Sessions list', () => {
+		// The grid gives the width that the side pane takes or gives up to the chat beside it.
+		const keepSharedWidth = (host: ITestWorkbench) => {
+			const resizeView = host.workbenchGrid.resizeView;
+			host.workbenchGrid.resizeView = (view, size) => {
+				if (view === host.editorPartView) {
+					const sharedWidth = host.workbenchGrid.getViewSize(host.sessionsPartView).width + host.workbenchGrid.getViewSize(host.editorPartView).width;
+					resizeView(host.sessionsPartView, { width: sharedWidth - size.width, height: size.height });
+				}
+				resizeView(view, size);
+			};
+			return host;
+		};
+		const swap = (host: ITestWorkbench, widths: readonly SidePaneWidth[]) => {
+			const states = [];
+			for (const width of [undefined, ...widths]) {
+				if (width) {
+					setSidePaneWidth.call(host, width);
+				}
+				states.push({ width: getSidePaneWidth.call(host), editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width, chatShare: host._savedPartSizes.sidePaneChatShare });
+			}
+			return states;
+		};
+
+		// Beside the Sessions list, the chat and the side pane share 1620px.
+		const besideSessionsList = swap(keepSharedWidth(createHost({ single: true, sessionsWidth: 1000, editorWidth: 620, partVisibility: { sidebar: true, editor: true, auxiliaryBar: false } })), ['wide', 'narrow']);
+		// Without the Sessions list, they share 1900px, and the side pane opened wide.
+		const withoutSessionsList = keepSharedWidth(createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false }));
+		toggleSidePane.call(withoutSessionsList);
+		toggleSidePane.call(withoutSessionsList);
+		const remembered = swap(withoutSessionsList, ['narrow', 'wide']);
+		const tooNarrow = getSidePaneWidth.call(createHost({ single: true, sessionsWidth: 500, editorWidth: 300, partVisibility: { sidebar: true, editor: true, auxiliaryBar: false } }));
+		const detailsOnly = getSidePaneWidth.call(createHost({ single: true, sessionsWidth: 1000, editorWidth: 300, partVisibility: { sidebar: true, editor: false, auxiliaryBar: true } }));
+
+		assert.deepStrictEqual({ besideSessionsList, remembered, tooNarrow, detailsOnly }, {
+			besideSessionsList: [
+				{ width: 'narrow', editorWidth: 620, chatShare: undefined },
+				// The chat keeps 30% of the shared width, at least 420px; a narrow side pane gets as much.
+				{ width: 'wide', editorWidth: 1134, chatShare: undefined },
+				{ width: 'narrow', editorWidth: 486, chatShare: undefined },
+			],
+			remembered: [
+				{ width: 'wide', editorWidth: 1330, chatShare: undefined },
+				{ width: 'narrow', editorWidth: 570, chatShare: 0.7 },
+				{ width: 'wide', editorWidth: 1330, chatShare: 0.3 },
+			],
+			tooNarrow: undefined,
+			detailsOnly: undefined,
 		});
 	});
 

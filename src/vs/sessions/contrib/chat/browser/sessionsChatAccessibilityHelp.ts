@@ -402,6 +402,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.floatingDetails', "Tab to the floating details widget to open its preview and focus Keep Expanded. Activate Keep Expanded to pin it open, or Unpin to return to preview mode. Escape collapses it and returns focus to the editor. Toggle Details{0} shows or hides the widget. Tab to the Move grip and use Arrow keys to reposition it; Shift makes larger steps and Home resets it. Tab to a width or height resize handle and use its indicated arrow keys, Shift for larger steps, or Home to reset that dimension.", '<keybinding:workbench.action.agentSessions.toggleDetails>'));
 		}
 		content.push(localize('sessionsChat.toggleSidePanel', "Toggle the side panel (the editor area together with the auxiliary bar) open or closed{0}.", '<keybinding:workbench.action.agentToggleSidePanel>'));
+		if (!isPhoneLayout(accessor.get(IWorkbenchLayoutService))) {
+			content.push(localize('sessionsChat.swapChatAndSidePanelWidths', "While the side panel shows editor content, swap the widths of the chat and the side panel{0}.", '<keybinding:workbench.action.agentSessions.swapChatAndSidePanelWidths>'));
+		}
 
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.SessionsChat,

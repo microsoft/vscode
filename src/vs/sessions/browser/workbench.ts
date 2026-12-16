@@ -189,6 +189,9 @@ export interface ISidePaneToggleEvent {
 
 type AgentPanelAlignment = 'center' | 'justify';
 
+/** The width of a side pane showing editor content beside the chat: wide while it has at least half of the width they share. */
+export type SidePaneWidth = 'wide' | 'narrow';
+
 //#endregion
 
 export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, IDockedEditorLayout {
@@ -235,6 +238,16 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	 * showing it closed.
 	 */
 	toggleSessionsList(): boolean;
+
+	/**
+	 * Which of its two widths a side pane showing editor content has: the chat beside a wide side pane keeps the share
+	 * of their width that the user last set, else 30% and at least 420px, and a narrow side pane gets that width.
+	 * Undefined while no editor content shows, the editor area is maximized, or the two widths do not fit.
+	 */
+	getSidePaneWidth(): SidePaneWidth | undefined;
+
+	/** Resizes a side pane showing editor content to one of its two widths, as {@link getSidePaneWidth} describes. */
+	setSidePaneWidth(width: SidePaneWidth): void;
 
 	captureSidePaneComposition(): ISidePaneState;
 
@@ -3010,6 +3023,12 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	/** Sizes a side pane the user opened while the Sessions list auto-hides for it. */
 	protected _sizeRevealedSidePane(): void { }
+
+	getSidePaneWidth(): SidePaneWidth | undefined {
+		return undefined;
+	}
+
+	setSidePaneWidth(_width: SidePaneWidth): void { }
 
 	/**
 	 * Sizes the editor part when it is first revealed from a hidden state, so it

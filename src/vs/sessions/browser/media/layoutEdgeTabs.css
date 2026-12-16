@@ -1,0 +1,98 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Just above the sashes of the workbench grid (35); below hovers, menus, Quick Input, notifications and dialogs. */
+.monaco-workbench .sessions-layout-edge-tabs {
+	position: absolute;
+	inset: 0;
+	z-index: 36;
+	pointer-events: none;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs.hidden,
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab.hidden {
+	display: none;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	width: 16px;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-agentsPanel-background);
+	box-shadow: 0 1px 3px var(--vscode-widget-shadow);
+	pointer-events: auto;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 24px;
+	margin: 0;
+	padding: 0;
+	border: none;
+	border-radius: inherit;
+	background: none;
+	color: var(--vscode-icon-foreground);
+	cursor: pointer;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment + .sessions-layout-edge-tab-segment {
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+}
+
+/* Round only the outer corners of a split tab's segments. */
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:not(:last-child) {
+	border-bottom-left-radius: 0;
+	border-bottom-right-radius: 0;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:not(:first-child) {
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:active {
+	background-color: var(--vscode-toolbar-activeBackground);
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon {
+	display: flex;
+	pointer-events: none;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+/* Two overlapping chevrons read as a double chevron. */
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon + .codicon {
+	margin-left: -7px;
+}
+
+/* Cut out of the tab's edge, like the link badge of the title bar's layout toggles. */
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-link {
+	position: absolute;
+	top: -5px;
+	right: -6px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 11px;
+	height: 11px;
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-agentsPanel-background);
+	font-size: 9px;
+	pointer-events: none;
+}

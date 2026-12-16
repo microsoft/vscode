@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { alert } from '../../base/browser/ui/aria/aria.js';
+import { alert, status } from '../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../base/common/keyCodes.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
@@ -19,7 +19,7 @@ import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../platform/accessibility/common/accessibility.js';
 import { TogglePanelAction } from '../../workbench/browser/parts/panel/panelActions.js';
 import { LayoutDensityMenu } from '../../workbench/browser/actions/layoutDensityActions.js';
-import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
+import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, MainEditorAreaVisibleContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
 import { IAgentWorkbenchLayoutService } from './workbench.js';
 import { SessionsWelcomeVisibleContext, DesktopLayoutContext, IsPhoneLayoutContext, SessionActivityBarSizeContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
 import { MenuActivityBarSize } from '../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -375,6 +375,32 @@ registerAction2(class ToggleAutoHideSessionsListAction extends Action2 {
 	override run(accessor: ServicesAccessor): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
 		return configurationService.updateValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) !== true);
+	}
+});
+
+export const SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID = 'workbench.action.agentSessions.swapChatAndSidePanelWidths';
+
+registerAction2(class SwapChatAndSidePanelWidthsAction extends Action2 {
+	constructor() {
+		super({
+			id: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID,
+			title: localize2('swapChatAndSidePanelWidths', "Swap Chat and Side Panel Widths"),
+			category: Categories.View,
+			f1: true,
+			precondition: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), MainEditorAreaVisibleContext, CustomViewVisibleContext.negate()),
+		});
+	}
+
+	override run(accessor: ServicesAccessor): void {
+		const layoutService = accessor.get(IAgentWorkbenchLayoutService);
+		const width = layoutService.getSidePaneWidth();
+		if (!width) {
+			status(localize('chatAndSidePanelWidthsNotSwapped', "The chat and side panel widths cannot be swapped at this size"));
+			return;
+		}
+		const newWidth = width === 'wide' ? 'narrow' : 'wide';
+		layoutService.setSidePaneWidth(newWidth);
+		status(newWidth === 'wide' ? localize('sidePanelWidened', "Side panel widened") : localize('chatWidened', "Chat widened"));
 	}
 });
 
