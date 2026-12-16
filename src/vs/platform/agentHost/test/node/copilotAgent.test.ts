@@ -12544,6 +12544,67 @@ suite('CopilotAgent', () => {
 			}
 		});
 
+		for (const close of ['chat deletion', 'failed chat deletion', 'agent shutdown'] as const) {
+			test(`stops an isolated history read between pages on ${close}`, async () => {
+				const pageStarted = new DeferredPromise<void>();
+				const finishPage = new DeferredPromise<void>();
+				const cursors: (string | undefined)[] = [];
+				const session = AgentSession.uri('copilotcli', 'closing-isolated-history');
+				const sdkSessionId = AgentSession.id(session);
+				const { agent, clients, options, launches } = setup(undefined, [sdkSession(sdkSessionId, process.cwd())], [], undefined, {
+					onClientCreated: client => {
+						if (close === 'failed chat deletion') {
+							client.deleteSession = async () => { throw new Error('Local delete failed'); };
+						}
+						client.rpc.sessions.readPersistedEvents = async ({ cursor }) => {
+							cursors.push(cursor);
+							pageStarted.complete();
+							await finishPage.p;
+							return { events: [], cursor: 'next', hasMore: cursor === undefined, cursorStatus: 'ok' };
+						};
+					},
+				});
+				const chat = defaultChatUri(session);
+				const credentials = { getCredential: () => { assert.fail('History must not request a credential'); } };
+				const context = { ...exactChatContext(session, chat, session), credentials };
+				afterTest(() => disposeAgent(agent));
+
+				await agent.materializeChat(chat, context, undefined);
+				const read = assert.rejects(agent.chats.getMessages(chat, context), isCancellationError);
+				try {
+					await pageStarted.p;
+					let closed = false;
+					const teardown = close === 'agent shutdown' ? agent.shutdown() : agent.chats.disposeChat(chat, context);
+					const closing = (close === 'failed chat deletion' ? assert.rejects(teardown, /Local delete failed/) : teardown).then(() => { closed = true; });
+					await timeout(0);
+					const whilePageInFlight = { closed, stops: clients.map(client => client.stopCallCount) };
+					finishPage.complete();
+					await Promise.all([read, closing]);
+
+					assert.deepStrictEqual({
+						whilePageInFlight,
+						cursors,
+						stops: clients.map(client => client.stopCallCount),
+						modes: options.map(option => option.mode),
+						launches: launches.length,
+						deleted: clients.flatMap(client => client.deletedSessionIds),
+					}, {
+						whilePageInFlight: { closed: false, stops: [0] },
+						cursors: [undefined],
+						stops: close === 'agent shutdown' ? [1] : [1, 1],
+						modes: close === 'agent shutdown' ? ['empty'] : ['empty', 'empty'],
+						launches: 0,
+						deleted: close === 'chat deletion' ? [sdkSessionId] : [],
+					});
+					if (close === 'failed chat deletion') {
+						assert.deepStrictEqual(await agent.chats.getMessages(chat, context), []);
+					}
+				} finally {
+					finishPage.complete();
+				}
+			});
+		}
+
 		for (const failure of ['expired', 'repeated', 'rpc'] as const) {
 			test(`fails an isolated ${failure} history read explicitly and stops its storage client`, async () => {
 				let failed = false;
