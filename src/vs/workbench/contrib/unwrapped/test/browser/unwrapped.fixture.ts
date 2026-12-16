@@ -11,8 +11,11 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
 import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/browser/widget/chatPetWidgetService.js';
@@ -24,6 +27,7 @@ import { UnwrappedView } from '../../browser/unwrappedView.js';
 import { renderUnwrappedStoryImage } from '../../browser/unwrappedStoryImage.js';
 import { unwrappedFinaleStats } from '../../browser/unwrappedStory.js';
 import { aggregateUnwrapped } from '../../common/unwrapped.js';
+import { unwrappedImmersiveSetting } from '../../common/unwrappedConfiguration.js';
 import { createUnwrappedFixtureHistory, unwrappedFixtureAsOf, unwrappedFixtureYear } from './unwrappedFixtureData.js';
 
 interface IRenderOptions {
@@ -36,6 +40,8 @@ interface IRenderOptions {
 	readonly height?: number;
 	/** Plays with motion, following the explorer's animation toggle. Page fixtures stay on their reduced-motion stills. */
 	readonly motion?: boolean;
+	/** Turns on the immersive experiment. */
+	readonly immersive?: boolean;
 }
 
 const emptyHistory = (): IUnwrappedHistory => ({
@@ -61,6 +67,9 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 					override isMotionReduced() { return container.classList.contains('disable-animations') || container.classList.contains('monaco-reduce-motion'); }
 				});
 			}
+			if (options.immersive) {
+				reg.defineInstance(IConfigurationService, new TestConfigurationService({ [unwrappedImmersiveSetting]: true }));
+			}
 			reg.defineInstance(IUnwrappedHistoryService, {
 				_serviceBrand: undefined,
 				read: () => options.loading ? new Promise<IUnwrappedHistory>(() => { }) : Promise.resolve(history),
@@ -74,6 +83,9 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 				_serviceBrand: undefined,
 				register: () => ({ active: constObservable(false), dispose: () => { } }),
 				getFocusedJumpGame: () => undefined,
+			});
+			reg.defineInstance(IContextMenuService, new class extends mock<IContextMenuService>() {
+				override showContextMenu() { }
 			});
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() { });
 			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
@@ -89,11 +101,11 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 	view.render(container);
 	view.layout(width, height);
 	if (options.loading) {
-		await waitForFixtureDomCondition(container, () => container.querySelector('.unwrapped-card')?.getAttribute('data-page') === 'loading', disposableStore);
+		await waitForFixtureDomCondition(container, () => container.querySelector('.unwrapped-card, .unwrapped-immersive')?.getAttribute('data-page') === 'loading', disposableStore);
 		return;
 	}
 	await waitForFixtureDomCondition(container, () => {
-		const page = container.querySelector('.unwrapped-card')?.getAttribute('data-page');
+		const page = container.querySelector('.unwrapped-card, .unwrapped-immersive')?.getAttribute('data-page');
 		return !!page && page !== 'loading';
 	}, disposableStore);
 	if (options.page && !view.showPage(options.page)) {
@@ -158,4 +170,9 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),
 	Small: page('year', { width: 420, height: 560 }),
 	ShareImage: defineComponentFixture({ render: renderShareImage }),
+	Immersive: defineComponentFixture({ labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true, immersive: true, width: 1280, height: 800 }) }),
+	ImmersiveOpening: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'opening', immersive: true, width: 1280, height: 800 }) }),
+	ImmersiveYear: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'year', immersive: true, width: 1280, height: 800 }) }),
+	ImmersiveSmall: page('year', { immersive: true, width: 420, height: 640 }),
+	ImmersiveLoading: defineComponentFixture({ render: context => renderUnwrapped(context, { loading: true, immersive: true, width: 1280, height: 800 }) }),
 });

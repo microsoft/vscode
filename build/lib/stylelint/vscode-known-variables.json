@@ -1121,6 +1121,7 @@
 		"--unwrapped-delay",
 		"--unwrapped-word",
 		"--unwrapped-card-background",
+		"--unwrapped-lake-margin",
 		"--unwrapped-card-border",
 		"--unwrapped-shadow",
 		"--unwrapped-quote-shift",

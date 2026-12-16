@@ -1,0 +1,410 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Reflections as one immersive surface: the lake fills the view edge to edge, square, and everything sits on it. */
+.unwrapped-immersive {
+	--unwrapped-lake-margin: clamp(20px, 4vw, 64px);
+	position: relative;
+	overflow: hidden;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-foreground);
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: none;
+	outline: none;
+	cursor: default;
+}
+
+.unwrapped-immersive .unwrapped-lake {
+	position: absolute;
+	inset: 0;
+}
+
+.unwrapped-immersive .unwrapped-lake-canvas {
+	display: block;
+}
+
+.unwrapped-immersive.playing {
+	cursor: grabbing;
+}
+
+/* The brand and the controls, quiet along the top. */
+.unwrapped-immersive .unwrapped-lake-hud {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 2;
+	padding: 10px var(--unwrapped-lake-margin) 0;
+}
+
+.unwrapped-immersive .unwrapped-lake-segments {
+	display: flex;
+	gap: 4px;
+	height: 2px;
+	margin-bottom: 8px;
+}
+
+.unwrapped-immersive .unwrapped-lake-segments > span {
+	flex: 1;
+	background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+}
+
+.unwrapped-immersive .unwrapped-lake-segments > span.done {
+	background: color-mix(in srgb, var(--vscode-foreground) 70%, transparent);
+}
+
+.unwrapped-immersive .unwrapped-lake-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 28px;
+}
+
+.unwrapped-immersive .unwrapped-lake-brand {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-lake-brand img {
+	width: 18px;
+	height: 18px;
+}
+
+/* The page's words, top left over the sky. */
+.unwrapped-immersive .unwrapped-lake-pages,
+.unwrapped-immersive .unwrapped-lake-page {
+	position: absolute;
+	inset: 0;
+}
+
+.unwrapped-immersive .unwrapped-lake-text {
+	position: absolute;
+	left: var(--unwrapped-lake-margin);
+	top: clamp(64px, 11vh, 104px);
+	max-width: min(600px, 48%);
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+}
+
+.unwrapped-immersive.narrow .unwrapped-lake-text {
+	max-width: calc(100% - 2 * var(--unwrapped-lake-margin));
+	top: 60px;
+	gap: 4px;
+}
+
+.unwrapped-immersive.narrow .unwrapped-lake-note {
+	display: none;
+}
+
+.unwrapped-immersive .unwrapped-lake-eyebrow {
+	font-size: var(--vscode-fontSize-label1);
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-title {
+	margin: 0;
+	font-size: clamp(28px, 3.4vw, 54px);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.08;
+	letter-spacing: -0.01em;
+	outline: none;
+}
+
+/* Focus moves to each page's title so screen readers announce it. The ring goes around the whole story, like an editor's. */
+.monaco-workbench .unwrapped-immersive[tabindex]:focus,
+.monaco-workbench .unwrapped-immersive .unwrapped-lake-title:focus {
+	outline: none;
+}
+
+.monaco-workbench .unwrapped-immersive:focus-visible,
+.monaco-workbench .unwrapped-immersive:has(.unwrapped-lake-title:focus-visible) {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.unwrapped-immersive .unwrapped-lake-figure {
+	margin: 0;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 12px;
+	row-gap: 2px;
+}
+
+.unwrapped-immersive .unwrapped-lake-value {
+	font-size: clamp(32px, 4.2vw, 64px);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-immersive .unwrapped-lake-caption {
+	max-width: 44ch;
+	font-size: 15px;
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-note {
+	margin: 2px 0 0;
+	max-width: 52ch;
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The note from the team sits on the water beside the game. */
+.unwrapped-immersive .unwrapped-lake-quote {
+	position: absolute;
+	right: var(--unwrapped-lake-margin);
+	bottom: clamp(16px, 5vh, 44px);
+	width: min(400px, 36%);
+	margin: 0;
+	display: flex;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size160);
+}
+
+.unwrapped-immersive.narrow .unwrapped-lake-quote,
+.unwrapped-immersive.short .unwrapped-lake-quote {
+	display: none;
+}
+
+.unwrapped-immersive .unwrapped-lake-portrait {
+	flex: none;
+}
+
+.unwrapped-immersive .unwrapped-lake-quote-body {
+	min-width: 0;
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.45;
+}
+
+.unwrapped-immersive .unwrapped-lake-quote-eyebrow {
+	font-size: var(--vscode-fontSize-label1);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-quote blockquote {
+	margin: 0;
+}
+
+.unwrapped-immersive .unwrapped-lake-quote blockquote p {
+	margin: 4px 0 6px;
+}
+
+.unwrapped-immersive .unwrapped-lake-quote figcaption {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 6px;
+	font-size: var(--vscode-fontSize-label1);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-quote figcaption strong {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	color: var(--vscode-foreground);
+}
+
+/* How to play, at the water's edge where the stones are thrown from. */
+.unwrapped-immersive .unwrapped-lake-hint {
+	position: absolute;
+	left: var(--unwrapped-lake-margin);
+	bottom: clamp(16px, 5vh, 44px);
+	max-width: min(42ch, 40%);
+	margin: 0;
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive.narrow .unwrapped-lake-hint {
+	max-width: calc(100% - 2 * var(--unwrapped-lake-margin));
+}
+
+/* What the pointer is over, such as one day of the year. */
+.unwrapped-immersive .unwrapped-lake-readout {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 1;
+	padding: 2px 6px;
+	white-space: nowrap;
+	font-size: var(--vscode-fontSize-label1);
+	color: var(--vscode-editorHoverWidget-foreground);
+	background: var(--vscode-editorHoverWidget-background);
+	border: 1px solid var(--vscode-editorHoverWidget-border);
+	border-radius: var(--vscode-cornerRadius-small);
+	pointer-events: none;
+	visibility: hidden;
+}
+
+.unwrapped-immersive .unwrapped-lake-readout.visible {
+	visibility: visible;
+}
+
+/* How the stone did, rising off the water where it went in. */
+.unwrapped-immersive .unwrapped-lake-toast {
+	position: absolute;
+	z-index: 1;
+	font-size: 15px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+}
+
+.unwrapped-immersive .unwrapped-lake-toast.shown {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-lake-toast.shown {
+	animation: unwrapped-lake-toast 1800ms ease-out forwards;
+}
+
+@keyframes unwrapped-lake-toast {
+	0% { opacity: 0; transform: translateY(8px); }
+	12% { opacity: 1; transform: translateY(0); }
+	70% { opacity: 1; transform: translateY(-6px); }
+	100% { opacity: 0; transform: translateY(-14px); }
+}
+
+/* Previous and next at the edges, real buttons that show when the pointer is over the story or they have focus. */
+.unwrapped-immersive .unwrapped-lake-nav {
+	position: absolute;
+	top: 50%;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 56px;
+	padding: 0;
+	margin-top: -28px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	color: var(--vscode-foreground);
+	opacity: 0;
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-lake-nav.previous {
+	left: 6px;
+}
+
+.unwrapped-immersive .unwrapped-lake-nav.next {
+	right: 6px;
+}
+
+.unwrapped-immersive:hover .unwrapped-lake-nav:not(:disabled) {
+	opacity: 0.7;
+}
+
+.unwrapped-immersive .unwrapped-lake-nav:not(:disabled):hover,
+.unwrapped-immersive .unwrapped-lake-nav:focus-visible {
+	opacity: 1;
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-immersive .unwrapped-lake-nav:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.unwrapped-immersive .unwrapped-lake-nav:disabled {
+	visibility: hidden;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-lake-nav {
+	transition: opacity 150ms ease-out;
+}
+
+/* How the recap is calculated, on a sheet at the side. */
+.unwrapped-immersive .unwrapped-lake-about {
+	position: absolute;
+	top: 48px;
+	right: 0;
+	bottom: 0;
+	z-index: 3;
+	width: min(440px, 100%);
+	overflow-y: auto;
+	padding: 20px 24px 24px;
+	box-sizing: border-box;
+	background: var(--vscode-editor-background);
+	border-left: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.5;
+	user-select: text;
+	-webkit-user-select: text;
+	outline: none;
+}
+
+.unwrapped-immersive .unwrapped-lake-about h2 {
+	margin: 0 32px 12px 0;
+	font-size: 16px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-lake-about h3 {
+	margin: 16px 0 6px;
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-lake-about ul {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size200);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-about dt {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-lake-about dd {
+	margin: 0 0 10px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-lake-about-close {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	display: flex;
+	padding: var(--vscode-spacing-size40);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-lake-about-close:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-immersive .unwrapped-lake-about-close:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.unwrapped-immersive .unwrapped-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}

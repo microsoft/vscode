@@ -41,6 +41,7 @@ import { AbstractCustomView } from '../../../../workbench/contrib/sessions/brows
 import { CHAT_OPEN_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { aggregateUnwrapped } from '../common/unwrapped.js';
+import { isUnwrappedImmersive } from '../common/unwrappedConfiguration.js';
 import { IUnwrappedEffects, IUnwrappedPoint, IUnwrappedScene, IUnwrappedToy, UnwrappedField, UnwrappedPalette, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
@@ -49,6 +50,9 @@ import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, u
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
 import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
 import { IUnwrappedQuote, unwrappedQuoteAttribution, unwrappedQuotes, unwrappedQuotesForPages } from './unwrappedQuotes.js';
+import { renderUnwrappedAbout } from './unwrappedAbout.js';
+import { UnwrappedImmersive } from './unwrappedImmersive.js';
+import { UnwrappedLake } from './unwrappedLake.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
@@ -161,6 +165,8 @@ export class UnwrappedView extends AbstractCustomView {
 	private quoteAside!: HTMLElement;
 	private quoteRoom = false;
 	private readonly viewportObserver = this._register(new MutableDisposable<DisposableStore>());
+	/** The immersive experiment, when its setting is on. It then draws and runs the whole story. */
+	private immersive: UnwrappedImmersive | undefined;
 	/** What toys can do to the card and the page: shake it, or do something later unless the page changes first. */
 	private readonly effects: IUnwrappedEffects = {
 		shake: strength => this.shake(strength),
@@ -168,7 +174,7 @@ export class UnwrappedView extends AbstractCustomView {
 	};
 
 	constructor(
-		@IInstantiationService instantiationService: IInstantiationService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IUnwrappedHistoryService private readonly history: IUnwrappedHistoryService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
@@ -187,9 +193,6 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	render(container: HTMLElement): void {
-		const root = this.root = DOM.append(container, DOM.$('section.unwrapped-view'));
-		root.setAttribute('aria-label', this.title.get());
-		root.tabIndex = -1;
 		const viewport = container.parentElement;
 		if (viewport?.classList.contains('custom-view-scroll-content')) {
 			// A restored view can render before the host lays it out.
@@ -197,6 +200,16 @@ export class UnwrappedView extends AbstractCustomView {
 			const observer = store.add(new DOM.DisposableResizeObserver('unwrappedView', () => this.layout(viewport.clientWidth, viewport.clientHeight), DOM.getWindow(viewport)));
 			store.add(observer.observe(viewport));
 		}
+		if (isUnwrappedImmersive(this.configurationService) && UnwrappedLake.isSupported(DOM.getWindow(container))) {
+			const immersive = this.immersive = this._register(this.instantiationService.createInstance(UnwrappedImmersive, container, this.title.get()));
+			immersive.quoteRandom = () => this.quoteRandom();
+			this.root = immersive.root;
+			this.trackFocus(immersive.root);
+			return;
+		}
+		const root = this.root = DOM.append(container, DOM.$('section.unwrapped-view'));
+		root.setAttribute('aria-label', this.title.get());
+		root.tabIndex = -1;
 		this.trackFocus(root);
 
 		const stage = DOM.append(root, DOM.$('.unwrapped-stage'));
@@ -324,6 +337,9 @@ export class UnwrappedView extends AbstractCustomView {
 
 	/** Opens the recap on a given page, frozen at its settled moment. Used by fixtures and stills. */
 	showPage(id: string, frozen = true): boolean {
+		if (this.immersive) {
+			return this.immersive.showPage(id, frozen);
+		}
 		const index = this.pages.findIndex(page => page.id === id);
 		if (index < 0) {
 			return false;
@@ -336,6 +352,10 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	restart(): void {
+		if (this.immersive) {
+			this.immersive.restart();
+			return;
+		}
 		if (this.pages.length) {
 			this.setPlaying(!this.isReduced() && !this.accessibilityService.isScreenReaderOptimized(), false);
 			this.show(0, 'init');
@@ -343,6 +363,10 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	setVisible(visible: boolean): void {
+		if (this.immersive) {
+			this.immersive.setVisible(visible);
+			return;
+		}
 		this.field?.setVisible(visible);
 		if (!visible) {
 			this.pauseTimer();
@@ -1452,40 +1476,7 @@ export class UnwrappedView extends AbstractCustomView {
 
 	/** Explains where the recap's data comes from and how each number is calculated. */
 	private renderAbout(container: HTMLElement): void {
-		const about = DOM.append(container, DOM.$('details.unwrapped-about'));
-		DOM.append(about, DOM.$('summary')).textContent = localize('unwrapped.about.title', "How your recap is calculated");
-		DOM.append(about, DOM.$('h3')).textContent = localize('unwrapped.about.privacy.heading', "Your data");
-		const privacy = DOM.append(about, DOM.$('ul'));
-		for (const line of [
-			localize('unwrapped.about.privacy.local', "Your recap is calculated on this device from history VS Code already keeps. Nothing is uploaded to build it, and it is cached only in your profile."),
-			localize('unwrapped.about.privacy.github', "GitHub stats use public activity only: pull requests and issues in public repositories, found with GitHub search. Private repositories are never counted. They are skipped when you are signed out or offline."),
-			localize('unwrapped.about.privacy.content', "Prompts, responses, file contents, file paths, and commit messages are never stored in or shown by the recap. Projects are shown by repository or folder name only."),
-			localize('unwrapped.about.privacy.export', "The summary image and text show totals, your top language and your coding personality. They leave out prompts, paths, account details, session titles, and the names of projects, models, skills, and MCP servers."),
-			localize('unwrapped.about.privacy.pageExport', "An image of a single page shows exactly what that page shows, which can include the names of projects, models, skills, and MCP servers."),
-			localize('unwrapped.about.privacy.avatars', "The notes from the VS Code team beside each page load their authors' profile pictures from GitHub. Nothing about you is sent."),
-		]) {
-			DOM.append(privacy, DOM.$('li')).textContent = line;
-		}
-		DOM.append(about, DOM.$('h3')).textContent = localize('unwrapped.about.method.heading', "How the numbers are calculated");
-		const method = DOM.append(about, DOM.$('dl'));
-		for (const [term, detail] of [
-			[localize('unwrapped.about.method.period.term', "Time period"), localize('unwrapped.about.method.period', "Activity from January 1, 2026 until now, in your local time zone. Undated records are left out, and a turn seen twice is counted once.")],
-			[localize('unwrapped.about.method.bits.term', "Your year in bits"), localize('unwrapped.about.method.bits', "One row per month and one character per day: a 1 for each day with at least one chat turn and a 0 for each day without. Brighter 1s are busier days, and gold marks your longest streak. Dots are days still ahead.")],
-			[localize('unwrapped.about.method.chats.term', "Chats included"), localize('unwrapped.about.method.chats', "Both local editor chats and Copilot sessions are counted, including Copilot CLI, Copilot app, and other local agent harness sessions saved on this device. Deleted chats, chats from other devices, and cloud-only sessions are not included.")],
-			[localize('unwrapped.about.method.sessions.term', "Turns, sessions, and active days"), localize('unwrapped.about.method.sessions', "A turn is one request and its response. Sessions are counted if they had a turn this year. Active days are calendar days with at least one turn; your streak is the most consecutive active days.")],
-			[localize('unwrapped.about.method.tokens.term', "Tokens"), localize('unwrapped.about.method.tokens', "The total is recorded input plus output tokens, from turns that recorded complete token usage. Cache-read tokens are shown separately and are not added to the total.")],
-			[localize('unwrapped.about.method.time.term', "Busiest times and parallel sessions"), localize('unwrapped.about.method.time', "Turns are grouped by the hour and weekday they started. Peak parallel sessions is the most sessions whose completed turns overlapped in time. Longest turn is the longest recorded duration of a completed turn.")],
-			[localize('unwrapped.about.method.rankings.term', "Harnesses, models, skills, and MCP servers"), localize('unwrapped.about.method.rankings', "Ranked by the number of turns that used them. A skill counts once per turn. Projects are ranked by number of sessions.")],
-			[localize('unwrapped.about.method.editor.term', "Editor and languages"), localize('unwrapped.about.method.editor', "From Local History save times: saves, distinct files saved, active days, and your busiest day. Languages are ranked by distinct files saved.")],
-			[localize('unwrapped.about.method.extensions.term', "Extensions"), localize('unwrapped.about.method.extensions', "While a VS Code window is focused, usage is sampled once a minute. Extensions are ranked by the number of days they were active.")],
-			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. The pile of plus and minus signs is in proportion to the lines you added and removed.")],
-			[localize('unwrapped.about.method.github.term', "GitHub"), localize('unwrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened and merged, public pull requests opened this year that you reviewed, and public issues you opened. Reviews submitted in another year are included. Top repositories come from up to 100 of your public pull requests.")],
-			[localize('unwrapped.about.method.next.term', "Ideas for next year"), localize('unwrapped.about.method.next', "Picked on this device from what your recap shows, such as AI features you haven't tried yet and your top language. Each idea opens documentation or a Marketplace search.")],
-			[localize('unwrapped.about.method.texture.term', "The 0s and 1s"), localize('unwrapped.about.method.texture', "Where the bits are only texture, they spell HAPPY CODING! in binary.")],
-		]) {
-			DOM.append(method, DOM.$('dt')).textContent = term;
-			DOM.append(method, DOM.$('dd')).textContent = detail;
-		}
+		renderUnwrappedAbout(container);
 	}
 
 	createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider {
@@ -1498,7 +1489,9 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.help.view', "Read the current page, including every figure its artwork draws, in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.help.share', "Below each page, use Copy Page Image or Save Page Image to share that page as a picture. On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
 		].join('\n\n') : this.current?.page.text ?? this.root?.textContent ?? '';
-		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {
+		const immersive = this.immersive;
+		const text = immersive ? (type === AccessibleViewType.Help ? immersive.accessibleHelp() : immersive.accessibleText()) : content;
+		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => text, () => {
 			if (DOM.isHTMLElement(previous) && previous.isConnected) {
 				previous.focus();
 			} else {
@@ -1508,6 +1501,10 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	override focus(): void {
+		if (this.immersive) {
+			this.immersive.focus();
+			return;
+		}
 		(this.current?.heading ?? this.root)?.focus();
 	}
 
@@ -1520,6 +1517,10 @@ export class UnwrappedView extends AbstractCustomView {
 			const style = DOM.getWindow(parent).getComputedStyle(parent);
 			width -= parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) || 0;
 			height -= parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) || 0;
+		}
+		if (this.immersive) {
+			this.immersive.layout(Math.max(0, width), Math.max(0, height));
+			return;
 		}
 		this.root.style.height = `${Math.max(0, height)}px`;
 		const available = {
