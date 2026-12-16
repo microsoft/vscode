@@ -911,6 +911,27 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
+	test('a view keeps its custom location when its extension is updated', () => {
+		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		testObject.moveViewToLocation(viewDescriptor, ViewContainerLocation.Panel);
+		const customContainer = testObject.getViewContainerByViewId(viewDescriptor.id)!;
+		const updatedViewDescriptor = { ...viewDescriptor, name: nls.localize2('Updated Test View', 'Updated Test View') };
+
+		ViewsRegistry.deregisterViews([viewDescriptor], sidebarContainer, new Set([viewDescriptor.id]));
+		ViewsRegistry.registerViews([updatedViewDescriptor], sidebarContainer);
+
+		assert.deepStrictEqual({
+			container: testObject.getViewContainerByViewId(viewDescriptor.id)?.id,
+			views: testObject.getViewContainerModel(customContainer).allViewDescriptors.map(view => view.id),
+		}, {
+			container: customContainer.id,
+			views: [viewDescriptor.id],
+		});
+	});
+
 	test('a view that is in its default view container as the window does not have its own moves into it once the window has it, as its extension is installed or locations that apply create it, instead of being in both', function () {
 		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
 		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);

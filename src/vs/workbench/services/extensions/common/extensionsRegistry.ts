@@ -89,14 +89,15 @@ export class ExtensionPointUserDelta<T> {
 		}
 		const updatedIds = new ExtensionIdentifierSet(updated.map(user => user.description.identifier));
 		return [
-			new ExtensionPointUserDelta<T>(added.filter(user => !updatedIds.has(user.description.identifier)), removed),
-			new ExtensionPointUserDelta<T>(updated, []),
+			new ExtensionPointUserDelta<T>(added.filter(user => !updatedIds.has(user.description.identifier)), removed, updated),
+			new ExtensionPointUserDelta<T>(updated, [], updated),
 		];
 	}
 
 	constructor(
 		public readonly added: readonly IExtensionPointUser<T>[],
 		public readonly removed: readonly IExtensionPointUser<T>[],
+		public readonly updated: readonly IExtensionPointUser<T>[] = [],
 	) { }
 }
 

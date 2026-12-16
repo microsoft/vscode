@@ -21,16 +21,16 @@ suite('ExtensionPoint', () => {
 		const calls: string[] = [];
 		const label = (users: readonly IExtensionPointUser<string[]>[]) => users.map(u => `${u.description.identifier.value}@${u.description.version}`).join(',');
 		const extensionPoint = new ExtensionPoint<string[]>('test', undefined);
-		extensionPoint.setHandler((extensions, delta) => calls.push(`all=[${label(extensions)}] added=[${label(delta.added)}] removed=[${label(delta.removed)}]`));
+		extensionPoint.setHandler((extensions, delta) => calls.push(`all=[${label(extensions)}] added=[${label(delta.added)}] removed=[${label(delta.removed)}] updated=[${label(delta.updated)}]`));
 		extensionPoint.acceptUsers([a1, user('b', '1.0.0', ['b'])]);
 		extensionPoint.acceptUsers([user('b', '1.0.0', ['b']), a2, c], new ExtensionIdentifierSet(['a']));
 		extensionPoint.acceptUsers([user('b', '1.0.0', ['b']), a2]);
 
 		assert.deepStrictEqual(calls, [
-			'all=[a@1.0.0,b@1.0.0] added=[a@1.0.0,b@1.0.0] removed=[]',
-			'all=[b@1.0.0,c@1.0.0] added=[c@1.0.0] removed=[a@1.0.0]',
-			'all=[b@1.0.0,a@2.0.0,c@1.0.0] added=[a@2.0.0] removed=[]',
-			'all=[b@1.0.0,a@2.0.0] added=[] removed=[c@1.0.0]',
+			'all=[a@1.0.0,b@1.0.0] added=[a@1.0.0,b@1.0.0] removed=[] updated=[]',
+			'all=[b@1.0.0,c@1.0.0] added=[c@1.0.0] removed=[a@1.0.0] updated=[a@2.0.0]',
+			'all=[b@1.0.0,a@2.0.0,c@1.0.0] added=[a@2.0.0] removed=[] updated=[a@2.0.0]',
+			'all=[b@1.0.0,a@2.0.0] added=[] removed=[c@1.0.0] updated=[]',
 		]);
 	});
 
