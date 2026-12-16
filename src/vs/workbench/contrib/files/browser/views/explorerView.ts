@@ -28,7 +28,8 @@ import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../services/e
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExplorerDelegate, ExplorerDataSource, FilesRenderer, ICompressedNavigationController, FilesFilter, FileSorter, FileDragAndDrop, ExplorerCompressionDelegate, isCompressedFolderName, ExplorerFindProvider } from './explorerViewer.js';
-import { IThemeService, IFileIconTheme } from '../../../../../platform/theme/common/themeService.js';
+import { IThemeService, IFileIconTheme, registerThemingParticipant } from '../../../../../platform/theme/common/themeService.js';
+import { listActiveSelectionBackground, listFocusBackground, listFocusOutline } from '../../../../../platform/theme/common/colorRegistry.js';
 import { IWorkbenchThemeService } from '../../../../services/themes/common/workbenchThemeService.js';
 import { ITreeContextMenuEvent, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { MenuId, Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -1125,6 +1126,19 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		super.dispose();
 	}
 }
+
+registerThemingParticipant((theme, collector) => {
+	const selectionBackground = theme.getColor(listActiveSelectionBackground);
+	const focusOutline = theme.getColor(listFocusOutline);
+	// Modifier-click can leave a deselected row focused. If both fills match, keep only the focus outline.
+	if (selectionBackground && !selectionBackground.isTransparent() && focusOutline && !focusOutline.isTransparent()
+		&& selectionBackground.equals(theme.getColor(listFocusBackground) ?? null)) {
+		collector.addRule(`.monaco-workbench .explorer-folders-view > .monaco-list:focus .monaco-list-rows > .monaco-list-row.focused:not(.selected) {
+			background-color: transparent;
+			color: inherit;
+		}`);
+	}
+});
 
 export function createFileIconThemableTreeContainerScope(container: HTMLElement, themeService: IThemeService): IDisposable {
 	container.classList.add('file-icon-themable-tree');

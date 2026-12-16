@@ -12,6 +12,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../..
 import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -421,6 +425,62 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('keeps focus visible without a selection fill after deselecting a focused row', () => {
+			const list = tree.getHTMLElement();
+			const container = list.parentElement!;
+			container.classList.add('monaco-workbench');
+			container.classList.add('explorer-context-menu-test');
+			container.style.color = '#222222';
+			container.querySelector('.explorer-folders-view')!.appendChild(list);
+			const style = document.head.appendChild($('style'));
+			ds.add(toDisposable(() => style.remove()));
+			const hasFocusOverride = () => style.textContent?.includes('.explorer-folders-view > .monaco-list:focus .monaco-list-rows > .monaco-list-row.focused:not(.selected)') === true;
+			const registry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
+			const applyTheme = (focusBackground: string) => {
+				const theme = ColorThemeData.createUnloadedTheme('vs', {
+					'list.activeSelectionBackground': '#555555',
+					'list.activeSelectionForeground': '#ffffff',
+					'list.focusBackground': focusBackground,
+					'list.focusForeground': '#ffffff',
+					'list.focusOutline': '#007acc',
+				});
+				style.textContent = generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code;
+			};
+			applyTheme('#555555');
+			const sameFillOverride = hasFocusOverride();
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			tree.domFocus();
+			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+			row.style.backgroundColor = '#555555';
+			row.style.color = '#ffffff';
+			row.style.outline = '1px solid #007acc';
+			const readStyle = () => mainWindow.getComputedStyle(row);
+			const readColors = () => {
+				const { backgroundColor, color } = readStyle();
+				return { backgroundColor, color };
+			};
+			const selected = readColors();
+			tree.setSelection([]);
+			row.style.removeProperty('background-color');
+			row.style.removeProperty('color');
+			const deselected = readColors();
+			const outline = readStyle().outline;
+			applyTheme('#333333');
+			const distinctFillOverride = hasFocusOverride();
+			row.style.backgroundColor = '#333333';
+			row.style.color = '#ffffff';
+
+			assert.deepStrictEqual({ selected, deselected, outline, sameFillOverride, distinctFillOverride, distinctFocus: readColors() }, {
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)' },
+				outline: 'rgb(0, 122, 204) solid 1px',
+				sameFillOverride: true,
+				distinctFillOverride: false,
+				distinctFocus: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)' },
+			});
 		});
 
 		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {
