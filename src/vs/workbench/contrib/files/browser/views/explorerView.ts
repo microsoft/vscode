@@ -1146,6 +1146,9 @@ registerThemingParticipant((theme, collector) => {
 			background-color: transparent;
 			color: inherit;
 		}`);
+		collector.addRule(`${row} .codicon {
+			color: inherit;
+		}`);
 		collector.addRule(`${row} .monaco-highlighted-label .highlight {
 			color: var(--vscode-list-highlightForeground);
 		}`);

@@ -462,6 +462,7 @@ suite('Files - ExplorerView', () => {
 					'list.focusOutline': colors.focusOutline,
 					'list.highlightForeground': '#0066bf',
 					'list.focusHighlightForeground': '#aaddff',
+					'list.inactiveSelectionIconForeground': '#ffffff',
 					'sideBar.background': colors.sideBarBackground ?? '#f3f3f3',
 					'panel.background': '#ffffff',
 				});
@@ -473,9 +474,10 @@ suite('Files - ExplorerView', () => {
 			list.classList.add('explorer-test-focus');
 			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
 			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
+			const twistie = row.appendChild($('span.monaco-tl-twistie.codicon'));
 			const read = () => {
 				const { backgroundColor, color, outline } = mainWindow.getComputedStyle(row);
-				return { backgroundColor, color, outline, highlight: mainWindow.getComputedStyle(highlight).color };
+				return { backgroundColor, color, outline, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
 			};
 
 			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
@@ -488,10 +490,10 @@ suite('Files - ExplorerView', () => {
 			const invisibleOutline = read();
 
 			assert.deepStrictEqual({ selected, deselected, distinctFocusFill, invisibleOutline }, {
-				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)' },
-				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)' },
-				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)' },
-				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)' },
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)', twistie: 'rgb(34, 34, 34)' },
+				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
 			});
 		});
 
