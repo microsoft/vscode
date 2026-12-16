@@ -1427,7 +1427,7 @@ registerSingleton(IAgentHostCustomizationService, WorkbenchAgentHostCustomizatio
 interface IMcpServerLogEntry {
 	readonly logger: ILogger;
 	readonly store: DisposableStore;
-	readonly connectionStore: MutableDisposable<DisposableStore>;
+	readonly connectionStore: MutableDisposable<IDisposable>;
 	readonly subscription: MutableDisposable<DisposableStore>;
 	connection?: IAgentConnection;
 	logsTemplate?: string;
@@ -1477,7 +1477,7 @@ class AgentHostMcpServerLogRegistry extends Disposable {
 			store.add(toDisposable(() => this._loggerService.deregisterLogger(channelId)));
 			entry = {
 				logger, store, revealed: false,
-				connectionStore: store.add(new MutableDisposable<DisposableStore>()),
+				connectionStore: store.add(new MutableDisposable<IDisposable>()),
 				subscription: store.add(new MutableDisposable<DisposableStore>()),
 			};
 			this._entries.set(channelId, entry);
@@ -1497,27 +1497,12 @@ class AgentHostMcpServerLogRegistry extends Disposable {
 			entry.connectionStore.clear();
 			entry.connection = server.connection;
 			const connection = server.connection;
-			if (connection?.onDidReceiveOtlpLogs) {
-				const store = new DisposableStore();
-				entry.connectionStore.value = store;
+			if (connection?.onDidReceiveOtlpLogs && connection.connectionAvailable) {
 				const currentEntry = entry;
-				store.add(connection.onDidReceiveOtlpLogs(params => {
-					if (!currentEntry.channel || URI.parse(params.channel).toString() !== currentEntry.channel) {
-						return;
-					}
-					for (const record of iterateOtlpLogRecords(params.payload)) {
-						const level = severityNumberToLogLevel(record.severityNumber);
-						if (canLog(currentEntry.logger.getLevel(), level)) {
-							log(currentEntry.logger, level, formatMcpServerLogRecord(record));
-						}
-					}
-				}));
-				if (connection.connectionAvailable) {
-					store.add(autorun(reader => {
-						connection.connectionAvailable?.read(reader);
-						this._updateSubscription(currentEntry);
-					}));
-				}
+				entry.connectionStore.value = autorun(reader => {
+					connection.connectionAvailable?.read(reader);
+					this._updateSubscription(currentEntry);
+				});
 			}
 		}
 		this._updateSubscription(entry);
@@ -1555,7 +1540,19 @@ class AgentHostMcpServerLogRegistry extends Disposable {
 		}
 		const store = new DisposableStore();
 		entry.subscription.value = store;
-		entry.channel = channel.toString();
+		const channelKey = entry.channel = channel.toString();
+		// Entries outlive their subscriptions to retain server failures, so only a subscribed entry listens for records.
+		store.add(connection.onDidReceiveOtlpLogs(params => {
+			if (URI.parse(params.channel).toString() !== channelKey) {
+				return;
+			}
+			for (const record of iterateOtlpLogRecords(params.payload)) {
+				const level = severityNumberToLogLevel(record.severityNumber);
+				if (canLog(entry.logger.getLevel(), level)) {
+					log(entry.logger, level, formatMcpServerLogRecord(record));
+				}
+			}
+		}));
 		const subscription = this._acquireChannel(connection, channel);
 		store.add(toDisposable(() => {
 			entry.channel = undefined;
