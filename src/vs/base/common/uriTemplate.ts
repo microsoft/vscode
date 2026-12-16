@@ -284,7 +284,14 @@ export class UriTemplate {
 	}
 
 	private static _encode(str: string, reserved: boolean): string {
-		return reserved ? encodeURI(str) : pctEncode(str);
+		// Reserved expansions preserve valid percent-encoded triplets and brackets.
+		// Restore both in one pass so encoded brackets stay encoded.
+		return reserved ? encodeURI(str).replace(/%25[0-9A-Fa-f]{2}|%5B|%5D/g, match => {
+			if (match.startsWith('%25')) {
+				return `%${match.slice(3)}`;
+			}
+			return match === '%5B' ? '[' : ']';
+		}) : pctEncode(str);
 	}
 
 	private static _formPair(k: string, v: unknown, named: boolean): string {

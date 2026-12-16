@@ -149,6 +149,35 @@ suite('UriTemplate', () => {
 		testResolution('X{#hello}', variables, 'X#Hello%20World!');
 	});
 
+	test('reserved expansion preserves percent-encoded triplets', () => {
+		const value = 'a%2Fb/%2f/%20/%25/%252F/%5B/%5b/%E4%B8%AD';
+		testResolution('resource://catalog/{+value}', { value }, `resource://catalog/${value}`);
+	});
+
+	test('fragment expansion preserves percent-encoded triplets', () => {
+		const value = 'page%20two/%25/%252F/%5B/%5b/%E4%B8%AD';
+		testResolution('resource://catalog/{#value}', { value }, `resource://catalog/#${value}`);
+	});
+
+	test('reserved expansion preserves brackets in IPv6 authorities', () => {
+		testResolution('http://{+host}/docs', { host: '[2001:db8::1]' }, 'http://[2001:db8::1]/docs');
+	});
+
+	test('reserved and fragment expansion encode malformed percent escapes', () => {
+		const value = '50% %2 %GG %a %';
+		const encoded = '50%25%20%252%20%25GG%20%25a%20%25';
+		testResolution('{+value}', { value }, encoded);
+		testResolution('{#value}', { value }, `#${encoded}`);
+	});
+
+	test('other expansions continue encoding percent signs and reserved delimiters', () => {
+		const value = 'a%2Fb[::1]';
+		const encoded = 'a%252Fb%5B%3A%3A1%5D';
+		testResolution('{value}', { value }, encoded);
+		testResolution('{?value}', { value }, `?value=${encoded}`);
+		testResolution('{/value}', { value }, `/${encoded}`);
+	});
+
 	test('Level 3 - String expansion with multiple variables', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
