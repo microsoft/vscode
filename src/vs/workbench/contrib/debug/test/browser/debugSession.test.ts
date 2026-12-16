@@ -292,7 +292,7 @@ suite('DebugSession - terminate', () => {
 		return requests[0];
 	}
 
-	test('sends terminate for attach sessions only when the adapter supports terminateDebuggee', async () => {
+	test('sends terminate for attach sessions when the adapter supports terminating the debuggee', async () => {
 		assert.deepStrictEqual([
 			await terminateAndGetRequests('launch', { supportsTerminateRequest: true }),
 			await terminateAndGetRequests('attach', { supportsTerminateRequest: true, supportTerminateDebuggee: true }),
