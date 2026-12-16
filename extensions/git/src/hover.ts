@@ -136,37 +136,41 @@ export function escapeHtmlTags(message: string): string {
 }
 
 /**
- * Formats a commit message as markdown: every line is rendered on its own line, blank lines
- * between paragraphs are preserved, and HTML tags and image syntax are escaped.
+ * Formats a commit message as markdown, preserving line and paragraph breaks and escaping
+ * HTML tags and image syntax.
  */
 export function formatCommitMessage(message: string): string {
-	const lines = escapeHtmlTagsInLines(message);
-	const formattedLines = lines.map(({ line, kind }) => kind === 'blank' ? '&nbsp;' : line);
+	let formatted = '';
+	let previousKind: CommitMessageLineKind | undefined;
+	const blankLines: string[] = [];
 
-	// Blank lines between two indented code lines belong to the indented code block, so they
-	// are left as is because an empty paragraph would split the code block in two
-	let previous: number | undefined;
-	for (let index = 0; index < lines.length; index++) {
-		if (lines[index].kind === 'blank') {
+	for (const { line, kind } of escapeHtmlTagsInLines(message)) {
+		if (kind === 'blank') {
+			blankLines.push(line);
 			continue;
 		}
-		if (previous !== undefined && lines[previous].kind === 'indentedCode' && lines[index].kind === 'indentedCode') {
-			for (let blank = previous + 1; blank < index; blank++) {
-				formattedLines[blank] = lines[blank].line;
+
+		if (previousKind !== undefined) {
+			if (blankLines.length > 0 && previousKind === 'indentedCode' && kind === 'indentedCode') {
+				formatted += `\n${blankLines.join('\n')}\n`;
+			} else if (blankLines.length > 0) {
+				// The first blank line separates paragraphs. Markdown collapses any additional ones.
+				formatted += '\n\n' + '&nbsp;\n\n'.repeat(blankLines.length - 1);
+			} else if (previousKind === 'text' && kind === 'text') {
+				// Use a Markdown hard break without starting a new paragraph or loosening a list.
+				formatted += '  \n';
+			} else {
+				// Indented code cannot interrupt a paragraph.
+				formatted += previousKind === 'text' && kind === 'indentedCode' ? '\n\n' : '\n';
 			}
 		}
-		previous = index;
+
+		formatted += line;
+		previousKind = kind;
+		blankLines.length = 0;
 	}
 
-	// Leading and trailing blank lines
-	while (formattedLines.length > 0 && formattedLines[0] === '&nbsp;') {
-		formattedLines.shift();
-	}
-	while (formattedLines.length > 0 && formattedLines[formattedLines.length - 1] === '&nbsp;') {
-		formattedLines.pop();
-	}
-
-	return formattedLines.join('\n\n').replace(/!\[/g, '&#33;&#91;');
+	return formatted.replace(/!\[/g, '&#33;&#91;');
 }
 
 type CommitMessageLineKind = 'text' | 'blank' | 'fencedCode' | 'indentedCode';

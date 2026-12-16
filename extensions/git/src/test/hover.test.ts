@@ -31,21 +31,43 @@ suite('git hover', () => {
 		]);
 	});
 
+	test('formatCommitMessage keeps hard-wrapped body lines in the same paragraph', () => {
+		const message = 'Subject\n\nThe request queue retried failed requests immediately and without limit,\nso a single unreachable endpoint could keep a worker busy indefinitely.\n\nFixes [#42](https://example.com/42)';
+
+		assert.strictEqual(formatCommitMessage(message), 'Subject\n\nThe request queue retried failed requests immediately and without limit,  \nso a single unreachable endpoint could keep a worker busy indefinitely.\n\nFixes [#42](https://example.com/42)');
+	});
+
+	test('formatCommitMessage keeps wrapped bullets in a tight list', () => {
+		const message = 'Subject\n\n- First line\n  continued\n  and again\n- Second `item`\n  continued';
+
+		assert.strictEqual(formatCommitMessage(message), 'Subject\n\n- First line  \n  continued  \n  and again  \n- Second `item`  \n  continued');
+	});
+
 	test('formatCommitMessage preserves blank lines between paragraphs', () => {
 		const messages = [
 			'Subject',
 			'Subject\n\nFirst line\nsecond line\n\n\nLast <b> ![img](x)\n',
-			'\r\nSubject\r\n  \r\nBody\r\n',
-			'Subject\n\n```\na\n\nb\n```',
-			'Subject\n\n    first\n\n    second\n    \nBody'
+			'\r\nSubject\r\n  \r\nBody\r\n'
 		];
 
 		assert.deepStrictEqual(messages.map(formatCommitMessage), [
 			'Subject',
-			'Subject\n\n&nbsp;\n\nFirst line\n\nsecond line\n\n&nbsp;\n\n&nbsp;\n\nLast &lt;b> &#33;&#91;img](x)',
-			'Subject\n\n&nbsp;\n\nBody',
-			'Subject\n\n&nbsp;\n\n```\n\na\n\n\n\nb\n\n```',
-			'Subject\n\n&nbsp;\n\n    first\n\n\n\n    second\n\n&nbsp;\n\nBody'
+			'Subject\n\nFirst line  \nsecond line\n\n&nbsp;\n\nLast &lt;b> &#33;&#91;img](x)',
+			'Subject\n\nBody'
+		]);
+	});
+
+	test('formatCommitMessage preserves line breaks inside code blocks', () => {
+		const messages = [
+			'Subject\n\n```\na\n\nb\n```',
+			'Subject\n    first\n    second\nBody',
+			'Subject\n\n    first\n\n    second\n    \nBody'
+		];
+
+		assert.deepStrictEqual(messages.map(formatCommitMessage), [
+			'Subject\n\n```\na\n\nb\n```',
+			'Subject\n\n    first\n    second\nBody',
+			'Subject\n\n    first\n\n    second\n\nBody'
 		]);
 	});
 });
