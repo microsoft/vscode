@@ -817,6 +817,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		// into a part of their own, which a part can show
 		this.applyState(getChangedParts({ viewLocations: state.viewLocations }, this.captureState()));
 
+		// The state of the views of the layout, or else the window's as it is before the parts apply, such as when Zen mode ends
+		const viewStates = state.viewStates ?? this.viewDescriptorService.getViewStates();
+
 		const withoutMissingViewContainer = <T extends { readonly viewContainerId?: string }>(part: T): Omit<T, 'viewContainerId'> => {
 			if (!part.viewContainerId || this.viewDescriptorService.getViewContainerById(part.viewContainerId)) {
 				return part;
@@ -834,8 +837,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		}, this.captureState()));
 
 		// The state of the views compares once the parts have their sizes, as the views resize with the parts, which changes the window's
-		// own state also when it has the state of the layout: the sizes that the layout has for the views then apply again
-		this.applyState(getChangedParts({ viewStates: state.viewStates }, this.captureState()));
+		// own state also when it has the state of the layout: the sizes that the views had then apply again
+		this.applyState(getChangedParts({ viewStates }, this.captureState()));
 	}
 
 	/**

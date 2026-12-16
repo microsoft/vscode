@@ -1550,6 +1550,19 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
+	test('a window that starts in Zen mode gives the views the sizes that they had once the parts of its active layout apply as Zen mode ends, as the views resize with the parts', async () => {
+		const explorerSized = (size: number): IViewStates => ({ explorer: { global: [], workspace: { outline: { collapsed: false, isHidden: false, size } } } });
+		const { service, window, toggleZenMode } = createWindow({ layout: { name: 'Debug', ...partsState(false, Position.RIGHT, 'workbench.view.debug') }, zenMode: true, windowViewStates: explorerSized(300) });
+		await service.saveLayout();
+
+		// The views resize as the parts of the layout apply
+		window.onPartsApplied = () => window.windowViewStates = explorerSized(250);
+		window.viewStatesApplied.length = 0;
+		toggleZenMode();
+
+		assert.deepStrictEqual({ own: window.windowViewStates, applied: window.viewStatesApplied.map(({ viewStates }) => viewStates) }, { own: explorerSized(300), applied: [explorerSized(300)] });
+	});
+
 	test('while an editor group is maximized, the window does not save the editor groups, whose sizes the maximized group distorts, and restores the group before it creates a layout', async () => {
 		const { service, window, storageService, toggleMaximizeGroup, storedLayouts } = createWindow();
 		window.editorGroups = twoGroups;

@@ -305,6 +305,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	private areExtensionsReady: boolean = false;
 
 	private didLayout = false;
+	/** Whether the panes get the sizes of their views as the view pane container next lays out, rather than keep theirs, as a stored state of the views applied while it did not show. */
+	private restoreViewSizesOnLayout = false;
 	private dimension: Dimension | undefined;
 	private _boundarySashes: IBoundarySashes | undefined;
 
@@ -652,10 +654,11 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this.dimension = dimension;
-		if (this.didLayout) {
+		if (this.didLayout && !this.restoreViewSizesOnLayout) {
 			this.saveViewSizes();
 		} else {
 			this.didLayout = true;
+			this.restoreViewSizesOnLayout = false;
 			this.restoreViewSizes();
 		}
 	}
@@ -1147,7 +1150,12 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
 		this.updateViewHeaders();
-		this.restoreViewSizes();
+		// A view pane container that does not show has the size that it had as it showed last, which can differ as it shows again
+		if (this.isVisible()) {
+			this.restoreViewSizes();
+		} else {
+			this.restoreViewSizesOnLayout = true;
+		}
 		this.updateTitleArea();
 	}
 

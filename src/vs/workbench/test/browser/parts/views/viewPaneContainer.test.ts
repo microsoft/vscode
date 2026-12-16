@@ -355,6 +355,7 @@ suite('ViewPaneContainer', () => {
 		store.add(toDisposable(() => element.remove()));
 		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: false }));
 		container.create(element);
+		container.setVisible(true);
 		container.layout(new Dimension(300, 600));
 		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), size: container.getPaneSize(pane) }));
 		const before = state();
@@ -369,6 +370,68 @@ suite('ViewPaneContainer', () => {
 			before: [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }, { id: 'view3', expanded: true }],
 			after: [{ id: 'view3', expanded: true, size: 300 }, { id: 'view1', expanded: false, size: 22 }, { id: 'view2', expanded: true, size: 278 }],
 		});
+	});
+
+	test('the panes of a view pane container that does not show get the sizes that their views get from their stored state as it shows again, for the size that it then has', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.viewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		const sizes = new Map<string, number>([['view1', 200], ['view2', 200], ['view3', 200]]);
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override readonly visibleViewDescriptors = viewDescriptors;
+			override readonly onDidAddVisibleViewDescriptors = Event.None;
+			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override isCollapsed() { return false; }
+			override getSize(id: string) { return sizes.get(id); }
+			override setCollapsed() { }
+			override setSizes(newSizes: readonly { id: string; size: number }[]) {
+				for (const { id, size } of newSizes) {
+					sizes.set(id, size);
+				}
+			}
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewDescriptorById(id: string) { return viewDescriptors.find(viewDescriptor => viewDescriptor.id === id) ?? null; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override canMoveViews() { return false; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: false }));
+		container.create(element);
+		container.setVisible(true);
+		container.layout(new Dimension(300, 600));
+		container.setVisible(false);
+
+		// The window switches to a layout in which the views have sizes for a part of another size, which the view pane container gets as it shows again
+		sizes.set('view1', 200).set('view2', 250).set('view3', 350);
+		onDidChangeVisibleViewDescriptorStates.fire();
+		container.setVisible(true);
+		container.layout(new Dimension(300, 800));
+		const shown = container.panes.map(pane => container.getPaneSize(pane));
+
+		// Laying out again at another size resizes the panes with it, and stores their sizes, as before
+		container.layout(new Dimension(300, 1000));
+		const resized = container.panes.map(pane => container.getPaneSize(pane));
+
+		assert.deepStrictEqual({ shown, grew: resized.every((size, index) => size > shown[index]), stored: resized.every((size, index) => size === sizes.get(viewDescriptors[index].id)) }, { shown: [200, 250, 350], grew: true, stored: true });
 	});
 
 	test('a single pane that merges with the view pane container stays expanded as its view gets collapsed from its stored state, and gets the collapsed state of its view as other views show', async () => {
