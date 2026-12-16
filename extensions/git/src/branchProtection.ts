@@ -3,9 +3,54 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type picomatch from 'picomatch';
 import { Disposable, Event, EventEmitter, LogOutputChannel, Uri, workspace } from 'vscode';
-import type { BranchProtection, BranchProtectionProvider } from './api/git';
+import type { Branch, BranchProtection, BranchProtectionProvider } from './api/git';
 import { dispose, filterEvent } from './util';
+
+export interface BranchProtectionMatcher {
+	include?: picomatch.Matcher;
+	exclude?: picomatch.Matcher;
+}
+
+/**
+ * Checks whether a branch is protected by the given matchers, which are keyed by
+ * remote name (the empty string holds the matchers from the `git.branchProtection`
+ * setting). A branch is protected when its name or, if it has one, the name of its
+ * upstream branch matches.
+ */
+export function isBranchProtectedByMatchers(branch: Branch | undefined, matchers: ReadonlyMap<string, BranchProtectionMatcher[]>): boolean {
+	if (!branch?.name) {
+		return false;
+	}
+
+	const branchNames = branch.upstream?.name && branch.upstream.name !== branch.name
+		? [branch.name, branch.upstream.name]
+		: [branch.name];
+
+	// Default branch protection (settings)
+	const defaultBranchProtectionMatcher = matchers.get('');
+	if (defaultBranchProtectionMatcher?.length === 1 &&
+		defaultBranchProtectionMatcher[0].include &&
+		branchNames.some(name => defaultBranchProtectionMatcher[0].include!(name))) {
+		return true;
+	}
+
+	if (branch.upstream?.remote) {
+		// Branch protection (contributed)
+		const remoteBranchProtectionMatcher = matchers.get(branch.upstream.remote);
+		if (remoteBranchProtectionMatcher && remoteBranchProtectionMatcher.length !== 0) {
+			return branchNames.some(name => remoteBranchProtectionMatcher.some(matcher => {
+				const include = matcher.include ? matcher.include(name) : true;
+				const exclude = matcher.exclude ? matcher.exclude(name) : false;
+
+				return include && !exclude;
+			}));
+		}
+	}
+
+	return false;
+}
 
 export interface IBranchProtectionProviderRegistry {
 	readonly onDidChangeBranchProtectionProviders: Event<Uri>;
