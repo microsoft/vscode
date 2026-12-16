@@ -113,7 +113,7 @@ suite('ModelRouterLanguageFeatures', () => {
 			keyOfTextBlock: ['name', 'display-name', 'description', 'effort', 'context-size', 'switching', 'guidance'],
 			belowUnfinishedKey: ['effort', 'context-size', 'guidance'],
 			belowUnfinishedFirstKey: ['name', 'when', 'effort', 'context-size', 'guidance'],
-			besideUnreadableText: [],
+			besideUnreadableText: ['name', 'display-name', 'description', 'effort', 'context-size', 'switching', 'routes'],
 		});
 	});
 
