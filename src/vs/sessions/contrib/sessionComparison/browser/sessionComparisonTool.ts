@@ -15,6 +15,7 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { ReasoningEffortConfigKey } from '../../../../platform/agentHost/common/reasoningEffort.js';
+import { ModelComparisonClientToolName } from '../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
@@ -56,7 +57,7 @@ export class ReadSessionComparisonTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: ReadSessionComparisonToolId,
-			toolReferenceName: 'readAttemptComparison',
+			toolReferenceName: ModelComparisonClientToolName.ReadAttemptComparison,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.compareChanges,
 			displayName: localize('sessionComparison.readTool.displayName', "Read Attempt Comparison"),
@@ -195,7 +196,7 @@ export class CompleteSessionComparisonTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: CompleteSessionComparisonToolId,
-			toolReferenceName: 'completeAttemptComparison',
+			toolReferenceName: ModelComparisonClientToolName.CompleteAttemptComparison,
 			canBeReferencedInPrompt: true,
 			icon: Codicon.compareChanges,
 			displayName: localize('sessionComparison.tool.displayName', "Complete Attempt Comparison"),

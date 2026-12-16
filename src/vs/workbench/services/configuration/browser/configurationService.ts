@@ -7,27 +7,28 @@ import { URI } from '../../../../base/common/uri.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { equals } from '../../../../base/common/objects.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Queue, Barrier, Promises, Delayer, Throttler } from '../../../../base/common/async.js';
 import { IJSONContributionRegistry, Extensions as JSONExtensions } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
 import { IWorkspaceContextService, Workspace as BaseWorkspace, WorkbenchState, getWorkspaceScope, WorkbenchMode, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkspaceFolder, toWorkspaceFolder, isWorkspaceFolder, IWorkspaceFoldersWillChangeEvent, IEmptyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, IAnyWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { ConfigurationModel, ConfigurationChangeEvent, mergeChanges } from '../../../../platform/configuration/common/configurationModels.js';
 import { IConfigurationChangeEvent, ConfigurationTarget, IConfigurationOverrides, isConfigurationOverrides, IConfigurationData, IConfigurationValue, IConfigurationChange, ConfigurationTargetToString, IConfigurationUpdateOverrides, isConfigurationUpdateOverrides, IConfigurationService, IConfigurationUpdateOptions } from '../../../../platform/configuration/common/configuration.js';
 import { IPolicyConfiguration, NullPolicyConfiguration, PolicyConfiguration } from '../../../../platform/configuration/common/configurations.js';
-import { Configuration } from '../common/configurationModels.js';
-import { FOLDER_CONFIG_FOLDER_NAME, defaultSettingsSchemaId, userSettingsSchemaId, workspaceSettingsSchemaId, folderSettingsSchemaId, IConfigurationCache, machineSettingsSchemaId, LOCAL_MACHINE_SCOPES, IWorkbenchConfigurationService, RestrictedSettings, PROFILE_SCOPES, LOCAL_MACHINE_PROFILE_SCOPES, profileSettingsSchemaId, APPLY_ALL_PROFILES_SETTING, APPLICATION_SCOPES } from '../common/configuration.js';
+import { Configuration, createLayoutConfigurationModel, toLayoutSettings } from '../common/configurationModels.js';
+import { FOLDER_CONFIG_FOLDER_NAME, defaultSettingsSchemaId, userSettingsSchemaId, workspaceSettingsSchemaId, folderSettingsSchemaId, IConfigurationCache, machineSettingsSchemaId, LOCAL_MACHINE_SCOPES, IWorkbenchConfigurationService, RestrictedSettings, PROFILE_SCOPES, LOCAL_MACHINE_PROFILE_SCOPES, profileSettingsSchemaId, APPLY_ALL_PROFILES_SETTING, APPLICATION_SCOPES, isLayoutOverridableSetting, ILayoutSettings, getValueWithoutLayout, layoutSettingsSchemaId } from '../common/configuration.js';
+import { IWorkbenchWorkspaceContextService } from '../../workspaces/common/workbenchWorkspaceContextService.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions, allSettings, windowSettings, resourceSettings, applicationSettings, machineSettings, machineOverridableSettings, ConfigurationScope, IConfigurationPropertySchema, keyFromOverrideIdentifiers, OVERRIDE_PROPERTY_PATTERN, resourceLanguageSettingsSchemaId, configurationDefaultsSchemaId, applicationMachineSettings, isConfigurationDefaultSourceEquals, ConfigurationDefaultSource, IConfigurationDefaults, getConfigurationExperimentName, getConfigurationKeyExperimentName } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IStoredWorkspaceFolder, isStoredWorkspaceFolder, IWorkspaceFolderCreationData, getStoredWorkspaceFolder, toWorkspaceFolders } from '../../../../platform/workspaces/common/workspaces.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ConfigurationEditing, EditableConfigurationTarget } from '../common/configurationEditing.js';
-import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, UserConfiguration, DefaultConfiguration, ApplicationConfiguration } from './configuration.js';
+import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, UserConfiguration, DefaultConfiguration, ApplicationConfiguration, LayoutConfiguration } from './configuration.js';
 import { IJSONSchema, IJSONSchemaMap } from '../../../../base/common/jsonSchema.js';
 import { mark } from '../../../../base/common/performance.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, WorkbenchPhase, Extensions as WorkbenchExtensions, registerWorkbenchContribution2 } from '../../../common/contributions.js';
+import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { ILifecycleService, LifecyclePhase } from '../../lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
@@ -51,6 +52,7 @@ import { renderAsPlaintext } from '../../../../base/browser/markdownRenderer.js'
 import { fixSettingLinks } from '../../preferences/common/preferencesModels.js';
 import { IExperimentalSettingsService } from '../common/experimentalSettings.js';
 import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
+import { isEqual } from '../../../../base/common/resources.js';
 
 function getLocalUserConfigurationScopes(userDataProfile: IUserDataProfile, hasRemote: boolean): ConfigurationScope[] | undefined {
 	const isDefaultProfile = userDataProfile.isDefault || userDataProfile.useDefaultFlags?.settings;
@@ -64,11 +66,12 @@ class Workspace extends BaseWorkspace {
 	initialized: boolean = false;
 }
 
-export class WorkspaceService extends Disposable implements IWorkbenchConfigurationService, IWorkspaceContextService {
+export class WorkspaceService extends Disposable implements IWorkbenchConfigurationService, IWorkbenchWorkspaceContextService {
 
 	public _serviceBrand: undefined;
 
 	private workspace!: Workspace;
+	private workbenchScope: { readonly uri: URI | undefined } | undefined;
 	private initRemoteUserConfigurationBarrier: Barrier;
 	private completeWorkspaceBarrier: Barrier;
 	private readonly configurationCache: IConfigurationCache;
@@ -100,7 +103,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	public readonly onDidChangeWorkbenchState: Event<WorkbenchState> = this._onDidChangeWorkbenchState.event;
 	private readonly _onDidChangeWorkbenchScope: Emitter<URI | undefined> = this._register(new Emitter<URI | undefined>());
 	public readonly onDidChangeWorkbenchScope: Event<URI | undefined> = this._onDidChangeWorkbenchScope.event;
-	public readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
+	private readonly _onDidChangeWorkbenchMode: Emitter<WorkbenchMode> = this._register(new Emitter<WorkbenchMode>());
+	public readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this._onDidChangeWorkbenchMode.event;
+
+	private workbenchMode: WorkbenchMode = WorkbenchMode.Editor;
 
 	private isWorkspaceTrusted: boolean = true;
 
@@ -113,6 +119,12 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 
 	private instantiationService: IInstantiationService | undefined;
 	private configurationEditing: Promise<ConfigurationEditing> | undefined;
+
+	private _layoutSettings: ILayoutSettings | undefined;
+	private layoutConfiguration: LayoutConfiguration | undefined;
+	private readonly layoutConfigurationDisposables = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _onDidChangeLayoutSettings = this._register(new Emitter<void>());
+	readonly onDidChangeLayoutSettings: Event<void> = this._onDidChangeLayoutSettings.event;
 
 	constructor(
 		{ remoteAuthority, configurationCache }: { remoteAuthority?: string; configurationCache: IConfigurationCache },
@@ -151,11 +163,14 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		}
 
 		this.workspaceConfiguration = this._register(new WorkspaceConfiguration(configurationCache, fileService, uriIdentityService, logService));
+		// Changes of the workspace file are queued with the workspace edits and the workspaces the window shows, so that a
+		// change of a workspace file the window no longer shows never applies to the workspace it shows
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(fromCache => {
-			this.onWorkspaceConfigurationChanged(fromCache).then(() => {
+			this.workspaceEditingQueue.queue(async () => {
+				await this.onWorkspaceConfigurationChanged(fromCache);
 				this.workspace.initialized = this.workspaceConfiguration.initialized;
 				this.checkAndMarkWorkspaceComplete(fromCache);
-			});
+			}).catch(onUnexpectedError);
 		}));
 
 		this._register(this.defaultConfiguration.onDidChangeConfiguration(({ properties, defaults }) => this.onDefaultConfigurationChanged(defaults, properties)));
@@ -187,11 +202,42 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	public getWorkbenchScope(): URI | undefined {
-		return getWorkspaceScope(this.workspace);
+		return this.workbenchScope ? this.workbenchScope.uri : getWorkspaceScope(this.workspace);
+	}
+
+	public setWorkbenchScope(scope: URI | undefined): void {
+		const previous = this.getWorkbenchScope();
+		this.workbenchScope = { uri: scope };
+		if (!this.uriIdentityService.extUri.isEqual(previous, scope)) {
+			this._onDidChangeWorkbenchScope.fire(scope);
+		}
+	}
+
+	public resetWorkbenchScope(): void {
+		const previous = this.getWorkbenchScope();
+		this.workbenchScope = undefined;
+		const scope = this.getWorkbenchScope();
+		if (!this.uriIdentityService.extUri.isEqual(previous, scope)) {
+			this._onDidChangeWorkbenchScope.fire(scope);
+		}
 	}
 
 	public getWorkbenchMode(): WorkbenchMode {
-		return WorkbenchMode.Editor;
+		return this.workbenchMode;
+	}
+
+	/**
+	 * Sets the mode the window shows its workspace in, independent of the workspace it shows. Queues with workspace
+	 * edits, so none interleave with it.
+	 */
+	public setWorkbenchMode(mode: WorkbenchMode): Promise<void> {
+		return this.workspaceEditingQueue.queue(async () => {
+			if (this.workbenchMode === mode) {
+				return;
+			}
+			this.workbenchMode = mode;
+			this._onDidChangeWorkbenchMode.fire(mode);
+		});
 	}
 
 	public getWorkbenchState(): WorkbenchState {
@@ -298,7 +344,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				return URI.isUri(folderUri) && !!this.workspace.uri && this.uriIdentityService.extUri.isEqual(folderUri, this.workspace.uri);
 			}
 			case WorkbenchState.WORKSPACE:
-				return isWorkspaceIdentifier(workspaceIdOrFolder) && this.workspace.id === workspaceIdOrFolder.id;
+				// A window can show a workspace under its own workspace id, so it is also its workspace file
+				return isWorkspaceIdentifier(workspaceIdOrFolder) && (this.workspace.id === workspaceIdOrFolder.id || this.uriIdentityService.extUri.isEqual(this.workspace.configuration ?? undefined, workspaceIdOrFolder.configPath));
 		}
 		return false;
 	}
@@ -421,12 +468,26 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				throw new Error('Configuration Target is required while updating the value for multiple override identifiers');
 			}
 			const inspect = this.inspect(key, { resource: overrides?.resource, overrideIdentifier: overrides?.overrideIdentifiers ? overrides.overrideIdentifiers[0] : undefined });
-			targets.push(...this.deriveConfigurationTargets(key, value, inspect));
+			targets.push(...this.deriveConfigurationTargets(key, value, inspect, !!overrides?.overrideIdentifiers?.length));
 
 			// Remove the setting, if the value is same as default value and is updated only in user target
 			if (equals(value, inspect.defaultValue) && targets.length === 1 && (targets[0] === ConfigurationTarget.USER || targets[0] === ConfigurationTarget.USER_LOCAL)) {
 				value = undefined;
 			}
+
+			// Resetting a setting of the active named layout sets it to its default value in the layout.
+			// The layout does not keep a value that equals the value of the setting without the layout
+			if (targets.length === 1 && targets[0] === ConfigurationTarget.LAYOUT) {
+				value = value === undefined ? inspect.defaultValue : value;
+				if (equals(value, getValueWithoutLayout(inspect))) {
+					value = undefined;
+				}
+			}
+		}
+
+		// The value is only written to the layout that is active now, never to a layout that becomes active before it is written
+		if (targets.includes(ConfigurationTarget.LAYOUT) && !options?.layoutSettingsResource) {
+			options = { ...options, layoutSettingsResource: this._layoutSettings?.resource };
 		}
 
 		await Promises.settled(targets.map(target => this.writeConfigurationValue(key, value, target, overrides, options)));
@@ -439,6 +500,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			const { local, remote } = await this.reloadUserConfiguration();
 			await this.reloadWorkspaceConfiguration();
 			await this.loadConfiguration(application, local, remote, true);
+			await this.reloadLayoutConfiguration();
 			return;
 		}
 
@@ -468,6 +530,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			case ConfigurationTarget.WORKSPACE:
 			case ConfigurationTarget.WORKSPACE_FOLDER:
 				await this.reloadWorkspaceConfiguration();
+				return;
+
+			case ConfigurationTarget.LAYOUT:
+				await this.reloadLayoutConfiguration();
 				return;
 		}
 	}
@@ -506,17 +572,38 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	 * In web, we start extension host with empty `rootPath` in this case.
 	 *
 	 * Related root path issue discussion is being tracked here - https://github.com/microsoft/vscode/issues/69335
+	 *
+	 * A window can also show another workspace under its own workspace id, keeping its storage. A read of the previous
+	 * workspace file still under way is then dropped, so it never applies to the workspace shown.
 	 */
 	async initialize(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
+		// The cached settings of a workspace file are keyed by the workspace id: another workspace file must not take the id over
+		if (isWorkspaceIdentifier(arg) && this.workspace?.id === arg.id && !this.uriIdentityService.extUri.isEqual(this.workspace.configuration ?? undefined, arg.configPath) && this.configurationCache.needsCaching(arg.configPath)) {
+			throw new Error(`Cannot show the workspace ${arg.configPath.toString()} under the id of another workspace: its settings are cached`);
+		}
+
 		mark('code/willInitWorkspaceService');
 
 		const trigger = this.initialized;
+		// A window that shows another workspace under its own workspace id keeps its session (memory) settings
+		const preserveMemory = this.workspace?.id === arg.id;
 		this.initialized = false;
 		const workspace = await this.createWorkspace(arg, folderLocation);
-		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
 		this.checkAndMarkWorkspaceComplete(false);
 
 		mark('code/didInitWorkspaceService');
+	}
+
+	/**
+	 * Shows another workspace in the window, as {@link initialize} does, queued with the workspace edits and the changes
+	 * of the workspace file: a change of the workspace file shown before is applied before, and never to the workspace
+	 * shown. A window shows a workspace under its own workspace id this way, such as an editor window in Agents mode.
+	 * Must not be awaited from inside a task of that queue or from a participant of one, such as a participant of
+	 * {@link onWillChangeWorkspaceFolders}, which would never complete.
+	 */
+	showWorkspace(identifier: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.initialize(identifier, folderLocation));
 	}
 
 	updateWorkspaceTrust(trusted: boolean): void {
@@ -540,7 +627,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 					keys.push(...this.getChangedKeys(this._configuration.workspaceConfiguration, folderConfigurationModels[0]));
 					this._configuration.updateWorkspaceConfiguration(folderConfigurationModels[0]);
 				}
-			} else {
+			} else if (this.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+				// Only a workspace has settings of a workspace file: one the window no longer shows must not bring them back
 				const workspaceConfigurationModel = this.workspaceConfiguration.updateWorkspaceTrust(this.isWorkspaceTrusted);
 				keys.push(...this.getChangedKeys(this._configuration.workspaceConfiguration, workspaceConfigurationModel));
 				this._configuration.updateWorkspaceConfiguration(workspaceConfigurationModel);
@@ -582,6 +670,61 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		}
 		const allProfilesSettings = this.getValue<string[]>(APPLY_ALL_PROFILES_SETTING) ?? [];
 		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
+	}
+
+	get layoutSettings(): ILayoutSettings | undefined {
+		return this._layoutSettings;
+	}
+
+	setLayoutSettings(layout: ILayoutSettings | undefined, lastKnownSettings?: IStringDictionary<unknown>): void {
+		const previous = this._layoutSettings;
+		this._layoutSettings = layout;
+
+		const resourceChanged = !isEqual(previous?.resource, layout?.resource);
+		if (resourceChanged) {
+			this.layoutConfiguration = undefined;
+			this.layoutConfigurationDisposables.clear();
+			if (layout) {
+				const disposables = this.layoutConfigurationDisposables.value = new DisposableStore();
+				const layoutConfiguration = this.layoutConfiguration = disposables.add(new LayoutConfiguration(layout.resource, this.fileService, this.uriIdentityService, this.logService));
+				disposables.add(layoutConfiguration.onDidChangeConfiguration(configurationModel => this.updateLayoutConfiguration(configurationModel)));
+			}
+		}
+
+		if (resourceChanged || (layout && lastKnownSettings)) {
+			this.updateLayoutConfiguration(createLayoutConfigurationModel(layout ? lastKnownSettings ?? {} : {}, this.logService));
+		}
+
+		if (resourceChanged || previous?.name !== layout?.name) {
+			this._onDidChangeLayoutSettings.fire();
+		}
+	}
+
+	getLayoutConfiguration(): IStringDictionary<unknown> {
+		return toLayoutSettings(this._configuration.layoutConfiguration);
+	}
+
+	isActiveLayoutSetting(key: string): boolean {
+		return !!this._layoutSettings && isLayoutOverridableSetting(key);
+	}
+
+	private async reloadLayoutConfiguration(): Promise<void> {
+		const layoutConfiguration = this.layoutConfiguration;
+		if (!layoutConfiguration) {
+			return;
+		}
+
+		const configurationModel = await layoutConfiguration.loadConfiguration();
+		// Another named layout may have become active meanwhile
+		if (layoutConfiguration === this.layoutConfiguration) {
+			this.updateLayoutConfiguration(configurationModel);
+		}
+	}
+
+	private updateLayoutConfiguration(layoutConfiguration: ConfigurationModel): void {
+		const previous = { data: this._configuration.toData(), workspace: this.workspace };
+		const change = this._configuration.compareAndUpdateLayoutConfiguration(layoutConfiguration);
+		this.triggerConfigurationChange(change, previous, ConfigurationTarget.LAYOUT);
 	}
 
 	private async createWorkspace(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<Workspace> {
@@ -635,18 +778,23 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		let previousWorkspacePath: string | undefined;
 		let previousFolders: WorkspaceFolder[] = [];
 		let previousScope: URI | undefined;
+		let previousUri: URI | undefined;
+		let previousWorkspace: Workspace | undefined;
 
 		if (hasWorkspaceBefore) {
 			previousState = this.getWorkbenchState();
 			previousScope = this.getWorkbenchScope();
 			previousWorkspacePath = this.workspace.configuration ? this.workspace.configuration.fsPath : undefined;
 			previousFolders = this.workspace.folders;
+			previousUri = this.workspace.uri;
+			// The workspace is updated in place, so its settings change is computed against a copy of it
+			previousWorkspace = new Workspace(this.workspace.id, previousFolders, this.workspace.transient, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), this.workspace.name, previousUri);
 			this.workspace.update(workspace);
 		} else {
 			this.workspace = workspace;
 		}
 
-		await this.initializeConfiguration(trigger, preserveMemory);
+		await this.initializeConfiguration(trigger, preserveMemory, previousWorkspace);
 
 		// Trigger changes after configuration initialization so that configuration is up to date.
 		if (hasWorkspaceBefore) {
@@ -656,7 +804,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			}
 
 			const newWorkspacePath = this.workspace.configuration ? this.workspace.configuration.fsPath : undefined;
-			if (previousWorkspacePath && newWorkspacePath !== previousWorkspacePath || newState !== previousState) {
+			// Also another folder, as a window shows under its own workspace id
+			if (previousWorkspacePath && newWorkspacePath !== previousWorkspacePath || newState !== previousState || !this.uriIdentityService.extUri.isEqual(previousUri, this.workspace.uri)) {
 				this._onDidChangeWorkspaceName.fire();
 			}
 
@@ -696,7 +845,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return result;
 	}
 
-	private async initializeConfiguration(trigger: boolean, preserveMemory: boolean = false): Promise<void> {
+	private async initializeConfiguration(trigger: boolean, preserveMemory: boolean = false, previousWorkspace?: Workspace): Promise<void> {
 		await this.defaultConfiguration.initialize();
 
 		const initPolicyConfigurationPromise = this.policyConfiguration.initialize();
@@ -719,7 +868,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		]);
 
 		mark('code/willInitWorkspaceConfiguration');
-		await this.loadConfiguration(application, local, remote, trigger, preserveMemory);
+		await this.loadConfiguration(application, local, remote, trigger, preserveMemory, previousWorkspace);
 		mark('code/didInitWorkspaceConfiguration');
 	}
 
@@ -762,7 +911,15 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return ConfigurationModel.createEmptyModel(this.logService);
 	}
 
-	private async reloadWorkspaceConfiguration(): Promise<void> {
+	/**
+	 * Reloads the settings of the workspace shown, queued with the workspace edits and the workspaces the window shows.
+	 * Must not be awaited from inside a task of that queue or from a participant of one, which would never complete.
+	 */
+	private reloadWorkspaceConfiguration(): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.doReloadWorkspaceConfiguration());
+	}
+
+	private async doReloadWorkspaceConfiguration(): Promise<void> {
 		const workbenchState = this.getWorkbenchState();
 		if (workbenchState === WorkbenchState.FOLDER) {
 			return this.onWorkspaceFolderConfigurationChanged(this.workspace.folders[0]);
@@ -776,7 +933,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		return this.onWorkspaceFolderConfigurationChanged(folder);
 	}
 
-	private async loadConfiguration(applicationConfigurationModel: ConfigurationModel, userConfigurationModel: ConfigurationModel, remoteUserConfigurationModel: ConfigurationModel, trigger: boolean, preserveMemory: boolean = false): Promise<void> {
+	private async loadConfiguration(applicationConfigurationModel: ConfigurationModel, userConfigurationModel: ConfigurationModel, remoteUserConfigurationModel: ConfigurationModel, trigger: boolean, preserveMemory: boolean = false, previousWorkspace?: Workspace): Promise<void> {
 		// reset caches
 		this.cachedFolderConfigs.clearAndDisposeAll();
 
@@ -791,12 +948,13 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		const memoryConfiguration = preserveMemory ? currentConfiguration.memoryConfiguration : ConfigurationModel.createEmptyModel(this.logService);
 		const memoryConfigurationByResource = preserveMemory ? currentConfiguration.memoryConfigurationByResource : new ResourceMap<ConfigurationModel>();
 		this._configuration = new Configuration(this.defaultConfiguration.configurationModel, this.policyConfiguration.configurationModel, applicationConfigurationModel, userConfigurationModel, remoteUserConfigurationModel, workspaceConfiguration, folderConfigurationModels, memoryConfiguration, memoryConfigurationByResource, this.workspace, this.logService);
+		this._configuration.updateLayoutConfiguration(currentConfiguration.layoutConfiguration);
 
 		this.initialized = true;
 
 		if (trigger) {
-			const change = this._configuration.compare(currentConfiguration);
-			this.triggerConfigurationChange(change, { data: currentConfiguration.toData(), workspace: this.workspace }, ConfigurationTarget.WORKSPACE);
+			const change = this._configuration.compare(currentConfiguration, previousWorkspace);
+			this.triggerConfigurationChange(change, { data: currentConfiguration.toData(), workspace: previousWorkspace ?? this.workspace }, ConfigurationTarget.WORKSPACE);
 		}
 
 		this.updateRestrictedSettings();
@@ -851,7 +1009,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 					this._configuration.updateFolderConfiguration(this.workspace.folders[0].uri, folderConfiguration.reparse());
 				}
 			} else {
-				this._configuration.updateWorkspaceConfiguration(this.workspaceConfiguration.reparseWorkspaceSettings());
+				if (this.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+					// Only a workspace has settings of a workspace file: one the window no longer shows must not bring them back
+					this._configuration.updateWorkspaceConfiguration(this.workspaceConfiguration.reparseWorkspaceSettings());
+				}
 				for (const folder of this.workspace.folders) {
 					const folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
 					if (folderConfiguration) {
@@ -861,6 +1022,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			}
 			this.triggerConfigurationChange(change, { data: previousData, workspace: this.workspace }, ConfigurationTarget.DEFAULT);
 			this.updateRestrictedSettings();
+
+			// The settings of the active named layout ignore settings that were not registered when they were read
+			if (!properties || properties.some(key => isLayoutOverridableSetting(key))) {
+				this.reloadLayoutConfiguration().catch(onUnexpectedError);
+			}
 		}
 	}
 
@@ -1064,7 +1230,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		})]);
 	}
 
-	private async validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+	private validateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
+		return this.workspaceEditingQueue.queue(() => this.doValidateWorkspaceFoldersAndReload(fromCache));
+	}
+
+	private async doValidateWorkspaceFoldersAndReload(fromCache: boolean): Promise<void> {
 		const folders = this.workspace.folders;
 		const validWorkspaceFolders = await this.toValidWorkspaceFolders(folders);
 		if (folders !== this.workspace.folders) {
@@ -1151,7 +1321,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 				if (workspaceFolder) {
 					return this.reloadWorkspaceFolderConfiguration(workspaceFolder);
 				}
+				return;
 			}
+			case EditableConfigurationTarget.LAYOUT:
+				return this.reloadLayoutConfiguration();
 		}
 	}
 
@@ -1166,6 +1339,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			case EditableConfigurationTarget.USER_REMOTE: return this._configuration.remoteUserConfiguration;
 			case EditableConfigurationTarget.WORKSPACE: return this._configuration.workspaceConfiguration;
 			case EditableConfigurationTarget.WORKSPACE_FOLDER: return resource ? this._configuration.folderConfigurations.get(resource) : undefined;
+			case EditableConfigurationTarget.LAYOUT: return this._configuration.layoutConfiguration;
 		}
 	}
 
@@ -1175,13 +1349,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 			case ConfigurationTarget.USER_REMOTE: return this._configuration.remoteUserConfiguration;
 			case ConfigurationTarget.WORKSPACE: return this._configuration.workspaceConfiguration;
 			case ConfigurationTarget.WORKSPACE_FOLDER: return resource ? this._configuration.folderConfigurations.get(resource) : undefined;
+			case ConfigurationTarget.LAYOUT: return this._configuration.layoutConfiguration;
 			default: return undefined;
 		}
 	}
 
-	private deriveConfigurationTargets(key: string, value: unknown, inspect: IConfigurationValue<unknown>): ConfigurationTarget[] {
+	private deriveConfigurationTargets(key: string, value: unknown, inspect: IConfigurationValue<unknown>, languageSpecific: boolean): ConfigurationTarget[] {
 		if (equals(value, inspect.value)) {
 			return [];
+		}
+
+		// Changes of a setting the active named layout can define belong to that layout
+		if (this.isActiveLayoutSetting(key) && !languageSpecific) {
+			return [ConfigurationTarget.LAYOUT];
 		}
 
 		const definedTargets: ConfigurationTarget[] = [];
@@ -1248,19 +1428,31 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 		if (target === ConfigurationTarget.WORKSPACE_FOLDER) {
 			return EditableConfigurationTarget.WORKSPACE_FOLDER;
 		}
+		if (target === ConfigurationTarget.LAYOUT) {
+			return EditableConfigurationTarget.LAYOUT;
+		}
 		return null;
 	}
 }
 
 class RegisterConfigurationSchemasContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.registerConfigurationSchemas';
+
+	private readonly layoutSettingsSchemaAssociation = this._register(new MutableDisposable());
+
 	constructor(
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IExtensionService extensionService: IExtensionService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IWorkbenchConfigurationService private readonly configurationService: IWorkbenchConfigurationService,
 	) {
 		super();
+
+		this.associateLayoutSettingsSchema();
+		this._register(configurationService.onDidChangeLayoutSettings(() => this.associateLayoutSettingsSchema()));
 
 		extensionService.whenInstalledExtensionsRegistered().then(() => {
 			this.registerConfigurationSchemas();
@@ -1369,6 +1561,19 @@ class RegisterConfigurationSchemasContribution extends Disposable implements IWo
 				allowComments: true
 			} : workspaceSettingsSchema;
 
+		// A named layout can only define the settings that are layout overridable, without language specific values
+		const layoutSettingsSchema: IJSONSchema = {
+			properties: Object.keys(allSettings.properties).reduce<IJSONSchemaMap>((result, key) => {
+				if (allSettings.properties[key].layoutOverridable) {
+					result[key] = allSettings.properties[key];
+				}
+				return result;
+			}, {}),
+			additionalProperties: true,
+			allowTrailingCommas: true,
+			allowComments: true
+		};
+
 		const configDefaultsSchema: IJSONSchema = {
 			type: 'object',
 			description: localize('configurationDefaults.description', 'Contribute defaults for configurations'),
@@ -1393,6 +1598,7 @@ class RegisterConfigurationSchemasContribution extends Disposable implements IWo
 			machineSettingsSchema,
 			workspaceSettingsSchema,
 			folderSettingsSchema,
+			layoutSettingsSchema,
 			configDefaultsSchema,
 		});
 	}
@@ -1404,6 +1610,7 @@ class RegisterConfigurationSchemasContribution extends Disposable implements IWo
 		machineSettingsSchema: IJSONSchema;
 		workspaceSettingsSchema: IJSONSchema;
 		folderSettingsSchema: IJSONSchema;
+		layoutSettingsSchema: IJSONSchema;
 		configDefaultsSchema: IJSONSchema;
 	}): void {
 		const jsonRegistry = Registry.as<IJSONContributionRegistry>(JSONExtensions.JSONContribution);
@@ -1413,7 +1620,18 @@ class RegisterConfigurationSchemasContribution extends Disposable implements IWo
 		jsonRegistry.registerSchema(machineSettingsSchemaId, schemas.machineSettingsSchema);
 		jsonRegistry.registerSchema(workspaceSettingsSchemaId, schemas.workspaceSettingsSchema);
 		jsonRegistry.registerSchema(folderSettingsSchemaId, schemas.folderSettingsSchema);
+		jsonRegistry.registerSchema(layoutSettingsSchemaId, schemas.layoutSettingsSchema);
 		jsonRegistry.registerSchema(configurationDefaultsSchemaId, schemas.configDefaultsSchema);
+	}
+
+	/**
+	 * Associates the schema of layout settings with the settings file of the active named layout.
+	 */
+	private associateLayoutSettingsSchema(): void {
+		const resource = this.configurationService.layoutSettings?.resource;
+		this.layoutSettingsSchemaAssociation.value = resource
+			? Registry.as<IJSONContributionRegistry>(JSONExtensions.JSONContribution).registerSchemaAssociation(layoutSettingsSchemaId, resource.toString())
+			: undefined;
 	}
 
 	private checkAndFilterPropertiesRequiringTrust(properties: IStringDictionary<IConfigurationPropertySchema>): IStringDictionary<IConfigurationPropertySchema> {
@@ -1759,8 +1977,7 @@ export class ConfigurationDefaultOverridesContribution extends Disposable implem
 	}
 }
 
-const workbenchContributionsRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchContributionsRegistry.registerWorkbenchContribution(RegisterConfigurationSchemasContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(RegisterConfigurationSchemasContribution.ID, RegisterConfigurationSchemasContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(ConfigurationDefaultOverridesContribution.ID, ConfigurationDefaultOverridesContribution, WorkbenchPhase.BlockRestore);
 
 const configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);

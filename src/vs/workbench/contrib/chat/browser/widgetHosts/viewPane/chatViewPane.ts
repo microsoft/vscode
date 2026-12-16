@@ -45,12 +45,13 @@ import { editorBackground } from '../../../../../../platform/theme/common/colorR
 import { ChatViewTitleControl } from './chatViewTitleControl.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { isDark } from '../../../../../../platform/theme/common/theme.js';
+import { SIDE_BAR_FOREGROUND } from '../../../../../common/theme.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { IViewPaneOptions, ViewPane } from '../../../../../browser/parts/views/viewPane.js';
 import { Memento } from '../../../../../common/memento.js';
-import { SIDE_BAR_FOREGROUND } from '../../../../../common/theme.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../common/views.js';
 import { ILifecycleService, StartupKind } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../../common/widget/chatLayoutService.js';
 import { IChatViewTitleActionContext } from '../../../common/actions/chatActions.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -68,6 +69,7 @@ import { ChatWidget, layoutChatWidgetForInputHeight } from '../../widget/chatWid
 import { ChatViewWelcomeController, IViewWelcomeDelegate } from '../../viewsWelcome/chatViewWelcomeController.js';
 import { IChatViewsWelcomeDescriptor } from '../../viewsWelcome/chatViewsWelcome.js';
 import { IWorkbenchLayoutService, LayoutSettings, Position } from '../../../../../services/layout/browser/layoutService.js';
+import { IPaneCompositePartService } from '../../../../../services/panecomposite/browser/panecomposite.js';
 import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../../agentSessions/agentSessions.js';
 import { IChatViewSessionsListControl } from './chatViewSessionsList.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -207,6 +209,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		@ILogService private readonly logService: ILogService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
+		@IPaneCompositePartService private readonly paneCompositeService: IPaneCompositePartService,
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@ILifecycleService lifecycleService: ILifecycleService,
@@ -234,6 +237,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		@IAccountPolicyGateService private readonly accountPolicyGateService: IAccountPolicyGateService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IAgentHostUntitledProvisionalSessionService private readonly provisionalSessionService: IAgentHostUntitledProvisionalSessionService,
+		@IChatLayoutService private readonly chatLayoutService: IChatLayoutService,
 	) {
 		super(options, keybindingService2, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.element.classList.add('chat-viewpane-container');
@@ -361,12 +365,17 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._register(Event.any(
 			Event.filter(this.configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('workbench.sideBar.location')),
 			this.layoutService.onDidChangePanelPosition,
-			this.layoutService.onDidChangePartVisibility,
+			// Other parts can resize Chat, but the grid already calls layoutBody when that happens.
+			Event.filter(this.layoutService.onDidChangePartVisibility, e => {
+				const location = this.viewDescriptorService.getViewLocationById(this.id);
+				return location !== null && this.paneCompositeService.getPartId(location) === e.partId;
+			}),
 			Event.filter(this.viewDescriptorService.onDidChangeContainerLocation, e => e.viewContainer === this.viewDescriptorService.getViewContainerByViewId(this.id))
 		)(() => {
 			this.updateContextKeys();
 			this.updateViewPaneClasses(true /* layout here */);
 		}));
+		this._register(Event.filter(this.viewDescriptorService.onDidChangeContainerLocation, e => e.viewContainer === this.viewDescriptorService.getViewContainerByViewId(this.id))(() => this.updateActions()));
 
 		// Settings changes
 		this._register(Event.filter(this.configurationService.onDidChangeConfiguration, e => {
@@ -383,7 +392,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private onDidChangeAgents(): void {
 		if (this.chatAgentService.getDefaultAgent(ChatAgentLocation.Chat)) {
-			if (!this._widget?.viewModel && !this.restoringSession) {
+			// A chat that loads, such as one that another window opens here as this window starts, supersedes restoring the chat
+			// the view showed last: its widget shows no chat while it waits for the chat's provider, whose agents change meanwhile
+			if (!this._widget?.viewModel && !this.restoringSession && this._loadingSessionCount === 0) {
 				this._applyModelCts.value?.cancel();
 				const cts = this._applyModelCts.value = new CancellationTokenSource();
 				this.restoringSession =
@@ -443,6 +454,11 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this.viewPaneContainer = parent;
 		this.viewPaneContainer.classList.add('chat-viewpane');
 		this.updateViewPaneClasses(false);
+
+		// Align the title and sessions controls with the chat content width
+		this._register(autorun(reader => {
+			parent.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.chatLayoutService.maxContentWidth.read(reader)));
+		}));
 
 		// Controls wrapper — sessions + chat live inside here
 		const controlsWrapper = append(parent, $('.voice-agent-controls-wrapper'));
@@ -1039,6 +1055,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		}));
 		const sessionsList = this._register(new MutableDisposable<DisposableStore>());
 		sessionsList.value = createSessionsList().store;
+		if (this.chatViewHostService.sessionsList.get() && this.sessionsControl) {
+			this.updateActions();
+		}
 		// What the Chat view's list follows: the provided list, or while there is none, whether one is still to register
 		const sessionsListState = derived(this, reader => this.chatViewHostService.sessionsList.read(reader) ?? this.chatViewHostService.sessionsListExpected.read(reader));
 		this._register(runOnChange(sessionsListState, () => {
@@ -1048,6 +1067,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			sessionsList.clear();
 			const { sessionsControl, store } = createSessionsList();
 			sessionsList.value = store;
+			this.updateActions();
 			sessionsControl?.setVisible(this.isBodyVisible() && this.sessionsViewerVisible);
 			this.updateSessionsControlVisibility();
 			this.relayout();
@@ -1286,9 +1306,10 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 				enableWorkingSet: 'explicit',
 				supportsChangingModes: true,
 				dndContainer: parent,
+				dndChat: chatControlsContainer,
 			},
 			{
-				listForeground: SIDE_BAR_FOREGROUND,
+				listForeground: locationBasedColors.foreground && this.themeService.getColorTheme().getColor(locationBasedColors.foreground) ? locationBasedColors.foreground : SIDE_BAR_FOREGROUND,
 				listBackground: locationBasedColors.background,
 				listShadow: locationBasedColors.listOverrideStyles.treeStickyScrollShadow,
 				overlayBackground: locationBasedColors.overlayBackground,
@@ -1297,6 +1318,16 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			}));
 		this._widget = widget;
 		widget.render(chatControlsContainer, parent);
+		// What a feature drops on the chat, such as a session, opens here, in place of the chat it shows, as one picked in the
+		// sessions list does; ahead of the chat, whose input attaches what is dropped on it. Not the sessions list beside the
+		// chat, which takes what is dropped on it itself. Nor while a host replaces the Chat view, such as the chat area, where
+		// sessions open then, also one picked in the list: the chat here, such as a local chat the host leaves to it, only attaches.
+		this._register(autorun(reader => {
+			const dropTarget = this.chatViewHostService.dropTarget.read(reader);
+			if (dropTarget && !this.chatViewHostService.replaced.read(reader)) {
+				reader.store.add(dropTarget.create(chatControlsContainer, () => widget.viewModel?.sessionResource, chats => void this.chatViewHostService.openSession(chats[0]).catch(onUnexpectedError)));
+			}
+		}));
 		// What waits for the widget gets it once it is rendered, as the body renders, once
 		this._widgetCreated.complete(widget);
 		this._register(scopedInstantiationService.createInstance(AgentHostSessionInputPills, this._widget, 'auto'));
@@ -1325,7 +1356,27 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		if (action.id === AICustomizationManagementCommands.OpenEditor && action instanceof MenuItemAction) {
 			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, false, undefined);
 		}
-		return this.sessionsControl?.createActionViewItem?.(action, options) ?? super.createActionViewItem(action, options);
+		return this.sessionsControl?.createActionViewItem?.(action, options, this.titleFitsWidths()) ?? super.createActionViewItem(action, options);
+	}
+
+	/**
+	 * Whether the title showing the view's actions fits them to its width by the widths they need: that of the secondary side
+	 * bar, which shows them while the view is merged with its container. The view's own header, shown otherwise, does not.
+	 */
+	private titleFitsWidths(): boolean {
+		return !super.headerVisible && this.viewDescriptorService.getViewLocationById(this.id) === ViewContainerLocation.AuxiliaryBar;
+	}
+
+	override get headerVisible(): boolean {
+		return super.headerVisible;
+	}
+
+	override set headerVisible(visible: boolean) {
+		const changed = visible !== super.headerVisible;
+		super.headerVisible = visible;
+		if (changed) {
+			this.updateActions();
+		}
 	}
 
 	/** Whether the title is that of the sessions list that a provider gives or is to give, such as "Sessions", rather than the Chat view's own. */
@@ -1497,9 +1548,12 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._register(addDisposableListener(parent, EventType.CONTEXT_MENU, e => {
 			EventHelper.stop(e, true);
 
+			// While the sessions list shows, its empty space's actions, such as starting a new session, come first
+			const sessionsListActions = this.sessionsViewerVisible ? this.sessionsControl?.getEmptySpaceContextMenuActions?.() ?? [] : [];
 			this.contextMenuService.showContextMenu({
 				menuId: MenuId.ChatWelcomeContext,
 				contextKeyService: this.contextKeyService,
+				getActions: () => sessionsListActions,
 				getAnchor: () => new StandardMouseEvent(getWindow(parent), e)
 			});
 		}));

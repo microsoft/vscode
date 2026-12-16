@@ -14,6 +14,7 @@ import { getAgentHostChatId, isAhpChatChannel, parseSubagentSessionUri } from '.
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../../chat/common/constants.js';
+import { IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldShowSubagentModel, subagentChatOpenerRegistry } from '../../../../chat/browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { fillSessionChatDragData } from '../../../browser/dnd.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
@@ -127,6 +128,7 @@ export class OpenSubagentChatActionViewItemContribution extends Disposable imple
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsProvidersService sessionsProvidersService: ISessionsProvidersService,
 		@ILogService logService: ILogService,
+		@IChatWidgetService chatWidgetService: IChatWidgetService,
 	) {
 		super();
 		const backendChatOf: BackendChatResolver = (session, chat) => {
@@ -142,6 +144,9 @@ export class OpenSubagentChatActionViewItemContribution extends Disposable imple
 					await sessionsService.openChatToSide(match.session, match.chat.resource, context.parentSessionResource
 						? { referenceChatResource: URI.parse(context.parentSessionResource) }
 						: undefined);
+					if (context.revealRequestId) {
+						chatWidgetService.revealRequest(match.chat.resource, context.revealRequestId);
+					}
 					return true;
 				}
 				const shownChats = sessionHostService.hosts.get().flatMap(host => host.session.get()?.chats.get() ?? []).map(chat => chat.resource.toString());

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import type { IKeyValueStorage, IExperimentationTelemetry, IExperimentationFilterProvider, ExperimentationService as TASClient } from 'tas-client';
 import { Memento } from '../../../common/memento.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -46,7 +46,7 @@ export interface IAssignmentFilter {
 	onDidChange: Event<void>;
 }
 
-export const IWorkbenchAssignmentService = createDecorator<IWorkbenchAssignmentService>('assignmentService');
+export const IWorkbenchAssignmentService = refineServiceDecorator<IAssignmentService, IWorkbenchAssignmentService>(IAssignmentService);
 
 /**
  * Scope prefix that the new TAS assignments endpoint (`/api/v1/assignments`) prepends to the
@@ -91,7 +91,6 @@ export function toExperimentTelemetryData(props: Map<string, string>): ITelemetr
 }
 
 export interface IWorkbenchAssignmentService extends IAssignmentService {
-	getCurrentExperiments(): Promise<string[] | undefined>;
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void;
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;

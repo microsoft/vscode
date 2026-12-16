@@ -30,6 +30,10 @@ export class CustomViewService extends Disposable implements ICustomViewService 
 		this._desiredCustomViewId = this._storageService.get(ACTIVE_CUSTOM_VIEW_STORAGE_KEY, StorageScope.WORKSPACE);
 	}
 
+	get desiredCustomViewId(): string | undefined {
+		return this._desiredCustomViewId;
+	}
+
 	registerCustomView(descriptor: ICustomViewDescriptor, options?: { readonly restore?: boolean }): IDisposable {
 		if (this._descriptors.has(descriptor.id)) {
 			throw new Error(`A custom view with id '${descriptor.id}' is already registered`);

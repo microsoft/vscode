@@ -391,7 +391,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 		const states: { id: AgentSessionStatus; label: string }[] = [
 			{ id: AgentSessionStatus.Completed, label: localize('agentSessionStatus.completed', "Completed") },
 			{ id: AgentSessionStatus.InProgress, label: localize('agentSessionStatus.inProgress', "In Progress") },
-			{ id: AgentSessionStatus.NeedsInput, label: localize('agentSessionStatus.needsInput', "Attention Needed") },
+			{ id: AgentSessionStatus.NeedsInput, label: localize('agentSessionStatus.needsInput', "Needs Input") },
 			{ id: AgentSessionStatus.Failed, label: localize('agentSessionStatus.failed', "Failed") },
 		];
 
@@ -484,15 +484,6 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 				that.storeExcludes({ ...that.excludes, automation: !that.excludes.automation });
 			}
 		}));
-	}
-
-	/**
-	 * Programmatically toggle the repository group capping state.
-	 */
-	setRepositoryGroupCapped(capped: boolean): void {
-		if (this.excludes.repositoryGroupCapped !== capped) {
-			this.storeExcludes({ ...this.excludes, repositoryGroupCapped: capped });
-		}
 	}
 
 	private registerResetAction(disposables: DisposableStore, menuId: MenuId): void {

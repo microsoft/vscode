@@ -75,6 +75,7 @@ import '../workbench/services/dialogs/common/dialogService.js';
 import '../workbench/services/progress/browser/progressService.js';
 import '../workbench/services/editor/browser/codeEditorService.js';
 import '../workbench/services/preferences/browser/preferencesService.js';
+import '../workbench/services/agentsMode/browser/browserAgentsModeService.js';
 import '../workbench/services/configuration/common/jsonEditingService.js';
 import '../workbench/services/textmodelResolver/common/textModelResolverService.js';
 import '../workbench/services/editor/browser/editorService.js';
@@ -231,6 +232,7 @@ import '../workbench/contrib/speech/browser/speech.contribution.js';
 
 // Chat
 import '../workbench/contrib/chat/browser/chat.shared.contribution.js';
+import '../workbench/contrib/chat/browser/sessionObserver/sessionObserver.contribution.js';
 //import '../workbench/contrib/inlineChat/browser/inlineChat.contribution.js';
 import '../workbench/contrib/mcp/browser/mcp.contribution.js';
 import '../workbench/contrib/chat/browser/chatSessions/chatSessions.contribution.js';
@@ -286,9 +288,6 @@ import './contrib/search/browser/search.contribution.js';
 
 // Sash
 import '../workbench/contrib/sash/browser/sash.contribution.js';
-
-// Git
-import '../workbench/contrib/git/browser/git.contributions.js';
 
 // SCM
 import '../workbench/contrib/scm/browser/quickDiff.contribution.js';
@@ -462,6 +461,9 @@ import '../workbench/contrib/dropOrPasteInto/browser/dropOrPasteInto.contributio
 // Edit Telemetry
 import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js';
 
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
+
 // Opener
 import '../workbench/contrib/opener/browser/opener.contribution.js';
 
@@ -482,17 +484,20 @@ import './services/customView/browser/customViewService.registration.js';
 import './services/activity/common/sessionActivityBarActivityService.registration.js';
 import './browser/parts/menubar.contribution.js';
 import './browser/layoutActions.js';
+import './browser/sessionsListSidePaneLink.contribution.js';
 
 import './contrib/accountMenu/browser/account.contribution.js';
 import './contrib/aiCustomizationTreeView/browser/aiCustomizationTreeView.contribution.js';
 import './contrib/chat/browser/chat.desktop.contribution.js';
 import './contrib/chat/browser/chat.contribution.js';
+import './contrib/chat/browser/chatFolders.contribution.js';
 import './contrib/chat/browser/sharedChatInputComposer.contribution.js';
 import './contrib/chat/browser/requestOriginProvider.contribution.js';
 import './contrib/chat/browser/sideChatProvider.contribution.js';
 import './contrib/chat/browser/sideChatPane.contribution.js';
 import './contrib/chat/browser/newSideChatAction.js';
 import './contrib/chat/browser/sideChatActivityBar.contribution.js';
+import './browser/notificationsActivityBar.contribution.js';
 import './contrib/chatWindow/browser/chatWindow.contribution.js';
 import './contrib/sessionComparison/browser/sessionComparison.contribution.js';
 import './contrib/providers/agentHost/browser/exportDebugLogsAction.js';
@@ -502,9 +507,14 @@ import './contrib/providers/agentHost/browser/agentHostForkActions.js';
 import './contrib/chat/browser/customizationsDebugLog.contribution.js';
 import './contrib/providers/copilotChatSessions/browser/copilotChatSessions.contribution.js';
 import './contrib/sessions/browser/sessions.contribution.js';
+import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import '../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
+import './contrib/customizationsPanel/browser/customizationsPanel.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';
+import './contrib/changes/browser/changesRepositoryPicker.contribution.js';
+import './contrib/sessionObserver/browser/sessionObserver.contribution.js';
 import './contrib/codeReview/browser/codeReview.contributions.js';
 import './contrib/files/browser/files.contribution.js';
 import './contrib/github/browser/github.contribution.js';
@@ -522,6 +532,7 @@ import './contrib/aquarium/browser/aquarium.contribution.js';
 import './contrib/policyBlocked/browser/policyBlocked.contribution.js';
 import '../workbench/services/policies/browser/managedSettingsUpdate.contribution.js';
 import './contrib/automations/browser/automations.contribution.js';
+import './contrib/automations/browser/automations.desktop.contribution.js';
 import './contrib/canvases/browser/windowCanvases.contribution.js';
 import './contrib/remoteSessions/browser/remoteSessions.contribution.js';
 import './contrib/customViewTest/browser/customViewTest.contribution.js';
@@ -530,6 +541,7 @@ import './contrib/customViewTest/browser/customViewTest.contribution.js';
 // the Agents window scenario data.
 import '../workbench/contrib/onboarding/browser/onboarding.contribution.js';
 import '../workbench/contrib/chat/browser/onboarding/modelPickerTryout.contribution.js';
+import '../workbench/contrib/chat/browser/onboarding/agentsWindowTryouts.contribution.js';
 import '../workbench/contrib/codeEditor/browser/diffEditorTryout.contribution.js';
 import './contrib/onboardingTours/browser/onboardingTours.contribution.js';
 import './contrib/getStarted/browser/getStarted.contribution.js';

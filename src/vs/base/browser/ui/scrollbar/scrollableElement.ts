@@ -117,14 +117,20 @@ export class MouseWheelClassifier {
 
 	public acceptStandardWheelEvent(e: StandardWheelEvent): void {
 		if (isChrome) {
-			const targetWindow = dom.getWindow(e.browserEvent);
-			const pageZoomFactor = getZoomFactor(targetWindow);
-			// On Chrome, the incoming delta events are multiplied with the OS zoom factor.
-			// The OS zoom factor can be reverse engineered by using the device pixel ratio and the configured zoom factor into account.
-			this.accept(Date.now(), e.deltaX * pageZoomFactor, e.deltaY * pageZoomFactor);
+			const zoom = getZoomFactor(dom.getWindow(e.browserEvent));
+			const pixels = platform.isLinux && zoom > 1 && e.browserEvent?.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.browserEvent : undefined;
+			this.accept(Date.now(), this._getUnzoomedDelta(e.deltaX, zoom, pixels?.deltaX), this._getUnzoomedDelta(e.deltaY, zoom, pixels?.deltaY));
 		} else {
 			this.accept(Date.now(), e.deltaX, e.deltaY);
 		}
+	}
+
+	private _getUnzoomedDelta(delta: number, zoom: number, pixels: number | undefined): number {
+		// Chromium truncates zoomed wheel ticks toward zero, including subpixel movement on a second axis.
+		if (pixels !== undefined && Math.trunc(-pixels) === Math.round(delta * 120)) {
+			return -pixels * zoom / 120;
+		}
+		return delta * zoom;
 	}
 
 	public accept(timestamp: number, deltaX: number, deltaY: number): void {
@@ -218,6 +224,7 @@ export abstract class AbstractScrollableElement extends Widget {
 
 	private _isDragging: boolean;
 	private _mouseIsOver: boolean;
+	private _mouseIsOverEdge: boolean;
 
 	private readonly _hideTimeout: TimeoutTimer;
 	private _shouldRender: boolean;
@@ -253,6 +260,7 @@ export abstract class AbstractScrollableElement extends Widget {
 			onMouseWheel: (mouseWheelEvent: StandardWheelEvent) => this._onMouseWheel(mouseWheelEvent),
 			onDragStart: () => this._onDragStart(),
 			onDragEnd: () => this._onDragEnd(),
+			onEdgeHover: hovered => this._onEdgeHover(hovered),
 		};
 		this._verticalScrollbar = this._register(new VerticalScrollbar(this._scrollable, this._options, scrollbarHost));
 		this._horizontalScrollbar = this._register(new HorizontalScrollbar(this._scrollable, this._options, scrollbarHost));
@@ -295,6 +303,7 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._hideTimeout = this._register(new TimeoutTimer());
 		this._isDragging = false;
 		this._mouseIsOver = false;
+		this._mouseIsOverEdge = false;
 
 		this._shouldRender = true;
 
@@ -658,6 +667,15 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._reveal();
 	}
 
+	private _onEdgeHover(hovered: boolean): void {
+		this._mouseIsOverEdge = hovered;
+		if (hovered) {
+			this._reveal();
+		} else {
+			this._hide();
+		}
+	}
+
 	private _reveal(): void {
 		this._verticalScrollbar.beginReveal();
 		this._horizontalScrollbar.beginReveal();
@@ -665,14 +683,14 @@ export abstract class AbstractScrollableElement extends Widget {
 	}
 
 	private _hide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._verticalScrollbar.beginHide();
 			this._horizontalScrollbar.beginHide();
 		}
 	}
 
 	private _scheduleHide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._hideTimeout.cancelAndSet(() => this._hide(), HIDE_TIMEOUT);
 		}
 	}

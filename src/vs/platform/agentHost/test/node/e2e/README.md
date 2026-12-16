@@ -143,7 +143,6 @@ Permission enforcement, routing, persistence, checkpoints, customizations, manag
 | `suites/workingDirectoriesSuite.ts` | Multi-root peer scoping, delegated folders, additional worktree ownership, and workspace persistence. |
 | `suites/mcpSideChannelSuite.ts` | Real MCP application requests tunneled over AHP, including resources, tool results, concurrent callers, and lifecycle recovery. |
 | `suites/terminalResilienceSuite.ts` | Client-owned real PTYs: working directory, UTF-8 input, resizing, fragmented output, independent processes, and retained output across subscription changes. |
-| `suites/providerCheckpointSuite.ts` | Provider-executed edits and historical Git checkpoint comparisons, including index preservation and restart. |
 | `suites/providerErrorSuite.ts` | Endpoint-scoped model API failures, provider error classification, retries, and subsequent-turn recovery. |
 | `harness/` | Record/replay, AHP snapshots, shared turn drivers, and server lifecycle. |
 | `harness/agentHostTarget.ts` | The portability seam: the only code that knows how to launch a concrete AHP implementation. |
@@ -172,6 +171,8 @@ Copilot's native SDK sessions expose the bundled `customize-cloud-agent` and `gi
 `../providerIntegration/copilotImageGeneration.integrationTest.ts` tests native image-tool availability through the real Agent Host and bundled SDK, using a local synthetic model catalog. It asserts the tool in actual chat-model requests on creation and after a cold host restart, with a negative control for an unavailable image model. The default replay catalog has only chat models, so ordinary prompt snapshots cannot detect missing image consent. No image inference is performed and no credentials or credits are required.
 
 The project-extension canvas scenario in `../providerIntegration/copilotMockLlm.integrationTest.ts` waits for a nonempty canvas reference list on the target chat. Extension startup can publish an initial empty registry before the model opens its canvas; that notification is not proof of an open canvas. The scenario also asserts the successful open result, canvas URL, and extension-started turn.
+
+Project extensions in trusted workspaces can start without a separate launch prompt. When resuming, the Agent Host reapplies current workspace trust for that runtime session before reopening canvases. The synthetic-provider canvas tests verify that this does not grant access to sensitive environment variables: approval is still required whether the canvas is opened from the UI or by the model, and retry preserves an existing denial.
 
 Workspace lifecycle tests enable each provider's multi-root capability only for their scenario and restore the previous root configuration afterward. They distinguish the session's aggregate folders, a peer's selected subset, and the actual directory used by its tools. Delegation tests verify that the invoking provider finishes its response, the child finishes its local command, and session disposal removes owned additional worktrees.
 
@@ -618,7 +619,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | Flag / condition | Effect |
 |---|---|
 | `enabled` | Skips the whole suite if the SDK isn't present. |
-| `supportsSubagents` | Gates subagent routing, custom-agent execution, and restoration scenarios. |
+| `supportsSubagents` | Gates the subagent routing and reopen scenarios. The custom-agent and retained-subagent scenarios in `suites/subagentSuite.ts` also require `provider === 'copilotcli'`; see [Expected capability skips](./KNOWN_ISSUES.md#expected-capability-skips). |
 | `supportsWorktreeIsolation` | Gates the worktree test. |
 | `planModeStyle` | Gates the plan-mode test and selects its provider contract: `session-state` for a plan document or `input-request` for an interactive planning question. |
 | `fileOperationStrategy` | Selects native file-tool prompts or pinned portable shell commands for shared file-operation scenarios. |
@@ -626,7 +627,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | `fileDeleteReplayUnstableOnWindows` | Skips the file-deletion replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `fileCreateReplayUnstableOnWindows` | Skips the file-creation replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `RECORD` (env) | Set by `AGENT_HOST_REPLAY_RECORD=1` and internally during the first `AGENT_HOST_UPDATE_SNAPSHOTS=1` pass. The `can abort a running turn` test runs only for direct record mode, not bulk snapshot updates. |
-| `isWindows` | The worktree test is skipped on Windows (POSIX-shaped `.worktrees` paths + host-terminal `pwd`). |
+| `isWindows` with `supportsHostTerminalTool` | The worktree test is skipped on Windows for providers that use the host terminal tool, which publishes no terminal content there. Claude, which asserts the path in its own shell tool's text result, runs it on Windows. |
 
 File-operation capability and coverage are separate concerns. A provider with no native file tools can still run the behavior scenarios through `fileOperationStrategy: 'shell'`; those prompts pin portable `node -e` commands and retain direct filesystem assertions. Native-tool-only behavior, such as streaming file-creation argument deltas, remains gated by the corresponding tool-name field. Codex shell-backed file and peer-chat scenarios also run on Linux; the independent shell-result-text and Windows file-creation limitations remain tracked in [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md).
 
@@ -635,7 +636,7 @@ File-operation capability and coverage are separate concerns. A provider with no
 The Codex suite intentionally skips scenarios for unsupported capabilities and known limitations:
 
 - freeform and multi-select questions, because `request_user_input` requires non-empty, mutually exclusive options;
-- native streaming file creation and the two subagent scenarios, because Codex advertises neither capability;
+- native streaming file creation and the two subagent routing and reopen scenarios, because Codex advertises neither capability, and the seven custom-agent and retained-subagent scenarios, which run only for Copilot;
 - client-plugin discovery, because plugin synchronization can race the first turn and leave it incomplete;
 - the three live workspace-agent watcher scenarios, because Codex discovers workspace customizations initially but does not watch them;
 - mid-turn abort, which is record-only for every provider;

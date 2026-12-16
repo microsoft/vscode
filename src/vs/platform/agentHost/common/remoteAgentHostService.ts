@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../base/common/event.js';
-import { IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import type { IObservable } from '../../../base/common/observable.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../configuration/common/configuration.js';
@@ -319,6 +319,8 @@ export interface IRemoteAgentHostProtocolClient extends IAgentConnection, IDispo
 	reconnectNow(): boolean;
 	notifyTransportClosed(): void;
 	triggerVscodeUpgrade(method: string): Promise<IVscodeUpgradeResult>;
+	/** Updates equivalent `vscode-remote` authorities whose persisted trust applies to this host. */
+	setRemoteTrustAuthorities?(authorities: readonly string[]): void;
 }
 
 /** Options describing why a connection is being built. */
@@ -359,12 +361,33 @@ export interface IRemoteAgentHostCreatedConnection {
 /** Observes readiness across inner and outer retries; disposal is intentional, failure is terminal. */
 export type RemoteAgentHostConnectionObserver = (state: 'connecting' | 'connected' | 'reconnecting' | 'failed' | 'disposed') => void;
 
+/** The outcome of one dial whose connection the factory started to build. */
+export interface IRemoteAgentHostConnectionAttempt {
+	readonly userInitiated: boolean;
+	/** Dial number within the current retry cycle, starting at one. */
+	readonly attempt: number;
+	readonly durationMs: number;
+	/** Why the dial failed, or `undefined` when the protocol handshake completed. */
+	readonly failure?: {
+		readonly error: unknown;
+		/** Whether the factory built the connection and the protocol handshake then failed. */
+		readonly duringHandshake: boolean;
+		/** Whether another automatic dial was scheduled, or the client is restoring the connection itself. */
+		readonly willRetry: boolean;
+	};
+}
+
 /** Builds agent host connections of one {@link RemoteAgentHostEntryType}. */
 export interface IRemoteAgentHostConnectionFactory {
 	/** The entry type this factory builds. */
 	readonly kind: RemoteAgentHostEntryType;
 	/** Entries owned by this factory. */
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	/**
+	 * All entries known to this factory, including disconnected or auto-connect-suppressed
+	 * hosts omitted from {@link entries}. Defaults to {@link entries} when omitted.
+	 */
+	readonly knownEntries?: IObservable<readonly IRemoteAgentHostEntry[]>;
 	/** Effective initiation mode staged by the factory for the next dial, before createConnection consumes it. */
 	getPendingConnectionInitiation?(entry: IRemoteAgentHostEntry): boolean | undefined;
 	/** Captured once per dial so callbacks from a replaced entry cannot observe its replacement. */
@@ -376,6 +399,12 @@ export interface IRemoteAgentHostConnectionFactory {
 	 * itself so handshake outcome classification lives in exactly one place.
 	 */
 	createConnection(entry: IRemoteAgentHostEntry, options: IRemoteAgentHostConnectOptions): Promise<IRemoteAgentHostCreatedConnection>;
+	/**
+	 * Reports the outcome of a dial after {@link createConnection} was called,
+	 * once the service has decided whether to retry. Not called for dials
+	 * discarded because the entry was removed or replaced.
+	 */
+	reportConnectionAttempt?(entry: IRemoteAgentHostEntry, attempt: IRemoteAgentHostConnectionAttempt): void;
 }
 
 /** Raw shape of persisted remote agent host entries. */
@@ -669,7 +698,7 @@ export function removeSSHRemoteAgentHostEntry(storageService: IStorageService, a
 }
 
 /**
- * Storage key for the addresses of SSH and WSL remotes the user disconnected.
+ * Storage key for the addresses of SSH, WSL, and Agents window WebSocket remotes the user disconnected.
  * Their entries stay known so the remote remains listed, but they are not
  * dialed until the user connects again.
  */
@@ -828,6 +857,13 @@ export interface IRemoteAgentHostService {
 	registerConnectionFactory(factory: IRemoteAgentHostConnectionFactory): IDisposable;
 
 	/**
+	 * Keeps the entries `excludes` matches from connecting automatically, when they are configured or to retry, and stops
+	 * automatic dials of entries it starts to match. Connecting them explicitly with {@link reconnect}, and connections
+	 * already established, are not affected.
+	 */
+	registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>): IDisposable;
+
+	/**
 	 * Get a per-connection {@link IAgentConnection} for subscribing to
 	 * state, dispatching actions, creating sessions, etc.
 	 *
@@ -945,6 +981,7 @@ export class NullRemoteAgentHostService implements IRemoteAgentHostService {
 	registerConnectionFactory(): IDisposable {
 		throw new Error('Remote agent host connections are not supported in this environment.');
 	}
+	registerAutoConnectExclusion(): IDisposable { return Disposable.None; }
 	getConnection(): IAgentConnection | undefined { return undefined; }
 	getConnectionByAuthority(): IAgentConnection | undefined { return undefined; }
 	async waitForConnection(): Promise<IRemoteAgentHostConnectionInfo> {

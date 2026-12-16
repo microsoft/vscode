@@ -39,6 +39,10 @@ import { ISessionsListChange, ISessionsListUndoService } from '../../../../../wo
 import { getSessionsArchiveActionConstructors } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
 import '../../browser/views/sessionsViewActions.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+
+/** The environment of the Agents window, which adopts the Sessions list state of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 suite('Sessions - Bulk archive undo', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -68,6 +72,7 @@ suite('Sessions - Bulk archive undo', () => {
 			override async confirm() { return { confirmed: state.confirmed }; }
 		});
 		instantiationService.stub(IStorageService, storageService);
+		instantiationService.stub(IWorkbenchEnvironmentService, agentsWindowEnvironment);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		const managementService = new class extends mock<ISessionsManagementService>() {
 			override readonly archivedSessionItems = constObservable<IChatSessionItemArchiveState>({ available: false, state: 'loaded' });
@@ -112,7 +117,7 @@ suite('Sessions - Bulk archive undo', () => {
 			}
 		};
 		instantiationService.stub(ISessionsManagementService, managementService);
-		instantiationService.stub(ISessionSectionOrderService, store.add(new SessionSectionOrderService(storageService)));
+		instantiationService.stub(ISessionSectionOrderService, store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment)));
 		const groupsService = store.add(instantiationService.createInstance(SessionGroupsService));
 		instantiationService.stub(ISessionGroupsService, groupsService);
 		const group = groupsService.createGroup('Group', ['first', 'second']);
@@ -135,7 +140,7 @@ suite('Sessions - Bulk archive undo', () => {
 		}
 		const comparisonService = store.add(new SessionComparisonService(
 			managementService, groupsService, storageService, new NullLogService(),
-			upcastPartial<IChatService>({ getSession: () => undefined }), new NullTelemetryServiceShape(),
+			upcastPartial<IChatService>({ getSession: () => undefined }), new NullTelemetryServiceShape(), agentsWindowEnvironment,
 		));
 		instantiationService.stub(ISessionComparisonService, comparisonService);
 		instantiationService.stub(ISessionAttentionService, upcastPartial<ISessionAttentionService>({ sessionAttention: constObservable(new Map()) }));
@@ -166,6 +171,15 @@ suite('Sessions - Bulk archive undo', () => {
 		};
 		return { run, instantiationService, sessions, sessionsChanged, membership, groupsService, group, comparisonService, listModel, managementService, storageService, archived, restored, state };
 	}
+
+	test('marking Pinned done covers the sessions of the groups and folders pinned in it', async () => {
+		const test = setup();
+		const action = getSessionsArchiveActionConstructors(ChatSessionArchiveActionWording.MarkAsDone).map(ctor => new ctor()).find(action => action.desc.id === 'sessionsView.sectionArchive')!;
+		const pinned: ISessionSection = { id: 'pinned', label: 'Pinned', sessions: [], summarySessions: test.sessions.map(entry => entry.session) };
+		await test.instantiationService.invokeFunction(accessor => action.run(accessor, pinned));
+
+		assert.deepStrictEqual({ archived: test.archived, message: test.state.message }, { archived: ['first', 'second'], message: '2 marked done' });
+	});
 
 	test('marking a single session done offers Undo, which restores it to its group', async () => {
 		const test = setup();
@@ -599,6 +613,7 @@ suite('Sessions - Delete group undo', () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const sessions = ['ship', 'fix', 'other'].map(id => createTestSession(id).session);
 		instantiationService.stub(IStorageService, storageService);
+		instantiationService.stub(IWorkbenchEnvironmentService, agentsWindowEnvironment);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = Event.None;
@@ -615,7 +630,7 @@ suite('Sessions - Delete group undo', () => {
 			override getSessions() { return sessions; }
 			override getInFlightNewSessionRequests() { return []; }
 		});
-		const orderService = store.add(new SessionSectionOrderService(storageService));
+		const orderService = store.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 		instantiationService.stub(ISessionSectionOrderService, orderService);
 		const groupsService = store.add(instantiationService.createInstance(SessionGroupsService));
 		instantiationService.stub(ISessionGroupsService, groupsService);

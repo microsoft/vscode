@@ -31,7 +31,7 @@ import { SessionDraftsService } from '../../browser/sessionDraftsService.js';
 import { getPendingSessionAriaLabel, IPendingSessionItem, PendingSessionRenderer } from '../../browser/views/pendingSessions.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ISessionGroupsService } from '../../browser/sessionGroupsService.js';
-import { ISessionsService } from '../../browser/sessionsService.js';
+import { IOpenNewSessionOptions, ISessionsService } from '../../browser/sessionsService.js';
 import { ISavedSessionDraft, SavedSessionDrafts } from '../../common/savedSessionDrafts.js';
 import { readNewChatDraftState, writeNewChatDraftState } from '../../common/newChatDraftState.js';
 import { ISendRequestSentEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -746,7 +746,7 @@ suite('Saved session draft lifecycle', () => {
 		const composer = service.createComposer();
 		const revealed: string[] = [];
 		disposables.add(service.registerComposer(composer, async value => composer.updateInput(value.input), () => { }));
-		view.openNewSession = async options => {
+		view.openNewSession = async (options?: IOpenNewSessionOptions) => {
 			assert.strictEqual(options?.preserveNavigation, true);
 			revealed.push(composer.input.inputText);
 			return { session: undefined, trustDeclined: false };
@@ -807,6 +807,14 @@ suite('Saved session draft lifecycle', () => {
 			cleared: { visibleInput: { inputText: '', attachments: [], references: undefined }, input: { inputText: '', attachments: [] }, newIdentity: true, savedInput: input, savedTarget: target },
 			restored: input, titles: ['another request', 'keep this request'],
 		});
+	});
+
+	test('a saved draft keeps its workspace and the folders added to its session across a reload', () => {
+		const { service, storage } = create();
+		const target = { folderUri: URI.file('/repoA'), sessionWorkspaceUri: URI.file('/W.code-workspace'), sessionFolders: [URI.file('/repoA'), URI.file('/repoB')], providerId: 'provider', sessionTypeId: 'agent' };
+		const saved = service.save({ inputText: 'keep this request', attachments: [] }, target);
+		const reloaded = disposables.add(new SavedSessionDrafts(storage)).drafts.get().find(draft => draft.id === saved.id);
+		assert.deepStrictEqual(reloaded?.target, target);
 	});
 
 	test('starting a new composition preserves disabled drafts and does not create empty drafts', () => {
@@ -1004,7 +1012,7 @@ suite('Saved session draft lifecycle', () => {
 
 	test('restoring input does not record an intermediate empty composer in navigation', async () => {
 		const { service, navigation, view } = create();
-		view.openNewSession = async options => {
+		view.openNewSession = async (options?: IOpenNewSessionOptions) => {
 			if (!options?.preserveNavigation) {
 				navigation.push('intermediate composer');
 			}

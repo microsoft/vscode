@@ -13,6 +13,7 @@ import { ITextFileService } from '../../../../services/textfile/common/textfiles
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IDebugSession, IInstructionBreakpoint, IStackFrame } from '../../common/debug.js';
 import { DebugModel, ExceptionBreakpoint, FunctionBreakpoint, Thread } from '../../common/debugModel.js';
+import { Source } from '../../common/debugSource.js';
 import { MockDebugStorage } from './mockDebug.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 
@@ -143,6 +144,34 @@ suite('DebugModel', () => {
 			const parsed = JSON.parse(strigified);
 			const newEbp = new ExceptionBreakpoint(parsed);
 			assert.ok(ebp.matches(newEbp));
+		});
+	});
+
+	suite('Thread', () => {
+		async function fetchCallStack(supportsDelayedStackTraceLoading: boolean) {
+			const requests: { startFrame: number; levels: number | undefined }[] = [];
+			const session = upcastPartial<IDebugSession>({
+				capabilities: { supportsDelayedStackTraceLoading },
+				getSource: () => upcastPartial<Source>({}),
+				stackTrace: async (_threadId: number, startFrame: number, levels: number | undefined) => {
+					requests.push({ startFrame, levels });
+					const count = Math.min(levels || 30, 30 - startFrame);
+					const stackFrames = Array.from({ length: count }, (_, i) => ({ id: startFrame + i, name: `frame${startFrame + i}`, line: 1, column: 1 }));
+					return upcastPartial<DebugProtocol.StackTraceResponse>({ body: { stackFrames } });
+				},
+			});
+			const thread = new Thread(session, 'thread', 1);
+			thread.stopped = true;
+			await thread.fetchCallStack();
+			return { requests, frames: thread.getCallStack().length, reachedEnd: thread.reachedEndOfCallStack };
+		}
+
+		test('fetchCallStack pages the stack when the adapter supports delayed stack trace loading', async () => {
+			assert.deepStrictEqual(await fetchCallStack(true), { requests: [{ startFrame: 0, levels: 20 }], frames: 20, reachedEnd: false });
+		});
+
+		test('fetchCallStack requests the whole stack when the adapter does not support delayed stack trace loading', async () => {
+			assert.deepStrictEqual(await fetchCallStack(false), { requests: [{ startFrame: 0, levels: undefined }], frames: 30, reachedEnd: true });
 		});
 	});
 

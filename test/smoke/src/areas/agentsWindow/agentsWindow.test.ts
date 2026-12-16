@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Application, ApplicationOptions, Logger, Quality } from '../../../../automation';
 import { createApp, dumpFailureDiagnostics, getCopilotSmokeTestEnv, getMockLlmServerPath, getMockLlmServerUrl, installAppAfterHandler, installDiagnosticsHandler, latestUserInputCarriesTag, MockLlmServer, preseedChatExtensionEnablement, suiteCrashPath, suiteLogsPath } from '../../utils';
-import { shellEchoResponseMatcher, shellEchoScenario } from '../chat/shellScenarios';
+import { shellEchoResponseMatcher, shellEchoScenario, shellNetworkProbeScenario } from '../chat/shellScenarios';
 import { CONFIGURED_PROXY_CREDENTIALS_ANSWERED_LOG, createRemoteDevContainerFixture, getDevContainerCliInstallCommand, getTunnelSmokeTestAvailability, IRemoteDevContainerFixture, RemoteDevContainerTransport } from './remoteDevContainerFixtures';
 
 // Selector for the send button in the Agents Window new-session homepage.
@@ -59,10 +59,12 @@ const DEV_CONTAINER_HANDOFF_REPLY = 'MOCKED_DEV_CONTAINER_HANDOFF_RESPONSE';
 const DEV_CONTAINER_HANDOFF_CHILD_SCENARIO_ID = 'smoke-dev-container-handoff-child';
 /** Docker label of the volumes of Dev Container environments, see `devContainerEnvironmentLabel`. */
 const DEV_CONTAINER_ENVIRONMENT_LABEL = 'vscode.agents.environment';
+const APPLE_CONTAINER_SCENARIO_ID = 'smoke-apple-container-agent-host';
+const APPLE_CONTAINER_REPLY = 'MOCKED_APPLE_CONTAINER_RESPONSE';
 
-/** Points the Agent Host in a container at the mock server, which the container reaches through `vscode-smoke.test`. */
-function devContainerMockEnvironment(port: number): Record<string, string> {
-	const mockServerUrl = `http://vscode-smoke.test:${port}`;
+/** Points the Agent Host in a container at the mock server, which the container reaches at `host`. */
+function devContainerMockEnvironment(port: number, host = 'vscode-smoke.test'): Record<string, string> {
+	const mockServerUrl = `http://${host}:${port}`;
 	return {
 		COPILOT_API_URL: mockServerUrl,
 		COPILOT_DEBUG_GITHUB_API_URL: mockServerUrl,
@@ -72,15 +74,22 @@ function devContainerMockEnvironment(port: number): Record<string, string> {
 	};
 }
 
-function prepareDevContainerWorkspace(workspacePath: string, port: number, options: ApplicationOptions): void {
+/**
+ * Writes the workspace's Dev Container configuration. Its container reaches the mock server through `vscode-smoke.test`,
+ * unless `network` gives another host and the container's run arguments.
+ */
+function prepareDevContainerWorkspace(workspacePath: string, port: number, options: ApplicationOptions, network: { readonly mockServerHost: string; readonly runArgs: readonly string[] } = {
+	mockServerHost: 'vscode-smoke.test',
+	runArgs: ['--add-host=vscode-smoke.test:host-gateway'],
+}): void {
 	const configDirectory = path.join(workspacePath, '.devcontainer');
 	fs.mkdirSync(configDirectory, { recursive: true });
 	fs.writeFileSync(path.join(configDirectory, 'devcontainer.json'), JSON.stringify({
 		name: 'Agents Window Smoke',
 		image: 'mcr.microsoft.com/devcontainers/base:ubuntu-24.04',
 		remoteUser: 'vscode',
-		runArgs: ['--add-host=vscode-smoke.test:host-gateway'],
-		containerEnv: devContainerMockEnvironment(port),
+		runArgs: network.runArgs,
+		containerEnv: devContainerMockEnvironment(port, network.mockServerHost),
 		postCreateCommand: getDevContainerCliInstallCommand(options.codePath),
 	}, null, 2));
 }
@@ -213,6 +222,118 @@ function installDockerPrerequisite(logger: Logger, required: boolean): void {
 			this.skip();
 		}
 		assert.ok(docker.available, `Expected a reachable Linux Docker daemon: ${docker.reason}`);
+	});
+}
+
+const APPLE_CONTAINER_PROBE_TIMEOUT_MS = 60_000;
+/** Starting Apple container's services can first install its recommended Linux kernel. */
+const APPLE_CONTAINER_START_TIMEOUT_MS = 5 * 60_000;
+
+/** A container in the JSON of Apple's `container list`. */
+interface IAppleContainer {
+	readonly id: string;
+	readonly configuration: { readonly labels?: Record<string, string>; readonly image: { readonly reference: string } };
+	readonly status: { readonly state: string };
+}
+
+/** Apple's `container` CLI on the PATH or in `/usr/local/bin`, where its installer puts it. */
+function findAppleContainerCli(): string | undefined {
+	return [...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean), '/usr/local/bin']
+		.map(directory => path.join(directory, 'container'))
+		.find(candidate => {
+			try {
+				fs.accessSync(candidate, fs.constants.X_OK);
+				return fs.statSync(candidate).isFile();
+			} catch {
+				return false;
+			}
+		});
+}
+
+function runAppleContainer(args: readonly string[]): string {
+	const cli = findAppleContainerCli();
+	assert.ok(cli, 'Expected Apple\'s container CLI');
+	return cp.execFileSync(cli, args, { encoding: 'utf8' });
+}
+
+/** The address of this machine on Apple container's default network, at which its containers reach it. */
+function getAppleContainerHostAddress(): string {
+	const networks: { readonly id: string; readonly status?: { readonly ipv4Gateway?: string } }[] = JSON.parse(runAppleContainer(['network', 'list', '--format', 'json']));
+	const gateway = networks.find(network => network.id === 'default')?.status?.ipv4Gateway;
+	assert.ok(gateway, 'Expected the gateway of Apple container\'s default network');
+	return gateway;
+}
+
+/** Lists Apple's containers with the `key=value` label. */
+function listAppleContainers(label: string): IAppleContainer[] {
+	const separator = label.indexOf('=');
+	const containers: IAppleContainer[] = JSON.parse(runAppleContainer(['list', '--all', '--format', 'json']));
+	return containers.filter(container => container.configuration.labels?.[label.slice(0, separator)] === label.slice(separator + 1));
+}
+
+/** Removes Apple's containers with the label, and the images that the Dev Containers CLI built for them. */
+function removeAppleContainers(label: string): void {
+	const containers = listAppleContainers(label);
+	if (!containers.length) {
+		return;
+	}
+	runAppleContainer(['rm', '--force', ...containers.map(container => container.id)]);
+	const builtImages = [...new Set(containers.map(container => container.configuration.image.reference))]
+		.filter(image => /^(?:docker\.io\/library\/)?vsc-/.test(image));
+	if (builtImages.length) {
+		runAppleContainer(['image', 'rm', ...builtImages]);
+	}
+}
+
+function execAppleContainer(cli: string, args: readonly string[], timeout: number): Promise<{ readonly error?: string }> {
+	return new Promise(resolve => {
+		cp.execFile(cli, args, { encoding: 'utf8', timeout }, (error, _stdout, stderr) => {
+			resolve(error ? { error: stderr.trim() || error.message } : {});
+		});
+	});
+}
+
+/**
+ * Whether this Mac can run virtual machines, which Apple's containers are. A macOS VM without nested virtualization, like
+ * a CI agent, can install and start Apple's container CLI, but not run its containers.
+ */
+function hasHypervisorSupport(): boolean {
+	try {
+		return cp.execFileSync('/usr/sbin/sysctl', ['-n', 'kern.hv_support'], { encoding: 'utf8' }).trim() === '1';
+	} catch {
+		return false;
+	}
+}
+
+/** Checks that Apple's container CLI is installed and its services run, starting them like a Dev Container connection. */
+async function probeAppleContainer(logger: Logger, label: string): Promise<{ readonly available: boolean; readonly reason?: string }> {
+	if (!hasHypervisorSupport()) {
+		return { available: false, reason: 'this Mac cannot run virtual machines (kern.hv_support is not 1), e.g. a VM without nested virtualization' };
+	}
+	const cli = findAppleContainerCli();
+	if (!cli) {
+		return { available: false, reason: 'Apple\'s container CLI is not on the PATH or in /usr/local/bin' };
+	}
+	const status = await execAppleContainer(cli, ['system', 'status'], APPLE_CONTAINER_PROBE_TIMEOUT_MS);
+	if (!status.error) {
+		return { available: true };
+	}
+	logger.log(`${label}: Apple container's services are not running (${status.error}), starting them`);
+	const start = await execAppleContainer(cli, ['system', 'start', '--enable-kernel-install'], APPLE_CONTAINER_START_TIMEOUT_MS);
+	return start.error ? { available: false, reason: `Cannot start Apple container's services: ${start.error}` } : { available: true };
+}
+
+/** Skips the suite without Apple container, which CI's macOS runners can't run: they are VMs without nested virtualization. */
+function installAppleContainerPrerequisite(logger: Logger): void {
+	before('check Apple container availability', async function () {
+		this.timeout(APPLE_CONTAINER_PROBE_TIMEOUT_MS + APPLE_CONTAINER_START_TIMEOUT_MS + 15_000);
+		const label = this.test?.parent?.title ?? 'Apple container';
+		const appleContainer = await probeAppleContainer(logger, label);
+		if (!appleContainer.available) {
+			logger.log(`Skipping ${label}: ${appleContainer.reason}`);
+			this.skip();
+		}
+		logger.log(`${label}: Apple container is available`);
 	});
 }
 
@@ -393,6 +514,81 @@ export function setup(logger: Logger, quality: Quality) {
 			} catch (error) {
 				logger.log(`Agents Window (Dev Container AgentHost) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 				await dumpFailureDiagnostics(app, logger, 'Agents Window (Dev Container AgentHost)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
+				throw error;
+			}
+		});
+	});
+
+	const appleContainerPlatform = process.platform === 'darwin' && process.arch === 'arm64';
+	if (!runDevContainerSuite || !appleContainerPlatform) {
+		logger.log(`Skipping Agents Window (Apple container Dev Container AgentHost): ${!runDevContainerSuite ? 'not supported on Exploration builds' : 'Apple container needs macOS on Apple silicon'}`);
+	}
+	(runDevContainerSuite && appleContainerPlatform ? describe : describe.skip)('Agents Window (Apple container Dev Container AgentHost)', () => {
+		installAppleContainerPrerequisite(logger);
+
+		// Identifies the container of this run: every run uses the same workspace path.
+		const runLabel = `vscode.smoke.appleContainer=${randomUUID()}`;
+		const appleContainer = setupAgentHostSuite(logger, {
+			serverLabel: 'Apple container Dev Container AgentHost',
+			mockServerHost: '0.0.0.0',
+			registerScenarios: ({ ScenarioBuilder, registerScenario }) => {
+				registerScenario(APPLE_CONTAINER_SCENARIO_ID, new ScenarioBuilder().emit(APPLE_CONTAINER_REPLY).build());
+			},
+			settings: {
+				'chat.agentHost.devContainer.enabled': true,
+				'chat.agentHost.devContainer.worktree.enabled': false,
+				'chat.agentHost.devContainer.appleContainer.enabled': true,
+				// With `docker`, Docker runs the container whenever it is installed.
+				'chat.agentHost.devContainer.containerEngine': 'appleContainer',
+				'chat.remoteAgentHostsEnabled': true,
+				// Apple's containers share this client's network, so their Agent Host resolves proxies through this client. A
+				// proxy configured on the machine cannot reach the mock server on Apple container's network.
+				'http.useLocalProxyConfiguration': false,
+			},
+			// Apple's containers ignore `--add-host`, and reach this machine at the gateway of Apple container's network.
+			prepareWorkspace: (workspacePath, options) => prepareDevContainerWorkspace(workspacePath, appleContainer.mockServer.port, options, {
+				mockServerHost: getAppleContainerHostAddress(),
+				runArgs: [`--label=${runLabel}`],
+			}),
+			cleanupWorkspace: workspacePath => {
+				removeDevContainerConfiguration(workspacePath);
+				removeAppleContainers(runLabel);
+			},
+		});
+
+		it('Starts a session in an Apple container', async function () {
+			this.timeout(10 * 60 * 1000);
+			const app = this.app as Application;
+
+			try {
+				const requestsBefore = appleContainer.mockServer.requestCount();
+				await app.workbench.agentsWindow.waitForNewSessionView();
+				await app.workbench.agentsWindow.selectSessionType('Copilot');
+				await app.workbench.agentsWindow.selectDevContainer();
+				const prompt = `start Apple container [scenario:${APPLE_CONTAINER_SCENARIO_ID}]`;
+				await app.workbench.agentsWindow.submitNewSessionPrompt(prompt, 1_800);
+				await app.workbench.agentsWindow.waitForSessionPreparation(prompt);
+				await app.workbench.agentsWindow.waitForActiveSessionView(5 * 60 * 1000);
+				const text = await app.workbench.agentsWindow.waitForAssistantText(APPLE_CONTAINER_REPLY, 5 * 60 * 1000);
+				logger.log(`Agents Window (Apple container Dev Container AgentHost) response: ${text}`);
+				assert.ok(
+					appleContainer.mockServer.requestCount() > requestsBefore,
+					'expected the mock LLM server to receive the Apple container Agent Host request'
+				);
+
+				const rendererLogs = await waitForLogContent(
+					() => readRendererLogs(appleContainer.logsPath),
+					/\[AgentHost\] _invokeAgent called for resource: remote-devcontainer__/,
+					30_000,
+				);
+				assert.match(rendererLogs, /\[AgentHost\] _invokeAgent called for resource: remote-devcontainer__/);
+				assert.deepStrictEqual(listAppleContainers(runLabel).map(container => ({
+					localFolder: container.configuration.labels?.['devcontainer.local_folder'],
+					state: container.status.state,
+				})), [{ localFolder: app.workspacePathOrFolder, state: 'running' }], 'Expected the Dev Container of the workspace to run in Apple container');
+			} catch (error) {
+				logger.log(`Agents Window (Apple container Dev Container AgentHost) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				await dumpFailureDiagnostics(app, logger, 'Agents Window (Apple container Dev Container AgentHost)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
 				throw error;
 			}
 		});
@@ -822,6 +1018,170 @@ export function setup(logger: Logger, quality: Quality) {
 				throw error;
 			} finally {
 				await logins.stop();
+			}
+		});
+	});
+
+	// Run by test/smoke/scripts/run-agents-window-wsl-kerberos-proxy.ps1 -Sandbox: a sandboxed shell command fetches a
+	// URL of the mock server, which only the proxy of the PAC script can reach, through the sandbox's network proxy.
+	// That proxy forwards to the proxy the client resolves, with the credentials or Kerberos ticket the client returns.
+	const sandboxProxy = process.env.VSCODE_SMOKE_TEST_SANDBOX_PROXY === '1';
+	if (!sandboxProxy) {
+		logger.log('Skipping the AgentHost sandbox proxy suites: run test/smoke/scripts/run-agents-window-wsl-kerberos-proxy.ps1 -Sandbox on Windows');
+	}
+	const localCopilotRuntimePath = process.env.VSCODE_SMOKE_TEST_COPILOT_RUNTIME_PATH;
+	(sandboxProxy && basicPacProxyScheme ? describe : describe.skip)('Agents Window (local AgentHost, Basic PAC proxy, sandbox)', () => {
+		const scenario = 'smoke-local-basic-pac-proxy-sandbox-agent-host';
+		const reply = 'LOCAL_BASIC_PAC_PROXY_SANDBOX_RESPONSE';
+		const probePath = `/sandbox-probe/${randomUUID()}`;
+		const context = setupAgentHostSuite(logger, {
+			serverLabel: 'Local Basic PAC proxy sandbox AgentHost',
+			mockServerHost: '0.0.0.0',
+			proxyLoginCredentials: basicPacProxyCredentials,
+			registerScenarios: ({ registerScenario }) => registerScenario(scenario, shellNetworkProbeScenario(() => getMockLlmServerUrl(context.mockServer) + probePath, reply, process.platform === 'win32' ? 'powershell' : 'bash')),
+			settings: {
+				...sandboxProxySettings(process.platform),
+				...(localCopilotRuntimePath ? { 'chat.agentHost.copilot.runtimePath': localCopilotRuntimePath } : {}),
+			},
+		});
+
+		it('Fetches a URL from a sandboxed command through the PAC proxy of a local AgentHost', async function () {
+			this.timeout(10 * 60 * 1000);
+			const app = this.app as Application;
+			const agentHostLogPath = path.join(context.logsPath, 'agenthost.log');
+			const logins = context.proxyLogins;
+			assert.ok(logins, 'Expected the suite to fill the proxy login dialogs');
+			let unsupportedBackend: string | undefined;
+			try {
+				await app.workbench.agentsWindow.waitForNewSessionView();
+				await app.workbench.agentsWindow.selectSessionType('Copilot');
+				unsupportedBackend = await assertSandboxedNetworkProbe(app, context.mockServer, {
+					prompt: `fetch through the sandbox and the PAC proxy [scenario:${scenario}]`,
+					reply,
+					probePath,
+					readAgentHostLog: () => readFileIfExists(agentHostLogPath),
+					allowUnsupportedBackend: true,
+				});
+				if (localCopilotRuntimePath) {
+					assert.ok(readFileIfExists(agentHostLogPath).includes(`[Copilot] Using configured runtime path: ${localCopilotRuntimePath}`), `Expected the Agent Host to use the Copilot runtime at ${localCopilotRuntimePath}`);
+				}
+				assertProxyLoginDialogs(await logins.stop(), 1);
+			} catch (error) {
+				logger.log(`Agents Window (local Basic PAC proxy, sandbox) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				await dumpFailureDiagnostics(app, logger, 'Agents Window (local Basic PAC proxy, sandbox)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
+				throw error;
+			} finally {
+				await logins.stop();
+			}
+			if (unsupportedBackend !== undefined) {
+				logger.log(`Skipping Agents Window (local Basic PAC proxy, sandbox): the Copilot runtime has no sandbox backend on this host: ${unsupportedBackend}`);
+				this.skip();
+			}
+		});
+	});
+
+	(sandboxProxy && basicPacProxyScheme ? describe : describe.skip)('Agents Window (WSL AgentHost, Basic PAC proxy, sandbox)', () => {
+		const scenario = 'smoke-wsl-basic-pac-proxy-sandbox-agent-host';
+		const reply = 'WSL_BASIC_PAC_PROXY_SANDBOX_RESPONSE';
+		const probePath = `/sandbox-probe/${randomUUID()}`;
+		const context = setupAgentHostSuite(logger, {
+			serverLabel: 'WSL Basic PAC proxy sandbox AgentHost',
+			mockServerHost: '0.0.0.0',
+			remoteTransport: 'wsl',
+			wslClientProxy: 'agentHost',
+			proxyLoginCredentials: basicPacProxyCredentials,
+			registerScenarios: ({ registerScenario }) => registerScenario(scenario, shellNetworkProbeScenario(() => getMockLlmServerUrl(context.mockServer) + probePath, reply, 'bash')),
+			settings: {
+				...sandboxProxySettings('linux'),
+				'chat.remoteAgentHostsEnabled': true,
+			},
+		});
+
+		it('Fetches a URL from a sandboxed command through the Windows PAC proxy of a WSL AgentHost', async function () {
+			this.timeout(10 * 60 * 1000);
+			const app = this.app as Application;
+			const fixture = context.remoteFixture;
+			assert.ok(fixture, 'Expected the WSL connection fixture');
+			const readAgentHostLog = fixture.readAgentHostLog;
+			assert.ok(readAgentHostLog, 'Expected the WSL fixture to read the AgentHost log');
+			const logins = context.proxyLogins;
+			assert.ok(logins, 'Expected the suite to fill the proxy login dialogs');
+			try {
+				await app.workbench.agentsWindow.waitForNewSessionView();
+				await app.workbench.agentsWindow.connectWSLHost(fixture.name, fixture.workspacePath ?? app.workspacePathOrFolder, '.git');
+				await app.workbench.agentsWindow.selectSessionType('Copilot', { providerLabel: fixture.name });
+				await assertSandboxedNetworkProbe(app, context.mockServer, {
+					prompt: `fetch through the sandbox and the Windows PAC proxy [scenario:${scenario}]`,
+					reply,
+					probePath,
+					readAgentHostLog,
+				});
+				assertProxyLoginDialogs(await logins.stop(), 1);
+				await fixture.verifyMockServerRouting?.();
+				await assertClientNetworkServed(context.logsPath, 'wsl', basicPacProxyScheme === 'https' ? 'HTTPS' : 'PROXY', { basicUsername: basicPacProxyCredentials.username });
+			} catch (error) {
+				logger.log(`Agents Window (WSL Basic PAC proxy, sandbox) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				if (fixture.dumpConnectionDiagnostics) {
+					try {
+						await fixture.dumpConnectionDiagnostics(await app.workbench.agentsWindow.getRemoteConnectionDiagnostics());
+					} catch (diagnosticError) {
+						logger.log(`Agents Window (WSL Basic PAC proxy, sandbox) connection diagnostics failed: ${diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError)}`);
+					}
+				}
+				await dumpFailureDiagnostics(app, logger, 'Agents Window (WSL Basic PAC proxy, sandbox)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
+				throw error;
+			} finally {
+				await logins.stop();
+			}
+		});
+	});
+
+	(sandboxProxy && wslKerberosProxyScheme ? describe : describe.skip)('Agents Window (WSL AgentHost, Kerberos proxy, sandbox)', () => {
+		const scenario = 'smoke-wsl-kerberos-proxy-sandbox-agent-host';
+		const reply = 'WSL_KERBEROS_PROXY_SANDBOX_RESPONSE';
+		const probePath = `/sandbox-probe/${randomUUID()}`;
+		const context = setupAgentHostSuite(logger, {
+			serverLabel: 'WSL Kerberos proxy sandbox AgentHost',
+			mockServerHost: '0.0.0.0',
+			remoteTransport: 'wsl',
+			wslClientProxy: 'agentHost',
+			registerScenarios: ({ registerScenario }) => registerScenario(scenario, shellNetworkProbeScenario(() => getMockLlmServerUrl(context.mockServer) + probePath, reply, 'bash')),
+			settings: {
+				...sandboxProxySettings('linux'),
+				'chat.remoteAgentHostsEnabled': true,
+			},
+		});
+
+		it('Fetches a URL from a sandboxed command through the Windows proxy, with the Windows Kerberos ticket, of a WSL AgentHost', async function () {
+			this.timeout(10 * 60 * 1000);
+			const app = this.app as Application;
+			const fixture = context.remoteFixture;
+			assert.ok(fixture, 'Expected the WSL connection fixture');
+			const readAgentHostLog = fixture.readAgentHostLog;
+			assert.ok(readAgentHostLog, 'Expected the WSL fixture to read the AgentHost log');
+			try {
+				await app.workbench.agentsWindow.waitForNewSessionView();
+				await app.workbench.agentsWindow.connectWSLHost(fixture.name, fixture.workspacePath ?? app.workspacePathOrFolder, '.git');
+				await app.workbench.agentsWindow.selectSessionType('Copilot', { providerLabel: fixture.name });
+				await assertSandboxedNetworkProbe(app, context.mockServer, {
+					prompt: `fetch through the sandbox and the Windows proxy [scenario:${scenario}]`,
+					reply,
+					probePath,
+					readAgentHostLog,
+				});
+				await fixture.verifyMockServerRouting?.();
+				await assertClientNetworkServed(context.logsPath, 'wsl', wslKerberosProxyScheme === 'https' ? 'HTTPS' : 'PROXY', 'Kerberos');
+			} catch (error) {
+				logger.log(`Agents Window (WSL Kerberos proxy, sandbox) FAILURE: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				if (fixture.dumpConnectionDiagnostics) {
+					try {
+						await fixture.dumpConnectionDiagnostics(await app.workbench.agentsWindow.getRemoteConnectionDiagnostics());
+					} catch (diagnosticError) {
+						logger.log(`Agents Window (WSL Kerberos proxy, sandbox) connection diagnostics failed: ${diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError)}`);
+					}
+				}
+				await dumpFailureDiagnostics(app, logger, 'Agents Window (WSL Kerberos proxy, sandbox)', { sendButtonSelector: AGENTS_SEND_BUTTON_SELECTOR });
+				throw error;
 			}
 		});
 	});
@@ -1287,8 +1647,6 @@ function setupAgentHostSuite(logger: Logger, config: {
 				} : {}),
 				'chat.allowAnonymousAccess': true,
 				'github.copilot.chat.githubMcpServer.enabled': false,
-				// The extension-host Copilot CLI provider is being retired; run as after its removal.
-				'github.copilot.chat.cli.legacyProvider.enabled': false,
 				'chat.agentHost.ahpJsonlLoggingEnabled': true,
 				'chat.agentHost.unsafeTestToken': 'smoketest-fake-agent-host-token',
 				// Verbose Copilot runtime logging for capturable failure diagnostics.
@@ -1500,6 +1858,66 @@ async function assertProxyPasswordChangeAsksAgain(app: Application, mockServer: 
  */
 function assertProxyLoginDialogs(details: readonly string[], count: number): void {
 	assert.deepStrictEqual(details.map(detail => detail.replace(/^The proxy localhost:\d+ /, 'The proxy localhost:<port> ')), Array.from({ length: count }, () => 'The proxy localhost:<port> requires a username and password.'));
+}
+
+/**
+ * Settings that run the Copilot runtime's shell commands in its sandbox, allow them to reach only the host of the mock
+ * server and don't let them leave the sandbox, so a command can only reach the mock server through the sandbox's
+ * network proxy. On Windows, sandboxed commands reach that proxy over host loopback, so they need local network access
+ * to launch at all.
+ */
+function sandboxProxySettings(agentHostPlatform: NodeJS.Platform): Record<string, unknown> {
+	return {
+		'chat.agent.sandbox.enabled': 'on',
+		'chat.agent.sandbox.network.allowedDomains': [process.env.VSCODE_SMOKE_TEST_MOCK_HOST],
+		'chat.agent.sandbox.allowUnsandboxedCommands': false,
+		...(agentHostPlatform === 'win32' ? { 'chat.agent.sandbox.network.allowLocalNetwork': true } : {}),
+	};
+}
+
+/**
+ * Sends `prompt`, whose scenario fetches `probePath` of the mock server from a shell command, and asserts that the
+ * Copilot runtime's own shell tool ran the command in its sandbox, and that the command fetched the URL. Only the
+ * proxy of the PAC script resolves the mock server's host, so the request shows that the sandbox's network proxy
+ * forwarded it there.
+ *
+ * With `allowUnsupportedBackend`, returns the reason the Copilot runtime gives when the host has no sandbox backend,
+ * such as a Windows version without one, instead of waiting for a probe that cannot run in the sandbox.
+ */
+async function assertSandboxedNetworkProbe(app: Application, mockServer: MockLlmServer, options: {
+	readonly prompt: string;
+	readonly reply: string;
+	readonly probePath: string;
+	readonly readAgentHostLog: () => string | Promise<string>;
+	readonly allowUnsupportedBackend?: boolean;
+}): Promise<string | undefined> {
+	assert.ok(process.env.VSCODE_SMOKE_TEST_MOCK_HOST, 'Expected the mock server host that only the proxy resolves, from run-agents-window-wsl-kerberos-proxy.ps1');
+	await app.workbench.agentsWindow.submitNewSessionPrompt(options.prompt);
+	await app.workbench.agentsWindow.waitForActiveSessionView(5 * 60 * 1000);
+	const sdkShellRun = /\[Copilot:[^\]]+\] Tool started: (bash|powershell|pwsh)\b/;
+	if (options.allowUnsupportedBackend) {
+		// The Agent Host logs the runtime's sandbox host support while it starts a session, before a turn runs the shell tool.
+		const unsupportedBackend = /\] Sandbox backend unavailable (?<reason>.*)/;
+		const startLog = await waitForLogContent(options.readAgentHostLog, content => sdkShellRun.test(content) || unsupportedBackend.test(content), 2 * 60 * 1000);
+		const unsupported = unsupportedBackend.exec(startLog);
+		if (unsupported) {
+			return unsupported.groups?.reason ?? '';
+		}
+	}
+	// The command echoes the reply only after curl fetched the URL. Starting the sandbox can take minutes on Windows.
+	await app.workbench.agentsWindow.waitForAssistantText(shellEchoResponseMatcher(options.reply), 5 * 60 * 1000, { acceptToolConfirmations: true });
+	assert.ok(mockServer.getRequests().some(request => request.method === 'GET' && request.path === options.probePath), `Expected the sandboxed command to fetch ${options.probePath} from the mock server`);
+	const log = await waitForLogContent(options.readAgentHostLog, sdkShellRun, 30_000);
+	assert.deepStrictEqual({
+		sandboxConfigApplied: /\[Copilot:[^\]]+\] Applied SDK sandboxConfig via session\.options\.update/.test(log),
+		sdkShellRun: sdkShellRun.test(log),
+		agentHostShellRun: /\[ShellManager\] Created \w+ shell /.test(log),
+	}, {
+		sandboxConfigApplied: true,
+		sdkShellRun: true,
+		agentHostShellRun: false,
+	}, 'Expected the Copilot runtime\'s own shell tool to run the command with the sandbox configuration of the Agent Host');
+	return undefined;
 }
 
 async function assertRemoteDevContainerRouting(logsPath: string, transport: RemoteDevContainerTransport, workspacePath: string, reply: string): Promise<void> {

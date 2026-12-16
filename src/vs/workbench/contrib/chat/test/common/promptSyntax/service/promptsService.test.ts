@@ -176,6 +176,7 @@ suite('PromptsService', () => {
 			userHome: (): URI | Promise<URI> => {
 				return Promise.resolve(URI.file('/home/user'));
 			},
+			getOperatingSystem: (_resource: URI): ReturnType<IPathService['getOperatingSystem']> => Promise.resolve(undefined),
 		} as IPathService;
 		instaService.stub(IPathService, pathService);
 
@@ -1292,9 +1293,6 @@ suite('PromptsService', () => {
 				windows: quotedScript('pre-tool.ps1'),
 				linux: quotedScript('pre-tool.sh'),
 				osx: quotedScript('pre-tool.sh'),
-				windowsSource: 'powershell',
-				linuxSource: 'bash',
-				osxSource: 'bash',
 				cwd: workspaceUri,
 				env: {
 					EXISTING: 'value',

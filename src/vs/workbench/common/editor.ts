@@ -926,7 +926,14 @@ export const enum EditorInputCapabilities {
 	 * hands editors opened in it without a group of their own to that
 	 * main part, also while another editor is active in the group.
 	 */
-	ProvidesTitle = 1 << 14
+	ProvidesTitle = 1 << 14,
+
+	/**
+	 * Signals that the editor is backed by the text model for its resource
+	 * (e.g. a text-based custom editor) rather than owning a separate
+	 * document model.
+	 */
+	UsesTextModel = 1 << 15
 }
 
 export type IUntypedEditorInput = IResourceEditorInput | ITextResourceEditorInput | IUntitledTextResourceEditorInput | IResourceDiffEditorInput | IResourceMultiDiffEditorInput | IResourceSideBySideEditorInput | IResourceMergeEditorInput;
@@ -1217,7 +1224,14 @@ export enum EditorCloseContext {
 	 * The editor closed because another editor turned into preview
 	 * and this used to be the preview editor before.
 	 */
-	UNPIN
+	UNPIN,
+
+	/**
+	 * The editor closed because a working set that switches the editors of one
+	 * context for the ones of another was applied, for example on a folder location
+	 * switch. It was switched out and not closed by the user.
+	 */
+	SWITCH
 }
 
 export interface IEditorCloseEvent extends IEditorIdentifier {
@@ -1365,6 +1379,7 @@ interface IEditorPartConfiguration {
 	dragToOpenWindow?: boolean;
 	centeredLayoutFixedWidth?: boolean;
 	doubleClickTabToToggleEditorGroupSizes?: 'maximize' | 'expand' | 'off';
+	autoExpandMinimizedGroups?: boolean;
 	editorActionsLocation?: 'default' | 'titleBar' | 'hidden';
 	limit?: IEditorPartLimitConfiguration;
 	decorations?: IEditorPartDecorationsConfiguration;

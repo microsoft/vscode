@@ -23,7 +23,7 @@ import { GitHubService } from '../../common/githubService.js';
 import { GitHubRestRequest, GitHubTransport } from '../../common/githubTransport.js';
 import { GitHubClientOptions, IGitHubCredentialProvider } from '../../common/githubTypes.js';
 import { AutomationDetail, AutomationRepositoryConfiguration, AutomationToolGroup, AutomationTriggerDefinition } from '../../common/missionControl/automations.js';
-import { ClientTokenResponse } from '../../common/missionControl/environments.js';
+import { ClientTokenResponse, ForwardedPort } from '../../common/missionControl/environments.js';
 import { ApiRequestError, MissionControlClient, MutationUncertainError, paginated } from '../../common/missionControl/missionControlClient.js';
 import { Task } from '../../common/missionControl/tasks.js';
 
@@ -877,6 +877,148 @@ suite('Mission Control client', () => {
 		assert.deepStrictEqual({
 			connections, attempts: requests.length, validators: requests.map(request => new Headers(request.init.headers).get('If-None-Match')),
 		}, { connections: [{ status: 200, data: connection }, { status: 200, data: connection }], attempts: 5, validators: Array(5).fill(null) });
+	});
+
+	suite('environment ports', () => {
+		const gateway = 'https://api.github.com/cmc_internal/api/agents';
+		const forwarded: ForwardedPort = { port: 3030, url: 'https://preview.example.test', visibility: 'private' };
+
+		function portsOptions(): GitHubClientOptions {
+			const options = clientOptions();
+			return { ...options, missionControl: { endpoint: { ...options.missionControl!.endpoint, portsApiBaseUri: gateway } } };
+		}
+
+		test('reads authoritative forwarding state through the approved gateway without caching or sharing', async () => {
+			let ports: readonly ForwardedPort[] = [];
+			const { client, requests } = setup(request => {
+				if (request.url.pathname === '/agents/tasks') {
+					return Response.json({ tasks: [] });
+				}
+				if (request.init.method === 'PUT') {
+					ports = [forwarded];
+					return Response.json(forwarded);
+				}
+				if (request.init.method === 'DELETE') {
+					ports = [];
+					return new Response(null, { status: 204 });
+				}
+				return Response.json({ ports }, { headers: { etag: '"private"' } });
+			}, portsOptions());
+
+			const before = await client.environments.listPorts('env', cancellationToken());
+			const result = await client.environments.forwardPort('env', 3030, cancellationToken());
+			const during = await Promise.all([
+				client.environments.listPorts('env', cancellationToken()),
+				client.environments.listPorts('env', cancellationToken()),
+			]);
+			await client.environments.stopForwardingPort('env', 3030, cancellationToken());
+			const after = await client.environments.listPorts('env', cancellationToken());
+			await client.tasks.list(cancellationToken());
+
+			assert.deepStrictEqual({
+				before, result, during, after,
+				requests: requests.map(({ url, init }) => ({
+					url: url.href, method: init.method, body: init.body,
+					integration: new Headers(init.headers).get('Copilot-Integration-Id'),
+					validator: new Headers(init.headers).get('If-None-Match'),
+				})),
+			}, {
+				before: [], result: forwarded, during: [[forwarded], [forwarded]], after: [],
+				requests: [
+					{ url: `${gateway}/environments/env/ports`, method: 'GET' },
+					{ url: `${gateway}/environments/env/ports/3030`, method: 'PUT', body: '{"visibility":"private"}' },
+					{ url: `${gateway}/environments/env/ports`, method: 'GET' },
+					{ url: `${gateway}/environments/env/ports`, method: 'GET' },
+					{ url: `${gateway}/environments/env/ports/3030`, method: 'DELETE' },
+					{ url: `${gateway}/environments/env/ports`, method: 'GET' },
+					{ url: `${apiBaseUri}/agents/tasks`, method: 'GET' },
+				].map(request => ({ body: undefined, ...request, integration: 'test-integration', validator: null })),
+			});
+		});
+
+		test('accepts port bounds and rejects invalid ports before sending a request', async () => {
+			const { client, requests } = setup(request => Response.json({ ...forwarded, port: Number(request.url.pathname.split('/').at(-1)) }), portsOptions());
+			const bounds = await Promise.all([1, 65535].map(port => client.environments.forwardPort('env', port, cancellationToken())));
+			for (const port of [0, -1, 65536, 1.5, NaN, Infinity]) {
+				for (const method of ['forwardPort', 'stopForwardingPort'] as const) {
+					await assert.rejects(async () => client.environments[method]('env', port, cancellationToken()), { kind: 'validation' });
+				}
+			}
+			assert.deepStrictEqual({ ports: bounds.map(value => value.port), requests: requests.length }, { ports: [1, 65535], requests: 2 });
+		});
+
+		test('requires an approved ports gateway for every operation', async () => {
+			const { client, requests } = setup(() => Response.json({ ports: [] }));
+			await assert.rejects(client.environments.listPorts('env', cancellationToken()), { kind: 'validation' });
+			await assert.rejects(client.environments.forwardPort('env', 3030, cancellationToken()), { kind: 'validation' });
+			await assert.rejects(client.environments.stopForwardingPort('env', 3030, cancellationToken()), { kind: 'validation' });
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test('does not send other port routes, methods, or forwarding visibility to any endpoint', async () => {
+			const { providers, requests } = setup(() => Response.json(forwarded), portsOptions());
+			const client = new MissionControlClient(providers.missionControl);
+			const valid: ApiRequest = { method: 'PUT', path: '/environments/env/ports/3030', body: { visibility: 'private' }, expectedStatus: 200 };
+			const invalid: readonly Partial<ApiRequest>[] = [
+				{ path: '/tasks/task-1' },
+				{ path: '/environments/env/ports' },
+				{ path: '/environments/env/ports/0' },
+				{ path: '/environments/env/ports/65536' },
+				{ path: '/environments/env/ports/03030' },
+				{ path: '/environments/env/ports/3030?visibility=public' },
+				{ path: '/environments/../ports/3030' },
+				{ path: '/environments/env%2Fother/ports/3030' },
+				{ path: '/environments/%zz/ports/3030' },
+				{ method: 'GET', path: '/environments/env/ports?visibility=public', body: undefined },
+				{ method: 'GET', path: '/environments/env/ports/', body: undefined },
+				{ method: 'GET', path: '/Environments/env/PORTS', body: undefined },
+				{ method: 'GET', path: '/environments/env/%70orts', body: undefined },
+				{ method: 'GET', path: '/environments/env/ports.json', body: undefined },
+				{ method: 'GET', path: '/./environments/env/ports?visibility=public', body: undefined },
+				{ method: 'GET', path: '/%2e/environments/env/ports', body: undefined },
+				{ method: 'GET', path: '/../agents/environments/env/ports', body: undefined },
+				{ method: 'GET', path: '/environments/a%0Ab/ports?visibility=public', body: undefined },
+				{ method: 'DELETE', path: '/x/../environments/env/ports/0', body: undefined },
+				{ method: 'DELETE', path: '/environments/env/ports/0', body: undefined },
+				{ method: 'DELETE', path: '/environments/env/ports/3030?visibility=public' },
+				{ method: 'POST' },
+				{ method: 'DELETE' },
+				{ method: 'GET', body: undefined },
+				{ body: undefined },
+				{ body: { visibility: 'public' } },
+				{ body: { visibility: 'private', extra: true } },
+			];
+			for (const request of invalid) {
+				await assert.rejects(client.request({ ...valid, ...request }, cancellationToken(), response => response.data), { kind: 'validation' });
+			}
+			assert.deepStrictEqual(requests, []);
+		});
+
+		test('rejects malformed lists and treats an invalid forward receipt as indeterminate', async () => {
+			let response: object = {};
+			const { client } = setup(() => Response.json(response), portsOptions());
+			for (response of [
+				{}, { ports: null }, { ports: [{ ...forwarded, port: 0 }] },
+				{ ports: [{ ...forwarded, visibility: 'public' }] },
+				...['javascript:alert(1)', 'http://preview.example.test', 'https://user:password@preview.example.test', 'https://preview.example.test/\n'].map(url => ({ ports: [{ ...forwarded, url }] })),
+			]) {
+				await assert.rejects(client.environments.listPorts('env', cancellationToken()), SchemaError);
+			}
+			response = { ...forwarded, port: 3031 };
+			await assert.rejects(client.environments.forwardPort('env', 3030, cancellationToken()), { outcome: 'indeterminate' });
+		});
+
+		test('does not replay a failed forwarding mutation and preserves safe failure details', async () => {
+			const { client, requests } = setup(() => Response.json({ code: 'environment_compute_changed', message: 'private response' }, { status: 503 }), portsOptions());
+			await assert.rejects(client.environments.forwardPort('env', 3030, cancellationToken()), error => {
+				assert.ok(error instanceof ApiRequestError);
+				assert.deepStrictEqual({
+					code: error.code, status: error.statusCode, outcome: error.outcome,
+					privateContent: JSON.stringify(error).includes('private response'), attempts: requests.length,
+				}, { code: 'environment_compute_changed', status: 503, outcome: 'indeterminate', privateContent: false, attempts: 1 });
+				return true;
+			});
+		});
 	});
 
 	test('mints identity credentials only on the approved gateway without sharing or caching', async () => {
