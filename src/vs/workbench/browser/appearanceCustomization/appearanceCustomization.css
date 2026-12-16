@@ -68,6 +68,11 @@
 	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-inputOption-activeBorder);
 }
 
+.appearance-panel .icon-select-box .icon-container.current,
+.appearance-panel .icon-select-box .icon-container.current .codicon {
+	color: var(--vscode-inputOption-activeForeground);
+}
+
 .appearance-panel .icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current, :hover) {
 	color: inherit;
 	background: transparent;
