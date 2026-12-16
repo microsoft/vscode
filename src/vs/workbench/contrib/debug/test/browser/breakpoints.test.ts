@@ -166,22 +166,36 @@ suite('Debug - Breakpoints', () => {
 
 	test('move breakpoints', () => {
 		model.addBreakpoints(uri.file('/myfolder/a.js'), [{ lineNumber: 5, condition: 'i < 5', enabled: false }]);
+		model.addBreakpoints(uri.file('/myfolder/sub/b.js'), [{ lineNumber: 7 }]);
 		model.addBreakpoints(uri.file('/other/b.js'), [{ lineNumber: 1 }]);
 		const id = model.getBreakpoints({ uri: uri.file('/myfolder/a.js') })[0].getId();
+		const nestedId = model.getBreakpoints({ uri: uri.file('/myfolder/sub/b.js') })[0].getId();
+		const getBreakpointState = () => model.getBreakpoints().map(bp => ({
+			path: bp.originalUri.path,
+			lineNumber: bp.lineNumber,
+			condition: bp.condition,
+			enabled: bp.enabled,
+			sameId: bp.getId() === id || bp.getId() === nestedId
+		})).sort((a, b) => a.path.localeCompare(b.path));
 
 		model.moveBreakpoints(uri.file('/myfolder'), uri.file('/NewFolder'));
 
-		assert.deepStrictEqual(model.getBreakpoints().map(bp => ({ path: bp.originalUri.path, lineNumber: bp.lineNumber, condition: bp.condition, enabled: bp.enabled, sameId: bp.getId() === id })), [
+		assert.deepStrictEqual(getBreakpointState(), [
 			{ path: '/NewFolder/a.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
+			{ path: '/NewFolder/sub/b.js', lineNumber: 7, condition: undefined, enabled: true, sameId: true },
 			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
 		]);
 
-		model.addBreakpoints(uri.file('/NewFolder/c.js'), [{ lineNumber: 2 }]);
-		assert.strictEqual(model.getBreakpoints({ lineNumber: 2 })[0].originalUri.path, '/NewFolder/c.js');
+		model.moveBreakpoints(uri.file('/NewFolder/a.js'), uri.file('/NewFolder/renamed.js'));
+		model.moveBreakpoints(uri.file('/NewFolder/sub'), uri.file('/FinalFolder/sub'));
 
-		model.moveBreakpoints(uri.file('/NewFolder'), uri.file('/FinalFolder'));
 		model.addBreakpoints(uri.file('/FinalFolder/d.js'), [{ lineNumber: 3 }]);
 		assert.strictEqual(model.getBreakpoints({ lineNumber: 3 })[0].originalUri.path, '/FinalFolder/d.js');
+		assert.deepStrictEqual(getBreakpointState(), [
+			{ path: '/FinalFolder/sub/b.js', lineNumber: 7, condition: undefined, enabled: true, sameId: true },
+			{ path: '/NewFolder/renamed.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
+			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
+		]);
 	});
 
 	test('case-only moves preserve canonical breakpoints and match equivalent URIs', () => {
