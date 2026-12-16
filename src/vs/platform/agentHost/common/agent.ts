@@ -1740,6 +1740,9 @@ export interface IAgentChats {
 	/** Reconstruct the turns for `chat` (used on restore). */
 	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly Turn[]>;
 
+	/** Read the same text as the first reconstructed turn, without requiring full reconstruction. */
+	getFirstTurnText?(chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined>;
+
 }
 
 /** Provider-native metadata events, before protocol translation. */
