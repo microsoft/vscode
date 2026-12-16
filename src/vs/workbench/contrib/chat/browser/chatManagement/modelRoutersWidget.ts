@@ -52,6 +52,8 @@ const ROUTER_TEMPLATE_ID = 'modelRouter';
 const ROUTE_TEMPLATE_ID = 'modelRouterRoute';
 /** The page is padded on its right as much as the editor pads it on its left. */
 const PADDING_RIGHT = 24;
+/** How many routers there are before the page offers to search them. Fewer are all in sight. */
+const SEARCH_MIN_ROUTERS = 4;
 
 interface IModelRouterEntry {
 	readonly type: 'router';
@@ -310,16 +312,24 @@ interface IModelRoutersWidgetHost {
  */
 export class ModelRoutersWidget extends Disposable {
 
+	/** Numbers the widgets, so that each names its own heading. */
+	private static ids = 0;
+
 	readonly element = $('.model-routers-widget');
 
 	private readonly viewModel: ModelRoutersViewModel;
 	private readonly listPage: HTMLElement;
+	/** The ways to start a new router, which lead the page whether or not it lists any. */
+	private readonly startButtons: Button[] = [];
+	private readonly startHint: HTMLElement;
+	/** The routers, under their heading. Hidden while there are none to list. */
+	private readonly routersSection: HTMLElement;
+	private readonly searchRow: HTMLElement;
 	private readonly searchInput: InputBox;
 	private readonly treeContainer: HTMLElement;
 	private readonly tree: WorkbenchObjectTree<ModelRouterTreeEntry>;
 	private readonly emptyState: HTMLElement;
 	private readonly emptyTitle: HTMLElement;
-	private readonly emptyDetail: HTMLElement;
 	/** Takes the place of the list while a new router is being entered. */
 	private readonly formPage: HTMLElement;
 	private readonly form = this._register(new MutableDisposable<DisposableStore>());
@@ -349,24 +359,48 @@ export class ModelRoutersWidget extends Disposable {
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
 
 		this.listPage = DOM.append(this.element, $('.model-routers-list'));
-		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize({ key: 'modelRouters.description', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "A model router sends each chat to the route that best matches your request. Vague or overlapping routes send chats to the wrong model, so run the /{0} skill on a new router to tighten its wording.", ModelRouterSkillName);
+		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize('modelRouters.description', "A model router picks the model for each chat from routes you write, such as Opus for building and Haiku for quick questions. A decision model reads your message and picks the route.");
 
-		const searchRow = DOM.append(this.listPage, $('.model-routers-search-and-button-container'));
-		this.searchInput = this._register(new InputBox(DOM.append(searchRow, $('.model-routers-search-container')), contextViewService, {
+		const createTitle = DOM.append(this.listPage, $('h3.model-routers-section-title', undefined, localize('modelRouters.createTitle', "Create a Router")));
+		createTitle.id = `model-routers-create-${ModelRoutersWidget.ids++}`;
+		const starts = DOM.append(this.listPage, $('.model-routers-starts', { role: 'group', 'aria-labelledby': createTitle.id }));
+		// The first two start a chat with the model router skill, which writes the router with the user.
+		this.appendStart(starts, {
+			title: localize('modelRouters.startFromChats', "From Your Recent Chats"),
+			description: localize('modelRouters.startFromChatsDescription', "The agent reads your recent requests and suggests routes for the work you do."),
+			badge: localize('modelRouters.startRecommended', "Recommended"),
+			withSkill: true,
+			run: () => this.runModelRouterSkill(localize('modelRouters.createFromChatsRequest', "Create a router. Look at my recent chats to see what kinds of work I do, and suggest routes for them.")),
+		});
+		this.appendStart(starts, {
+			title: localize('modelRouters.startDescribe', "Describe It"),
+			description: localize('modelRouters.startDescribeDescription', "Say which model to use for which kind of work, in your own words."),
+			withSkill: true,
+			run: () => this.runModelRouterSkill(localize({ key: 'modelRouters.createRequest', comment: ['The user finishes the sentence, so it ends with a colon and a space.'] }, "Create a router: ")),
+		});
+		// The routers of a remote agent are files on its machine, which only a chat with the skill can write.
+		if (this.viewModel.canWriteFiles) {
+			this.appendStart(starts, {
+				title: localize('modelRouters.startBlank', "Start Blank"),
+				description: localize('modelRouters.startBlankDescription', "Write the name and routes yourself."),
+				run: async () => this.showForm(undefined),
+			});
+		}
+		this.startHint = DOM.append(this.listPage, $('p.model-routers-start-hint', undefined, this.viewModel.canWriteFiles
+			? localize({ key: 'modelRouters.startHint', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "The first two open a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)
+			: localize({ key: 'modelRouters.startHintRemote', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "Both open a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)));
+
+		this.routersSection = DOM.append(this.listPage, $('.model-routers-section'));
+		DOM.append(this.routersSection, $('h3.model-routers-section-title', undefined, localize('modelRouters.routersTitle', "Your Routers")));
+		this.searchRow = DOM.append(this.routersSection, $('.model-routers-search-container'));
+		this.searchInput = this._register(new InputBox(this.searchRow, contextViewService, {
 			placeholder: localize('modelRouters.search', "Type to search..."),
 			ariaLabel: localize('modelRouters.searchAriaLabel', "Search Model Routers"),
 			inputBoxStyles: getInputBoxStyle({ inputBorder: settingsTextInputBorder }),
 		}));
 		this._register(this.searchInput.onDidChange(() => this.render()));
-		const addButton = this._register(new Button(searchRow, { ...defaultButtonStyles, supportIcons: true }));
-		addButton.label = `$(add) ${localize('modelRouters.add', "Add Router")}`;
-		addButton.element.classList.add('model-routers-add-button');
-		if (!this.viewModel.canWriteFiles) {
-			addButton.setTitle(localize('modelRouters.addWithSkill', "The routers of a remote agent are files on its machine, so a chat with the model router skill adds one there."));
-		}
-		this._register(addButton.onDidClick(() => this.viewModel.canWriteFiles ? this.showForm(undefined) : this.runModelRouterSkill('').catch(onUnexpectedError)));
 
-		this.treeContainer = DOM.append(this.listPage, $('.model-routers-tree'));
+		this.treeContainer = DOM.append(this.routersSection, $('.model-routers-tree'));
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
 			canSetSwitching: item => this.viewModel.canSetSwitching(item),
 			setSwitching: (item, switching) => this.setSwitching(item, switching),
@@ -409,9 +443,9 @@ export class ModelRoutersWidget extends Disposable {
 			routerRenderer.setFocusedRouter(entry?.type === 'router' ? entry.item.id : undefined);
 		}));
 
-		this.emptyState = DOM.append(this.listPage, $('.model-routers-empty'));
-		this.emptyTitle = DOM.append(this.emptyState, $('.model-routers-empty-title'));
-		this.emptyDetail = DOM.append(this.emptyState, $('.model-routers-empty-detail'));
+		this.emptyState = DOM.append(this.routersSection, $('.model-routers-empty'));
+		this.emptyTitle = DOM.append(this.emptyState, $('.model-routers-empty-title', undefined, localize('modelRouters.noMatches', "No Matching Model Routers")));
+		DOM.append(this.emptyState, $('.model-routers-empty-detail', undefined, localize('modelRouters.noMatchesDetail', "Try a different search.")));
 		this.formPage = DOM.append(this.element, $('.model-routers-form-page'));
 		this.formPage.style.display = 'none';
 
@@ -429,7 +463,9 @@ export class ModelRoutersWidget extends Disposable {
 		if (this.treeContainer.style.display === 'none') {
 			return;
 		}
-		this.searchInput.layout();
+		if (this.searchRow.style.display !== 'none') {
+			this.searchInput.layout();
+		}
 		const treeHeight = Math.max(0, height - (this.treeContainer.getBoundingClientRect().top - this.element.getBoundingClientRect().top));
 		this.treeContainer.style.height = `${treeHeight}px`;
 		this.tree.layout(treeHeight, width - PADDING_RIGHT);
@@ -438,9 +474,32 @@ export class ModelRoutersWidget extends Disposable {
 	focus(): void {
 		if (this.openForm) {
 			this.openForm.focus();
-		} else {
+		} else if (this.searchRow.style.display !== 'none') {
 			this.searchInput.focus();
+		} else if (this.treeContainer.style.display !== 'none') {
+			this.tree.domFocus();
+		} else {
+			this.startButtons[0].focus();
 		}
+	}
+
+	/** A way to start a new router: a button with what it does under its name. */
+	private appendStart(parent: HTMLElement, start: { readonly title: string; readonly description: string; readonly badge?: string; readonly withSkill?: boolean; run(): Promise<void> }): void {
+		const button = this._register(new Button(parent, {
+			...defaultButtonStyles,
+			secondary: true,
+			supportIcons: true,
+			ariaLabel: localize({ key: 'modelRouters.startAriaLabel', comment: ['{0} is what a button is named, and {1} says what it does'] }, "{0}. {1}", start.title, start.description),
+		}));
+		// The sparkle marks what starts a chat, as it does where customizations are generated.
+		button.label = start.withSkill ? `$(${Codicon.sparkle.id}) ${start.title}` : start.title;
+		button.element.classList.add('model-routers-start');
+		if (start.badge) {
+			DOM.append(button.element, $('span.model-routers-start-badge', undefined, start.badge));
+		}
+		DOM.append(button.element, $('span.model-routers-start-description', undefined, start.description));
+		this._register(button.onDidClick(() => start.run().catch(onUnexpectedError)));
+		this.startButtons.push(button);
 	}
 
 	/** Whether the form for a router is showing in place of the routers. */
@@ -450,10 +509,11 @@ export class ModelRoutersWidget extends Disposable {
 
 	/** The routers that are listed, which a search narrows down, as text. */
 	getAccessibilityContent(): string {
-		const routers = this.viewModel.search(this.searchInput.value.trim());
+		const query = this.searchInput.value.trim();
+		const routers = this.viewModel.search(query);
 		return [
 			localize('modelRouters.title', "Model Routers"),
-			...(routers.length ? [] : [this.emptyTitle.textContent ?? '']),
+			...(routers.length ? [] : [query ? this.emptyTitle.textContent ?? '' : localize('modelRouters.none', "No Model Routers")]),
 			...routers.flatMap(item => [
 				getAriaLabel({ type: 'router', item }),
 				...(item.switching ? [item.switching === 'auto'
@@ -471,14 +531,17 @@ export class ModelRoutersWidget extends Disposable {
 		const query = this.searchInput.value.trim();
 		const routers = this.viewModel.search(query);
 		const isEmpty = routers.length === 0;
-		// A tree that is hidden can't keep the keyboard focus, as when the last router it lists is deleted.
-		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer);
+		// With no routers at all, the ways to start one are the whole page. A search that finds none says so.
+		const hasRouters = this.viewModel.routers.length > 0 || !!query;
+		// A search that is typed in stays, so that what it hides can be shown again.
+		const showSearch = this.viewModel.routers.length >= SEARCH_MIN_ROUTERS || !!query;
+		// What is hidden can't keep the keyboard focus, as when the last router the tree lists is deleted.
+		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer) || !showSearch && this.searchInput.hasFocus();
+		this.routersSection.style.display = hasRouters ? '' : 'none';
+		this.startHint.style.display = hasRouters ? 'none' : '';
+		this.searchRow.style.display = showSearch ? '' : 'none';
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
-		if (isEmpty) {
-			this.emptyTitle.textContent = query ? localize('modelRouters.noMatches', "No Matching Model Routers") : localize('modelRouters.none', "No Model Routers");
-			this.emptyDetail.textContent = query ? localize('modelRouters.noMatchesDetail', "Try a different search.") : localize('modelRouters.noneDetail', "Add a router to pick the model for a chat from routes you write.");
-		}
 		// Rows are reused as the tree is rebuilt, so a focused switch or menu could end up being another router's.
 		const focusedControl = this.routerRenderer.getFocusedControl();
 		this.tree.setChildren(null, routers.map(item => ({
@@ -489,7 +552,7 @@ export class ModelRoutersWidget extends Disposable {
 			children: item.routes.map((_route, index) => ({ element: { type: 'route', item, index } })),
 		})));
 		if (hidesFocus) {
-			this.searchInput.focus();
+			this.focus();
 		} else if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
 			this.tree.domFocus();
 		}
@@ -541,7 +604,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.formPage.style.display = 'none';
 		this.listPage.style.display = '';
 		this.render();
-		this.searchInput.focus();
+		this.focus();
 	}
 
 	/** A router's menu: changing it here or in its file, what the model router skill can do with it, then deleting it. A router without a file has none. */
