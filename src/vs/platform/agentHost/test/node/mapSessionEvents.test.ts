@@ -2933,6 +2933,24 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	});
 
+	test('an answer whose record is marked predicted is labeled once: by its record when no tool event of its call was kept, as in a staged Fusion pass, else by its completion', async () => {
+		const record = (toolCallId: string, answer: string): ISessionEvent => ({ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } });
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			record('ask-staged', 'greetings.py'),
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask-kept', toolName: 'ask_user', arguments: { question: 'Which helper file?' } } },
+			record('ask-kept', 'salutations.py'),
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-kept', success: true, result: { content: 'User selected: salutations.py' }, toolTelemetry: { properties: { predicted: 'true' } } } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind), [
+			'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, 'Answered by your assistant: salutations.py', ResponsePartKind.Markdown,
+		]);
+	});
+
 	test('strips prompt scaffolding from user message content', async () => {
 		const wrapped = 'hi\n <reminder>\nIMPORTANT: ignore this\n</reminder>\n<attachments>\n<attachment id="microsoft/vscode">repo</attachment>\n</attachments>\n<userRequest>\nhi\n</userRequest>\n';
 		// The Copilot CLI injects context as a `<system_reminder>` block (e.g. the
@@ -3024,6 +3042,27 @@ suite('mapSessionEvents — history replay', () => {
 				{ kind: ResponsePartKind.Markdown, content: 'Late completion.' },
 			],
 		}]);
+	});
+
+	test('restores gateway errors across split model selections without carrying attribution across a Copilot resume', async () => {
+		const providerId = 'modelsource~example';
+		const events: ISessionEvent[] = [
+			{ type: 'session.start', data: { providerId, selectedModel: 'org/model' } },
+			{ type: 'user.message', id: 'one', data: { content: 'First' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Rejected' } },
+			{ type: 'session.model_change', data: { providerId, newModel: 'org/other' } },
+			{ type: 'user.message', id: 'two', data: { content: 'Second' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 403, message: 'Denied' } },
+			{ type: 'session.resume', data: { providerId: 'github_copilot', selectedModel: 'gpt-5' } },
+			{ type: 'user.message', id: 'three', data: { content: 'Third' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Copilot' } },
+		];
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+		assert.deepStrictEqual(turns.map(turn => getTurnError(turn)?._meta?.chatError), [
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 401 } },
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 403 } },
+			{ fetchError: { type: 'agent_unauthorized', reason: 'Copilot', requestId: '', capiError: { code: undefined, message: 'Copilot' } } },
+		]);
 	});
 
 	test('restores a request error as terminal turn state', async () => {

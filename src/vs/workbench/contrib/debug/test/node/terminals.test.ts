@@ -118,10 +118,20 @@ suite('Debug - prepareCommand', () => {
 			'space arg');
 		assert.strictEqual(
 			prepareCommand('powershell', ['"A>0"'], true).trim(),
-			'"A>0"');
+			'& "A>0"');
 		assert.strictEqual(
 			prepareCommand('powershell', [''], true).trim(),
 			``);
+	});
+
+	test('powershell - invokes a pre-quoted command with the call operator', () => {
+		assert.deepStrictEqual([
+			prepareCommand('powershell', ['"C:\\Program Files\\Python\\python.exe"', '"my script.py"'], true).trim(),
+			prepareCommand('powershell', ['\'C:\\Program Files\\Python\\python.exe\'', '\'my script.py\''], true).trim(),
+		], [
+			'& "C:\\Program Files\\Python\\python.exe" "my script.py"',
+			'& \'C:\\Program Files\\Python\\python.exe\' \'my script.py\'',
+		]);
 	});
 
 	test('powershell - do not escape > and <', () => {

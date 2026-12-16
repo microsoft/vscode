@@ -152,7 +152,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -202,7 +202,7 @@ suite('chatSessionObserver', () => {
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
 		const configuration = new TestConfigurationService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration, store.add(new ChatSuggestedRequestService())));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -258,6 +258,26 @@ suite('chatSessionObserver', () => {
 		const kept = focused();
 		claim.focusAnswer(1, false);
 		assert.deepStrictEqual([kept, focused()], [1, undefined]);
+	});
+
+	test('answer surfaces: an answer submitted as the suggestion\'s, taking nothing of it, is credited as exactly its words', () => {
+		const session = URI.parse('agent-host-copilot:/plan-followed');
+		const { service, submissions } = suggestionHarness(session);
+		for (const asSuggested of [true, false]) {
+			service.setSuggestion(session, { id: 'p1', answer: { reviewId: 'r1', decision: 'approve' } });
+			store.add(service.claimAnswerSurface(session, 'planDecision', 'r1')).submit(['Implement with Autopilot'], '', undefined, asSuggested);
+		}
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'p1', identical: true }, undefined]);
+	});
+
+	test('answer surfaces: a plan review\'s feedback box has focus as its review\'s one question', () => {
+		const session = URI.parse('agent-host-copilot:/plan-focus');
+		const { service } = suggestionHarness(session);
+		const claim = store.add(service.claimAnswerSurface(session, 'planDecision', 'r1'));
+		claim.focusAnswer(0);
+		const focused = service.getFocusedAnswer(session);
+		claim.focusAnswer(0, false);
+		assert.deepStrictEqual([focused, service.getFocusedAnswer(session)], [{ requestId: 'r1', question: 0 }, undefined]);
 	});
 
 	test('answer surfaces: a suggestion the runtime withdraws after the surface showed it stays there until it is submitted, and goes with the answer', async () => {
@@ -339,11 +359,27 @@ suite('chatSessionObserver', () => {
 		const { service, submissions } = suggestionHarness(session);
 		const answer = (id: string, options: string[]) => {
 			service.setSuggestion(session, { id, answer: { questionId: id, selectedOptions: ['Yes'] } });
-			store.add(service.claimAnswerSurface(session, 'answer', id)).submit(['Yes - but only locally'], '', [{ selected: ['Yes - but only locally'], words: '', options }]);
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit(['Yes - but only locally'], '', [{ selected: ['Yes - but only locally'], words: '', options: options.map(label => ({ label })) }]);
 		};
 		answer('exact', ['Yes - but only locally', 'Yes']);
 		answer('described', ['Yes - but only locally', 'No']);
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'described']);
+	});
+
+	test('answer surfaces: a pick goes with the suggestion that names its option by id or value, and a yes-or-no answer with one of yes or no in any case', () => {
+		const session = URI.parse('agent-host-copilotcli:/picks-by-id');
+		const { service, submissions } = suggestionHarness(session);
+		const yesNo = [{ id: 'true', label: 'True', value: 'true' }, { id: 'false', label: 'False', value: 'false' }];
+		const languages = [{ id: 'py', label: 'Python', value: 'py' }, { id: 'go', label: 'Go', value: 'go' }];
+		const answer = (id: string, pick: string, selected: string, options: typeof yesNo) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, selectedOptions: [pick] } });
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit([selected], '', [{ selected: [selected], words: '', options }]);
+		};
+		answer('yes', 'Yes', 'True', yesNo);
+		answer('false', 'FALSE', 'False', yesNo);
+		answer('no', 'No', 'True', yesNo);
+		answer('value', 'go', 'Go', languages);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['yes', 'false', undefined, 'value']);
 	});
 
 	test('answer surfaces: a carousel answer goes with the suggestion while any question starts from the words taken in it', async () => {
@@ -571,7 +607,7 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const features = new LanguageFeaturesService();
 		const service = store.add(new ChatInputSuggestionService(features, { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
-			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
+			{ onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
@@ -605,6 +641,28 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r1', identical: true }, { id: 'r2' }, { id: 'r3', identical: true }, { id: 'r4', identical: true }]);
 	});
 
+	test('input suggestions: a steer taken to edit stops counting as sent once the composer no longer starts from its words, with no dismissal', () => {
+		const session = URI.parse('agent-host-copilot:/steer-edit');
+		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-steer' })));
+		const widget = {
+			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None, input: { boundSessionResource: session, inputUri: model.uri }, getInput: () => model.getValue(),
+			inputEditor: { getModel: () => model, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: (listener: () => void) => model.onDidChangeContent(listener), updateOptions: () => { }, getOption: () => '', getContribution: () => undefined },
+		} as unknown as IChatWidget;
+		const drafts = store.add(new ChatSuggestedRequestService());
+		store.add(new ChatInputSuggestionService(new LanguageFeaturesService(), { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService,
+			{ onDidAcceptRequest: Event.None } as unknown as IChatService, new TestConfigurationService(), drafts));
+		const resolved: string[] = [];
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.outcome} ${r.reason}`)));
+		drafts.setSuggestedRequest({ id: 's1', session, text: 'Run only the parser tests', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s1', model.uri);
+		const editing: (string | undefined)[] = [];
+		for (const text of ['Run only the parser tests', 'Run only the parser tests, then lint', 'Run only', 'Lint the docs']) {
+			model.setValue(text);
+			editing.push(drafts.editingSuggestedRequest(session)?.id);
+		}
+		assert.deepStrictEqual({ editing, resolved }, { editing: ['s1', 's1', 's1', undefined], resolved: ['expired cleared'] });
+	});
+
 	test('input suggestions: an untaken send goes with the reply only when it is exactly its words, and then as identical', () => {
 		const session = URI.parse('agent-host-copilotcli:/s16');
 		const { service, accepted, submissions } = suggestionHarness(session);
@@ -630,7 +688,7 @@ suite('chatSessionObserver', () => {
 		} as unknown as IChatWidget & { viewModel: { sessionResource: URI } };
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService()));
+		const service = store.add(new ChatInputSuggestionService(features, widgets, { onDidAcceptRequest: accepted.event } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService())));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async () => (await features.inlineCompletionsProvider.all(input)[0].provideInlineCompletions(input, input.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
 
@@ -713,14 +771,11 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(closed, [true]);
 	});
 
-	test('an experiment can turn each kind of suggestion on or off on its own, but only the user turns on Work IQ or autopilot', () => {
+	test('an experiment can turn each Next Action Prediction setting on or off on its own', () => {
 		const properties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
-		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.suggest\./.test(id));
+		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\./.test(id));
 		assert.deepStrictEqual(ids.map(id => [id, properties[id].experiment?.mode, properties[id].experiment && getConfigurationExperimentName(id, properties[id].experiment)]), ids.map(id => [id, 'auto', `config.${id}`]));
-		assert.strictEqual(ids.length, 6);
-		const userOnly = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.(workiq|harness)\./.test(id));
-		assert.deepStrictEqual(userOnly.map(id => [id, properties[id].experiment]), userOnly.map(id => [id, undefined]));
-		assert.strictEqual(userOnly.length, 3);
+		assert.strictEqual(ids.length, 11);
 	});
 
 	test('each kind of automatic suggestion mirrors to its agent host key, on unless the user turns it off', () => {

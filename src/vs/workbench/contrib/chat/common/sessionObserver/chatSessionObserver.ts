@@ -55,9 +55,25 @@ export function suggestedAnswerForQuestion(answer: IChatInputSuggestion['answer'
 	return { selectedOptions: answer.selectedOptions, ...(count <= 1 ? { freeform: answer.freeform } : {}) };
 }
 
-/** The option each suggested pick names: the one equal to it, or else the first that is it with a description. */
-export function suggestedOptionLabels(picks: readonly string[] | undefined, labels: readonly string[]): string[] {
-	return (picks ?? []).flatMap(p => labels.find(l => l === p) ?? labels.find(l => l.startsWith(`${p} - `)) ?? []);
+/** An option of a question, which a suggested pick names by the label the user sees, or by its id or value. */
+export interface IChatSuggestedOption {
+	readonly label: string;
+	readonly id?: string;
+	readonly value?: string;
+}
+
+/**
+ * The label of the option each suggested pick names: the one it is the label, else the id or value of, or else the first
+ * that is it with a description. A yes-or-no question's options are true and false, which yes and no name too, in any case.
+ */
+export function suggestedOptionLabels(picks: readonly string[] | undefined, options: readonly IChatSuggestedOption[]): string[] {
+	return (picks ?? []).flatMap(p => {
+		const lower = p.toLowerCase();
+		const truth = lower === 'yes' ? 'true' : lower === 'no' ? 'false' : lower;
+		return (options.find(o => o.label === p) ?? options.find(o => o.id === p || o.value === p)
+			?? options.find(o => (truth === 'true' || truth === 'false') && o.id === truth)
+			?? options.find(o => o.label.startsWith(`${p} - `)))?.label ?? [];
+	});
 }
 
 export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
@@ -82,8 +98,11 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	readonly onDidChangeAnswer: Event<void>;
 	/** With the suggestion's `words` the user took into their answer, when they took words. */
 	reportInteraction(state: 'shown' | 'accepted', words?: string): void;
-	/** With each question's own answer, in order, when there are several. */
-	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): void;
+	/**
+	 * With each question's own answer, in order, when there are several. With `asSuggested`, an answer that takes nothing of
+	 * the suggestion still answers as it does, as exactly its words would.
+	 */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[], asSuggested?: boolean): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
 	/**
@@ -113,7 +132,7 @@ export interface IChatInputSuggestionService {
 	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 	/** Whether a question or plan review of the session is open for an answer. */
 	hasAnswerSurface(session: URI): boolean;
-	/** The carousel question whose answer box has focus in the session, as its surface tells. */
+	/** The carousel question or plan review whose answer box has focus in the session, as its surface tells. */
 	getFocusedAnswer(session: URI): { readonly requestId: string; readonly question: number } | undefined;
 	readonly onDidChangeFocusedAnswer: Event<URI>;
 }

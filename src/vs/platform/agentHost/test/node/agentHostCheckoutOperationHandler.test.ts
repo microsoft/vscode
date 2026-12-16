@@ -12,7 +12,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { Branch, CheckoutBlockedByLocalChangesError, GitRefType, IGitRemote, IRemoteBranch } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService, IDraftPullRequestCheckout } from '../../common/agentHostGitStateService.js';
 import { buildUncommittedChangesetUri } from '../../common/changesetUri.js';
-import { CheckoutOperationPreAction, checkoutOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationMeta, createBranchOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationHandler } from '../../node/agentHostCheckoutOperationHandler.js';
@@ -22,6 +22,43 @@ import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('AgentHostCheckoutOperationHandler', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('creates and checks out a branch from the selected base', async () => {
+		const session = 'agent:/session';
+		const workingDirectory = URI.file('/repo');
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		stateManager.createSession({
+			resource: session, provider: 'copilot', title: 'Session', status: SessionStatus.Idle,
+			createdAt: new Date(1).toISOString(), modifiedAt: new Date(1).toISOString(),
+			workingDirectories: [workingDirectory.toString()], defaultChat: buildDefaultChatUri(session),
+		});
+		const calls: object[] = [];
+		const git = new class extends TestAgentHostGitService {
+			override async branchExists(_root: URI, name: string) { return name === 'main'; }
+			override async createBranch(root: URI, name: string, options?: { readonly checkout?: boolean; readonly startPoint?: string }) {
+				calls.push({ root: root.toString(), name, options });
+			}
+		}();
+		const handler = new AgentHostCheckoutOperationHandler(
+			key => stateManager.getSessionState(key), git, new NullLogService(), stateManager,
+			upcastPartial<IAgentHostGitStateService>({}),
+			upcastPartial<IAgentHostPullRequestResolver>({}),
+		);
+		const invoke = (name: string) => handler.invoke({
+			channel: buildUncommittedChangesetUri(session), operationId: AgentHostCheckoutOperationHandler.OPERATION_CHECKOUT,
+			_meta: createBranchOperationMeta(name, 'main'),
+		}, CancellationToken.None);
+		await invoke('feature/new');
+		await assert.rejects(invoke('main'), /already exists/);
+		await assert.rejects(invoke('-option'), /Enter a branch name/);
+		await assert.rejects(handler.invoke({
+			channel: buildUncommittedChangesetUri(session), operationId: AgentHostCheckoutOperationHandler.OPERATION_CHECKOUT,
+			_meta: { ...checkoutOperationMeta('main'), 'vscode.createBranch': null },
+		}, CancellationToken.None), /Enter a branch name/);
+		assert.deepStrictEqual(calls, [
+			{ root: workingDirectory.toString(), name: 'feature/new', options: { checkout: true, startPoint: 'main' } },
+		]);
+	});
 
 	test('checks out the selected branch without probing the working directory', async () => {
 		const session = URI.parse('agent:/session');
