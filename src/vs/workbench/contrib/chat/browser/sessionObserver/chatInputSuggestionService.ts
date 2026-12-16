@@ -143,6 +143,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				this.taken.delete(draft.session);
 			}
 		}));
+		this._register(suggestedRequests.onDidEndTakes(session => this.taken.delete(session)));
 		const provider: InlineCompletionsProvider<InlineCompletions<ISuggestionItem>> = {
 			groupId: 'chatInputSuggestion',
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),

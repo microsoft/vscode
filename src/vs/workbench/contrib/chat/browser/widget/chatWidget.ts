@@ -3970,6 +3970,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 */
 	private _trackOptimisticInput(optimisticInput: IChatOptimisticInput): IDisposable {
 		optimisticInput.acknowledge();
+		// The input goes to another chat, such as a fork's, where nothing links it to what this chat's input took.
+		this.suggestedRequests?.endTakes(optimisticInput.sessionResource);
 		// A queued submission can start once this widget shows another chat.
 		if (this._store.isDisposed || !isEqual(this.viewModel?.sessionResource, optimisticInput.sessionResource)) {
 			return Disposable.None;

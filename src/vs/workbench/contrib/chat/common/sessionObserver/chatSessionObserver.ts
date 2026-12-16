@@ -184,6 +184,9 @@ export interface IChatSuggestedRequestService {
 	takeForEditing(id: string): IChatSuggestedRequest | undefined;
 	/** The suggested request the session is editing, until a send from any of its inputs or a newer take. */
 	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined;
+	/** Ends, without credit, what the session's inputs took, as a command does that sends the input to another chat. */
+	endTakes(session: URI): void;
+	readonly onDidEndTakes: Event<URI>;
 }
 
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';

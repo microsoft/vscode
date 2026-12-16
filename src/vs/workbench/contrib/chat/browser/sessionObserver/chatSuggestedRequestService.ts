@@ -23,6 +23,8 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	readonly onDidChangeSuggestedRequestState = this._onDidChangeSuggestedRequestState.event;
 	private readonly _onDidResolveSuggestedRequest = this._register(new Emitter<IChatSuggestedRequestResolution>());
 	readonly onDidResolveSuggestedRequest = this._onDidResolveSuggestedRequest.event;
+	private readonly _onDidEndTakes = this._register(new Emitter<URI>());
+	readonly onDidEndTakes = this._onDidEndTakes.event;
 
 	setSuggestedRequest(draft: IChatSuggestedRequest): void {
 		for (const d of [...this.byId.values()]) {
@@ -83,5 +85,13 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 
 	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined {
 		return this.editing.get(session);
+	}
+
+	endTakes(session: URI): void {
+		const held = this.editing.get(session);
+		if (held) {
+			this.resolveSuggestedRequest(held.id, 'expired', { reason: 'sentElsewhere' });
+		}
+		this._onDidEndTakes.fire(session);
 	}
 }
