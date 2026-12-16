@@ -192,6 +192,11 @@ type AgentPanelAlignment = 'center' | 'justify';
 /** The width of a side pane showing editor content beside the chat: wide while it has at least half of the width they share. */
 export type SidePaneWidth = 'wide' | 'narrow';
 
+export interface ISidePaneToggleOptions {
+	/** Whether reopening a side pane that closed while its editor area was maximized maximizes it again. Defaults to true. */
+	readonly restoreMaximized?: boolean;
+}
+
 //#endregion
 
 export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, IDockedEditorLayout {
@@ -227,7 +232,7 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	 * are never revealed, and a maximized desktop editor collapses fully.
 	 * Returns whether the side pane is now visible.
 	 */
-	toggleSidePane(): boolean;
+	toggleSidePane(options?: ISidePaneToggleOptions): boolean;
 
 	/** Hides the side pane as one semantic transition. */
 	hideSidePane(): void;
@@ -2662,7 +2667,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		return editor || auxiliaryBar;
 	}
 
-	toggleSidePane(): boolean {
+	toggleSidePane(options?: ISidePaneToggleOptions): boolean {
 		const sidePaneHadFocus = this.hasFocus(Parts.EDITOR_PART) || this.hasFocus(Parts.AUXILIARYBAR_PART);
 		const stateBeforeToggle = this._getSidePaneState();
 		const editorWasMaximized = this.isEditorMaximized();
@@ -2703,7 +2708,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			if (visible) {
 				const restoreEditorMaximized = this._restoreSidePaneEditorMaximizedOnShow;
 				this._restoreSidePaneEditorMaximizedOnShow = false;
-				if (restoreEditorMaximized) {
+				if (restoreEditorMaximized && options?.restoreMaximized !== false) {
 					this.setEditorMaximized(true);
 				}
 			}

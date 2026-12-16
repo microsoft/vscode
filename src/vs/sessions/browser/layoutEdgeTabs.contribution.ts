@@ -30,7 +30,7 @@ import { Parts } from '../../workbench/services/layout/browser/layoutService.js'
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { CustomViewVisibleContext } from '../common/agentsWindowContextKeys.js';
 import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
-import { IAgentWorkbenchLayoutService, SidePaneWidth } from './workbench.js';
+import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions, SidePaneWidth } from './workbench.js';
 
 const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the left."));
 const edgeTabRightIcon = registerIcon('sessions-layout-edge-tab-right', Codicon.chevronRightCompact, localize('layoutEdgeTabRightIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the right."));
@@ -365,10 +365,14 @@ export class LayoutEdgeTabs extends Disposable {
 				await this.commandService.executeCommand(SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID);
 				break;
 			case LayoutEdgeTabAction.CloseSidePanel:
-			case LayoutEdgeTabAction.OpenSidePanel:
-				// Toggle only toward the segment's state, which the layout may have reached since the tab rendered.
-				if (this.layoutService.isSidePaneVisible() === (action === LayoutEdgeTabAction.CloseSidePanel)) {
+				if (this.layoutService.isSidePaneVisible()) {
 					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID);
+				}
+				break;
+			case LayoutEdgeTabAction.OpenSidePanel:
+				// One step from the edge opens the side pane at its width; the arrow to the edge maximizes it.
+				if (!this.layoutService.isSidePaneVisible()) {
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
 				}
 				break;
 			case LayoutEdgeTabAction.OpenSidePanelMaximized:

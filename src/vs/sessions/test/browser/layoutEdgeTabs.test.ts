@@ -90,8 +90,8 @@ suite('Sessions - Layout edge tabs', () => {
 			override isEditorMaximized(): boolean { return state.sidePaneMaximized; }
 		};
 		const commandService = new class extends mock<ICommandService>() {
-			override executeCommand<R>(commandId: string): Promise<R | undefined> {
-				calls.push(commandId);
+			override executeCommand<R>(commandId: string, ...args: unknown[]): Promise<R | undefined> {
+				calls.push(args.length ? `${commandId} ${JSON.stringify(args)}` : commandId);
 				return Promise.resolve(undefined);
 			}
 		};
@@ -172,11 +172,14 @@ suite('Sessions - Layout edge tabs', () => {
 		await clickSegment(2);
 		Object.assign(state, { sidePaneVisible: false, sidePaneWidth: undefined });
 		tabs.layout();
+		await clickSegment(0);
 		await clickSegment(1);
 
 		assert.deepStrictEqual(calls, [
 			MAXIMIZE_EDITOR_AREA_COMMAND_ID,
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
+			// Open Side Panel opens it at its width, even if it closed while maximized.
+			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
 			// Open Side Panel Maximized
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
 			MAXIMIZE_EDITOR_AREA_COMMAND_ID,
