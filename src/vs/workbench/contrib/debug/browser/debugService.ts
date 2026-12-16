@@ -1135,14 +1135,15 @@ export class DebugService implements IDebugService {
 
 	async addBreakpoints(uri: uri, rawBreakpoints: IBreakpointData[], ariaAnnounce = true): Promise<IBreakpoint[]> {
 		const breakpoints = this.model.addBreakpoints(uri, rawBreakpoints);
+		const breakpointUri = breakpoints[0]?.originalUri ?? uri;
 		if (ariaAnnounce) {
-			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, uri.fsPath)));
+			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, bp.originalUri.fsPath)));
 		}
 
 		// In some cases we need to store breakpoints before we send them because sending them can take a long time
 		// And after sending them because the debug adapter can attach adapter data to a breakpoint
 		this.debugStorage.storeBreakpoints(this.model);
-		await this.sendBreakpoints(uri);
+		await this.sendBreakpoints(breakpointUri);
 		this.debugStorage.storeBreakpoints(this.model);
 		return breakpoints;
 	}

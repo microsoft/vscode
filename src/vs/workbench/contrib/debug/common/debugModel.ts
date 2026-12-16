@@ -1464,6 +1464,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	private readonly _onDidChangeWatchExpressions = this._register(new Emitter<IExpression | undefined>());
 	private readonly _onDidChangeWatchExpressionValue = this._register(new Emitter<IExpression | undefined>());
 	private readonly _breakpointModes = new Map<string, IBreakpointModeInternal>();
+	private readonly breakpointUriMoves: { source: uri; target: uri }[] = [];
 	private breakpoints!: Breakpoint[];
 	private functionBreakpoints!: FunctionBreakpoint[];
 	private exceptionBreakpoints!: ExceptionBreakpoint[];
@@ -1802,6 +1803,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	}
 
 	addBreakpoints(uri: uri, rawData: IBreakpointData[], fireEvent = true): IBreakpoint[] {
+		uri = this.getCurrentBreakpointUri(uri);
 		const newBreakpoints = rawData.map(rawBp => {
 			return new Breakpoint({
 				uri,
@@ -1838,11 +1840,46 @@ export class DebugModel extends Disposable implements IDebugModel {
 	 */
 	moveBreakpoints(source: uri, target: uri): void {
 		const extUri = this.uriIdentityService.extUri;
+		for (const move of this.breakpointUriMoves) {
+			if (extUri.isEqualOrParent(move.target, source)) {
+				const relativePath = extUri.relativePath(source, move.target);
+				if (relativePath !== undefined) {
+					move.target = extUri.joinPath(target, relativePath);
+				}
+			}
+		}
+
+		const existingMove = this.breakpointUriMoves.find(move =>
+			move.source.scheme === source.scheme &&
+			move.source.authority === source.authority &&
+			move.source.path === source.path &&
+			move.source.query === source.query &&
+			move.source.fragment === source.fragment
+		);
+		if (existingMove) {
+			existingMove.target = target;
+		} else {
+			this.breakpointUriMoves.push({ source, target });
+		}
+
 		const removed = this.breakpoints.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
 		const added = removed.map(bp => new Breakpoint({ ...bp.toJSON(), uri: extUri.joinPath(target, extUri.relativePath(source, bp.originalUri)!) }, this.textFileService, this.uriIdentityService, this.logService, bp.getId()));
 		this.breakpoints = this.breakpoints.filter(bp => !removed.includes(bp)).concat(added);
 		this.sortAndDeDup();
 		this._onDidChangeBreakpoints.fire({ added, removed, sessionOnly: false });
+	}
+
+	private getCurrentBreakpointUri(uri: uri): uri {
+		const extUri = this.uriIdentityService.extUri;
+		for (const move of this.breakpointUriMoves) {
+			if (extUri.isEqualOrParent(uri, move.source)) {
+				const relativePath = extUri.relativePath(move.source, uri);
+				if (relativePath !== undefined) {
+					uri = extUri.joinPath(move.target, relativePath);
+				}
+			}
+		}
+		return uri;
 	}
 
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {

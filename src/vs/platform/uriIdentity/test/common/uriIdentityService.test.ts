@@ -6,9 +6,9 @@
 import assert from 'assert';
 import { UriIdentityService } from '../../common/uriIdentityService.js';
 import { mock } from '../../../../base/test/common/mock.js';
-import { IFileService, FileSystemProviderCapabilities, FileOperation, FileOperationEvent, IFileStatWithMetadata } from '../../../files/common/files.js';
+import { IFileService, FileSystemProviderCapabilities } from '../../../files/common/files.js';
 import { URI } from '../../../../base/common/uri.js';
-import { Emitter, Event } from '../../../../base/common/event.js';
+import { Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 
 suite('URI Identity', function () {
@@ -17,9 +17,6 @@ suite('URI Identity', function () {
 
 		override onDidChangeFileSystemProviderCapabilities = Event.None;
 		override onDidChangeFileSystemProviderRegistrations = Event.None;
-		readonly onDidRunOperationEmitter = new Emitter<FileOperationEvent>();
-		override onDidRunOperation = this.onDidRunOperationEmitter.event;
-
 		constructor(readonly data: Map<string, FileSystemProviderCapabilities>) {
 			super();
 		}
@@ -32,20 +29,17 @@ suite('URI Identity', function () {
 		}
 	}
 
-	let _fileService: FakeFileService;
 	let _service: UriIdentityService;
 
 	setup(function () {
-		_fileService = new FakeFileService(new Map([
+		_service = new UriIdentityService(new FakeFileService(new Map([
 			['bar', FileSystemProviderCapabilities.PathCaseSensitive],
 			['foo', FileSystemProviderCapabilities.None]
-		]));
-		_service = new UriIdentityService(_fileService);
+		])));
 	});
 
 	teardown(function () {
 		_service.dispose();
-		_fileService.onDidRunOperationEmitter.dispose();
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -89,17 +83,6 @@ suite('URI Identity', function () {
 		assertCanonical(URI.parse('foo://bar/./bang'), a);
 		assertCanonical(URI.parse('foo://bar/./bang'), a);
 		assertCanonical(URI.parse('foo://bar/./foo/../bang'), a);
-	});
-
-	test('asCanonicalUri (case-only rename)', function () {
-		const other = URI.parse('foo://bar/other.js');
-		assertCanonical(URI.parse('foo://bar/Dir/file.js'), URI.parse('foo://bar/Dir/file.js'));
-		assertCanonical(other, other);
-
-		_fileService.onDidRunOperationEmitter.fire(new FileOperationEvent(URI.parse('foo://bar/Dir'), FileOperation.MOVE, { resource: URI.parse('foo://bar/dir') } as IFileStatWithMetadata));
-
-		assertCanonical(URI.parse('foo://bar/dir/file.js'), URI.parse('foo://bar/dir/file.js'));
-		assertCanonical(URI.parse('foo://bar/OTHER.js'), other);
 	});
 
 	test('asCanonicalUri (keep fragement)', function () {

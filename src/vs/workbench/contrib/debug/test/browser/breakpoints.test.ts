@@ -171,6 +171,13 @@ suite('Debug - Breakpoints', () => {
 			{ path: '/MyFolder/a.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
 			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
 		]);
+
+		model.addBreakpoints(uri.file('/myfolder/c.js'), [{ lineNumber: 2 }]);
+		assert.strictEqual(model.getBreakpoints({ lineNumber: 2 })[0].originalUri.path, '/MyFolder/c.js');
+
+		model.moveBreakpoints(uri.file('/MyFolder'), uri.file('/MYFOLDER'));
+		model.addBreakpoints(uri.file('/myfolder/d.js'), [{ lineNumber: 3 }]);
+		assert.strictEqual(model.getBreakpoints({ lineNumber: 3 })[0].originalUri.path, '/MYFOLDER/d.js');
 	});
 
 	test('function breakpoints', () => {
