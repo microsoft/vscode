@@ -104,6 +104,38 @@ suite('RawDebugSession', () => {
 		});
 	});
 
+	test('error responses fall back to the response message when format is missing or empty', async () => {
+		const shown: string[] = [];
+		const launchErrors: string[] = [];
+		const { debugAdapter, session } = createTestObjects(upcastPartial<INotificationService>({
+			error: (error: Error) => { shown.push(error.message); }
+		}));
+
+		for (const format of [undefined, '']) {
+			debugAdapter.sendResponseBody = request => {
+				const response = {
+					seq: 1,
+					type: 'response',
+					request_seq: request.seq,
+					command: request.command,
+					success: false,
+					message: 'Response message',
+					body: { error: { id: 1, ...(format === undefined ? {} : { format }), showUser: true } }
+				} as DebugProtocol.Response;
+				debugAdapter.acceptMessage(response);
+			};
+
+			await session.evaluate({ expression: 'x' }).catch(() => { });
+			const error = await session.launchOrAttach({ type: 'mock', request: 'launch', name: 'n' }).catch(error => error);
+			launchErrors.push(error.message);
+		}
+
+		assert.deepStrictEqual({ shown, launchErrors }, {
+			shown: ['Response message', 'Response message'],
+			launchErrors: ['Response message', 'Response message']
+		});
+	});
+
 	test('setBreakpoints error preserves showUser and url action', async () => {
 		const shown: string[] = [];
 		const { debugAdapter, session } = createTestObjects(upcastPartial<INotificationService>({
