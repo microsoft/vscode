@@ -143,10 +143,6 @@ export interface IMainContext extends IRPCProtocol {
 
 // --- main thread
 
-export interface MainThreadGitExtensionShape extends IDisposable {
-	$onDidChangeRepository(handle: number): Promise<void>;
-}
-
 export interface MainThreadClipboardShape extends IDisposable {
 	$readText(): Promise<string>;
 	$writeText(value: string): Promise<void>;
@@ -1250,6 +1246,7 @@ export interface ExtHostCustomEditorsShape {
 			contentOptions: IWebviewContentOptions;
 			options: IWebviewPanelOptions;
 			active: boolean;
+			initialMode?: 'read' | 'edit';
 		},
 		position: EditorGroupColumn,
 		cancellation: CancellationToken
@@ -4253,82 +4250,6 @@ export interface ExtHostChatSessionsShape {
 	$provideChatSessionInputState(controllerHandle: number, sessionResource: UriComponents | undefined, token: CancellationToken): Promise<IChatSessionProviderOptionGroup[] | undefined>;
 }
 
-export interface GitRefQueryDto {
-	readonly contains?: string;
-	readonly count?: number;
-	readonly pattern?: string | string[];
-	readonly sort?: 'alphabetically' | 'committerdate' | 'creatordate';
-}
-
-export enum GitRefTypeDto {
-	Head,
-	RemoteHead,
-	Tag
-}
-
-export interface GitRefDto {
-	readonly id: string;
-	readonly name: string;
-	readonly type: GitRefTypeDto;
-	readonly revision: string;
-}
-
-export interface GitChangeDto {
-	readonly uri: UriComponents;
-	readonly originalUri: UriComponents | undefined;
-	readonly modifiedUri: UriComponents | undefined;
-}
-
-export interface GitCommitOptionsDto {
-	readonly noVerify?: boolean;
-	readonly signCommit?: boolean;
-}
-
-export interface GitRemoteDto {
-	readonly name: string;
-	readonly fetchUrl?: string;
-	readonly pushUrl?: string;
-	readonly isReadOnly: boolean;
-}
-
-export interface GitRepositoryStateDto {
-	readonly HEAD?: GitBranchDto;
-	readonly remotes: readonly GitRemoteDto[];
-	readonly mergeChanges: readonly GitChangeDto[];
-	readonly indexChanges: readonly GitChangeDto[];
-	readonly workingTreeChanges: readonly GitChangeDto[];
-	readonly untrackedChanges: readonly GitChangeDto[];
-}
-
-export interface GitBranchDto {
-	readonly name?: string;
-	readonly commit?: string;
-	readonly type: GitRefTypeDto;
-	readonly remote?: string;
-	readonly upstream?: GitUpstreamRefDto;
-	readonly ahead?: number;
-	readonly behind?: number;
-}
-
-export interface GitBaseRefDto {
-	readonly name: string;
-	readonly isProtected: boolean;
-}
-
-export interface GitUpstreamRefDto {
-	readonly remote: string;
-	readonly name: string;
-	readonly commit?: string;
-}
-
-export interface ExtHostGitExtensionShape {
-	$isGitExtensionAvailable(): Promise<boolean>;
-	$openRepository(root: UriComponents): Promise<{ handle: number; rootUri: UriComponents; state: GitRepositoryStateDto } | undefined>;
-	$getRefs(handle: number, query: GitRefQueryDto, token?: CancellationToken): Promise<GitRefDto[]>;
-	$getRepositoryState(handle: number): Promise<GitRepositoryStateDto | undefined>;
-	$commitFiles(handle: number, files: UriComponents[], message: string, options?: GitCommitOptionsDto): Promise<void>;
-}
-
 // --- proxy identifiers
 
 export const MainContext = {
@@ -4339,7 +4260,6 @@ export const MainContext = {
 	MainThreadChatAgents2: createProxyIdentifier<MainThreadChatAgentsShape2>('MainThreadChatAgents2'),
 	MainThreadCodeMapper: createProxyIdentifier<MainThreadCodeMapperShape>('MainThreadCodeMapper'),
 	MainThreadLanguageModelTools: createProxyIdentifier<MainThreadLanguageModelToolsShape>('MainThreadChatSkills'),
-	MainThreadGitExtension: createProxyIdentifier<MainThreadGitExtensionShape>('MainThreadGitExtension'),
 	MainThreadClipboard: createProxyIdentifier<MainThreadClipboardShape>('MainThreadClipboard'),
 	MainThreadCommands: createProxyIdentifier<MainThreadCommandsShape>('MainThreadCommands'),
 	MainThreadComments: createProxyIdentifier<MainThreadCommentsShape>('MainThreadComments'),
@@ -4505,6 +4425,5 @@ export const ExtHostContext = {
 	ExtHostDataChannels: createProxyIdentifier<ExtHostDataChannelsShape>('ExtHostDataChannels'),
 	ExtHostChatSessions: createProxyIdentifier<ExtHostChatSessionsShape>('ExtHostChatSessions'),
 	ExtHostChatQuota: createProxyIdentifier<ExtHostChatQuotaShape>('ExtHostChatQuota'),
-	ExtHostGitExtension: createProxyIdentifier<ExtHostGitExtensionShape>('ExtHostGitExtension'),
 	ExtHostBrowsers: createProxyIdentifier<ExtHostBrowsersShape>('ExtHostBrowsers'),
 };

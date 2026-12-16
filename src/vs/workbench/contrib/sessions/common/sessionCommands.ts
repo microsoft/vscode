@@ -74,6 +74,8 @@ export {
 	AGENT_SESSION_MARK_UNREAD_ACTION_ID as MARK_SESSION_UNREAD_COMMAND_ID,
 } from '../../../common/chatSessionCommands.js';
 
+/** Adds a chat to a session ("New Nested Session"). Registered in `sessionsActions.ts`. */
+export const ADD_CHAT_TO_SESSION_COMMAND_ID = 'sessions.chatCompositeBar.addChat';
 /** Closes a chat tab. Registered in `sessionsActions.ts`. */
 export const CLOSE_CHAT_COMMAND_ID = 'sessions.chatCompositeBar.closeChat';
 /** Closes the other chat tabs of a tab's strip. Registered in `sessionsActions.ts`. */

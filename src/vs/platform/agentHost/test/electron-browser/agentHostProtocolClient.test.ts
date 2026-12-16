@@ -3912,7 +3912,7 @@ suite('AgentHostProtocolClient', () => {
 		['remote extension host', AgentHostClientConnectionKind.RemoteExtensionHost],
 	] as const) {
 		test(`liveness watchdog does not time out ${label} connections`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			const transport = disposables.add(new TestProtocolTransport(connectionKind));
 			const { client } = createClient(transport, undefined, { hasHighLoad: () => false });
 			let closeCount = 0;
@@ -4310,6 +4310,19 @@ suite('AgentHostProtocolClient', () => {
 			remoteExtensionHost: { local: undefined, ambient: true },
 			remote: { local: undefined, ambient: undefined },
 		});
+	});
+
+	test('mirrors the local proxy to a remote extension host on connect only when its server uses the host proxy', async () => {
+		const mirroredProxy = async (useHostProxy: boolean) => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const configurationService = new TestConfigurationService({ 'http.proxy': 'http://127.0.0.1:8888' });
+			const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+host', transport, { useHostProxy: () => useHostProxy }, new NullLogService(), createPermissionService(), configurationService, NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+			await connectClient(client, transport);
+			return findRootConfigValue(transport.sentMessages, 'http.proxy');
+		};
+
+		assert.deepStrictEqual({ useHostProxy: await mirroredProxy(true), remoteProxy: await mirroredProxy(false) }, { useHostProxy: 'http://127.0.0.1:8888', remoteProxy: '' });
 	});
 
 	test('forwards the repo-info telemetry debug switch on connect and change', async () => {
@@ -9971,6 +9984,17 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireWireMessage({ jsonrpc: '2.0', id: retry.id, result: { flowControl } });
 				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
 				assert.deepStrictEqual({ params: retry.params, snapshot: await pending }, { params: offer, snapshot });
+			});
+
+			test('does not send a subscribe released while waiting for a reconnect', async () => {
+				const { client, transports } = await fixture();
+				const { transport, request } = await beginRecovery(client, transports);
+				const chat = URI.parse('ahp-chat://tenant/released');
+				client.getSubscription(StateComponents.Chat, chat, 'test').dispose();
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				assert.deepStrictEqual({ subscribed: findRequest(transport, 'subscribe') !== undefined, unsubscribed: findNotification(transport, 'unsubscribe')?.params }, { subscribed: false, unsubscribed: { channel: chat.toString() } });
 			});
 		});
 

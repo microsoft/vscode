@@ -8,6 +8,7 @@ import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
 import { AgentSession } from '../common/agent.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
+import { ChatOriginKind, isSessionChatArchived, type ChatSummary } from '../common/state/sessionState.js';
 import type { IOlderBuildCopyParticipant } from './agentHostPeerChatStore.js';
 import type { IAgentHostWorktreeRemovalDatabase, IWorktreeCoOwnedFolder } from './agentHostWorktreeRemovalDatabase.js';
 import { OLDER_BUILD_WORKTREE_WITHHELD_KEY } from './agentHostSessionStateMirror.js';
@@ -38,8 +39,10 @@ export interface IWorktreeMoveInput {
 	readonly moved: readonly string[];
 	/** The folders the moved chats work in: the chat's, and those its descendants set for themselves. */
 	readonly chatFolders: readonly string[];
-	/** The folders of each chat staying in the source. */
+	/** The folders of each unarchived chat staying in the source. */
 	readonly remainingFolders: readonly (readonly string[])[];
+	/** Explicit folders archived chats need again on restore. */
+	readonly archivedFolders: readonly string[];
 	readonly source: ISessionWorktreeRecords;
 	/** The worktree the target records as its own, if any (a chat moving back to the session whose worktree it uses). */
 	readonly targetPrimary: string | undefined;
@@ -71,7 +74,7 @@ export interface IWorktreeMoveDecisions {
 	readonly presented: readonly IWorktreeCoOwnedFolder[];
 }
 
-/** The decisions of a move, or the worktree that refuses it: a chat's own additional worktree a staying chat also uses (D2). */
+/** The decisions of a move, or the chat's own worktree an unarchived chat staying in the source also uses (D2). */
 export type IWorktreeMovePlan = { readonly refused: string } | (IWorktreeMoveDecisions & { readonly refused: undefined });
 
 function uses(folders: readonly string[], worktree: string): boolean {
@@ -79,10 +82,17 @@ function uses(folders: readonly string[], worktree: string): boolean {
 	return folders.some(folder => extUriBiasedIgnorePathCase.isEqualOrParent(URI.parse(folder), root));
 }
 
-/**
- * Whether a moved chat (or a descendant) works in an additional worktree recorded for it that a chat staying in
- * its session also uses: such a move is refused (D2). Pure, from recorded state only.
- */
+/** Only active chats inherit the session's folders. Restoring an archived chat reattaches its own folders only. */
+export function getChatWorktreeUsage(chat: ChatSummary, inheritedFolders: readonly string[]): { readonly folders: readonly string[]; readonly archived: boolean } | undefined {
+	if (chat.origin?.kind === ChatOriginKind.Tool) {
+		return undefined;
+	}
+	const archived = isSessionChatArchived(chat);
+	const folders = chat.workingDirectories ?? (archived ? undefined : inheritedFolders);
+	return folders && { folders, archived };
+}
+
+/** An additional worktree of a moved chat or descendant that an unarchived chat staying in the source uses (D2). */
 export function sharedOwnAdditionalWorktree(additional: readonly ISessionAdditionalWorktree[], moved: readonly string[], chatFolders: readonly string[], remainingFolders: readonly (readonly string[])[]): ISessionAdditionalWorktree | undefined {
 	const users = new AdditionalWorktreeUsers(additional);
 	const movedChats = new Set(moved);
@@ -169,11 +179,11 @@ function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 }
 
 /**
- * Decides what a move does with each worktree of its source (Block 5): an additional worktree recorded for a moved
- * chat that no staying chat uses transfers to the target (case a), one a staying chat also uses refuses the move (D2),
- * and every other worktree the moved chat works in becomes shared by the source and the target, its own recorder
- * withholding its branch from older builds. A session that moves under another one ends: its additional worktrees
- * transfer, its own worktree is handed over unless already shared, and its shares continue as the target's.
+ * Decides what a move does with each worktree of its source (Block 5). A moved chat's own additional worktree
+ * transfers when the target has an older-build copy. An unarchived user staying in it refuses the move (D2);
+ * an archived user's recorded folder instead requires co-ownership, independently of the transfer.
+ * A session that moves under another one ends: its additional worktrees transfer, its own worktree is handed
+ * over unless already shared, and its shares continue as the target's.
  */
 export function planWorktreeMove(input: IWorktreeMoveInput): IWorktreeMovePlan {
 	const { source } = input;
@@ -210,6 +220,7 @@ export function planWorktreeMove(input: IWorktreeMoveInput): IWorktreeMovePlan {
 		return { refused: refused.workingDirectory };
 	}
 	const transfers: ISessionAdditionalWorktree[] = [];
+	const transferredFolders: IWorktreeCoOwnedFolder[] = [];
 	const coOwned: IWorktreeCoOwnedFolder[] = [];
 	const share = (folder: IWorktreeCoOwnedFolder) => {
 		if (!coOwned.some(existing => sameWorktree(existing.worktreePath, folder.worktreePath))) {
@@ -223,11 +234,15 @@ export function planWorktreeMove(input: IWorktreeMoveInput): IWorktreeMovePlan {
 		if (!uses(input.chatFolders, worktree.workingDirectory)) {
 			continue;
 		}
+		const folder = { worktreePath: worktree.workingDirectory, repositoryRoot: worktree.repositoryRoot, branch: worktree.branch };
 		if (worktree.chat !== undefined && input.moved.includes(worktree.chat) && input.targetHasOlderBuildCopy) {
 			transfers.push({ handle: worktree.handle, workingDirectory: worktree.workingDirectory, repositoryRoot: worktree.repositoryRoot, chat: worktree.chat });
-		} else {
-			share({ worktreePath: worktree.workingDirectory, repositoryRoot: worktree.repositoryRoot, branch: worktree.branch });
+			if (!uses(input.archivedFolders, worktree.workingDirectory)) {
+				transferredFolders.push(folder);
+				continue;
+			}
 		}
+		share(folder);
 	}
 	for (const folder of source.coOwned) {
 		if (uses(input.chatFolders, folder.worktreePath)) {
@@ -241,9 +256,8 @@ export function planWorktreeMove(input: IWorktreeMoveInput): IWorktreeMovePlan {
 		withholdSource: source.primary !== undefined && coOwned.some(folder => sameWorktree(folder.worktreePath, source.primary!.worktreePath)),
 		withholdTarget: input.targetPrimary !== undefined && coOwned.some(folder => sameWorktree(folder.worktreePath, input.targetPrimary!)),
 		handOver: false,
-		// A chat's own worktree that moves with it is presented too: it is the primary folder of a promoted chat's session.
-		presented: [...coOwned, ...source.additional.filter(worktree => transfers.some(transfer => transfer.handle === worktree.handle))
-			.map(worktree => ({ worktreePath: worktree.workingDirectory, repositoryRoot: worktree.repositoryRoot, branch: worktree.branch }))],
+		// A transferred worktree can already be shared from a previous move.
+		presented: [...coOwned, ...transferredFolders.filter(folder => !coOwned.some(shared => sameWorktree(shared.worktreePath, folder.worktreePath)))],
 	};
 }
 

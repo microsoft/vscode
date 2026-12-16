@@ -135,6 +135,8 @@ import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agen
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { type IAgentHostConnectionChannel, type IAgentHostConnectionChannelAction, type IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import { AgentHostConnectionChannelsMetaKey } from '../common/meta/agentHostConnectionChannelsMeta.js';
+import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionSuggestCapability } from '../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
@@ -1403,6 +1405,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							? { [agentHostRestartCapability]: true } : {}),
 						...this._getSharingMeta(transport),
 						...(this._agentService.connectionChannels?.size && !this._config.relayRoots ? { [AgentHostConnectionChannelsMetaKey]: [...this._agentService.connectionChannels.keys()].filter(scheme => scheme.startsWith('x-')) } : {}),
+						...(this._agentService.connectionChannels?.has(NextActionPredictionChannelScheme) && !this._config.relayRoots ? { [NextActionPredictionSuggestCapability]: true } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),

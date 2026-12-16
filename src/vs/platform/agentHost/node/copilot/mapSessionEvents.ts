@@ -94,6 +94,47 @@ export function stripPromptScaffolding(text: string): string {
 	return inner ? inner[1].trim() : withoutAux.trim();
 }
 
+type CopilotUserMessage = Extract<SessionEvent, { type: 'user.message' }>;
+
+export function getCopilotUserMessageText(event: CopilotUserMessage, savedText: string | undefined): string {
+	return savedText ?? stripPromptScaffolding(event.data.content ?? '');
+}
+
+/** Finds a leading user turn, or requests reconstruction if the prefix may produce an earlier turn. */
+export async function findCopilotFirstTurnPrompt(pages: AsyncIterable<readonly SessionEvent[]>): Promise<CopilotUserMessage | 'reconstruct' | undefined> {
+	for await (const page of pages) {
+		for (const event of page) {
+			if (event.checkpoint) {
+				return 'reconstruct';
+			}
+			switch (event.type) {
+				case 'user.message':
+					if (isSyntheticUserMessage(event)) {
+						if (isNextActionPredictionSteer(event) && event.id) {
+							return 'reconstruct';
+						}
+					} else if (!event.agentId) {
+						return event;
+					}
+					break;
+				case 'session.start':
+				case 'session.resume':
+				case 'session.info':
+				case 'session.model_change':
+				case 'session.mode_changed':
+				case 'session.permissions_changed':
+				case 'session.context_changed':
+				case 'session.auto_mode_resolved':
+				case 'subagent.selected':
+					break;
+				default:
+					return 'reconstruct';
+			}
+		}
+	}
+	return undefined;
+}
+
 /**
  * Converts SDK `tool.execution_complete` inline result blocks into
  * AHP tool result content. A `shell_exit` block becomes {@link TerminalCommandResult} data on
@@ -939,7 +980,7 @@ export async function mapSessionEvents(
 				const d = e.data;
 				const messageId = d.interactionId ?? '';
 				const completionReferenceMessage = completionReferences.get(e.id);
-				const content = completionReferenceMessage?.text ?? stripPromptScaffolding(d.content ?? '');
+				const content = getCopilotUserMessageText(e, completionReferenceMessage?.text);
 				const attachments = mergeCopilotCompletionReferences(sdkAttachmentsToProtocol(d.attachments, pathMapper), completionReferenceMessage?.references);
 				// User messages carry no deprecated `parentToolCallId`; route
 				// sub-agent user messages by the envelope `agentId` only.

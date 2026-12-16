@@ -1935,6 +1935,8 @@ export class ChangesViewPane extends ViewPane {
 		const treeInstantiationService = contextKeyService
 			? disposables.add(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, contextKeyService])))
 			: this.instantiationService;
+		// Scope row toolbars to the sidebar or view so each row doesn't add a listener to the window context.
+		const rendererInstantiationService = contextKeyService ? treeInstantiationService : this.scopedInstantiationService;
 
 		const resourceLabels = disposables.add(this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility }));
 		const actionRunner = disposables.add(new ChangesViewActionRunner(
@@ -1957,7 +1959,7 @@ export class ChangesViewPane extends ViewPane {
 			'ChangesViewTree',
 			container,
 			new ChangesTreeDelegate(),
-			[this.instantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
+			[rendererInstantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
 				// Pass in the tree root to be used to compute the label description
 				() => labelRoot.get().uri, this.scope), new ChangesSectionRenderer()],
 			{
