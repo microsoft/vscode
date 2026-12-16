@@ -3491,11 +3491,11 @@ export class CommandCenter {
 
 	@command('git.migrateWorktreeChanges', { repository: true, repositoryFilter: ['repository', 'submodule'] })
 	async migrateWorktreeChanges(repository: Repository): Promise<void> {
-		let worktreeRepository: Repository | undefined;
+		let worktreePath: string;
 
-		const worktrees = await repository.getWorktrees();
+		const worktrees = (await repository.getWorktrees()).filter(worktree => !worktree.main);
 		if (worktrees.length === 1) {
-			worktreeRepository = this.model.getRepository(worktrees[0].path);
+			worktreePath = worktrees[0].path;
 		} else {
 			const worktreePicks = async (): Promise<WorktreeItem[] | QuickPickItem[]> => {
 				return worktrees.length === 0
@@ -3510,7 +3510,16 @@ export class CommandCenter {
 				return;
 			}
 
-			worktreeRepository = this.model.getRepository(choice.worktree.path);
+			worktreePath = choice.worktree.path;
+		}
+
+		// The worktree is not open when it was created outside of VS Code
+		// and `git.detectWorktrees` is disabled, so open it to read its changes
+		let worktreeRepository = this.model.getRepository(worktreePath);
+		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
+			await this.model.openRepository(worktreePath, true, true);
+			worktreeRepository = this.model.getRepository(worktreePath);
+			await worktreeRepository?.status();
 		}
 
 		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
