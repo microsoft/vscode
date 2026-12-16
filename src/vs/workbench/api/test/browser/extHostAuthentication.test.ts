@@ -441,6 +441,36 @@ suite('DynamicAuthProvider', () => {
 			});
 		});
 
+		// A server may let a refresh token work many times. It then answers a refresh with the same
+		// refresh token, or without a refresh token.
+		for (const answersWithRefreshToken of [true, false]) {
+			test(`a refresh token that works many times is used for every refresh (the server ${answersWithRefreshToken ? 'answers with the same refresh token' : 'answers without a refresh token'})`, () => runWithFakedTimers({}, async () => {
+				const application = createApplication([expiredToken]);
+				let refreshes = 0;
+				const fetcher: typeof fetch = async (_input, init) => {
+					const isKnown = new URLSearchParams(String(init?.body)).get('refresh_token') === 'refresh-0';
+					const body = isKnown
+						? { access_token: accessToken(++refreshes), token_type: 'Bearer', expires_in: 3600, refresh_token: answersWithRefreshToken ? 'refresh-0' : undefined }
+						: { error: 'invalid_grant' };
+					return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+				};
+				const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher }));
+
+				const accessTokens: string[][] = [];
+				for (let round = 0; round < 2; round++) {
+					const sessions = await Promise.all(windows.map(window => window.getSessions(['read'], silent)));
+					accessTokens.push(sessions.map(sessionsOfWindow => sessionsOfWindow.map(session => session.accessToken).join()));
+					await timeout(3600 * 1000); // the new token expires as well
+				}
+
+				assert.deepStrictEqual({ accessTokens, refreshes, storedRefreshTokens: application.tokens.map(token => token.refresh_token) }, {
+					accessTokens: [[accessToken(1), accessToken(1)], [accessToken(2), accessToken(2)]],
+					refreshes: 2,
+					storedRefreshTokens: ['refresh-0'],
+				});
+			}));
+		}
+
 		test('two windows that sign in at the same time both keep their session', async () => {
 			const application = createApplication([]);
 			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application }));

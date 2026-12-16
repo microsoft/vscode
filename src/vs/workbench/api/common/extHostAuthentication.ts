@@ -660,8 +660,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	 * @throws A {@link CancellationError} when this window lost the lock before all sessions were refreshed.
 	 */
 	private async _refreshExpiringSessions(sortedScopes: readonly string[], scopeStr: string, lockToken: vscode.CancellationToken): Promise<boolean> {
-		// Another window may have refreshed the tokens while this one waited for the lock. A refresh
-		// token can only be used once, so this window must not use the one it knew before it waited.
+		// Another window may have refreshed the tokens while this one waited for the lock. Many servers
+		// let a refresh token work only once, so this window must not use the one it knew before it waited.
 		await this._tokenStore.reload();
 
 		const newTokens: IAuthorizationToken[] = [];
@@ -697,8 +697,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			}
 		}
 		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first.
-		// The tokens are also stored when this window lost the lock during the last request. The refresh
-		// token is used up by then, so the new tokens are the only ones that work.
+		// The tokens are also stored when this window lost the lock during the last request. If the
+		// refresh token works only once, the new tokens are the only ones that work.
 		await this._tokenStore.update({ added: newTokens, removed: removedTokens });
 		if (isLockLost) {
 			throw new CancellationError();
@@ -1020,6 +1020,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		if (isAuthorizationTokenResponse(result)) {
 			return {
 				...result,
+				// A server that lets a refresh token work many times may answer without one.
+				// The refresh token that was sent is then still the one to use.
+				refresh_token: result.refresh_token ?? refreshToken,
 				created_at: Date.now(),
 			};
 		} else if (isAuthorizationErrorResponse(result) && result.error === AuthorizationErrorType.InvalidClient) {
@@ -1202,7 +1205,7 @@ export class TokenStore implements Disposable {
 		try {
 			await this._persistence.set(currentTokens);
 		} catch (error) {
-			// A refresh token that was exchanged cannot be used again, so this window keeps
+			// The refresh token that was exchanged may not work again, so this window keeps
 			// the new tokens. It has them until it reads the stored tokens again.
 			this._logger.error(`Failed to store tokens: ${error}`);
 		}
