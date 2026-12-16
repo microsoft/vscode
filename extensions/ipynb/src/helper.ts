@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError } from 'vscode';
+import { CancellationError, type CancellationToken, type Disposable } from 'vscode';
+import { hasKey, type NotebookSerializerWorkerResponse, type SerializedError } from './common';
 
 export function deepClone<T>(obj: T): T {
 	if (obj === null || typeof obj !== 'object') {
@@ -263,4 +264,75 @@ export class DeferredPromise<T> {
 	public cancel() {
 		return this.error(new CancellationError());
 	}
+}
+
+interface PendingSerializationRequest<TWorker> {
+	readonly worker: TWorker;
+	readonly deferred: DeferredPromise<Uint8Array>;
+	readonly cancellationListener: Disposable;
+}
+
+/**
+ * Tracks the serialization requests sent to notebook serializer workers, so that every request
+ * settles when its worker responds, fails or exits, or when the request is canceled.
+ */
+export class SerializationWorkerRequests<TWorker> {
+	private readonly requests = new Map<string, PendingSerializationRequest<TWorker>>();
+
+	public add(worker: TWorker, token: CancellationToken): { readonly id: string; readonly result: Promise<Uint8Array> } {
+		const id = generateUuid();
+		const deferred = new DeferredPromise<Uint8Array>();
+		const cancellationListener = token.onCancellationRequested(() => this.reject(id, new CancellationError()));
+		this.requests.set(id, { worker, deferred, cancellationListener });
+		return { id, result: deferred.p };
+	}
+
+	public handleResponse(response: NotebookSerializerWorkerResponse): void {
+		// Responses for requests that were already canceled or rejected are ignored.
+		const request = this.take(response.id);
+		if (!request) {
+			return;
+		}
+		if (hasKey(response, { error: true })) {
+			void request.deferred.error(toError(response.error));
+		} else {
+			void request.deferred.complete(response.data);
+		}
+	}
+
+	public reject(id: string, error: unknown): void {
+		void this.take(id)?.deferred.error(error);
+	}
+
+	public rejectWorker(worker: TWorker, error: unknown): void {
+		for (const [id, request] of this.requests) {
+			if (request.worker === worker) {
+				this.reject(id, error);
+			}
+		}
+	}
+
+	public rejectAll(error: unknown): void {
+		for (const id of this.requests.keys()) {
+			this.reject(id, error);
+		}
+	}
+
+	private take(id: string): PendingSerializationRequest<TWorker> | undefined {
+		const request = this.requests.get(id);
+		if (request) {
+			this.requests.delete(id);
+			request.cancellationListener.dispose();
+		}
+		return request;
+	}
+}
+
+function toError(serialized: SerializedError): Error {
+	const error = new Error(serialized.message);
+	error.name = serialized.name;
+	if (serialized.stack) {
+		error.stack = serialized.stack;
+	}
+	return error;
 }

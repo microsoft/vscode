@@ -98,3 +98,26 @@ export function hasKey<T extends object, TKeys>(x: T, key: TKeys & MakeOptionalA
 	}
 	return true;
 }
+
+/**
+ * An error that can be posted between a notebook serializer worker and the extension host.
+ */
+export interface SerializedError {
+	readonly name: string;
+	readonly message: string;
+	readonly stack?: string;
+}
+
+/**
+ * The response a notebook serializer worker posts for a single serialization request.
+ */
+export type NotebookSerializerWorkerResponse =
+	| { readonly id: string; readonly data: Uint8Array }
+	| { readonly id: string; readonly error: SerializedError };
+
+export function toSerializedError(error: unknown): SerializedError {
+	if (error instanceof Error) {
+		return { name: error.name, message: error.message, stack: error.stack };
+	}
+	return { name: 'Error', message: String(error) };
+}

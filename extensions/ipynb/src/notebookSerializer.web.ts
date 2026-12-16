@@ -4,13 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { DeferredPromise, generateUuid } from './helper';
+import type { NotebookSerializerWorkerResponse } from './common';
+import { SerializationWorkerRequests } from './helper';
 import { NotebookSerializerBase } from './notebookSerializer';
 
 export class NotebookSerializer extends NotebookSerializerBase {
 	private experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
 	private worker?: Worker;
-	private tasks = new Map<string, DeferredPromise<Uint8Array>>();
+	private readonly requests = new SerializationWorkerRequests<Worker>();
 
 	constructor(context: vscode.ExtensionContext) {
 		super(context);
@@ -22,6 +23,7 @@ export class NotebookSerializer extends NotebookSerializerBase {
 	}
 
 	override dispose() {
+		this.requests.rejectAll(new Error('IPynb Notebook Serializer disposed'));
 		try {
 			void this.worker?.terminate();
 		} catch {
@@ -36,7 +38,7 @@ export class NotebookSerializer extends NotebookSerializerBase {
 		}
 
 		if (this.experimentalSave) {
-			return this.serializeViaWorker(data);
+			return this.serializeViaWorker(data, token);
 		}
 
 		return super.serializeNotebook(data, token);
@@ -50,36 +52,43 @@ export class NotebookSerializer extends NotebookSerializerBase {
 			return this.worker;
 		}
 		const entry = vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'browser', 'notebookSerializerWorker.js');
-		this.worker = new Worker(entry.toString());
-		this.worker.addEventListener('exit', (exitCode) => {
-			if (!this.disposed) {
-				console.error(`IPynb Notebook Serializer Worker exited unexpectedly`, exitCode);
-			}
-			this.worker = undefined;
-		});
-		this.worker.onmessage = (e) => {
-			const result = e.data as { id: string; data: Uint8Array };
-			const task = this.tasks.get(result.id);
-			if (task) {
-				task.complete(result.data);
-				this.tasks.delete(result.id);
-			}
-		};
-		this.worker.onerror = (err) => {
+		const worker = new Worker(entry.toString());
+		this.worker = worker;
+		worker.onmessage = (e) => this.requests.handleResponse(e.data as NotebookSerializerWorkerResponse);
+		// Web workers have no exit event and stay alive after an uncaught error, so treat
+		// any worker error as fatal and fail the requests that were sent to it.
+		worker.onerror = (err) => {
 			if (!this.disposed) {
 				console.error(`IPynb Notebook Serializer Worker errored unexpectedly`, err);
 			}
+			this.onWorkerFailed(worker, new Error(`IPynb Notebook Serializer Worker errored: ${err.message}`));
 		};
-		return this.worker;
+		worker.onmessageerror = () => {
+			this.onWorkerFailed(worker, new Error('IPynb Notebook Serializer Worker sent a message that could not be deserialized'));
+		};
+		return worker;
 	}
-	private async serializeViaWorker(data: vscode.NotebookData): Promise<Uint8Array> {
+
+	private onWorkerFailed(worker: Worker, error: unknown) {
+		if (this.worker === worker) {
+			this.worker = undefined;
+		}
+		worker.terminate();
+		this.requests.rejectWorker(worker, error);
+	}
+
+	private async serializeViaWorker(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
 		const worker = await this.startWorker();
-		const id = generateUuid();
+		if (token.isCancellationRequested) {
+			throw new vscode.CancellationError();
+		}
 
-		const deferred = new DeferredPromise<Uint8Array>();
-		this.tasks.set(id, deferred);
-		worker.postMessage({ data, id });
-
-		return deferred.p;
+		const { id, result } = this.requests.add(worker, token);
+		try {
+			worker.postMessage({ data, id });
+		} catch (error) {
+			this.requests.reject(id, error);
+		}
+		return result;
 	}
 }

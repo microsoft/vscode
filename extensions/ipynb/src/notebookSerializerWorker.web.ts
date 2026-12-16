@@ -4,11 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { serializeNotebookToString } from './serializers';
+import { toSerializedError, type NotebookSerializerWorkerResponse } from './common';
 import type { NotebookData } from 'vscode';
 
 onmessage = (e) => {
 	const data = e.data as { id: string; data: NotebookData };
-	const json = serializeNotebookToString(data.data);
-	const bytes = new TextEncoder().encode(json);
-	postMessage({ id: data.id, data: bytes });
+	let response: NotebookSerializerWorkerResponse;
+	try {
+		const json = serializeNotebookToString(data.data);
+		response = { id: data.id, data: new TextEncoder().encode(json) };
+	} catch (error) {
+		response = { id: data.id, error: toSerializedError(error) };
+	}
+	postMessage(response);
 };
