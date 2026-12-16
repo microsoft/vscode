@@ -614,7 +614,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		const sortedScopes = [...scopes].sort();
 		const scopeStr = scopes.join(' ');
 		if (this._getExpiringSessions(sortedScopes).length) {
-			const isClientInvalid = await this._lock.withLock(() => this._refreshExpiringSessions(sortedScopes, scopeStr));
+			const isClientInvalid = await this._lock.withLock(token => this._refreshExpiringSessions(sortedScopes, scopeStr, token));
 			if (isClientInvalid) {
 				// Not while the lock is held: getting a new client id can mean asking the user, and
 				// every other window would wait for the answer.
@@ -648,9 +648,11 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	/**
 	 * Runs while this window holds the lock of this provider.
 	 *
+	 * @param lockToken Is cancelled when this window no longer holds the lock.
 	 * @returns Whether a session could not be refreshed because the server does not know the client id.
+	 * @throws A {@link CancellationError} when this window lost the lock before all sessions were refreshed.
 	 */
-	private async _refreshExpiringSessions(sortedScopes: readonly string[], scopeStr: string): Promise<boolean> {
+	private async _refreshExpiringSessions(sortedScopes: readonly string[], scopeStr: string, lockToken: vscode.CancellationToken): Promise<boolean> {
 		// Another window may have refreshed the tokens while this one waited for the lock. A refresh
 		// token can only be used once, so this window must not use the one it knew before it waited.
 		await this._tokenStore.reload();
@@ -658,7 +660,13 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		const newTokens: IAuthorizationToken[] = [];
 		const removedTokens: IAuthorizationToken[] = [];
 		let isClientInvalid = false;
+		let isLockLost = false;
 		for (const { session, token } of this._getExpiringSessions(sortedScopes)) {
+			if (lockToken.isCancellationRequested) {
+				// Another window may hold the lock now and use the same refresh token
+				isLockLost = true;
+				break;
+			}
 			this._logger.info(`Token for session ${session.id} is about to expire, refreshing...`);
 			removedTokens.push(token);
 			if (!token.refresh_token) {
@@ -683,6 +691,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		}
 		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first
 		await this._tokenStore.update({ added: newTokens, removed: removedTokens });
+		if (isLockLost) {
+			throw new CancellationError();
+		}
 		return isClientInvalid;
 	}
 

@@ -27,6 +27,7 @@ import { IExtHostUrlsService } from '../../common/extHostUrls.js';
 import { IExtHostWindow } from '../../common/extHostWindow.js';
 import { Proxied } from '../../../services/extensions/common/proxyIdentifier.js';
 import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
+import { IExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
 
 /** Builds a structurally-valid JWT carrying the given claims. */
 function jwt(claims: object): string {
@@ -136,6 +137,10 @@ suite('DynamicAuthProvider', () => {
 		 * Whether storing tokens fails from now on.
 		 */
 		failsToStore: boolean;
+		/**
+		 * Called every time a window reads the stored tokens.
+		 */
+		onDidReadTokens?: () => void;
 		readonly lockQueue: ExtensionLockQueue;
 	}
 
@@ -154,6 +159,10 @@ suite('DynamicAuthProvider', () => {
 		readonly resource: string;
 		readonly initialTokens?: IAuthorizationToken[];
 		readonly application?: ITestApplication;
+		/**
+		 * The extension locks of the window. By default, the window gets its own.
+		 */
+		readonly extensionLocks?: IExtHostExtensionLocks;
 		readonly providerId?: string;
 		readonly fetcher?: typeof fetch;
 		readonly onDidOpenUri?: (uri: string) => void;
@@ -166,7 +175,10 @@ suite('DynamicAuthProvider', () => {
 		}();
 		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
 			// The tokens of another client id are another secret. Nothing is stored for one in these tests.
-			override $getSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string): Promise<IAuthorizationToken[] | undefined> => clientId === 'client-id' ? application.tokens.map(token => ({ ...token })) : undefined;
+			override $getSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string): Promise<IAuthorizationToken[] | undefined> => {
+				application.onDidReadTokens?.();
+				return clientId === 'client-id' ? application.tokens.map(token => ({ ...token })) : undefined;
+			};
 			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string, tokens: IAuthorizationToken[]): Promise<void> => {
 				await timeout(0); // the tokens are stored in another process
 				if (application.failsToStore) {
@@ -204,7 +216,7 @@ suite('DynamicAuthProvider', () => {
 			initData,
 			extHostProgress,
 			loggerService,
-			createTestExtensionLocks(application.lockQueue),
+			options.extensionLocks ?? createTestExtensionLocks(application.lockQueue),
 			proxy,
 			URI.parse(options.authorizationServer),
 			options.serverMetadata,
@@ -465,6 +477,27 @@ suite('DynamicAuthProvider', () => {
 				generateNewClientIdCalls: 1,
 				storedWhenClientChanged: ['write'],
 				sessionsOfWindow: [['write']],
+			});
+		});
+
+		test('a window that loses the lock before it uses a refresh token does not use it', async () => {
+			const application = createApplication([expiredToken]);
+			const server = new RotatingServer();
+			const extensionLocks = createTestExtensionLocks(application.lockQueue);
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application, extensionLocks, fetcher: server.fetcher });
+
+			// The window holds the lock and reads the stored tokens. At that moment its extension host shuts down.
+			application.onDidReadTokens = () => void extensionLocks.closeAll();
+			const result = await window.getSessions(['read'], silent).then(() => 'resolved', error => isCancellationError(error) ? 'cancelled' : String(error));
+
+			assert.deepStrictEqual({
+				result,
+				refreshTokensUsed: server.refreshTokensUsed,
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+			}, {
+				result: 'cancelled',
+				refreshTokensUsed: [],
+				storedRefreshTokens: ['refresh-0'],
 			});
 		});
 

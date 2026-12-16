@@ -24,9 +24,15 @@ export function createTestExtensionLocks(queue: ExtensionLockQueue): IExtHostExt
 			queue.release(callId);
 		}
 	}();
+	const locks: ExtensionLock[] = [];
 	return new class extends mock<IExtHostExtensionLocks>() {
 		override createLock(extensionId: ExtensionIdentifier): ExtensionLock {
-			return new ExtensionLock(extensionId, mainThread, Event.None);
+			const lock = new ExtensionLock(extensionId, mainThread, Event.None);
+			locks.push(lock);
+			return lock;
+		}
+		override async closeAll(): Promise<void> {
+			await Promise.all(locks.map(lock => lock.close()));
 		}
 	}();
 }
