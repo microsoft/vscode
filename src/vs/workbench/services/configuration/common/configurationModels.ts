@@ -14,6 +14,7 @@ import { isBoolean } from '../../../../base/common/types.js';
 import { distinct } from '../../../../base/common/arrays.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
+import { isLayoutOverridableSetting } from './configuration.js';
 
 export class WorkspaceConfigurationModelParser extends ConfigurationModelParser {
 
@@ -118,6 +119,11 @@ export class Configuration extends BaseConfiguration {
 		return super.getValue(key, overrides, this._workspace);
 	}
 
+	/** The value as it is in `workspace`, which may be another workspace than this configuration's current one. */
+	getValueInWorkspace(key: string | undefined, overrides: IConfigurationOverrides, workspace: Workspace | undefined): unknown {
+		return super.getValue(key, overrides, workspace);
+	}
+
 	override inspect<C>(key: string, overrides: IConfigurationOverrides = {}): IConfigurationValue<C> {
 		return super.inspect(key, overrides, this._workspace);
 	}
@@ -140,7 +146,12 @@ export class Configuration extends BaseConfiguration {
 		return super.compareAndDeleteFolderConfiguration(folder);
 	}
 
-	compare(other: Configuration): IConfigurationChange {
+	/**
+	 * @param otherWorkspace the workspace `other` was for, when it was for another one, so that its values, also those
+	 * set only for its folders, are compared as they were
+	 */
+	compare(other: Configuration, otherWorkspace: Workspace | undefined = this._workspace): IConfigurationChange {
+		const folders = distinct([...(this._workspace?.folders ?? []), ...(otherWorkspace?.folders ?? [])], folder => folder.uri.toString());
 		const compare = (fromKeys: string[], toKeys: string[], overrideIdentifier?: string): string[] => {
 			const keys: string[] = [];
 			keys.push(...toKeys.filter(key => fromKeys.indexOf(key) === -1));
@@ -151,11 +162,11 @@ export class Configuration extends BaseConfiguration {
 					return false;
 				}
 				// Compare workspace value
-				if (!equals(this.getValue(key, { overrideIdentifier }), other.getValue(key, { overrideIdentifier }))) {
+				if (!equals(this.getValue(key, { overrideIdentifier }), other.getValueInWorkspace(key, { overrideIdentifier }, otherWorkspace))) {
 					return true;
 				}
 				// Compare workspace folder value
-				return this._workspace && this._workspace.folders.some(folder => !equals(this.getValue(key, { resource: folder.uri, overrideIdentifier }), other.getValue(key, { resource: folder.uri, overrideIdentifier })));
+				return folders.some(folder => !equals(this.getValue(key, { resource: folder.uri, overrideIdentifier }), other.getValueInWorkspace(key, { resource: folder.uri, overrideIdentifier }, otherWorkspace)));
 			}));
 			return keys;
 		};
@@ -171,4 +182,38 @@ export class Configuration extends BaseConfiguration {
 		return { keys, overrides };
 	}
 
+}
+
+/**
+ * Creates the configuration model for the settings of a named layout.
+ * Settings that are not layout overridable are ignored.
+ */
+export function createLayoutConfigurationModel(settings: IStringDictionary<unknown>, logService: ILogService): ConfigurationModel {
+	const layoutConfiguration = ConfigurationModel.createEmptyModel(logService);
+	for (const [key, value] of Object.entries(settings)) {
+		if (value !== undefined && isLayoutOverridableSetting(key)) {
+			layoutConfiguration.setValue(key, value);
+		}
+	}
+	return layoutConfiguration;
+}
+
+/**
+ * Returns the settings stored in the configuration model of a named layout.
+ */
+export function toLayoutSettings(layoutConfiguration: ConfigurationModel): IStringDictionary<unknown> {
+	const settings: IStringDictionary<unknown> = {};
+	for (const key of layoutConfiguration.keys) {
+		settings[key] = layoutConfiguration.getValue(key);
+	}
+	return settings;
+}
+
+/**
+ * Returns the settings in the content of the settings file of a named layout.
+ */
+export function parseLayoutSettings(content: string, name: string, logService: ILogService): IStringDictionary<unknown> {
+	const parser = new ConfigurationModelParser(name, logService);
+	parser.parse(content || '{}');
+	return toLayoutSettings(parser.configurationModel);
 }

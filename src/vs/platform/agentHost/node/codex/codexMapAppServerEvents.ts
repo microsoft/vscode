@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { hasKey } from '../../../../base/common/types.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelCallCompletedSignal } from '../../common/agent.js';
@@ -17,28 +18,31 @@ import { toAgentMessageDelegationMeta } from '../../common/meta/agentMessageDele
 import { parseCodexDelegation } from './codexDelegation.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
 import { codexInlineCommandOutput, codexRetainedCommandOutputContent } from './codexTerminalOutput.js';
-import type { AgentMessageDeltaNotification } from './protocol/generated/v2/AgentMessageDeltaNotification.js';
-import type { CommandExecutionOutputDeltaNotification } from './protocol/generated/v2/CommandExecutionOutputDeltaNotification.js';
-import type { FileChangeOutputDeltaNotification } from './protocol/generated/v2/FileChangeOutputDeltaNotification.js';
-import type { FileChangePatchUpdatedNotification } from './protocol/generated/v2/FileChangePatchUpdatedNotification.js';
-import type { FileUpdateChange } from './protocol/generated/v2/FileUpdateChange.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { McpToolCallProgressNotification } from './protocol/generated/v2/McpToolCallProgressNotification.js';
-import type { McpToolCallResult } from './protocol/generated/v2/McpToolCallResult.js';
-import type { ReasoningSummaryPartAddedNotification } from './protocol/generated/v2/ReasoningSummaryPartAddedNotification.js';
-import type { ReasoningSummaryTextDeltaNotification } from './protocol/generated/v2/ReasoningSummaryTextDeltaNotification.js';
-import type { ReasoningTextDeltaNotification } from './protocol/generated/v2/ReasoningTextDeltaNotification.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnError } from './protocol/generated/v2/TurnError.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { WebSearchAction } from './protocol/generated/v2/WebSearchAction.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
-import type { CollabAgentState } from './protocol/generated/v2/CollabAgentState.js';
+import { CodexItemToolName, codexCollabAgentToolName } from './codexToolNames.js';
+import type {
+	AgentMessageDeltaNotification,
+	CollabAgentState,
+	CollabAgentTool,
+	CommandExecutionOutputDeltaNotification,
+	DynamicToolCallOutputContentItem,
+	FileChangeOutputDeltaNotification,
+	FileChangePatchUpdatedNotification,
+	FileUpdateChange,
+	ItemCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	McpToolCallProgressNotification,
+	McpToolCallResult,
+	ReasoningSummaryPartAddedNotification,
+	ReasoningSummaryTextDeltaNotification,
+	ReasoningTextDeltaNotification,
+	ThreadTokenUsageUpdatedNotification,
+	TurnCompletedNotification,
+	TurnError,
+	TurnStartedNotification,
+	UserInput,
+	V2WebSearchAction as WebSearchAction,
+} from './protocol/generated/codexProtocol.js';
 
 /**
  * Per-session mutable state held by the mapper. Carries the bookkeeping
@@ -90,6 +94,11 @@ export interface ICodexSessionMapState {
 	 * result instead. Drained on completion and cleared per turn.
 	 */
 	readonly declinedToolCalls: Set<string>;
+	/**
+	 * The {@link declinedToolCalls} a person declined, which a server tool that keeps working without its
+	 * confirmation completes with its skip result. Drained when the call reads it and cleared per turn.
+	 */
+	readonly userDeclinedToolCalls: Set<string>;
 	/**
 	 * Assistant response actions received while a tool call is still open. Codex
 	 * can publish the following response item before the preceding tool item
@@ -170,6 +179,7 @@ export function createCodexSessionMapState(serverToolNames: ReadonlySet<string> 
 		serverToolNames,
 		mcpCustomizationIds: new Map(),
 		declinedToolCalls: new Set(),
+		userDeclinedToolCalls: new Set(),
 		deferredResponseActions: [],
 		pendingPreflight: undefined,
 		agentMessagePartCount: 0,
@@ -189,6 +199,7 @@ export function resetCodexTurnMapState(state: ICodexSessionMapState): void {
 	state.itemToToolCall.clear();
 	state.itemToReasoningPartId.clear();
 	state.declinedToolCalls.clear();
+	state.userDeclinedToolCalls.clear();
 	state.deferredResponseActions.length = 0;
 	state.pendingPreflight = undefined;
 	state.agentMessagePartCount = 0;
@@ -232,7 +243,7 @@ function flushDeferredResponseActions(state: ICodexSessionMapState): (SessionAct
 }
 
 function hasOpenCommandExecution(state: ICodexSessionMapState): boolean {
-	return [...state.itemToToolCall.values()].some(entry => entry.toolName === 'shell');
+	return [...state.itemToToolCall.values()].some(entry => entry.toolName === CodexItemToolName.Shell);
 }
 
 function completeOrphanedToolCalls(state: ICodexSessionMapState, errorMessage: string): (SessionAction | ChatAction)[] {
@@ -606,7 +617,7 @@ export function mapItemStarted(
 			state.itemToToolCall.set(params.item.id, {
 				toolCallId: pending.toolCallId,
 				turnId: params.turnId,
-				toolName: 'shell',
+				toolName: CodexItemToolName.Shell,
 				output: '',
 			});
 			return [];
@@ -655,7 +666,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'shell',
+			toolName: CodexItemToolName.Shell,
 			output: '',
 			meta,
 		});
@@ -665,7 +676,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'shell',
+				toolName: CodexItemToolName.Shell,
 				displayName: 'Run shell command',
 				_meta: meta,
 			},
@@ -692,7 +703,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'web_search',
+			toolName: CodexItemToolName.WebSearch,
 			output: '',
 			meta,
 		});
@@ -702,7 +713,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'web_search',
+				toolName: CodexItemToolName.WebSearch,
 				displayName: 'Web search',
 				_meta: meta,
 			},
@@ -729,7 +740,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'image_gen.imagegen',
+			toolName: CodexItemToolName.ImageGeneration,
 			output: '',
 		});
 		return [
@@ -737,7 +748,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'image_gen.imagegen',
+				toolName: CodexItemToolName.ImageGeneration,
 				displayName: labels.displayName,
 			},
 			{
@@ -756,7 +767,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'file_edit',
+			toolName: CodexItemToolName.FileEdit,
 			output,
 		});
 		const summary = describeFileChange(params.item.changes) || 'Apply file changes';
@@ -765,7 +776,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'file_edit',
+				toolName: CodexItemToolName.FileEdit,
 				displayName: 'Apply file changes',
 			},
 			{
@@ -877,7 +888,7 @@ function mapItemStartedBody(
 	if (params.item.type === 'collabAgentToolCall') {
 		const toolCallId = generateUuid();
 		const labels = collabAgentToolLabels(params.item.tool);
-		const toolName = `codex.${params.item.tool}`;
+		const toolName = codexCollabAgentToolName(params.item.tool);
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
@@ -947,7 +958,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'compact',
+			toolName: CodexItemToolName.Compact,
 			output: '',
 		});
 		return [
@@ -955,7 +966,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'compact',
+				toolName: CodexItemToolName.Compact,
 				displayName: labels.displayName,
 			},
 			{
@@ -1177,7 +1188,8 @@ export function mapItemCompleted(
 		}];
 	}
 	if (params.item.type === 'imageGeneration') {
-		const success = params.item.status === 'completed' && params.item.result.length > 0;
+		const imageData = hasKey(params.item, { result: true }) ? params.item.result : undefined;
+		const success = params.item.status === 'completed' && !!(hasKey(params.item, { result: true }) ? params.item.result : params.item.fileId);
 		const labels = codexImageGenerationLabels(params.item.status);
 		const actions: ChatAction[] = [];
 		const toolInput = codexImageGenerationToolInput(params.item.revisedPrompt);
@@ -1198,9 +1210,9 @@ export function mapItemCompleted(
 			result: {
 				success,
 				pastTenseMessage: success ? labels.pastTenseMessage : labels.failedMessage,
-				content: success ? [{
+				content: success && imageData ? [{
 					type: ToolResultContentType.EmbeddedResource,
-					data: params.item.result,
+					data: imageData,
 					contentType: 'image/png',
 				}] : undefined,
 				...(success ? {} : { error: { message: labels.errorMessage } }),

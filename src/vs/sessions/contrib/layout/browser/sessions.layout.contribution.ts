@@ -17,7 +17,7 @@ import { ConfigurationScope, Extensions, IConfigurationRegistry } from '../../..
 import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SESSIONS_LAYOUT_SCOPE_SETTING } from '../../../common/chatLayout.js';
-import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, DetailsPosition, SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, DetailsPosition, SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING, SESSIONS_SPLIT_SIZING_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ConfigurationKeyValuePairs, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../workbench/common/configuration.js';
 import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from '../common/sessionEditorWorkingSet.js';
 
@@ -60,10 +60,11 @@ export class SessionsSidePaneLayoutContribution extends Disposable implements IW
 			const position = configurationService.getValue<DetailsPosition>(SESSIONS_DETAILS_POSITION_SETTING);
 			layoutService.setDetailsPosition(position === 'left' || position === 'top' || position === 'bottom' ? position : 'right');
 			layoutService.setAuxiliaryBarFloating(configurationService.getValue(SESSIONS_FLOATING_DETAILS_SETTING) === true);
+			layoutService.setAutoHideSessionsList(configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true);
 		};
 		update();
 		this._register(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(SESSIONS_DETAILS_POSITION_SETTING) || event.affectsConfiguration(SESSIONS_FLOATING_DETAILS_SETTING)) {
+			if (event.affectsConfiguration(SESSIONS_DETAILS_POSITION_SETTING) || event.affectsConfiguration(SESSIONS_FLOATING_DETAILS_SETTING) || event.affectsConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING)) {
 				update();
 			}
 		}));
@@ -96,6 +97,24 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 			scope: ConfigurationScope.WINDOW,
 			tags: ['experimental'],
 			description: localize('floatingDetails.description', "Show file trees and other details as a compact floating widget instead of reserving editor space in the desktop Agents window. Hover or focus the widget to preview details, and activate its control to pin it open. Toggle Details shows or hides the widget."),
+		},
+		[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			tags: ['experimental'],
+			description: localize('sidePaneAutoHideSessionsList.description', "Controls whether opening the side panel of the desktop Agents window, for example to view Changes, hides the Sessions list and gives the side panel most of the width, keeping the chat readable. Resizing the side panel while the Sessions list is hidden this way is remembered for the next time. The Sessions list shows again when the side panel closes. Likewise, showing the Sessions list closes the side panel, and hiding it again reopens the side panel."),
+		},
+		[SESSIONS_SPLIT_SIZING_SETTING]: {
+			type: 'string',
+			enum: ['split', 'distribute'],
+			enumDescriptions: [
+				localize('sessionsSplitSizing.split', "A new pane takes half of the pane it opens next to, and closing a pane gives its space to a neighbor."),
+				localize('sessionsSplitSizing.distribute', "Opening, moving or closing a pane gives all panes in its row or column equal sizes."),
+			],
+			default: 'split',
+			scope: ConfigurationScope.WINDOW,
+			markdownDescription: localize('sessionsSplitSizing.description', "Controls how the session panes shown side by side in the Agents window are sized when a pane opens, moves or closes. Saved layouts keep their sizes. To give the current panes equal sizes once, run **Reset Session Sizes**."),
 		},
 		[SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING]: {
 			type: 'boolean',

@@ -11,7 +11,6 @@ import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cl
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -25,23 +24,22 @@ import { SnippetController2 } from '../../../../../editor/contrib/snippet/browse
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { addWebSocketRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { addWebSocketRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, setRemoteAgentHostDisconnected } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { parseRemoteAgentHostInput, RemoteAgentHostInputValidationError } from '../../../../../platform/agentHost/common/remoteAgentHostAddress.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService, isSSHHostKeyDeniedError, SSHAuthMethod, type ISSHAgentHostConfig, type ISSHResolvedConfig, type SSHAgentHostConnectionRequest } from '../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
-import { isTunnelHosted, ITunnelAgentHostService, TUNNEL_ADDRESS_PREFIX, type ITunnelInfo } from '../../../../../platform/agentHost/common/tunnelAgentHost.js';
+import { isTunnelHosted, ITunnelAgentHostService, TUNNEL_ADDRESS_PREFIX, TunnelAuthenticationRequiredError, type ITunnelInfo } from '../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { IWSLRemoteAgentHostService, WSL_INSTALL_DOCS_URL, type IWSLDistro } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import { NotificationTelemetryId } from '../../../../../platform/notification/common/notificationTelemetry.js';
-import { IQuickInputButton, IQuickInputService, IQuickPick, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputButton, IQuickInputService, IQuickPick, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IRemoteTunnelService, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IAuthenticationService } from '../../../../../workbench/services/authentication/common/authentication.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
-import { categorizeSSHConnectError, logSSHConnectAttempt } from '../../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { SessionWorkspacePickerGroupContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -60,7 +58,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: RemoteAgentHostCommandIds.addRemoteAgentHost,
-			title: localize2('addRemoteAgentHost', "Add Remote Agent Host..."),
+			title: localize2('addRemoteAgentHost', "Add WebSocket Host..."),
 			category: SessionsCategories.Sessions,
 			f1: true,
 			precondition: ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true),
@@ -72,10 +70,11 @@ registerAction2(class extends Action2 {
 		const quickInputService = accessor.get(IQuickInputService);
 		const notificationService = accessor.get(INotificationService);
 		const configurationService = accessor.get(IConfigurationService);
+		const storageService = accessor.get(IStorageService);
 
 		// Prompt for address
 		const address = await quickInputService.input({
-			title: localize('addRemoteTitle', "Add Remote Agent Host"),
+			title: localize('addRemoteTitle', "Add WebSocket Host"),
 			prompt: localize('addRemotePrompt', "Paste a host, host:port, or WebSocket URL. Example: {0}", 'ws://127.0.0.1:8089'),
 			placeHolder: 'ws://127.0.0.1:8080?tkn=abc-123',
 			ignoreFocusLost: true,
@@ -101,7 +100,7 @@ registerAction2(class extends Action2 {
 		// Prompt for display name
 		const defaultName = parsed.parsed.suggestedName;
 		const name = await quickInputService.input({
-			title: localize('nameRemoteTitle', "Name Remote Agent Host"),
+			title: localize('nameRemoteTitle', "Name WebSocket Host"),
 			prompt: localize('nameRemotePrompt', "Enter a display name for this remote agent host."),
 			placeHolder: localize('nameRemotePlaceholder', "My Remote"),
 			value: defaultName,
@@ -123,6 +122,9 @@ registerAction2(class extends Action2 {
 					address: parsed.parsed.address,
 				},
 			});
+			// Adding the address again connects a host the user disconnected. Cleared only after the entry
+			// is saved, so the connection this starts uses the new entry, such as its connection token.
+			setRemoteAgentHostDisconnected(storageService, parsed.parsed.address, false);
 			await remoteAgentHostService.waitForConnection(parsed.parsed.address);
 		} catch {
 			notificationService.error(localize('addRemoteFailed', "Failed to connect to remote agent host {0}.", parsed.parsed.address));
@@ -389,9 +391,12 @@ async function promptToConnectViaSSH(
 		notificationService.error(validateSSHHostInput(newHost.hostInput) ?? localize('sshHostInvalid', "Invalid SSH host."));
 		return;
 	}
-	await instantiationService.invokeFunction(accessor =>
+	const connectionAddress = await instantiationService.invokeFunction(accessor =>
 		promptForCredentialsAndConnect(accessor, parsed.host, parsed.username, parsed.port)
 	);
+	if (connectionAddress) {
+		await instantiationService.invokeFunction(accessor => promptForRemoteFolder(connectionAddress, accessor.get(ISessionsProvidersService), accessor.get(ISessionsService), accessor.get(ISessionsPartService)));
+	}
 }
 
 async function connectToConfiguredSSHHost(
@@ -432,11 +437,15 @@ async function connectToConfiguredSSHHost(
 	}
 
 	// Fallback: alias resolved without a user — fall through to manual flow
-	await instantiationService.invokeFunction(accessor =>
+	const connectionAddress = await instantiationService.invokeFunction(accessor =>
 		promptForCredentialsAndConnect(accessor, host, undefined, port, suggestedName, defaultKeyPath, resolvedConfig.identityAgent)
 	);
+	if (connectionAddress) {
+		await instantiationService.invokeFunction(accessor => promptForRemoteFolder(connectionAddress, accessor.get(ISessionsProvidersService), accessor.get(ISessionsService), accessor.get(ISessionsPartService)));
+	}
 }
 
+/** Prompts for the missing SSH credentials and connects, returning the connection's address unless canceled or failed. */
 async function promptForCredentialsAndConnect(
 	accessor: ServicesAccessor,
 	host: string,
@@ -445,7 +454,7 @@ async function promptForCredentialsAndConnect(
 	suggestedName?: string,
 	defaultKeyPath?: string,
 	identityAgent?: string,
-): Promise<void> {
+): Promise<string | undefined> {
 	const quickInputService = accessor.get(IQuickInputService);
 	const instantiationService = accessor.get(IInstantiationService);
 
@@ -546,12 +555,9 @@ async function promptForCredentialsAndConnect(
 		name: name.trim(),
 	};
 
-	const connectionAddress = await instantiationService.invokeFunction(accessor =>
+	return instantiationService.invokeFunction(accessor =>
 		connectWithProgress(accessor, config, host)
 	);
-	if (connectionAddress) {
-		await instantiationService.invokeFunction(accessor => promptForRemoteFolder(connectionAddress, accessor.get(ISessionsProvidersService), accessor.get(ISessionsService), accessor.get(ISessionsPartService)));
-	}
 }
 
 export async function connectWithProgress(
@@ -562,8 +568,6 @@ export async function connectWithProgress(
 	const sshService = accessor.get(ISSHRemoteAgentHostService);
 	const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
 	const notificationService = accessor.get(INotificationService);
-	const telemetryService = accessor.get(ITelemetryService);
-	const stopwatch = StopWatch.create(false);
 
 	const address = computeSSHConnectionKey(config);
 	if (remoteAgentHostService.connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status))) {
@@ -585,26 +589,9 @@ export async function connectWithProgress(
 
 	try {
 		const connection = await sshService.connect(config);
-		logSSHConnectAttempt(telemetryService, {
-			operation: 'connect',
-			userInitiated: config.userInitiated ?? true,
-			attempt: 1,
-			durationMs: stopwatch.elapsed(),
-			success: true,
-			willRetry: false,
-		});
 		handle.close();
 		return connection.localAddress;
 	} catch (err) {
-		logSSHConnectAttempt(telemetryService, {
-			operation: 'connect',
-			userInitiated: config.userInitiated ?? true,
-			attempt: 1,
-			durationMs: stopwatch.elapsed(),
-			success: false,
-			willRetry: false,
-			errorCategory: categorizeSSHConnectError(err),
-		});
 		handle.close();
 		if (isCancellationError(err) || isSSHHostKeyDeniedError(err)) {
 			// A refused host key needs no generic error on top: either the user
@@ -678,6 +665,34 @@ registerAction2(class extends Action2 {
 		const result = await promptToConnectViaSSH(accessor, { showBackButton: !!onBack });
 		if (result === 'back') {
 			onBack?.();
+		}
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: RemoteAgentHostCommandIds.addSSHHost,
+			title: localize2('addSSHHost', "Add SSH Host..."),
+			category: SessionsCategories.Sessions,
+			precondition: ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true),
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const quickInputService = accessor.get(IQuickInputService);
+		const instantiationService = accessor.get(IInstantiationService);
+		const value = await quickInputService.input({
+			title: localize('addSSHHostTitle', "Add SSH Host"),
+			prompt: localize('addSSHHostPrompt', "Enter user@host, optionally followed by :port."),
+			placeHolder: 'user@host',
+			ignoreFocusLost: true,
+			validateInput: async value => validateSSHHostInput(value),
+		});
+		const parsed = value === undefined ? undefined : parseSSHHostInput(value);
+		if (parsed) {
+			// Connecting saves the host, so it stays listed in Remote Environments without opening a session.
+			await instantiationService.invokeFunction(accessor => promptForCredentialsAndConnect(accessor, parsed.host, parsed.username, parsed.port));
 		}
 	}
 });
@@ -920,9 +935,11 @@ async function promptToConnectViaTunnel(
 
 	// Trigger interactive auth for the chosen provider
 	const scopes = productService.tunnelApplicationConfig?.authenticationProviders?.[authProvider]?.scopes ?? [];
+	let signedIn = false;
 	try {
 		if (!(await authenticationService.getSessions(authProvider, scopes)).length) {
 			await authenticationService.createSession(authProvider, scopes, { activateImmediate: true });
+			signedIn = true;
 		}
 	} catch {
 		store.dispose();
@@ -940,11 +957,52 @@ async function promptToConnectViaTunnel(
 	}
 	tunnelPicker.show();
 
+	// Closing the picker while tunnels load cancels the command. While signing in, the picker stays open when
+	// focus moves to the sign-in, and only Escape closes it, because the sign-in can replace it with its own.
+	let dismissed = false;
+	let signingIn = false;
+	store.add(tunnelPicker.onDidHide(event => {
+		if (!signingIn || event.reason === QuickInputHideReason.Gesture) {
+			dismissed = true;
+		}
+	}));
+
+	const listTunnels = () => diagnosticsService.trackDiscovery('interactive', onDiagnostic => tunnelService.listTunnels({ authProvider, onDiagnostic }));
 	try {
-		tunnels = await diagnosticsService.trackDiscovery('interactive', onDiagnostic => tunnelService.listTunnels({ authProvider, onDiagnostic }));
+		try {
+			tunnels = await listTunnels();
+		} catch (err) {
+			// The tunnel service can reject a GitHub session that works elsewhere. Like Remote - Tunnels, sign in
+			// again once, unless the session was just created or the picker was closed.
+			if (!(err instanceof TunnelAuthenticationRequiredError) || signedIn || dismissed || !tunnelService.signIn) {
+				throw err;
+			}
+			const previousIgnoreFocusOut = tunnelPicker.ignoreFocusOut;
+			tunnelPicker.ignoreFocusOut = true;
+			signingIn = true;
+			try {
+				await tunnelService.signIn(err.authProvider);
+			} finally {
+				signingIn = false;
+				tunnelPicker.ignoreFocusOut = previousIgnoreFocusOut;
+			}
+			if (!dismissed) {
+				tunnelPicker.show();
+				tunnels = await listTunnels();
+			}
+		}
 	} catch (err) {
+		// Disposing the picker hides it, so decide first whether the user closed it.
+		const report = !dismissed && !isCancellationError(err);
 		store.dispose();
-		notificationService.error(localize('tunnelListFailed', "Failed to list dev tunnels: {0}", err instanceof Error ? err.message : String(err)));
+		if (report) {
+			notificationService.error(localize('tunnelListFailed', "Failed to list dev tunnels: {0}", err instanceof Error ? err.message : String(err)));
+		}
+		return;
+	}
+
+	if (dismissed) {
+		store.dispose();
 		return;
 	}
 

@@ -3,19 +3,21 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import assert from 'assert';
-import { workspace, commands, window, Uri, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
 import { eventToPromise } from '../util';
 import { Git, findGit } from '../git';
+import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri.fsPath;
@@ -73,6 +75,48 @@ suite('git smoke test', function () {
 		assert.strictEqual(git.repositories[0].rootUri.fsPath, cwd);
 
 		repository = git.repositories[0];
+	});
+
+	test('updates ignored decorations when a nested .gitignore changes outside the editor', async function () {
+		const directory = await fs.promises.mkdtemp(file('ignore-test-'));
+		const target = Uri.file(path.join(directory, 'generated.txt'));
+		const ignoreFile = path.join(directory, '.gitignore');
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const isIgnored = async () => !!(await provider.provideFileDecoration(target));
+		const afterChange = async (change: () => Promise<void>) => {
+			const invalidated = eventToPromise(provider.onDidChangeFileDecorations);
+			await change();
+			assert.strictEqual(await invalidated, undefined);
+			return isIgnored();
+		};
+
+		try {
+			await fs.promises.writeFile(target.fsPath, '');
+			const before = await isIgnored();
+			const created = await afterChange(() => fs.promises.writeFile(ignoreFile, '/other.txt\n'));
+			const edited = await afterChange(() => fs.promises.appendFile(ignoreFile, '/generated.txt\n'));
+			const deleted = await afterChange(() => fs.promises.unlink(ignoreFile));
+
+			assert.deepStrictEqual({ before, created, edited, deleted }, { before: false, created: false, edited: true, deleted: false });
+		} finally {
+			provider.dispose();
+			await fs.promises.rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('invalidates ignored decorations on Git: Refresh but not on ordinary status', async function () {
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const changes: (Uri | Uri[] | undefined)[] = [];
+		const listener = provider.onDidChangeFileDecorations(e => changes.push(e));
+		try {
+			await repository.status();
+			const status = changes.splice(0);
+			await commands.executeCommand('git.refresh', repository.rootUri);
+			assert.deepStrictEqual({ status, refresh: changes }, { status: [], refresh: [undefined] });
+		} finally {
+			listener.dispose();
+			provider.dispose();
+		}
 	});
 
 	test('reflects working tree changes', async function () {
@@ -153,6 +197,26 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
+		const staged = file('local.txt');
+		fs.writeFileSync(staged, 'local change');
+		await repository.add([staged]);
+		repository.inputBox.value = 'local commit';
+
+		try {
+			await commands.executeCommand('git.commit', repository.rootUri, 'git.push');
+
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				message: (await repository.getCommit('HEAD')).message,
+				command: button?.command.command,
+				enabled: button?.enabled
+			}, { message: 'local commit', command: 'git.publish', enabled: true });
+		} finally {
+			await commands.executeCommand('notifications.clearAll');
+		}
 	});
 
 	test('reads non-UTF-8 encoded commit messages as UTF-8', async function () {
@@ -270,6 +334,101 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('shows staged and unstaged type changes', async function () {
+		// Staging a symlink on Windows depends on core.symlinks and elevated permissions
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+
+		const typeChangeFileName = 'typechange.txt';
+		const typeChange = uri(typeChangeFileName);
+
+		fs.writeFileSync(typeChange.fsPath, 'hello', 'utf8');
+		cp.execSync(`git add ${typeChangeFileName}`, { cwd });
+		cp.execSync('git commit -m "add typechange.txt"', { cwd });
+
+		// Replace the regular file with a symlink
+		fs.unlinkSync(typeChange.fsPath);
+		fs.symlinkSync('index.pug', typeChange.fsPath);
+
+		function getChangesAndActiveDiff() {
+			const input = window.tabGroups.activeTabGroup.activeTab?.input;
+			assert(input instanceof TabInputTextDiff);
+
+			return {
+				indexChanges: repository.state.indexChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				workingTreeChanges: repository.state.workingTreeChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				original: input.original.toString(),
+				modified: input.modified.toString()
+			};
+		}
+
+		try {
+			// The staged diff compares HEAD with the index
+			await repository.add([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				workingTreeChanges: [],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: toGitUri(typeChange, '').toString()
+			});
+
+			// The unstaged diff compares HEAD with the working tree
+			await repository.revert([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [],
+				workingTreeChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: typeChange.toString()
+			});
+		} finally {
+			// Restore the committed file so the following tests start from a clean tree
+			await commands.executeCommand('workbench.action.closeAllEditors');
+			cp.execSync(`git checkout HEAD -- ${typeChangeFileName}`, { cwd });
+			await repository.status();
+		}
+	});
+
+	test('checkout with an explicit ref offers to stash, migrate or discard local changes', async function () {
+		const ref = { id: 'refs/heads/feature', name: 'feature' };
+		const target = file('index.pug');
+		await repository.createBranch(ref.name, true);
+		fs.writeFileSync(target, 'feature');
+		await repository.commit('change on feature', { all: true });
+		await repository.checkout('main');
+		fs.writeFileSync(target, 'local edit');
+		await repository.status();
+
+		const sandbox = sinon.createSandbox();
+		try {
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+
+			await commands.executeCommand('git.checkout', repository, ref.name);
+			await commands.executeCommand('git.repositories.checkout', repository.rootUri, ref);
+			await commands.executeCommand('git.graph.checkout', repository.rootUri, { references: [ref] }, ref.id);
+
+			const prompt = ['Your local changes would be overwritten by checkout.', { modal: true }, 'Stash & Checkout', 'Migrate Changes', 'Force Checkout'];
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				branch: repository.state.HEAD?.name,
+				content: fs.readFileSync(target, 'utf8')
+			}, {
+				errors: [],
+				warnings: [prompt, prompt, prompt],
+				branch: 'main',
+				content: 'local edit'
+			});
+		} finally {
+			sandbox.restore();
+			cp.execSync('git checkout -- index.pug', { cwd });
+			await repository.deleteBranch(ref.name, true);
+		}
+	});
+
 	// diabled because of https://github.com/microsoft/vscode/issues/327142
 	test.skip('opens notebook diff and file from active notebook editor', async function () {
 		const committed = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 });
@@ -323,6 +482,50 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('reports branch and detached worktree refs in a reftable repository', async function () {
+		const model = getModel();
+		if (model.git.compareGitVersionTo('2.45.0') < 0) {
+			this.skip();
+		}
+
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, '.git-worktrees', 'linked checkout');
+		const worktrees = async (repository: Repository) => {
+			await repository.status();
+			return repository.state.worktrees.map(({ ref, detached, main }) => ({ ref, detached, main }));
+		};
+
+		try {
+			await model.git.exec(base, ['init', '--ref-format=reftable', '-b', 'main', parentPath]);
+			const parent = await git.openRepository(Uri.file(parentPath));
+			assert.ok(parent);
+			const unborn = await worktrees(parent);
+
+			await model.git.exec(parentPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			await model.git.exec(parentPath, ['worktree', 'add', '-b', 'feature', worktreePath]);
+			const attached = await worktrees(parent);
+
+			await model.git.exec(worktreePath, ['checkout', '--detach']);
+			const linked = await git.openRepository(Uri.file(worktreePath));
+			assert.ok(linked);
+			const main = { ref: 'refs/heads/main', detached: false, main: true };
+			assert.deepStrictEqual({ unborn, attached, detached: await worktrees(linked) }, {
+				unborn: [main],
+				attached: [main, { ref: 'refs/heads/feature', detached: false, main: false }],
+				detached: [main, { ref: (await linked.getCommit('HEAD')).hash, detached: true, main: false }]
+			});
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('closing a parent repository closes its worktree', async function () {
 		const model = getModel();
 
@@ -339,7 +542,7 @@ suite('git smoke test', function () {
 		try {
 			const parentRepository = (await git.openRepository(Uri.file(parentPath)))!;
 			const worktreeRepository = (await git.openRepository(Uri.file(worktreePath)))!;
-			const worktreeFoundParent = model.getRepository(worktreeRepository.rootUri)!.parentRoot !== undefined;
+			const worktreeFoundParent = model.getRepository(worktreeRepository.rootUri)!.sourceControl.parentRoot !== undefined;
 
 			// The worktree closes while its parent is still open. Compare URIs rather than paths, because on
 			// Windows Uri.fsPath lowercases the drive letter.
@@ -383,23 +586,22 @@ suite('git smoke test', function () {
 
 		try {
 			const apiRepository = (await git.openRepository(Uri.file(repositoryPath)))!;
-			const sourceControl = model.getRepository(repositoryPath)!.sourceControl;
+			const repository = model.getRepository(repositoryPath)!;
 			const resources = (group: { resourceStates: { resourceUri: Uri; type: number }[] }) => group.resourceStates.map(r => `${path.basename(r.resourceUri.fsPath)}:${r.type}`).sort();
 
 			// Core puts the commit template into an empty input box on its own, so the input box is read only after
 			// the extension wrote it
 			const read = (withInputBox: boolean) => ({
-				merge: resources(sourceControl.mergeGroup),
-				index: resources(sourceControl.indexGroup),
-				workingTree: resources(sourceControl.workingTreeGroup),
-				untracked: resources(sourceControl.untrackedGroup),
-				count: sourceControl.sourceControl.count,
-				commitTemplate: sourceControl.sourceControl.commitTemplate,
-				...withInputBox ? { inputBox: sourceControl.sourceControl.inputBox.value } : {},
-				isHidden: sourceControl.sourceControl.isHidden,
+				merge: resources(repository.sourceControl.mergeGroup),
+				index: resources(repository.sourceControl.indexGroup),
+				workingTree: resources(repository.sourceControl.workingTreeGroup),
+				untracked: resources(repository.sourceControl.untrackedGroup),
+				count: repository.sourceControl.sourceControl.count,
+				commitTemplate: repository.sourceControl.sourceControl.commitTemplate,
+				...withInputBox ? { inputBox: repository.sourceControl.sourceControl.inputBox.value } : {},
 				// Commit hashes depend on the time of the commits
-				statusBarCommands: sourceControl.sourceControl.statusBarCommands?.map(c => c.title.replace(/\b[0-9a-f]{8}\b/, '<commit>')),
-				actionButton: sourceControl.sourceControl.actionButton?.command.title
+				statusBarCommands: repository.sourceControl.sourceControl.statusBarCommands?.map(c => c.title.replace(/\b[0-9a-f]{8}\b/, '<commit>')),
+				actionButton: repository.sourceControl.sourceControl.actionButton?.command.title
 			});
 
 			// The main thread sends each input box value back, and a value that arrives late overwrites a newer one. A
@@ -415,8 +617,8 @@ suite('git smoke test', function () {
 			await waitForInputBox();
 			const inputBoxEnabled: boolean[] = [];
 			const operationsListener = model.getRepository(repositoryPath)!.onDidChangeOperations(() => {
-				if (inputBoxEnabled.at(-1) !== sourceControl.sourceControl.inputBox.enabled) {
-					inputBoxEnabled.push(sourceControl.sourceControl.inputBox.enabled);
+				if (inputBoxEnabled.at(-1) !== repository.sourceControl.sourceControl.inputBox.enabled) {
+					inputBoxEnabled.push(repository.sourceControl.sourceControl.inputBox.enabled);
 				}
 			});
 			await apiRepository.commit('second commit');
@@ -447,12 +649,7 @@ suite('git smoke test', function () {
 			await apiRepository.status();
 			actual.template = read(false);
 
-			model.getRepository(repositoryPath)!.setWarm(true);
-			actual.warm = read(false);
-			model.getRepository(repositoryPath)!.setWarm(false);
-			actual.shown = read(false);
-
-			const empty = { merge: [], index: [], workingTree: [], untracked: [], count: 0, commitTemplate: '', isHidden: false };
+			const empty = { merge: [], index: [], workingTree: [], untracked: [], count: 0, commitTemplate: '' };
 			const onTopic = { ...empty, statusBarCommands: ['$(git-branch) topic', '$(cloud-upload)'], actionButton: '$(cloud-upload) Publish Branch' };
 			assert.deepStrictEqual(actual, {
 				opened: {
@@ -482,9 +679,7 @@ suite('git smoke test', function () {
 					actionButton: '$(check) Continue'
 				},
 				rebaseAborted: { ...onTopic, inputBox: '' },
-				template: { ...onTopic, commitTemplate: 'subject from template' },
-				warm: { ...onTopic, commitTemplate: 'subject from template', isHidden: true },
-				shown: { ...onTopic, commitTemplate: 'subject from template' }
+				template: { ...onTopic, commitTemplate: 'subject from template' }
 			});
 		} finally {
 			const repository = model.getRepository(repositoryPath);
@@ -493,6 +688,195 @@ suite('git smoke test', function () {
 			}
 			// On Windows, the closed repository's watchers can hold the folder for a moment
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('a detached repository keeps its status and commit message, and once attached again shows them at once and then the changes made meanwhile', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const runGit = (command: string) => cp.execSync(`git ${command}`, { cwd: repositoryPath, stdio: 'pipe' });
+		runGit('init -b main');
+		runGit('config user.name testuser');
+		runGit('config user.email monacotools@example.com');
+		runGit('config commit.gpgsign false');
+		fs.writeFileSync(path.join(repositoryPath, 'modified.txt'), 'one\n');
+		runGit('add .');
+		runGit('commit -m "initial commit"');
+		fs.writeFileSync(path.join(repositoryPath, 'modified.txt'), 'two\n');
+
+		try {
+			const apiRepository = (await git.openRepository(Uri.file(repositoryPath)))!;
+			await apiRepository.status();
+			const repository = model.getRepository(repositoryPath)!;
+			const detachedSourceControl = repository.sourceControl;
+			const changes = () => repository.sourceControl.workingTreeGroup.resourceStates.map(r => path.basename(r.resourceUri.fsPath)).sort();
+			const buttons = () => ({
+				actionButton: repository.sourceControl.sourceControl.actionButton?.command.title,
+				statusBarCommands: repository.sourceControl.sourceControl.statusBarCommands?.map(c => c.title)
+			});
+			const beforeDetach = buttons();
+
+			repository.sourceControl.inputBox.value = 'draft';
+			repository.detach();
+			fs.writeFileSync(path.join(repositoryPath, 'untracked.txt'), 'new\n');
+			// Longer than file changes take to run git status
+			await new Promise(resolve => setTimeout(resolve, 2000));
+			const whileDetached = repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)).sort();
+
+			repository.attach();
+			const attachedAgain = { changes: changes(), commitMessage: repository.sourceControl.inputBox.value, ...buttons() };
+			const deadline = Date.now() + 10000;
+			while (!repository.workingTreeChanges.some(r => path.basename(r.resourceUri.fsPath) === 'untracked.txt') && Date.now() < deadline) {
+				await Promise.race([eventToPromise(repository.onDidRunGitStatus), new Promise(resolve => setTimeout(resolve, 1000))]);
+			}
+
+			const refreshed = changes();
+
+			// A commit through the API while detached resets the commit message, as it does while attached
+			repository.sourceControl.inputBox.value = 'second draft';
+			repository.detach();
+			await apiRepository.commit('second commit', { all: true });
+			repository.attach();
+			const committedWhileDetached = repository.sourceControl.inputBox.value;
+
+			assert.deepStrictEqual(
+				{ beforeDetach, whileDetached, attachedAgain, refreshed, newSourceControl: repository.sourceControl !== detachedSourceControl, committedWhileDetached },
+				{ beforeDetach, whileDetached: ['modified.txt'], attachedAgain: { changes: ['modified.txt'], commitMessage: 'draft', ...beforeDetach }, refreshed: ['modified.txt', 'untracked.txt'], newSourceControl: true, committedWhileDetached: '' });
+			assert.ok(beforeDetach.actionButton && beforeDetach.statusBarCommands?.length, JSON.stringify(beforeDetach));
+		} finally {
+			model.close(model.getRepository(repositoryPath)!);
+			// On Windows, the closed repository's watchers can hold the folder for a moment
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('a repository that a switch detached is not in the git API until an open attaches it and returns it', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const runGit = (command: string) => cp.execSync(`git ${command}`, { cwd: repositoryPath, stdio: 'pipe' });
+		runGit('init -b main');
+		runGit('config user.name testuser');
+		runGit('config user.email monacotools@example.com');
+		runGit('config commit.gpgsign false');
+		fs.writeFileSync(path.join(repositoryPath, 'modified.txt'), 'one\n');
+		runGit('add .');
+		runGit('commit -m "initial commit"');
+		fs.writeFileSync(path.join(repositoryPath, 'modified.txt'), 'two\n');
+
+		const events: string[] = [];
+		const listeners = [
+			git.onDidOpenRepository(r => events.push(`open ${path.basename(r.rootUri.fsPath)}`)),
+			git.onDidCloseRepository(r => events.push(`close ${path.basename(r.rootUri.fsPath)}`))
+		];
+		try {
+			// Outside the workspace, so it opens as a repository in a parent folder would
+			const repository = (await model.openRepository(repositoryPath, { openIfParent: true }))!;
+			await repository.status();
+
+			// A switch of a workspace folder location away from the repository's location detaches it. The location that it
+			// switches to does not exist, so nothing opens there.
+			const away = Uri.file(`${repositoryPath}-away`);
+			await model.workspaceFolderRepositories.switchFolderLocations([{ from: { uri: Uri.file(repositoryPath), name: 'here', index: 0 }, to: { uri: away, name: 'away', index: 0 } }]);
+			const state = () => ({ isAttached: repository.isAttached, inApi: git.getRepository(Uri.file(repositoryPath)) !== null });
+			const detached = { ...state(), changes: repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)) };
+
+			// As a visible editor's folder or a folder scan opens it
+			const openedAgain = await model.openRepository(repositoryPath);
+			const afterOpen = { ...state(), sameRepository: openedAgain === repository };
+
+			const apiRepository = await git.openRepository(Uri.file(repositoryPath));
+			const openedAttached = await model.openRepository(repositoryPath);
+			const afterAttachedOpens = { sameRepository: openedAttached === repository, changes: apiRepository?.state.workingTreeChanges.map(c => path.basename(c.uri.fsPath)) };
+
+			const name = path.basename(repositoryPath);
+			assert.deepStrictEqual({ detached, afterOpen, afterAttachedOpens, events }, {
+				detached: { isAttached: false, inApi: false, changes: ['modified.txt'] },
+				afterOpen: { isAttached: true, inApi: true, sameRepository: true },
+				afterAttachedOpens: { sameRepository: true, changes: ['modified.txt'] },
+				events: [`open ${name}`, `close ${name}`, `open ${name}`]
+			});
+		} finally {
+			listeners.forEach(l => l.dispose());
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			// On Windows, the closed repository's watchers can hold the folder for a moment
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('a repository object of an extension uses the source control that is shown, also after a detach and attach, and while detached', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		cp.execSync('git init -b main', { cwd: repositoryPath });
+
+		try {
+			const apiRepository = (await git.openRepository(Uri.file(repositoryPath)))!;
+			const repository = model.getRepository(repositoryPath)!;
+			repository.detach();
+			repository.attach();
+
+			apiRepository.inputBox.value = 'written by the extension';
+			const written = repository.sourceControl.inputBox.value;
+			repository.sourceControl.inputBox.value = 'typed by the user';
+			const read = apiRepository.inputBox.value;
+
+			// As an extension that generates a commit message while a switch of the workspace folder detached the repository
+			repository.detach();
+			apiRepository.inputBox.value = 'written while detached';
+			const readWhileDetached = apiRepository.inputBox.value;
+			repository.attach();
+			const shownOnceAttached = repository.sourceControl.inputBox.value;
+
+			assert.deepStrictEqual({ written, read, readWhileDetached, shownOnceAttached }, {
+				written: 'written by the extension',
+				read: 'typed by the user',
+				readWhileDetached: 'written while detached',
+				shownOnceAttached: 'written while detached'
+			});
+		} finally {
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			// On Windows, the closed repository's watchers can hold the folder for a moment
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('a worktree attached as the repository of a workspace folder location is not shown under its main repository', async function () {
+		const model = getModel();
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, 'worktree');
+		fs.mkdirSync(parentPath);
+		cp.execSync('git init -b main', { cwd: parentPath });
+		cp.execSync('git -c user.name=testuser -c user.email=monacotools@example.com commit --allow-empty -m "initial commit"', { cwd: parentPath });
+		cp.execSync(`git worktree add -b worktree "${worktreePath}"`, { cwd: parentPath });
+
+		try {
+			await git.openRepository(Uri.file(parentPath));
+			const worktreeRepository = (await git.openRepository(Uri.file(worktreePath)))!;
+			const worktree = model.getRepository(worktreeRepository.rootUri)!;
+			const parentRootWhenOpened = worktree.sourceControl.parentRoot;
+
+			// A switch of a workspace folder to the worktree attaches it this way, see `Model.applyRepositoryChanges`
+			worktree.detach();
+			worktree.attach(true);
+
+			assert.deepStrictEqual(
+				{ parentRootWhenOpened, parentRootAsFolderLocation: worktree.sourceControl.parentRoot },
+				{ parentRootWhenOpened: parentPath, parentRootAsFolderLocation: undefined });
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			// On Windows, the closed repositories' watchers can hold the folder for a moment
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	});
 
@@ -525,4 +909,54 @@ suite('git smoke test', function () {
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
 	});
+
+	for (const enableSmartCommit of [false, true]) {
+		test(`commits a merge whose resolution matches HEAD without staging unrelated changes (enableSmartCommit: ${enableSmartCommit})`, async function () {
+			const conflictFile = `conflict-${enableSmartCommit}.txt`;
+			const branch = `merge-feature-${enableSmartCommit}`;
+			const config = workspace.getConfiguration('git');
+			await config.update('enableSmartCommit', enableSmartCommit, ConfigurationTarget.Global);
+
+			try {
+				fs.writeFileSync(file(conflictFile), 'base\n', 'utf8');
+				cp.execSync(`git add ${conflictFile}`, { cwd });
+				cp.execSync(`git commit -m "add ${conflictFile}" -- ${conflictFile}`, { cwd });
+
+				cp.execSync(`git checkout -b ${branch}`, { cwd });
+				fs.writeFileSync(file(conflictFile), 'feature\n', 'utf8');
+				cp.execSync(`git commit -m "feature" -- ${conflictFile}`, { cwd });
+
+				cp.execSync('git checkout main', { cwd });
+				fs.writeFileSync(file(conflictFile), 'main\n', 'utf8');
+				cp.execSync(`git commit -m "main" -- ${conflictFile}`, { cwd });
+
+				assert.throws(() => cp.execSync(`git merge ${branch}`, { cwd, stdio: 'ignore' }));
+
+				// Resolve the conflict with the HEAD version and modify an unrelated tracked file
+				fs.writeFileSync(file(conflictFile), 'main\n', 'utf8');
+				cp.execSync(`git add ${conflictFile}`, { cwd });
+				fs.writeFileSync(file('app.js'), 'unrelated change', 'utf8');
+				await repository.status();
+
+				repository.inputBox.value = `Merge branch '${branch}'`;
+				await commands.executeCommand('git.commit');
+				await repository.status();
+
+				const parents = cp.execSync('git rev-list --parents -n 1 HEAD', { cwd }).toString().trim().split(' ').length - 1;
+				assert.deepStrictEqual({
+					parents,
+					indexChanges: repository.state.indexChanges.length,
+					workingTreeChanges: repository.state.workingTreeChanges.map(change => [path.basename(change.uri.fsPath), change.status])
+				}, {
+					parents: 2,
+					indexChanges: 0,
+					workingTreeChanges: [['app.js', Status.MODIFIED]]
+				});
+			} finally {
+				await config.update('enableSmartCommit', undefined, ConfigurationTarget.Global);
+				cp.execSync('git checkout -- app.js', { cwd });
+				await repository.status();
+			}
+		});
+	}
 });

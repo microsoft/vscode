@@ -72,6 +72,41 @@ suite('MobileActionWidgetService', () => {
 		});
 	}
 
+	test('a sheet shows the list title and description instead of the widget aria label', () => {
+		const show = (listOptions?: { title?: string; description?: string }) => {
+			const { container, service } = createHarness();
+			service.show('test', false, [{ kind: ActionListItemKind.Action, label: 'On', item: 'on' }], { onHide: () => { }, onSelect: () => { } }, container, undefined, [], { getWidgetAriaLabel: () => 'Notifications Picker' }, listOptions);
+			const sheet = container.querySelector<HTMLElement>('.mobile-picker-sheet')!;
+			const caption = container.querySelector<HTMLElement>('.mobile-picker-sheet-caption');
+			const result = {
+				title: container.querySelector('.mobile-picker-sheet-title')?.textContent,
+				caption: caption?.textContent,
+				describedByCaption: !!caption && sheet.getAttribute('aria-describedby') === caption.id,
+			};
+			service.hide(true);
+			return result;
+		};
+		assert.deepStrictEqual({
+			withOptions: show({ title: 'Notifications', description: 'Notify when a task finishes.' }),
+			withoutOptions: show(),
+		}, {
+			withOptions: { title: 'Notifications', caption: 'Notify when a task finishes.', describedByCaption: true },
+			withoutOptions: { title: 'Notifications Picker', caption: undefined, describedByCaption: false },
+		});
+	});
+
+	test('a shown sheet has the focus only while the focus is in it', () => {
+		const { container, service } = createHarness();
+		const outside = dom.append(container, dom.$('button'));
+		service.show('test', false, [{ kind: ActionListItemKind.Action, label: 'Main', item: 'main' }], { onHide: () => { }, onSelect: () => { } }, container, undefined, []);
+		container.querySelector<HTMLElement>('.mobile-picker-sheet-item')!.focus();
+		const inside = { user: service.hasFocus('test'), otherUser: service.hasFocus('other') };
+		outside.focus();
+		const movedOut = service.hasFocus('test');
+		service.hide(true);
+		assert.deepStrictEqual({ inside, movedOut }, { inside: { user: true, otherUser: false }, movedOut: false });
+	});
+
 	test('preserves the filter and rejects stale search results when items update', async () => {
 		await runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { container, service } = createHarness();

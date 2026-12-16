@@ -12,8 +12,9 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IFolderLocation, IWorkspaceFolderLocationService } from '../../../../../../platform/workspace/common/folderLocations.js';
-import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -49,6 +50,10 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		// The workspace's own location is the folder's primary location; it does not change as the folder moves
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
+			onDidChangeWorkbenchScope: Event.None,
+			onDidChangeWorkbenchMode: Event.None,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
+			getWorkbenchScope: () => URI.file('/workspace'),
 			getWorkspace: () => upcastPartial<IWorkspace>({
 				uri: folders.length === 1 ? URI.file(folders[0].primaryUri ?? folders[0].uri) : undefined,
 				folders: folders.map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.file(folder.uri) })),
@@ -171,6 +176,10 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: Event.None,
+			onDidChangeWorkbenchScope: Event.None,
+			onDidChangeWorkbenchMode: Event.None,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
+			getWorkbenchScope: () => URI.file('/workspace'),
 			getWorkspace: () => upcastPartial<IWorkspace>({ uri: URI.file('/work/vscode'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/vscode') })] }),
 		}));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({
@@ -220,6 +229,10 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: Event.None,
+			onDidChangeWorkbenchScope: Event.None,
+			onDidChangeWorkbenchMode: Event.None,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
+			getWorkbenchScope: () => URI.file('/workspace'),
 			getWorkspace: () => upcastPartial<IWorkspace>({ uri: URI.file('/tmp/wt'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/tmp/wt') })] }),
 		}));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({
@@ -235,6 +248,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		}));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations({ '/tmp/wt': '/private/tmp/wt' }));
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true }));
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		const contextKeyService = store.add(new MockContextKeyService());
 		contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -266,7 +280,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		});
 	});
 
-	test('with worktree support and AI features on, the composers offer the folder\'s locations and follow the folder as it moves, without a chat part', async () => {
+	test('with worktree support and AI features on, also in Agents mode with the setting off, the composers offer the folder\'s locations and follow the folder as it moves, without a chat part', async () => {
 		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		let at = '/work/vscode';
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true });
@@ -277,6 +291,10 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
+			onDidChangeWorkbenchScope: Event.None,
+			onDidChangeWorkbenchMode: Event.None,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
+			getWorkbenchScope: () => URI.file('/workspace'),
 			getWorkspace: () => upcastPartial<IWorkspace>({ uri: URI.file('/work/vscode'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file(at) })] }),
 		}));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({
@@ -290,6 +308,9 @@ suite('AgentHostWorktreeComposerFolders', () => {
 			getLocations: async () => [worktree('/work/vscode.worktrees/a', 'feature-a')],
 		}));
 		instantiationService.stub(IConfigurationService, configurationService);
+		const onDidChangeAgentsMode = store.add(new Emitter<boolean>());
+		const agentsMode = { isActive: false, onDidChange: onDidChangeAgentsMode.event };
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>(agentsMode));
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations());
@@ -305,10 +326,15 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: [] });
 		configurationService.setUserConfiguration(ChatConfiguration.EditorWindowEnableWorktree, false);
 		configurationService.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: (key: string) => key === ChatConfiguration.EditorWindowEnableWorktree } as never);
+		// Worktree support is always on in Agents mode, with the setting off
+		agentsMode.isActive = true;
+		onDidChangeAgentsMode.fire(true);
+		agentsMode.isActive = false;
+		onDidChangeAgentsMode.fire(false);
 
 		assert.deepStrictEqual({ offered, calls }, {
 			offered: ['/work/vscode', '/work/vscode.worktrees/a'],
-			calls: ['options', 'retarget /work/vscode -> /work/vscode.worktrees/a', 'options cleared'],
+			calls: ['options', 'retarget /work/vscode -> /work/vscode.worktrees/a', 'options cleared', 'options', 'options cleared'],
 		});
 	});
 
@@ -320,6 +346,10 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
+			onDidChangeWorkbenchScope: Event.None,
+			onDidChangeWorkbenchMode: Event.None,
+			getWorkbenchMode: () => WorkbenchMode.Editor,
+			getWorkbenchScope: () => URI.file('/workspace'),
 			getWorkspace: () => upcastPartial<IWorkspace>({ uri: URI.file('/work/vscode'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file(at) })] }),
 		}));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({
@@ -333,6 +363,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 			getLocations: async () => [],
 		}));
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true }));
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations());

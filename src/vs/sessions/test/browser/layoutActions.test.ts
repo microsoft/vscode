@@ -18,7 +18,7 @@ import { ContextKeyExpr, ContextKeyValue, IContext } from '../../../platform/con
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../platform/accessibility/common/accessibility.js';
 import { ToggleAuxiliaryBarAction } from '../../../workbench/browser/parts/auxiliarybar/auxiliaryBarActions.js';
 import { LayoutDensityMenu } from '../../../workbench/browser/actions/layoutDensityActions.js';
-import { IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext, SecondarySideBarVisibleContext } from '../../../workbench/common/contextkeys.js';
+import { IsAuxiliaryWindowContext, IsSessionsWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, SecondarySideBarVisibleContext } from '../../../workbench/common/contextkeys.js';
 import { KeyCode, KeyMod } from '../../../base/common/keyCodes.js';
 import { decodeKeybinding } from '../../../base/common/keybindings.js';
 import { OperatingSystem } from '../../../base/common/platform.js';
@@ -32,10 +32,11 @@ import { IWorkbenchLayoutService, LayoutSettings, Parts } from '../../../workben
 import { DesktopWorkbench } from '../../browser/desktopWorkbench.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../browser/agentsWindowMenus.js';
-import { TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
+import { TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
 import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { upcastPartial } from '../../../base/test/common/mock.js';
+import { CustomViewAllowsPanelContext, CustomViewVisibleContext } from '../../common/agentsWindowContextKeys.js';
 
 const TOGGLE_PANEL_ACTION_ID = 'workbench.action.togglePanel';
 const LEGACY_TOGGLE_PANEL_ALIGNMENT_ACTION_ID = 'workbench.action.agentSessions.togglePanelAlignment';
@@ -90,6 +91,34 @@ suite('Sessions - Layout Actions', () => {
 		});
 	});
 
+	test('custom views hide the title-bar panel toggle without disabling its command', () => {
+		const panelItems = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarSessionMenu)
+			.filter(isIMenuItem)
+			.filter(item => item.command.id === TOGGLE_PANEL_ACTION_ID);
+		const context: IContext = {
+			getValue: <T extends ContextKeyValue>(key: string) => ({
+				[CustomViewVisibleContext.key]: true,
+				[CustomViewAllowsPanelContext.key]: true,
+			})[key] as T | undefined,
+		};
+
+		assert.deepStrictEqual([false, true].map(visible => {
+			const values: Record<string, ContextKeyValue> = {
+				[CustomViewVisibleContext.key]: true,
+				[CustomViewAllowsPanelContext.key]: true,
+				panelVisible: visible,
+			};
+			const customViewContext: IContext = { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
+			return panelItems.map(item => ({
+				visible: item.when?.evaluate(customViewContext) !== false,
+				enabled: item.command.precondition?.evaluate(context) !== false,
+			}));
+		}), [
+			[{ visible: false, enabled: true }, { visible: false, enabled: true }],
+			[{ visible: false, enabled: true }, { visible: false, enabled: true }],
+		]);
+	});
+
 	// The side panel toggle registers with its layout controller; see baseSessionLayoutController.test.ts.
 	test('shared View > Appearance menu shows only the entries that apply to the desktop Agents window', () => {
 		const agentsWindow: Record<string, ContextKeyValue> = { isSessionsWindow: true, agentSessionsDesktopLayout: true };
@@ -109,6 +138,7 @@ suite('Sessions - Layout Actions', () => {
 			viewMenu: ['agentSessionsDesktopLayout'],
 			appearance: [
 				'1_toggle_view: workbench.action.toggleFullScreen',
+				`2_workbench_layout: ${TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID}`,
 				`2_workbench_layout: ${TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID}`,
 				'2_workbench_layout: workbench.action.agentToggleSidebarVisibility',
 				`2_workbench_layout: ${TOGGLE_PANEL_ACTION_ID}`,
@@ -329,6 +359,7 @@ suite('Sessions - Layout Actions', () => {
 		}, {
 			items: [
 				'1_layoutActions: Show Layout Actions',
+				'1_layoutActions: Hide Sessions List When Side Panel Opens',
 				'2_configure: Position >',
 				'2_configure: Size >',
 				'3_visibility: Hide',
@@ -425,6 +456,28 @@ suite('Sessions - Layout Actions', () => {
 
 		assert.ok(toggleAlwaysOnTop, 'toggleWindowAlwaysOnTop should be contributed to TitleBarRight');
 		assert.strictEqual(toggleAlwaysOnTop.group, 'navigation');
+	});
+
+	test('shows the always-on-top toggle in floating windows, and in the main window only while it is on top', () => {
+		const toggleAlwaysOnTop = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarRightLayout).filter(isIMenuItem).find(item => item.command.id === 'workbench.action.toggleWindowAlwaysOnTop');
+		const shows = (values: Record<string, ContextKeyValue>) => toggleAlwaysOnTop?.when?.evaluate({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined } satisfies IContext) !== false;
+		const onTop = { [IsWindowAlwaysOnTopContext.key]: true };
+		const floating = { [IsAuxiliaryWindowContext.key]: true };
+		const chatWindow = { [IsAuxiliaryWindowContext.key]: true, [LayoutModeContext.key]: 'sideBySide' };
+
+		assert.deepStrictEqual({
+			mainWindow: shows({}),
+			mainWindowOnTop: shows(onTop),
+			floatingWindow: shows(floating),
+			floatingWindowOnTop: shows({ ...floating, ...onTop }),
+			chatWindowOnTop: shows({ ...chatWindow, ...onTop }),
+		}, {
+			mainWindow: false,
+			mainWindowOnTop: true,
+			floatingWindow: true,
+			floatingWindowOnTop: true,
+			chatWindowOnTop: false,
+		});
 	});
 
 	test('screen reader optimized action uses a title bar toolbar menu', () => {

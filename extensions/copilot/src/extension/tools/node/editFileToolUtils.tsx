@@ -316,7 +316,8 @@ function tryExactMatch(text: string, oldStr: string, newStr: string): MatchResul
  */
 function tryWhitespaceFlexibleMatch(text: string, oldStr: string, newStr: string, eol: string): MatchResult {
 	const haystack = text.split(eol).map(line => line.trim());
-	const oldLines = oldStr.trim().split(eol);
+	// Keep the indentation of the first line: only blank lines and trailing whitespace are removed
+	const oldLines = oldStr.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd().split(eol);
 	const needle = oldLines.map(line => line.trim());
 	needle.push(''); // trailing newline to match until the end of a line
 
@@ -338,11 +339,12 @@ function tryWhitespaceFlexibleMatch(text: string, oldStr: string, newStr: string
 	}
 
 
-	const newLines = newStr.trim().split(eol);
+	const trimmedNewStr = newStr.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+	const newLines = trimmedNewStr ? trimmedNewStr.split(eol) : [];
 	const identical = getIndenticalLines(oldLines, newLines);
 	const positions = matchedLines.map(match => {
 		const start = new EditorPosition(match + identical.leading + 1, 1);
-		const end = start.delta(oldLines.length - identical.trailing);
+		const end = new EditorPosition(match + oldLines.length - identical.trailing + 1, 1);
 		return { start, end };
 	});
 
@@ -359,9 +361,10 @@ function tryWhitespaceFlexibleMatch(text: string, oldStr: string, newStr: string
 
 	const { start, end } = positions[0];
 	const startIdx = convert.positionToOffset(start);
-	const endIdx = convert.positionToOffset(end) - 1; // -1 to include the last EOL
+	const endIdx = convert.positionToOffset(end);
 
-	const minimizedNewStr = newLines.slice(identical.leading, newLines.length - identical.trailing).join(eol);
+	// Whole lines, each with its EOL, so that pure insertions and deletions work too
+	const minimizedNewStr = newLines.slice(identical.leading, newLines.length - identical.trailing).map(line => line + eol).join('');
 	const replaced = text.slice(0, startIdx) + minimizedNewStr + text.slice(endIdx);
 	return {
 		text: replaced,

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IContextMenuProvider } from '../../contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../contextmenu.js';
 import * as DOM from '../../dom.js';
 import { ActionBar, ActionsOrientation, IActionViewItem, IActionViewItemProvider } from '../actionbar/actionbar.js';
 import { BaseActionViewItem } from '../actionbar/actionViewItems.js';
@@ -30,6 +30,7 @@ export interface IToolBarResponsiveBehaviorOptions {
 	readonly kind: 'last' | 'all';
 	readonly minItems?: number;
 	readonly overflowFrom?: 'start' | 'end';
+	readonly overflowsLast?: (action: IAction) => boolean;
 	readonly actionMinWidth?: number;
 	readonly getActionMinWidth?: (action: IAction) => number | undefined;
 	readonly allowOverflow?: boolean | (() => boolean);
@@ -58,9 +59,10 @@ export interface IToolBarOptions {
 	/**
 	 * Host dropdown menus as popovers inside the dropdown element, see {@link IContextMenuDelegate.hostAsPopover}.
 	 */
-	renderDropdownAsPopover?: boolean;
+	renderDropdownAsPopover?: IContextMenuDelegate['hostAsPopover'];
 	moreIcon?: ThemeIcon;
 	allowContextMenu?: boolean;
+	focusOnlyEnabledItems?: boolean;
 	skipTelemetry?: boolean;
 	hoverDelegate?: IHoverDelegate;
 	trailingSeparator?: boolean;
@@ -86,6 +88,8 @@ export interface IToolBarOptions {
 	 * - `kind`: The kind of responsive behavior to apply. Can be either `last` to only shrink the last item, or `all` to shrink all items equally.
 	 * - `minItems`: The minimum number of items that should always be visible.
 	 * - `overflowFrom`: In `all` mode, overflow actions from this end and restore them in reverse order. Defaults to `end`.
+	 * - `overflowsLast`: In `all` mode without a positive `minItems`, whether an action moves into the overflow menu after all others and is restored before them.
+	 *   With this option, separators show only between visible actions and never next to the overflow menu. It is ignored when `minItems` is positive.
 	 * - `actionMinWidth`: The minimum width of each action item. Defaults to `ACTION_MIN_WIDTH` (24px).
 	 * - `getActionMinWidth`: Optional per-action minimum width override in pixels.
 	 * - `allowOverflow`: Whether actions may move into the overflow menu, or a callback that decides from current presentation state.
@@ -114,6 +118,11 @@ export class ToolBar extends Disposable {
 	private hiddenActions: IAction[] = [];
 	private minItemsWidth = 0;
 	private readonly dropdownMenuDisposables = this._register(new DisposableMap<IActionViewItem>());
+	/**
+	 * The actions that view items were created for, where they render another action, such as a picker. Such an item
+	 * still counts for the positions of the actions after it.
+	 */
+	private readonly viewItemSourceActions = new WeakMap<IActionViewItem, IAction>();
 
 	constructor(private readonly container: HTMLElement, contextMenuProvider: IContextMenuProvider, options: IToolBarOptions = { orientation: ActionsOrientation.HORIZONTAL }) {
 		super();
@@ -132,6 +141,7 @@ export class ToolBar extends Disposable {
 			ariaLabel: options.ariaLabel,
 			actionRunner: options.actionRunner,
 			allowContextMenu: options.allowContextMenu,
+			focusOnlyEnabledItems: options.focusOnlyEnabledItems,
 			highlightToggledItems: options.highlightToggledItems,
 			hoverDelegate: options.hoverDelegate,
 			actionViewItemProvider: (action, viewItemOptions) => {
@@ -149,7 +159,7 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							isMenu: true,
 							hoverDelegate: this.options.hoverDelegate
@@ -164,6 +174,9 @@ export class ToolBar extends Disposable {
 					const result = options.actionViewItemProvider(action, viewItemOptions);
 
 					if (result) {
+						if (result.action !== action) {
+							this.viewItemSourceActions.set(result, action);
+						}
 						return result;
 					}
 				}
@@ -182,7 +195,7 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							hoverDelegate: this.options.hoverDelegate
 						}
@@ -288,6 +301,11 @@ export class ToolBar extends Disposable {
 	/** Includes primary actions temporarily moved to the responsive overflow menu. */
 	hasPrimaryAction(id: string): boolean {
 		return this.originalPrimaryActions.some(action => action.id === id);
+	}
+
+	/** Like {@link hasPrimaryAction}, but also finds the actions of primary submenus, which show as dropdowns. */
+	hasPrimaryOrSubmenuAction(id: string): boolean {
+		return this.originalPrimaryActions.some(action => action.id === id || action instanceof SubmenuAction && action.actions.some(child => child.id === id));
 	}
 
 	hasOverflow(): boolean {
@@ -398,6 +416,87 @@ export class ToolBar extends Disposable {
 		return this.actionBar.getWidth(index) + ACTION_PADDING;
 	}
 
+	private get prioritizesOverflow(): boolean {
+		const responsiveBehavior = this.options.responsiveBehavior;
+		const overflowsLast = responsiveBehavior?.overflowsLast;
+		return responsiveBehavior?.kind === 'all' && !!overflowsLast && !responsiveBehavior.minItems
+			&& this.originalPrimaryActions.some(action => !(action instanceof Separator) && overflowsLast(action));
+	}
+
+	private isHiddenByStyle(action: IAction): boolean {
+		const index = this.actionBar.viewItems.findIndex(item => item.action === action);
+		const element = index === -1 ? undefined : this.getItemElement(index);
+		return !!element && DOM.getWindow(element).getComputedStyle(element).display === 'none';
+	}
+
+	private overflowsLast(action: IAction | undefined): boolean {
+		return !!action && !!this.options.responsiveBehavior?.overflowsLast?.(action) && this.prioritizesOverflow;
+	}
+
+	/**
+	 * The separators of the primary actions that show when the given actions are hidden:
+	 * those with a visible action on both sides that are not next to the overflow menu, if it shows.
+	 */
+	private getShownSeparators(hiddenActions: readonly IAction[], toggleMenuShown: boolean): Set<IAction> {
+		const shown = new Set<IAction>();
+		const toggleMenuPosition = toggleMenuShown ? this.getSecondaryActionsPosition() : -1;
+		let pendingSeparator: IAction | undefined;
+		let hasVisibleActionBefore = false;
+		this.originalPrimaryActions.forEach((action, position) => {
+			if (position === toggleMenuPosition) {
+				pendingSeparator = undefined;
+				hasVisibleActionBefore = false;
+			}
+			if (action instanceof Separator) {
+				pendingSeparator = hasVisibleActionBefore ? pendingSeparator ?? action : undefined;
+			} else if (!hiddenActions.includes(action) && !this.isHiddenByStyle(action)) {
+				if (pendingSeparator) {
+					shown.add(pendingSeparator);
+					pendingSeparator = undefined;
+				}
+				hasVisibleActionBefore = true;
+			}
+		});
+		return shown;
+	}
+
+	private getPrimarySeparatorIndexes(): number[] {
+		const indexes: number[] = [];
+		for (let index = 0; index < this.actionBar.length(); index++) {
+			const action = this.actionBar.getAction(index);
+			if (action instanceof Separator && this.originalPrimaryActions.includes(action)) {
+				indexes.push(index);
+			}
+		}
+		return indexes;
+	}
+
+	private updateSeparatorVisibility(): void {
+		const separatorIndexes = this.getPrimarySeparatorIndexes();
+		if (separatorIndexes.length === 0) {
+			return; // finding the shown separators reads the style of every action
+		}
+		const shown = this.getShownSeparators(this.hiddenActions, this.hasOverflow());
+		for (const index of separatorIndexes) {
+			const element = this.getItemElement(index);
+			if (element) {
+				element.style.display = shown.has(this.actionBar.getAction(index)!) ? '' : 'none';
+			}
+		}
+	}
+
+	private getSeparatorWidth(index: number): number {
+		const element = this.getItemElement(index);
+		if (!element) {
+			return 0;
+		}
+		const display = element.style.display;
+		element.style.display = '';
+		const width = DOM.getWindow(element).getComputedStyle(element).display === 'none' ? 0 : this.actionBar.getWidth(index) + ACTION_PADDING;
+		element.style.display = display;
+		return width;
+	}
+
 	private get overflowFromStart(): boolean {
 		return this.options.responsiveBehavior?.kind === 'all' && this.options.responsiveBehavior.overflowFrom === 'start';
 	}
@@ -410,7 +509,7 @@ export class ToolBar extends Disposable {
 	}
 
 	private getRenderedPrimaryActionCountBefore(position: number): number {
-		const renderedActions = new Set(this.actionBar.viewItems.map(item => item.action));
+		const renderedActions = new Set(this.actionBar.viewItems.map(item => this.viewItemSourceActions.get(item) ?? item.action));
 		return this.originalPrimaryActions
 			.slice(0, position)
 			.reduce((count, action) => count + (renderedActions.has(action) ? 1 : 0), 0);
@@ -512,18 +611,44 @@ export class ToolBar extends Disposable {
 		}
 	}
 
+	/**
+	 * The minimum width of all rendered items, including those hidden by styles, or `undefined`
+	 * when it depends on layout because there are separators.
+	 */
+	private getMinimumWidthWithoutLayout(): number | undefined {
+		let width = 0;
+		for (let i = 0; i < this.actionBar.length(); i++) {
+			const action = this.actionBar.getAction(i);
+			if (action instanceof Separator) {
+				return undefined;
+			}
+			width += this.getActionMinWidth(action);
+		}
+		return width;
+	}
+
 	private updateActions(containerWidth: number) {
 		// Actions bar is empty
 		if (this.actionBar.isEmpty()) {
 			return;
 		}
 
+		if (this.prioritizesOverflow) {
+			this.updateSeparatorVisibility();
+		}
 		this.applyResponsiveActionMinWidths();
 
 		// Ensure that the container width respects the minimum width of the
 		// element which is set based on the `responsiveBehavior.minItems` option
 		const parsedMinWidth = parseInt(this.element.style.minWidth);
 		containerWidth = Math.max(containerWidth, Number.isNaN(parsedMinWidth) ? 0 : parsedMinWidth);
+
+		// Nothing changes when no action is hidden and all items fit at their minimum width,
+		// which is checked here without forcing a style or layout computation
+		const minimumWidthWithoutLayout = this.options.responsiveBehavior?.kind === 'all' && this.hiddenActions.length === 0 ? this.getMinimumWidthWithoutLayout() : undefined;
+		if (minimumWidthWithoutLayout !== undefined && minimumWidthWithoutLayout <= containerWidth) {
+			return;
+		}
 
 		// Without a reserved minimum width the toolbar can be narrower than the
 		// width of its minimum items, in which case they overflow too.
@@ -552,6 +677,12 @@ export class ToolBar extends Disposable {
 			.reduce((count, index) => count + (this.actionBar.getAction(index) instanceof Separator ? 0 : 1), 0);
 		const getActionsToHide = (): IAction[] => {
 			const indexes = getVisiblePrimaryActionIndexes();
+			if (this.prioritizesOverflow) {
+				const candidates = (this.overflowFromStart ? indexes : indexes.slice().reverse())
+					.filter(index => !(this.actionBar.getAction(index) instanceof Separator));
+				const priorityIndex = candidates.find(index => !this.overflowsLast(this.actionBar.getAction(index))) ?? candidates[0];
+				return priorityIndex === undefined ? [] : [this.actionBar.getAction(priorityIndex)!];
+			}
 			const actionIndex = (this.overflowFromStart ? indexes : indexes.slice().reverse())
 				.find(index => !(this.actionBar.getAction(index) instanceof Separator));
 			if (actionIndex === undefined) {
@@ -582,6 +713,12 @@ export class ToolBar extends Disposable {
 		const getActionsToRestore = (): IAction[] => {
 			if (this.hiddenActions.length === 0) {
 				return [];
+			}
+
+			if (this.prioritizesOverflow) {
+				const firstToRestore = this.hiddenActions.find(action => this.overflowsLast(action))
+					?? (this.overflowFromStart ? this.hiddenActions.at(-1)! : this.hiddenActions[0]);
+				return [firstToRestore];
 			}
 
 			if (this.overflowFromStart) {
@@ -630,7 +767,23 @@ export class ToolBar extends Disposable {
 
 		const projectedActionBarMinimumWidth = (actionsToAdd: readonly IAction[], keepToggleMenuAction: boolean) => {
 			let itemsWidth = actionsToAdd.reduce((width, action) => width + this.getActionMinWidth(action), 0);
-			if (this.options.responsiveBehavior?.kind === 'last') {
+			if (this.prioritizesOverflow) {
+				const hiddenActions = this.hiddenActions.filter(action => !actionsToAdd.includes(action));
+				const shownSeparators = this.getShownSeparators(hiddenActions, keepToggleMenuAction);
+				for (let i = 0; i < this.actionBar.length(); i++) {
+					const action = this.actionBar.getAction(i);
+					if (!action || action === this.toggleMenuAction) {
+						continue;
+					}
+					if (!this.originalPrimaryActions.includes(action)) {
+						itemsWidth += isActionItemVisible(i) ? this.actionBar.getWidth(i) + ACTION_PADDING : 0;
+					} else if (action instanceof Separator) {
+						itemsWidth += shownSeparators.has(action) ? this.getSeparatorWidth(i) : 0;
+					} else if (isActionItemVisible(i)) {
+						itemsWidth += this.getActionMinWidth(action);
+					}
+				}
+			} else if (this.options.responsiveBehavior?.kind === 'last') {
 				const primaryActionIndexes = getVisiblePrimaryActionIndexes();
 				for (const [position, index] of primaryActionIndexes.entries()) {
 					const itemWidth = position === primaryActionIndexes.length - 1
@@ -713,6 +866,9 @@ export class ToolBar extends Disposable {
 					this.updateOverflowClassName();
 				}
 
+				if (this.prioritizesOverflow) {
+					this.updateSeparatorVisibility();
+				}
 				this.applyResponsiveActionMinWidths();
 				minimumWidth = actionBarMinimumWidth();
 			}
@@ -745,12 +901,19 @@ export class ToolBar extends Disposable {
 					this.updateOverflowClassName();
 				}
 
+				if (this.prioritizesOverflow) {
+					this.updateSeparatorVisibility();
+				}
 				this.applyResponsiveActionMinWidths();
 			}
 		}
 
 		// Update overflow menu
-		const hiddenActions = this.hiddenActions.map(action => this.options.responsiveBehavior?.getOverflowAction?.(
+		const prioritizesOverflow = this.prioritizesOverflow;
+		const overflowedActions = prioritizesOverflow
+			? this.originalPrimaryActions.filter(action => action instanceof Separator || this.hiddenActions.includes(action))
+			: this.hiddenActions;
+		const hiddenActions = overflowedActions.map(action => prioritizesOverflow && action instanceof Separator ? action : this.options.responsiveBehavior?.getOverflowAction?.(
 			action,
 			() => this.toggleMenuActionViewItem?.element,
 		) ?? action);

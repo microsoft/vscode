@@ -53,7 +53,7 @@ suite('Agent host New Worktree checkbox', () => {
 		context.createKey(ChatContextKeys.chatIsAgentHostSession.key, true);
 		context.createKey(ChatContextKeys.chatSessionType.key, SessionType.AgentHostCopilot);
 		const sessionIsEmpty = context.createKey<boolean>(ChatContextKeys.chatSessionIsEmpty.key, true);
-		context.createKey('workbenchState', 'folder');
+		context.createKey('windowHasLocalFolder', true);
 		context.createKey('remoteName', '');
 		context.createKey(ChatAgentHostNewWorktreeToggleVisible.key, true);
 		const selected = context.createKey<boolean>(ChatAgentHostNewWorktreeSelected.key, false);
@@ -131,7 +131,7 @@ suite('Agent host New Worktree checkbox', () => {
 		context.createKey(ChatContextKeys.chatIsAgentHostSession.key, true);
 		context.createKey(ChatContextKeys.chatSessionType.key, SessionType.AgentHostCopilot);
 		context.createKey(ChatContextKeys.chatSessionIsEmpty.key, true);
-		context.createKey('workbenchState', 'folder');
+		context.createKey('windowHasLocalFolder', true);
 		context.createKey('remoteName', '');
 		context.createKey(ChatAgentHostNewWorktreeToggleVisible.key, true);
 		// The chat input's secondary toolbar in the workbench, with the design tokens the theme provides

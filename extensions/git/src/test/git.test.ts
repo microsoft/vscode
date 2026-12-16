@@ -3,14 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
-import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir } from '../git';
+import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
+import { RefType } from '../api/git.constants';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { splitInChunks } from '../util';
+import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -27,13 +27,88 @@ suite('git', () => {
 			logger?.dispose();
 		});
 
+		test('clone treats the repository and derived destination as positional arguments', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				await git.exec(directory, ['init', '--bare', './--example.git']);
+				await git.clone('--example.git', { parentPath: directory, recursive: true, progress: { report: () => { } } });
+
+				const origin = await git.exec(path.join(directory, '--example'), ['config', '--get', 'remote.origin.url']);
+				assert.strictEqual(path.basename(origin.stdout.trim()), '--example.git');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true });
+			}
+		});
+
 		test('does not raise an uncaught error when git exits before reading its input', async () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
 			assert.match(result.stdout, /^git version /);
 		});
 
-		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
+		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				const source = path.join(directory, 'Application Support', 'repo%20name');
+				await fs.promises.mkdir(source, { recursive: true });
+				await git.init(source);
+
+				const clone = await git.clone(source, { parentPath: directory, progress: { report: () => { } } });
+				assert.strictEqual(path.basename(await git.getRepositoryRoot(clone)), 'repo%20name');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('ignores an inherited GIT_INDEX_FILE but honors explicitly provided ones', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-index-file-'));
+			// Environment variable names are case-insensitive on Windows, so use a different casing there.
+			const inheritedKey = process.platform === 'win32' ? 'git_index_file' : 'GIT_INDEX_FILE';
+			const originalValue = process.env[inheritedKey];
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Index Tester']);
+				await git.exec(directory, ['config', 'user.email', 'index@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				for (const file of ['a.txt', 'b.txt', 'c.txt']) {
+					await fs.promises.writeFile(path.join(directory, file), `${file}\n`);
+				}
+				await git.exec(directory, ['add', 'a.txt']);
+				await git.exec(directory, ['commit', '-m', 'initial']);
+
+				const constructorIndex = path.join(directory, '.git', 'constructor-index');
+				const perCallIndex = path.join(directory, '.git', 'per-call-index');
+				await git.exec(directory, ['add', 'c.txt'], { env: { GIT_INDEX_FILE: constructorIndex } });
+				await git.exec(directory, ['add', 'b.txt'], { env: { GIT_INDEX_FILE: perCallIndex } });
+				const constructorGit = new Git({ gitPath: git.path, userAgent: git.userAgent, version: git.version, env: { GIT_INDEX_FILE: constructorIndex } });
+
+				// Simulate VS Code being launched by git, which exports a temporary index file.
+				const inheritedIndex = path.join(directory, '.git', 'next-index-1234.lock');
+				process.env[inheritedKey] = inheritedIndex;
+
+				const lsFiles = async (target: Git, env?: { [key: string]: string }) => (await target.exec(directory, ['ls-files'], { env })).stdout.trim().split('\n').filter(Boolean);
+				assert.deepStrictEqual({
+					inherited: await lsFiles(git),
+					constructor: await lsFiles(constructorGit),
+					perCall: await lsFiles(constructorGit, { GIT_INDEX_FILE: perCallIndex }),
+					parentEnv: process.env[inheritedKey]
+				}, {
+					inherited: ['a.txt'],
+					constructor: ['c.txt'],
+					perCall: ['b.txt'],
+					parentEnv: inheritedIndex
+				});
+			} finally {
+				if (originalValue === undefined) {
+					delete process.env[inheritedKey];
+				} else {
+					process.env[inheritedKey] = originalValue;
+				}
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		async function withStashRepository(run: (repository: Repository) => Promise<void>): Promise<void> {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-stash-'));
 			try {
 				await git.init(directory, { defaultBranch: 'main' });
@@ -43,17 +118,35 @@ suite('git', () => {
 				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
 				await fs.promises.writeFile(path.join(directory, 'file.txt'), 'sample\n');
 				await git.exec(directory, ['add', 'file.txt']);
-				await git.exec(directory, ['config', 'i18n.logOutputEncoding', 'EUC-JP']);
-				await git.exec(directory, ['stash', 'push', '-m', 'テスト stash']);
-
 				const dotGit = await git.getRepositoryDotGit(directory);
-				const repository = git.open(directory, undefined, dotGit, logger);
-				const stashes = await repository.getStashes();
-
-				assert.deepStrictEqual(stashes.map(stash => stash.description), ['テスト stash']);
+				await run(git.open(directory, undefined, dotGit, logger));
 			} finally {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
+		}
+
+		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
+			await withStashRepository(async repository => {
+				await repository.exec(['config', 'i18n.logOutputEncoding', 'EUC-JP']);
+				await repository.exec(['stash', 'push', '-m', 'テスト stash']);
+
+				const stashes = await repository.getStashes();
+				assert.deepStrictEqual(stashes.map(stash => stash.description), ['テスト stash']);
+			});
+		});
+
+		test('lists stashes stored without a branch prefix alongside regular stashes', async () => {
+			await withStashRepository(async repository => {
+				const { stdout } = await repository.exec(['stash', 'create']);
+				await repository.exec(['stash', 'store', '-m', 'autostash', stdout.trim()]);
+				await repository.exec(['stash', 'push', '-m', 'regular stash']);
+
+				const stashes = await repository.getStashes();
+				assert.deepStrictEqual(stashes.map(({ index, branchName, description }) => ({ index, branchName, description })), [
+					{ index: 0, branchName: 'main', description: 'regular stash' },
+					{ index: 1, branchName: undefined, description: 'autostash' }
+				]);
+			});
 		});
 
 		test('stages and unstages a file whose name contains glob characters without matching other files', async () => {
@@ -92,6 +185,27 @@ suite('git', () => {
 					stagedAfterRevert: ['t.md'],
 					stagedAfterRestore: ['t.md']
 				});
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('cleans only the selected untracked file when its name contains glob characters', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clean-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				const folder = path.join(directory, 'folder with spaces');
+				await fs.promises.mkdir(folder);
+				// Windows disallows `*` in file names, but `[target].md` also matches `t.md`.
+				const globFile = path.join(folder, process.platform === 'win32' ? '[target].md' : '*');
+				await fs.promises.writeFile(globFile, 'discard\n');
+				await fs.promises.writeFile(path.join(folder, 't.md'), 'keep\n');
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				await repository.clean([globFile]);
+
+				assert.deepStrictEqual(await fs.promises.readdir(folder), ['t.md']);
 			} finally {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
@@ -657,6 +771,79 @@ suite('git', () => {
 		});
 	});
 
+	suite('SHA-256 object IDs', () => {
+		// Output of git in a SHA-256 repository with two commits, an annotated tag and a stash
+		const head = '97c133cfdfb53abc791d4c5c2186bce8b51c7b9f1b63acc2d6c1a1544589175d';
+		const root = '979d257866c87f0356f20aa79fdc44f9c1867f22dafdc59c406b039d2f4e0aa9';
+		const tagObject = '77c541ac584bfdabd8fe4fdd62df1ba822b8dfee903c33aa307fa7bce52019e1';
+		const stash = 'c8fdc398daf18798c276b85b19cacacf2b776fb6fe506076ddd9d15a3d0d824a';
+		const stashIndex = '71a02ddd04b06f248f71e0b0de22c698aba5977de67c5e55ce222056ed450ffc';
+
+		const commit = (hash: string, date: number, parents: string, refNames: string, message: string) =>
+			`${hash}\nJohn Doe\njohn@doe.com\n${date}\n${date}\n${parents}\n${refNames}\n${message}\n\x00`;
+		const headCommit = commit(head, 1767312000, root, 'HEAD -> main, tag: v1', 'Change file');
+		const rootCommit = commit(root, 1767225600, '', '', 'Add file');
+
+		let git: Git;
+		let logger: LogOutputChannel;
+
+		suiteSetup(() => {
+			logger = window.createOutputChannel('git SHA-256 object IDs test', { log: true });
+			git = new Git({ gitPath: 'git', userAgent: 'git-sha256-object-ids-test', version: '2.54.0' });
+		});
+
+		suiteTeardown(() => {
+			logger?.dispose();
+		});
+
+		function repositoryWithOutput(stdout: string): Repository {
+			const repository = new Repository(git, '', undefined, { path: '', isBare: false }, logger);
+			repository.exec = async () => ({ stdout, stderr: '', exitCode: 0 });
+			return repository;
+		}
+
+		test('parses commits', () => {
+			assert.deepStrictEqual(parseGitCommits(headCommit + rootCommit).map(c => ({ hash: c.hash, parents: c.parents })), [
+				{ hash: head, parents: [root] },
+				{ hash: root, parents: [] }
+			]);
+		});
+
+		test('parses the file log', () => {
+			const output = headCommit + '\n1\t0\tf.txt\x00' + rootCommit + '\n1\t0\tf.txt\x00';
+			assert.deepStrictEqual(parseGitFileLog(output).map(c => ({ hash: c.hash, filePath: c.filePath })), [
+				{ hash: head, filePath: 'f.txt' },
+				{ hash: root, filePath: 'f.txt' }
+			]);
+		});
+
+		test('parses refs', async () => {
+			const repository = repositoryWithOutput(`refs/heads/main\0${head}\0\nrefs/stash\0${stash}\0\nrefs/tags/v1\0${tagObject}\0${head}\n`);
+			assert.deepStrictEqual((await repository.getRefs({})).map(ref => ({ name: ref.name, commit: ref.commit, type: ref.type })), [
+				{ name: 'main', commit: head, type: RefType.Head },
+				{ name: 'v1', commit: head, type: RefType.Tag }
+			]);
+		});
+
+		test('parses stashes', async () => {
+			const repository = repositoryWithOutput(`${stash}\n${head} ${stashIndex}\nstash@{0}\nWIP on main: 97c133c Change file\n1767312000\n1767312000\x00`);
+			assert.deepStrictEqual((await repository.getStashes()).map(s => ({ hash: s.hash, parents: s.parents })), [
+				{ hash: stash, parents: [head, stashIndex] }
+			]);
+		});
+
+		test('parses blame information', async () => {
+			const repository = repositoryWithOutput([
+				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
+				`${root} 1 1 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767225600', 'summary Add file', 'filename f.txt'
+			].join('\n'));
+			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(b => ({ hash: b.hash, ranges: b.ranges })), [
+				{ hash: head, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
+				{ hash: root, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
+			]);
+		});
+	});
+
 	suite('parseLsTree', function () {
 		test('sample', function () {
 			const input = `040000 tree 0274a81f8ee9ca3669295dc40f510bd2021d0043       -	.vscode
@@ -805,6 +992,46 @@ suite('git', () => {
 		});
 	});
 
+	suite('stripCommitMessageComments', () => {
+		test('keeps the blank lines of a commit template', () => {
+			const template = [
+				'# Instruction for summary format',
+				'<summary>',
+				'# Leave the next line blank',
+				'',
+				'# Optional, additional stuff to add instructions..',
+				'',
+				'# Instructions for issue link',
+				'Issue-Link:',
+				''
+			].join('\n');
+
+			assert.deepStrictEqual(
+				[stripCommitMessageComments(template), stripCommitMessageComments(template.replace(/\n/g, '\r\n'))],
+				['<summary>\n\nIssue-Link:', '<summary>\n\nIssue-Link:']
+			);
+		});
+
+		test('removes comments of a merge message and keeps indented lines', () => {
+			assert.deepStrictEqual(
+				stripCommitMessageComments('Merge branch \'x\'\n\n  - indented\n \n\n# Conflicts:\n#\ta.txt\n'),
+				'Merge branch \'x\'\n\n  - indented'
+			);
+		});
+	});
+
+	suite('fromNow', () => {
+		test('rounds relative commit dates to the nearest unit', () => {
+			const minute = 60 * 1000;
+			const hour = 60 * minute;
+			const day = 24 * hour;
+			const now = Date.now();
+			const ages = [hour + 15 * minute, hour + 55 * minute, 20 * day + 21 * hour];
+
+			assert.deepStrictEqual(ages.map(age => fromNow(now - age, true, true)), ['1 hour ago', '2 hours ago', '3 weeks ago']);
+		});
+	});
+
 	suite('splitInChunks', () => {
 		test('unit tests', function () {
 			assert.deepStrictEqual(
@@ -875,6 +1102,20 @@ suite('git', () => {
 			assert.deepStrictEqual(
 				[...splitInChunks(['0', '01', '012', '0', '01', '012', '0', '01', '012'], 9)],
 				[['0', '01', '012', '0', '01'], ['012', '0', '01', '012']]
+			);
+		});
+	});
+
+	suite('path helpers', () => {
+		test('file system root contains its descendants', () => {
+			// "C:\" on Windows, "/" on macOS and Linux
+			const root = path.parse(os.tmpdir()).root;
+			const folder = path.join(root, 'repo');
+			const file = path.join(folder, 'file.txt');
+
+			assert.deepStrictEqual(
+				[isDescendant(root, file), relativePathWithNoFallback(root, file), pathEquals(`${folder}/`, folder)],
+				[true, path.join('repo', 'file.txt'), true]
 			);
 		});
 	});

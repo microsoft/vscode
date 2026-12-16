@@ -56,11 +56,12 @@ import { WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listSe
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { editorForeground, resolveColorValue } from '../../../../platform/theme/common/colorRegistry.js';
+import { asCssVariable, editorForeground, resolveColorValue } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { registerNavigableContainer } from '../../../browser/actions/widgetNavigationCommands.js';
 import { FilterViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
+import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
@@ -104,6 +105,11 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private tree?: WorkbenchAsyncDataTree<IDebugSession, IReplElement, FuzzyScore>;
 	private replOptions: ReplOptions;
 	private previousTreeScrollHeight: number = 0;
+	/** Whether growing content should keep the tree scrolled to the bottom. Cleared when the user expands or collapses an element. */
+	private followOutput = true;
+	private followOutputVersion = 0;
+	private readonly autoExpandedReplGroups = new Set<string>();
+	private readonly autoExpandingReplGroups = new Set<string>();
 	private replDelegate!: ReplDelegate;
 	private container!: HTMLElement;
 	private treeContainer!: HTMLElement;
@@ -412,6 +418,9 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 			});
 
 			const replInputLineHeight = this.replInput.getOption(EditorOption.lineHeight);
+			// Side bar colors can be rescoped by Modern UI, so follow the variable there.
+			const locationBackground = this.getLocationBasedColors().background;
+			const replInputBackground = locationBackground === SIDE_BAR_BACKGROUND ? asCssVariable(locationBackground) : this.replOptions.replConfiguration.backgroundColor;
 
 			// Set the font size, font family, line height and align the twistie to be centered, and input theme color
 			this.styleElement.textContent = `
@@ -420,7 +429,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				}
 
 				.repl .repl-input-wrapper .monaco-editor .lines-content {
-					background-color: ${this.replOptions.replConfiguration.backgroundColor};
+					background-color: ${replInputBackground};
 				}
 			`;
 			const cssFontFamily = this.replOptions.replConfiguration.fontFamily === 'default' ? 'var(--monaco-monospace-font)' : this.replOptions.replConfiguration.fontFamily;
@@ -602,12 +611,13 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 
 	@memoize
 	private get refreshScheduler(): RunOnceScheduler {
-		const autoExpanded = new Set<string>();
 		return new RunOnceScheduler(async () => {
 			if (!this.tree || !this.tree.getInput() || !this.isVisible()) {
 				return;
 			}
 
+			const wasScrolledToBottom = this.tree.scrollTop + this.tree.renderHeight >= this.tree.scrollHeight - 2;
+			const followOutputVersion = this.followOutputVersion;
 			await this.tree.updateChildren(undefined, true, false, { diffIdentityProvider: identityProvider });
 
 			const session = this.tree.getInput();
@@ -616,9 +626,15 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				const autoExpandElements = async (elements: IReplElement[]) => {
 					for (const element of elements) {
 						if (element instanceof ReplGroup) {
-							if (element.autoExpand && !autoExpanded.has(element.getId())) {
-								autoExpanded.add(element.getId());
-								await this.tree!.expand(element);
+							const id = element.getId();
+							if (element.autoExpand && !this.autoExpandedReplGroups.has(id)) {
+								this.autoExpandedReplGroups.add(id);
+								this.autoExpandingReplGroups.add(id);
+								try {
+									await this.tree!.expand(element);
+								} finally {
+									this.autoExpandingReplGroups.delete(id);
+								}
 							}
 							if (!this.tree!.isCollapsed(element)) {
 								// Repl groups can have children which are repl groups thus we might need to expand those as well
@@ -628,6 +644,13 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 					}
 				};
 				await autoExpandElements(session.getReplElements());
+			}
+			if (this.followOutputVersion === followOutputVersion) {
+				// New output resumes auto-scrolling if the user was at the bottom before it arrived
+				this.followOutput = wasScrolledToBottom;
+				if (wasScrolledToBottom) {
+					revealLastElement(this.tree);
+				}
 			}
 			// Repl elements count changed, need to update filter stats on the badge
 			const { total, filtered } = this.getFilterStats();
@@ -709,15 +732,33 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				// Due to rounding, the scrollTop + renderHeight will not exactly match the scrollHeight.
 				// Consider the tree to be scrolled all the way down if it is within 2px of the bottom.
 				const lastElementWasVisible = tree.scrollTop + tree.renderHeight >= this.previousTreeScrollHeight - 2;
-				if (lastElementWasVisible) {
+				if (this.followOutput && lastElementWasVisible) {
 					setTimeout(() => {
 						// Can't set scrollTop during this event listener, the list might overwrite the change
-						revealLastElement(tree);
+						if (this.followOutput) {
+							revealLastElement(tree);
+						}
 					}, 0);
 				}
 			}
 
 			this.previousTreeScrollHeight = tree.scrollHeight;
+		}));
+		this._register(tree.onDidScroll(e => {
+			if (e.scrollTopChanged && e.scrollTop < e.oldScrollTop && e.scrollHeight === e.oldScrollHeight) {
+				this.followOutput = false;
+				this.followOutputVersion++;
+			}
+		}));
+		this._register(tree.onDidChangeCollapseState(e => {
+			const element = e.node.element?.element;
+			const isAutomaticExpansion = element instanceof ReplGroup
+				&& this.autoExpandingReplGroups.has(element.getId())
+				&& !e.node.collapsed;
+			if (!isAutomaticExpansion) {
+				this.followOutput = false;
+				this.followOutputVersion++;
+			}
 		}));
 
 		this._register(tree.onContextMenu(e => this.onContextMenu(e)));

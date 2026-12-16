@@ -9,6 +9,7 @@ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '..
 import { Emitter, Event } from '../../../base/common/event.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { Schemas } from '../../../base/common/network.js';
+import { BrowserViewCaptureGate } from '../common/browserViewCaptureGate.js';
 import { BrowserViewDevToolsDockSide, composeDevToolsScreenshot } from '../common/browserViewCompositor.js';
 import { IBrowserViewAudience, IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewEditorOpenOptions, IBrowserViewPermissionRequestEvent, equalsBrowserViewAudience, isBrowserViewAssociatedResourceNavigation, remoteUrlToFileUrl, matchesBrowserViewAudience, IBrowserViewHost, BrowserViewPresentation, getBrowserViewPopupAction, BROWSER_REMOTE_FILE_SCHEMES, getBrowserViewPathComparer, getBrowserViewAuthenticationOrigin } from '../common/browserView.js';
 import { BrowserViewEmulator } from './browserViewEmulator.js';
@@ -29,7 +30,7 @@ import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
 import { URI } from '../../../base/common/uri.js';
 import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler, Sequencer } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
 
 enum NewPageLocation {
@@ -74,10 +75,13 @@ export class BrowserView extends Disposable {
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _isDisposed = false;
+	private readonly _frameCaptureCommands = new Sequencer();
+	private _capturingFrames = false;
 	private _audiences: readonly IBrowserViewAudience[] = [];
 
 	private _wantsVisibility = false;
 	private _hasBeenLaidOut = false;
+	private readonly _captureGate = this._register(new BrowserViewCaptureGate());
 
 	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
 	private readonly _consoleLogs: string[] = [];
@@ -178,12 +182,6 @@ export class BrowserView extends Disposable {
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
 		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
-		this._updateBackgroundThrottling();
-		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
-		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
-		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
-		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
-		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
 		if (this.session.network) {
 			this._view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 		}
@@ -273,6 +271,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
+		this._registerRenderThrottling();
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -802,6 +801,16 @@ export class BrowserView extends Disposable {
 		}
 	}
 
+	private _registerRenderThrottling(): void {
+		this._updateBackgroundThrottling();
+		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
+		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
+		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
+		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
+		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
+		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
+	}
+
 	/**
 	 * Views shared with agents must keep rendering while hidden so that rAF-based
 	 * automation (e.g. Playwright's stability checks) doesn't stall. Other views stay throttled.
@@ -809,6 +818,36 @@ export class BrowserView extends Disposable {
 	private _updateBackgroundThrottling(): void {
 		const sharedWithAgent = this._owner.type === 'agent' || this._audiences.some(audience => audience.type === 'agent');
 		this._view.webContents.setBackgroundThrottling(!sharedWithAgent);
+	}
+
+	/**
+	 * Viz throttles a hidden view's frames because they are never drawn, even with background throttling
+	 * disabled. While automation acts on a hidden view, a tiny screencast on the private debugger session
+	 * keeps its frames drawn. Frames are never acknowledged, which bounds JPEG delivery to a few frames.
+	 * Disposing the debugger destroys that session, which also stops the screencast.
+	 */
+	private _updateFrameCapture(): Promise<void> {
+		return this._frameCaptureCommands.queue(async () => {
+			if (this._isDisposed) {
+				return;
+			}
+			const capture = this.debugger.isAutomationActive && !this._view.getVisible();
+			if (capture === this._capturingFrames) {
+				return;
+			}
+			try {
+				if (capture) {
+					await this.debugger.sendCommand('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32 });
+				} else {
+					await this.debugger.sendCommand('Page.stopScreencast');
+				}
+				this._capturingFrames = capture;
+			} catch (error) {
+				if (!this._isDisposed) {
+					this.logService.warn(`Browser view failed to ${capture ? 'start' : 'stop'} frame capture`, error);
+				}
+			}
+		});
 	}
 
 	setAudiences(audiences: readonly IBrowserViewAudience[]): void {
@@ -831,6 +870,10 @@ export class BrowserView extends Disposable {
 	 * Update the layout bounds of this view
 	 */
 	layout(bounds: IBrowserViewBounds): void {
+		this._captureGate.applyChange(() => this._layout(bounds));
+	}
+
+	private _layout(bounds: IBrowserViewBounds): void {
 		if (this._currentWindow?.win?.id !== bounds.windowId) {
 			const newWindow = this._windowById(bounds.windowId);
 			if (newWindow) {
@@ -857,6 +900,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
+			void this._updateFrameCapture();
 		}
 	}
 
@@ -875,6 +919,11 @@ export class BrowserView extends Disposable {
 	 * Set the visibility of this view
 	 */
 	setVisible(visible: boolean): void {
+		// Hiding can't wait for a full-page screenshot: the page would cover what the workbench hides it for, like a menu.
+		this._captureGate.applyChange(() => this._setVisible(visible), visible);
+	}
+
+	private _setVisible(visible: boolean): void {
 		if (this._wantsVisibility === visible) {
 			return;
 		}
@@ -889,6 +938,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
+		void this._updateFrameCapture();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 
@@ -990,6 +1040,11 @@ export class BrowserView extends Disposable {
 	 * Capture a screenshot of this view
 	 */
 	async captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer> {
+		const fullPage = !!options?.fullPage && !options.screenRect && !options.pageRect;
+		return this._captureGate.capture(fullPage, () => this._captureScreenshot(fullPage, options));
+	}
+
+	private async _captureScreenshot(fullPage: boolean, options: IBrowserViewCaptureScreenshotOptions | undefined): Promise<VSBuffer> {
 		if (!this._view.getVisible()) {
 			// This ensures the webContents rendering pipeline is ready so background tabs can be captured too.
 			this._view.setVisible(true);
@@ -999,7 +1054,7 @@ export class BrowserView extends Disposable {
 		const quality = options?.quality ?? 80;
 		const format = options?.format ?? 'jpeg';
 
-		if (options?.fullPage && !options.screenRect && !options.pageRect) {
+		if (fullPage) {
 			return this._captureFullPageScreenshot(format, quality);
 		}
 
@@ -1127,8 +1182,6 @@ export class BrowserView extends Disposable {
 				// In theory, `clip` defaults to the full area when not explicitly passed, but in practice it doesn't work when
 				// the zoom level isn't 100, because it doesn't multiply the width and height by zoomFactor like we do here.
 				// Setting the clip explicitly, we can multiply by zoomFactor and thus work around this Chromium bug.
-				// Note that even with this workaround, we often see that the page isn't fully captured and might repeat
-				// visual content from the top at the bottom, instead of showing the bottom of the page.
 				// - Another sidenote: Currently the scrollbar width isn't accounted for. If a scrollbar exists, we should add the
 				//   vertical scrollbar's width and horizontal scrollbar's height to the clip dimensions, since the image is currently
 				//   clipped by that amount (this also happens when no clip parameter is provided; ideally it should be fixed upstream

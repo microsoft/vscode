@@ -84,11 +84,31 @@ const EXCLUDE_DIR_NAMES = new Set([
 	'node_modules',
 ]);
 
+/**
+ * Protocol extensions under `types/extensions/<name>/` that VS Code adopts
+ * into its typed AHP wrapper layer (`common/state/session*.ts`). Unlisted
+ * extensions in the upstream repo are skipped during sync.
+ */
+const ADOPTED_EXTENSIONS = new Set([
+	'ext-model-responses',
+]);
+
 const EXCLUDE_FILE_NAMES = new Set([
 	'tsconfig.json',
 	'message-checks.ts',
 	'index.ts', // protocol's public entry point — VS Code has its own re-export layout
 ]);
+
+function isExcludedPath(relPath: string): boolean {
+	const parts = relPath.split('/');
+	if (parts.some(part => EXCLUDE_DIR_NAMES.has(part))) {
+		return true;
+	}
+	if (parts[0] === 'extensions') {
+		return parts.length < 3 || !ADOPTED_EXTENSIONS.has(parts[1]);
+	}
+	return false;
+}
 
 /**
  * Walks `TYPES_DIR` recursively and yields `{ src, dest }` pairs (relative
@@ -103,7 +123,7 @@ function discoverSourceFiles(): { src: string; dest: string }[] {
 			.map(file => file.slice('types/'.length))
 			.filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts')
 				&& !EXCLUDE_FILE_NAMES.has(path.basename(file))
-				&& !file.split('/').some(part => EXCLUDE_DIR_NAMES.has(part)))
+				&& !isExcludedPath(file))
 			.sort((a, b) => a.localeCompare(b))
 			.map(file => ({ src: file, dest: file }));
 	}
@@ -116,6 +136,9 @@ function discoverSourceFiles(): { src: string; dest: string }[] {
 					continue;
 				}
 				const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+				if (relBase === 'extensions' && !ADOPTED_EXTENSIONS.has(entry.name)) {
+					continue;
+				}
 				walk(path.join(dir, entry.name), rel);
 			} else if (entry.isFile()) {
 				if (EXCLUDE_FILE_NAMES.has(entry.name)) {
@@ -128,6 +151,9 @@ function discoverSourceFiles(): { src: string; dest: string }[] {
 					continue;
 				}
 				const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+				if (isExcludedPath(rel)) {
+					continue;
+				}
 				results.push({ src: rel, dest: rel });
 			}
 		}

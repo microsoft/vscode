@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as nls from '../../../../nls.js';
-import { IAction } from '../../../../base/common/actions.js';
+import { getActionForAltMode, IAction } from '../../../../base/common/actions.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import * as dom from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
@@ -16,13 +16,16 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { selectBorder, selectBackground, asCssVariable } from '../../../../platform/theme/common/colorRegistry.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
-import { DisposableStore, IDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
-import { ADD_CONFIGURATION_ID } from './debugCommands.js';
+import { DisposableStore, IDisposable, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
+import { ADD_CONFIGURATION_ID, DEBUG_START_COMMAND_ID } from './debugCommands.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions, SelectActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { debugStart } from './debugIcons.js';
+import { debugContinue, debugStart } from './debugIcons.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
+import { OS } from '../../../../base/common/platform.js';
 import { defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import type { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
@@ -38,13 +41,15 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 
 	private container!: HTMLElement;
 	private start!: HTMLElement;
+	private readonly startHover = this._register(new MutableDisposable<IManagedHover>());
 	private configurationContainer!: HTMLElement;
 	private dropdownLabel: HTMLElement | undefined;
 	private dropdown!: ActionWidgetDropdown;
-	private debugOptions: { label: string; handler: (() => Promise<boolean>) }[] = [];
+	private currentStartAction: IAction | undefined;
+	private debugOptions: { label: string; description?: string; handler: (() => Promise<boolean>) }[] = [];
 	private toDispose: IDisposable[];
 	private selected = 0;
-	private providers: { label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig } | undefined> }[] = [];
+	private providers: { label: string; type: string; extensionId?: string; extensionDisplayName?: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; extensionId?: string } | undefined> }[] = [];
 
 	constructor(
 		private context: unknown,
@@ -78,6 +83,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		}));
 	}
 
+	override getActionToRun(event: dom.EventLike & { readonly altKey?: boolean; readonly shiftKey?: boolean }): IAction {
+		return getActionForAltMode(this.action, event);
+	}
+
 	override render(container: HTMLElement): void {
 		this.container = container;
 		container.classList.add('start-debug-action-item');
@@ -94,17 +103,39 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			}
 		});
 		this.start = dom.append(container, dom.$(ThemeIcon.asCSSSelector(debugStart)));
-		const title = this.keybindingService.appendKeybinding(this.action.label, this.action.id);
-		this.toDispose.push(this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.start, title));
 		this.start.setAttribute('role', 'button');
-		this._setAriaLabel(title);
+		const modifierKey = dom.ModifierKeyEmitter.getInstance();
+		const startIconClasses = ThemeIcon.asClassNameArray(debugStart).filter(className => className !== 'codicon');
+		const continueIconClasses = ThemeIcon.asClassNameArray(debugContinue).filter(className => className !== 'codicon');
+		const updateStartAction = () => {
+			const action = getActionForAltMode(this.action, modifierKey.keyStatus);
+			if (this.currentStartAction === action) {
+				return;
+			}
+
+			this.currentStartAction = action;
+			this.start.classList.remove(...startIconClasses, ...continueIconClasses);
+			this.start.classList.add(...(action === this.action ? startIconClasses : continueIconClasses));
+			const title = this.keybindingService.appendKeybinding(action.label, action.id);
+			const alternateTitle = action === this.action && this.action.alt
+				? `${title}\n[${UILabelProvider.modifierLabels[OS].altKey}] ${this.keybindingService.appendKeybinding(this.action.alt.label, this.action.alt.id)}`
+				: title;
+			if (this.startHover.value) {
+				this.startHover.value.update(alternateTitle);
+			} else {
+				this.startHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.start, alternateTitle);
+			}
+			this._setAriaLabel(title);
+		};
+		this.toDispose.push(modifierKey.event(updateStartAction));
+		updateStartAction();
 
 		this._register(Gesture.addTarget(this.start));
 		for (const event of [dom.EventType.CLICK, TouchEventType.Tap]) {
 			this.toDispose.push(dom.addDisposableListener(this.start, event, () => {
 				this.start.blur();
 				if (this.debugService.state !== State.Initializing) {
-					this.actionRunner.run(this.action, this.context);
+					this.actionRunner.run(getActionForAltMode(this.action, modifierKey.keyStatus), this.context);
 				}
 			}));
 		}
@@ -175,10 +206,8 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 
 		const configManager = this.debugService.getConfigurationManager();
 		const updateDynamicConfigs = () => configManager.getDynamicProviders().then(providers => {
-			if (providers.length !== this.providers.length) {
-				this.providers = providers;
-				this.updateOptions();
-			}
+			this.providers = providers;
+			this.updateOptions();
 		});
 
 		this.toDispose.push(configManager.onDidChangeConfigurationProviders(updateDynamicConfigs));
@@ -252,6 +281,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			actions.push({
 				id: `debug.config.${i}`,
 				label: option.label,
+				description: option.description,
 				tooltip: option.label,
 				class: undefined,
 				enabled: true,
@@ -260,7 +290,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 				run: async () => {
 					// Selection state and label are reconciled by updateOptions(),
 					// triggered by manager.onDidSelectConfiguration.
-					await option.handler();
+					const runWithoutDebugging = dom.ModifierKeyEmitter.getInstance().keyStatus.altKey;
+					if (await option.handler() && runWithoutDebugging) {
+						await this.commandService.executeCommand(DEBUG_START_COMMAND_ID, { noDebug: true });
+					}
 				}
 			});
 		}
@@ -278,7 +311,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		let lastGroup: string | undefined;
 		let groupOrder = 0;
 
-		const pushOption = (option: { label: string; handler: (() => Promise<boolean>) }, category: { label: string; order: number } | undefined) => {
+		const pushOption = (option: { label: string; description?: string; handler: (() => Promise<boolean>) }, category: { label: string; order: number } | undefined) => {
 			this.debugOptions.push(option);
 			this.optionCategories.push(category);
 		};
@@ -304,14 +337,15 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		});
 
 		// Only take 3 elements from the recent dynamic configurations to not clutter the dropdown
-		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type }) => {
+		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type, extensionId, extensionDisplayName }) => {
 			if (type === manager.selectedConfiguration.type && manager.selectedConfiguration.name === name) {
 				this.selected = this.debugOptions.length;
 			}
 			pushOption({
 				label: name,
+				description: extensionDisplayName,
 				handler: async () => {
-					await manager.selectConfiguration(undefined, name, undefined, { type });
+					await manager.selectConfiguration(undefined, name, undefined, { type, extensionId });
 					return true;
 				}
 			}, { label: 'recent-dynamic', order: 100 });
@@ -324,10 +358,11 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		this.providers.forEach(p => {
 			pushOption({
 				label: `${p.label}...`,
+				description: p.extensionDisplayName,
 				handler: async () => {
 					const picked = await p.pick();
 					if (picked) {
-						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type });
+						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type, extensionId: picked.extensionId });
 						return true;
 					}
 					return false;

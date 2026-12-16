@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-mJlW7V1HtPghR7DIVKkjtQB+P4WPEn1mv458ONAbG60=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-oEcqbZP+dKu4tos++MnToUo7/+xDtjdKLmde2eOmVhA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -211,9 +211,11 @@
 			}
 			::highlight(find-highlight) {
 				background-color: var(--vscode-editor-findMatchHighlightBackground);
+				color: var(--vscode-editor-findMatchHighlightForeground);
 			}
 			::highlight(current-find-highlight) {
 				background-color: var(--vscode-editor-findMatchBackground);
+				color: var(--vscode-editor-findMatchForeground);
 			}
 		}`;
 
@@ -782,18 +784,24 @@
 		let isHandlingScroll = false;
 
 		/**
-		 * @param {WheelEvent} event
+		 * @param {WheelEvent & { wheelDelta?: number; wheelDeltaX?: number; wheelDeltaY?: number }} event
 		 */
 		const handleWheel = (event) => {
 			if (isHandlingScroll) {
 				return;
 			}
 
+			// The legacy wheel deltas are in ticks of 120, which the host prefers over the pixel deltas, as for its own wheel events
 			hostMessaging.postMessage('did-scroll-wheel', {
+				shiftKey: event.shiftKey,
+				altKey: event.altKey,
 				deltaMode: event.deltaMode,
 				deltaX: event.deltaX,
 				deltaY: event.deltaY,
 				deltaZ: event.deltaZ,
+				wheelDelta: event.wheelDelta,
+				wheelDeltaX: event.wheelDeltaX,
+				wheelDeltaY: event.wheelDeltaY,
 				detail: event.detail,
 				type: event.type
 			});
@@ -1353,6 +1361,11 @@
 					return;
 				}
 				const contentDocument = assertIsDefined(target.contentDocument);
+				// A frame nested in the content handles edit commands itself while it has focus,
+				// and running them here would act on the content around it instead.
+				if (contentDocument.hasFocus() && /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(contentDocument.activeElement?.tagName ?? '')) {
+					return;
+				}
 				// Commands invoked from host menus run while focus is outside the webview, and browsers
 				// such as Chrome reject native clipboard commands in an unfocused document.
 				if (!contentDocument.hasFocus()) {

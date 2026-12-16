@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { DebugSession, ThreadStatusScheduler } from '../../browser/debugSession.js';
 import { RawDebugSession } from '../../browser/rawDebugSession.js';
 import { MockDebugAdapter } from '../common/mockDebug.js';
+import { DebugCompoundRoot } from '../../common/debugCompoundRoot.js';
 import { ExceptionBreakpoint } from '../../common/debugModel.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel } from './mockDebugModel.js';
@@ -262,5 +263,22 @@ suite('DebugSession - exception breakpoints', () => {
 			{ filterId: 'moded', mode: 'userUnhandled' },
 			{ filterId: 'both', condition: 'y', mode: 'always' },
 		]]);
+	});
+});
+
+suite('DebugSession - stopAll compound', () => {
+	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('disconnect stops the compound unless stopCompound is false', async () => {
+		const compoundRoot = new DebugCompoundRoot();
+		const session = ds.add(createTestSession(createMockDebugModel(ds), 'mockSession', { compoundRoot }));
+		let compoundStops = 0;
+		ds.add(compoundRoot.onDidSessionStop(() => compoundStops++));
+
+		await session.disconnect(false, false, false);
+		const afterSingle = compoundStops;
+		await session.disconnect();
+
+		assert.deepStrictEqual([afterSingle, compoundStops], [0, 1]);
 	});
 });

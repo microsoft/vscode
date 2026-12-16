@@ -293,6 +293,58 @@ suite('Webview shell messaging', () => {
 		]);
 	});
 
+	test('leaves edit commands to a frame nested in the content while it has focus', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const commandHandler = html.match(/hostMessaging\.onMessage\('execCommand',[\s\S]*?\r?\n\t{3}\}\);/)?.[0];
+		assert.ok(commandHandler);
+		// The frame keeps focus within the content after the window loses focus to a host menu.
+		const results = [true, false].map(hasFocus => {
+			const calls: string[] = [];
+			const iframe = upcastPartial<HTMLElement>({ tagName: 'IFRAME' });
+			const contentDocument = upcastPartial<Document>({
+				body: upcastPartial<HTMLElement>({}),
+				activeElement: iframe,
+				hasFocus: () => hasFocus,
+				getSelection: () => upcastPartial<Selection>({ rangeCount: 0, isCollapsed: true }),
+				execCommand: command => {
+					calls.push(command);
+					return true;
+				},
+			});
+			const contentWindow = upcastPartial<Window>({ focus: () => { calls.push('focus window'); } });
+			let execute: ((_event: undefined, command: string) => void) | undefined;
+			new Function('hostMessaging', 'getActiveFrame', 'assertIsDefined', 'lastFocusedElements', commandHandler)(
+				{ onMessage: (_channel: string, handler: typeof execute) => { execute = handler; } },
+				() => ({ contentDocument, contentWindow }),
+				<T>(value: T): T => value,
+				new WeakMap<Document, HTMLElement>(),
+			);
+			assert.ok(execute);
+			execute(undefined, 'selectAll');
+			return calls;
+		});
+
+		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
+	});
+
+	test('forwards wheel ticks alongside pixel deltas unless the frame is scrolling', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const handler = html.match(/const handleWheel = \(event\) => \{[\s\S]*?\r?\n\t{2}\};/)?.[0];
+		assert.ok(handler);
+		const posted: unknown[] = [];
+		const hostMessaging = { postMessage: (channel: string, data: unknown) => posted.push({ channel, data }) };
+		const tick = { type: 'wheel', shiftKey: true, altKey: true, deltaMode: 0, deltaX: 0, deltaY: 100, deltaZ: 0, wheelDelta: -120, wheelDeltaX: 0, wheelDeltaY: -120, detail: 0 };
+		const handle = new Function('hostMessaging', 'isHandlingScroll', 'event', `${handler}\nhandleWheel(event);`);
+		handle(hostMessaging, true, tick);
+		assert.deepStrictEqual(posted, []);
+		handle(hostMessaging, false, tick);
+		assert.deepStrictEqual(posted, [{ channel: 'did-scroll-wheel', data: tick }]);
+	});
+
 	test('matches the preload script CSP hash', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');

@@ -402,7 +402,7 @@ suite('TunnelAgentHostConnector', () => {
 	});
 
 	test('reports throttled relay activity while a message is still arriving', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 		const socket = new FakeSocket();
 		const { connector } = createConnector(
 			{ tunnelId: 'downloading', clusterId: 'cluster', labels: ['protocolv5'] },

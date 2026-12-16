@@ -397,14 +397,17 @@ export class TestSessionDatabase implements ISessionDatabase {
 
 	async getTurnUsages(): Promise<Map<string, string>> { return new Map(this._turnUsages); }
 
-	async getTurnMetadata(key: string): Promise<Map<string, string>> {
+	async getTurnMetadata(key: string, turnOrEventId?: string): Promise<Map<string, string>> {
 		const foreignTurnIds = this._getForeignTurnIds();
 		const result = new Map<string, string>();
 		for (const turnId of this._turns) {
+			const eventId = this._turnEventIds.get(turnId);
+			if (turnOrEventId !== undefined && turnOrEventId !== turnId && turnOrEventId !== eventId) {
+				continue;
+			}
 			const value = this._turnMetadata.get(turnId)?.get(key);
 			if (value !== undefined && !foreignTurnIds.has(turnId)) {
 				result.set(turnId, value);
-				const eventId = this._turnEventIds.get(turnId);
 				if (eventId !== undefined) {
 					result.set(eventId, value);
 				}
@@ -971,13 +974,13 @@ export function createNoopGitStateService(): IAgentHostGitStateService {
 		_serviceBrand: undefined,
 		onDidRefreshSessionGitState: Event.None,
 		onDidChangeSessionGitHubState: Event.None,
-		refreshSessionGitState: async (_sessionKey: string, _workingDirectory?: URI) => { },
+		refreshSessionGitState: async (_sessionKey: string) => { },
 		getMaterializedWorktreeMeta: (_sessionKey: string, _branchName: string) => undefined,
 		setFolderGitState: async () => { },
 		resolveSessionBaseBranchRef: async (_sessionKey: string) => undefined,
 		setSessionGitHubState: async (_sessionKey: string, _state: ISessionGitHubState) => { },
 		recordSessionMerge: async (_sessionKey: string, _commit: string) => { },
-		attachSessionGitHubPullRequest: async (_sessionKey: string, _workingDirectory?: URI) => { },
+		attachSessionGitHubPullRequest: async (_sessionKey: string) => { },
 	};
 }
 
