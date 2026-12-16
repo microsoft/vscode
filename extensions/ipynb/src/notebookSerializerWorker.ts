@@ -5,7 +5,7 @@
 
 import { parentPort } from 'worker_threads';
 import { serializeNotebookToString } from './serializers';
-import { toSerializedError, type NotebookSerializerWorkerResponse } from './common';
+import { hasKey, toSerializedError, type NotebookSerializerWorkerResponse } from './common';
 import type { NotebookData } from 'vscode';
 
 
@@ -19,7 +19,8 @@ if (parentPort) {
 			} catch (error) {
 				response = { id, error: toSerializedError(error) };
 			}
-			parentPort.postMessage(response);
+			const transfer = hasKey(response, { data: true }) ? [response.data.buffer] : [];
+			parentPort.postMessage(response, transfer);
 		}
 	});
 }

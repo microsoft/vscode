@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { serializeNotebookToString } from './serializers';
-import { toSerializedError, type NotebookSerializerWorkerResponse } from './common';
+import { hasKey, toSerializedError, type NotebookSerializerWorkerResponse } from './common';
 import type { NotebookData } from 'vscode';
 
 onmessage = (e) => {
@@ -16,5 +16,6 @@ onmessage = (e) => {
 	} catch (error) {
 		response = { id: data.id, error: toSerializedError(error) };
 	}
-	postMessage(response);
+	const transfer = hasKey(response, { data: true }) ? [response.data.buffer] : [];
+	postMessage(response, { transfer });
 };

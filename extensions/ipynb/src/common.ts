@@ -117,7 +117,7 @@ export interface SerializedError {
  * The response a notebook serializer worker posts for a single serialization request.
  */
 export type NotebookSerializerWorkerResponse =
-	| { readonly id: string; readonly data: Uint8Array }
+	| { readonly id: string; readonly data: Uint8Array<ArrayBuffer> }
 	| { readonly id: string; readonly error: SerializedError };
 
 export function toSerializedError(error: unknown): SerializedError {
