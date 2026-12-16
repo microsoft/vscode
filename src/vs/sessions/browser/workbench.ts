@@ -244,6 +244,12 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	 */
 	toggleSessionsList(): boolean;
 
+	/** Whether the Sessions list is hidden only because the side pane opened, so closing the side pane shows it again. */
+	isSessionsListHiddenForSidePane(): boolean;
+
+	/** Whether the side pane is closed only because the Sessions list took its place, so hiding the list reopens it. */
+	isSidePaneHiddenForSessionsList(): boolean;
+
 	/**
 	 * Which of its two widths a side pane showing editor content has: the chat beside a wide side pane keeps the share
 	 * of their width that the user last set, else 30% and at least 420px, and a narrow side pane gets that width.
@@ -2933,6 +2939,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	setAutoHideSessionsList(enabled: boolean): void {
 		this._autoHideSessionsList = enabled;
+	}
+
+	isSessionsListHiddenForSidePane(): boolean {
+		return this._sidebarHiddenForSidePane;
+	}
+
+	isSidePaneHiddenForSessionsList(): boolean {
+		return this._sidePaneHiddenForSidebar && this._isSessionsListLinkedToSidePane();
 	}
 
 	toggleSessionsList(): boolean {

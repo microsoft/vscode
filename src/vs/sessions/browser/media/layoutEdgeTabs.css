@@ -16,10 +16,9 @@
 	display: none;
 }
 
+/* The pill around the vertical toolbar of a tab. */
 .monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab {
 	position: absolute;
-	display: flex;
-	flex-direction: column;
 	width: 14px;
 	box-sizing: border-box;
 	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
@@ -29,70 +28,60 @@
 	pointer-events: auto;
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	height: 20px;
-	margin: 0;
-	padding: 0;
-	border: none;
-	border-radius: inherit;
-	background: none;
-	color: var(--vscode-icon-foreground);
-	cursor: pointer;
+/* A block, so that no line box adds space below the last segment. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .monaco-action-bar.vertical .actions-container {
+	display: block;
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment + .sessions-layout-edge-tab-segment {
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item + .action-item {
 	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
 }
 
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label {
+	position: relative;
+	justify-content: center;
+	width: auto;
+	height: 20px;
+	padding: 0;
+	border-radius: 0;
+	font-size: var(--vscode-codiconFontSize-compact);
+	color: var(--vscode-icon-foreground);
+}
+
 /* Round only the outer corners of a split tab's segments. */
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:not(:last-child) {
-	border-bottom-left-radius: 0;
-	border-bottom-right-radius: 0;
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item:first-child .action-label {
+	border-top-left-radius: var(--vscode-cornerRadius-circle);
+	border-top-right-radius: var(--vscode-cornerRadius-circle);
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:not(:first-child) {
-	border-top-left-radius: 0;
-	border-top-right-radius: 0;
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item:last-child .action-label {
+	border-bottom-left-radius: var(--vscode-cornerRadius-circle);
+	border-bottom-right-radius: var(--vscode-cornerRadius-circle);
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:hover {
+/* The workbench styles the hover of horizontal toolbars only. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-segment:active {
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label:active {
 	background-color: var(--vscode-toolbar-activeBackground);
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon {
-	display: flex;
-	pointer-events: none;
-}
-
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon {
-	font-size: var(--vscode-codiconFontSize-compact);
-}
-
 /* An arrow to a bar: the bar stands for the window edge that the boundary moves to. */
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge {
-	position: relative;
-}
-
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge::after {
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge::after {
 	content: '';
 	position: absolute;
-	top: 2px;
-	bottom: 2px;
+	top: 6px;
+	bottom: 6px;
 	width: var(--vscode-strokeThickness);
 	background-color: currentColor;
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge.left::after {
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.left::after {
 	left: 1px;
 }
 
-.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge.right::after {
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.right::after {
 	right: 1px;
 }

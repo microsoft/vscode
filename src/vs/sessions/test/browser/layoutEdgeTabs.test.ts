@@ -12,10 +12,17 @@ import { toDisposable } from '../../../base/common/lifecycle.js';
 import { constObservable } from '../../../base/common/observable.js';
 import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { IMenuService } from '../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
-import { NullHoverService } from '../../../platform/hover/test/browser/nullHoverService.js';
+import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
+import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { MockContextKeyService, MockKeybindingService } from '../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../../workbench/services/layout/browser/layoutService.js';
@@ -26,27 +33,33 @@ import { IAgentWorkbenchLayoutService, SidePaneWidth } from '../../browser/workb
 suite('Sessions - Layout edge tabs', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('chevrons move a boundary one step and arrows to a bar move the side pane boundary to a window edge, with links where the Sessions list follows', () => {
+	test('chevrons move a boundary one step and arrows to a bar move the side pane boundary to a window edge, with links where the layout keeps them', () => {
 		const describe = (tab: ILayoutEdgeTab | undefined) => tab ? `${tab.edge ? 'edge' : 'boundary'}: ${tab.segments.map(segment => segment.action + (segment.linked ? ' (linked)' : '')).join(', ')}` : 'none';
 		const tabs = (state: Partial<ILayoutEdgeTabsState>) => {
-			const { left, right } = getLayoutEdgeTabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneShowsEditor: false, sidePaneMaximized: false, sidePaneWidth: undefined, linked: false, ...state });
+			const { left, right } = getLayoutEdgeTabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneShowsEditor: false, sidePaneMaximized: false, sidePaneWidth: undefined, linked: false, sessionsListHiddenForSidePane: false, sidePaneHiddenForSessionsList: false, ...state });
 			return { left: describe(left), right: describe(right) };
 		};
+		const sidePane = { sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, linked: true } as const;
 
 		assert.deepStrictEqual({
 			sessionsListAndChat: tabs({}),
 			sessionsListAndChatLinked: tabs({ linked: true }),
-			wideSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneWidth: 'wide', linked: true }),
-			narrowSidePaneLinked: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneWidth: 'narrow', linked: true }),
+			sessionsListInPlaceOfSidePane: tabs({ linked: true, sidePaneHiddenForSessionsList: true }),
+			wideSidePaneInPlaceOfSessionsList: tabs({ ...sidePane, sidePaneWidth: 'wide', sessionsListHiddenForSidePane: true }),
+			narrowSidePaneInPlaceOfSessionsList: tabs({ ...sidePane, sidePaneWidth: 'narrow', sessionsListHiddenForSidePane: true }),
+			sidePaneWithSessionsListHiddenByUser: tabs({ ...sidePane, sidePaneWidth: 'wide' }),
 			detailsOnly: tabs({ sidePaneVisible: true, linked: true }),
-			maximizedSidePane: tabs({ sessionsListVisible: false, sidePaneVisible: true, sidePaneShowsEditor: true, sidePaneMaximized: true, linked: true }),
+			maximizedSidePane: tabs({ ...sidePane, sidePaneMaximized: true, sessionsListHiddenForSidePane: true }),
 		}, {
 			sessionsListAndChat: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel, openSidePanelMaximized' },
 			sessionsListAndChatLinked: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel (linked), openSidePanelMaximized' },
-			wideSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenChat, closeSidePanel (linked)' },
-			narrowSidePaneLinked: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenSidePanel, closeSidePanel (linked)' },
+			sessionsListInPlaceOfSidePane: { left: 'boundary: hideSessionsList (linked)', right: 'edge: openSidePanel (linked), openSidePanelMaximized' },
+			wideSidePaneInPlaceOfSessionsList: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenChat, closeSidePanel (linked)' },
+			narrowSidePaneInPlaceOfSessionsList: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenSidePanel, closeSidePanel (linked)' },
+			// Closing the side pane leaves a Sessions list hidden that the user hid.
+			sidePaneWithSessionsListHiddenByUser: { left: 'edge: showSessionsList (linked)', right: 'boundary: maximizeSidePanel, widenChat, closeSidePanel' },
 			detailsOnly: { left: 'boundary: hideSessionsList', right: 'boundary: closeSidePanel' },
-			maximizedSidePane: { left: 'none', right: 'edge: restoreSidePanel, closeSidePanel' },
+			maximizedSidePane: { left: 'none', right: 'edge: restoreSidePanel, closeSidePanel (linked)' },
 		});
 	});
 
@@ -82,12 +95,15 @@ suite('Sessions - Layout edge tabs', () => {
 					case Parts.SIDEBAR_PART: return state.sessionsListVisible;
 					case Parts.SESSIONS_PART: return !state.sidePaneMaximized;
 					case Parts.EDITOR_PART: return state.sidePaneShowsEditor;
+					case Parts.CUSTOM_VIEW_GRID_PART: return false;
 					default: return true;
 				}
 			}
 			override isSidePaneVisible(): boolean { return state.sidePaneVisible; }
 			override getSidePaneWidth(): SidePaneWidth | undefined { return state.sidePaneWidth; }
 			override isEditorMaximized(): boolean { return state.sidePaneMaximized; }
+			override isSessionsListHiddenForSidePane(): boolean { return false; }
+			override isSidePaneHiddenForSessionsList(): boolean { return false; }
 		};
 		const commandService = new class extends mock<ICommandService>() {
 			override executeCommand<R>(commandId: string, ...args: unknown[]): Promise<R | undefined> {
@@ -97,17 +113,28 @@ suite('Sessions - Layout edge tabs', () => {
 		};
 		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
-		const tabs = disposables.add(new LayoutEdgeTabs(container, layoutService, configurationService, new MockContextKeyService(), commandService, NullHoverService, new MockKeybindingService()));
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentWorkbenchLayoutService, layoutService);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(ICommandService, commandService);
+		instantiationService.stub(IKeybindingService, new MockKeybindingService());
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
+		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() { });
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
+		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container));
 		const [leftTab, rightTab] = container.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab');
 		return { tabs, parts, state, calls, configurationService, leftTab, rightTab };
 	}
+
+	const segmentSelector = '.action-label';
 
 	test('places each tab on its boundary of the chat, or at an edge of the chat while the part beyond it is hidden, at the chosen position', async () => {
 		const { tabs, parts, state, configurationService, leftTab, rightTab } = createTabs();
 		const describe = (tab: HTMLElement) => tab.classList.contains('hidden') ? 'hidden' : ({
 			left: tab.style.left,
 			top: tab.style.top,
-			segments: [...tab.querySelectorAll('.sessions-layout-edge-tab-segment')].map(segment => segment.getAttribute('aria-label')),
+			segments: [...tab.querySelectorAll(segmentSelector)].map(segment => segment.getAttribute('aria-label')),
 		});
 		const placed = async (position: LayoutEdgeTabsPosition) => {
 			await configurationService.setUserConfiguration(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, position);
@@ -152,7 +179,7 @@ suite('Sessions - Layout edge tabs', () => {
 			},
 			sessionsListAndChatLinked: {
 				left: { left: '273px', top: '310px', segments: ['Hide Sessions List'] },
-				right: { left: '986px', top: '300px', segments: ['Open Side Panel. Linked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Side Panel Maximized'] },
+				right: { left: '986px', top: '300px', segments: ['Open Side Panel\nLinked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Side Panel Maximized'] },
 			},
 			maximized: {
 				left: 'hidden',
@@ -164,7 +191,7 @@ suite('Sessions - Layout edge tabs', () => {
 	test('runs the layout command of each segment', async () => {
 		const { tabs, state, calls, rightTab } = createTabs();
 		const clickSegment = async (index: number) => {
-			rightTab.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab-segment')[index].click();
+			rightTab.querySelectorAll<HTMLElement>(segmentSelector)[index].click();
 			await timeout(0);
 		};
 
