@@ -74,6 +74,10 @@ suite('Debug - Utils', () => {
 		// ...but not calls, which could have side effects, or unbalanced parentheses
 		assert.deepStrictEqual(getExactExpressionStartAndEnd('foo(a).b', 8, 8), { start: 7, end: 8 });
 		assert.deepStrictEqual(getExactExpressionStartAndEnd('(foo()).b', 9, 9), { start: 8, end: 9 });
+		assert.deepStrictEqual(getExactExpressionStartAndEnd('(a = other).b', 13, 13), { start: 12, end: 13 });
+		assert.deepStrictEqual(getExactExpressionStartAndEnd('(a++).b', 7, 7), { start: 6, end: 7 });
+		assert.deepStrictEqual(getExactExpressionStartAndEnd('fn?.(a).b', 9, 9), { start: 8, end: 9 });
+		assert.deepStrictEqual(getExactExpressionStartAndEnd('$(a).b', 6, 6), { start: 5, end: 6 });
 		assert.deepStrictEqual(getExactExpressionStartAndEnd('a)).b', 5, 5), { start: 4, end: 5 });
 	});
 

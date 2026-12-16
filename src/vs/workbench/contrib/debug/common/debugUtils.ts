@@ -85,6 +85,31 @@ export function isDebuggerMainContribution(dbg: IDebuggerContribution) {
 	return dbg.type && (dbg.label || dbg.program || dbg.runtime);
 }
 
+function isSideEffectFreeHoverExpression(expression: string): boolean {
+	let candidate = expression.trim();
+	while (candidate.startsWith('(') && candidate.endsWith(')')) {
+		let depth = 0;
+		let closesAtEnd = false;
+		for (let i = 0; i < candidate.length; i++) {
+			if (candidate[i] === '(') {
+				depth++;
+			} else if (candidate[i] === ')') {
+				depth--;
+				if (depth === 0) {
+					closesAtEnd = i === candidate.length - 1;
+					break;
+				}
+			}
+		}
+		if (!closesAtEnd) {
+			break;
+		}
+		candidate = candidate.substring(1, candidate.length - 1).trim();
+	}
+
+	return /^[$_\p{ID_Start}][$\p{ID_Continue}]*(?:(?:\?\.|\.)[$\p{ID_Start}][$\p{ID_Continue}]*)*$/u.test(candidate);
+}
+
 /**
  * Note- uses 1-indexed numbers
  */
@@ -118,8 +143,7 @@ export function getExactExpressionStartAndEnd(lineContent: string, looseStart: n
 		}
 	}
 
-	// Include a parenthesized group right before a member access, e.g. `(a).length`. Calls such as
-	// `foo(a).length` or `(foo()).length` are not included, to avoid evaluating side effects on hover.
+	// Include safe parenthesized member receivers such as `(a).length`.
 	if (matchingExpression && /^\??\./.test(matchingExpression) && lineContent[startOffset - 2] === ')') {
 		let groupStart = startOffset - 2;
 		for (let depth = 0; groupStart >= 0; groupStart--) {
@@ -129,7 +153,8 @@ export function getExactExpressionStartAndEnd(lineContent: string, looseStart: n
 			}
 		}
 		const group = lineContent.substring(groupStart, startOffset - 1);
-		if (groupStart >= 0 && !/[\w\p{L})\]]$/u.test(lineContent.substring(0, groupStart).trimEnd()) && !/[\w\p{L})\]]\s*\(/u.test(group)) {
+		const precedingCharacter = lineContent.substring(0, groupStart).trimEnd().slice(-1);
+		if (groupStart >= 0 && !/[$\p{ID_Continue}.)\]]/u.test(precedingCharacter) && isSideEffectFreeHoverExpression(group)) {
 			matchingExpression = group + matchingExpression;
 			startOffset = groupStart + 1;
 		}
