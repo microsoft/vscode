@@ -13,6 +13,7 @@ import { IRange } from '../../../../../editor/common/core/range.js';
 import { Comment, CommentReaction, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { CommentService, ICommentController, ICommentInfo, ICommentService } from '../../browser/commentService.js';
 import { CommentThreadsView } from '../../browser/commentThreadsView.js';
 
@@ -43,9 +44,11 @@ suite('CommentThreadsView', () => {
 		}();
 	}
 
-	function createView() {
+	function createView(pickLabel?: string) {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService({}, disposables);
+		const picked: string[][] = [];
+		instantiationService.stub(IQuickInputService, 'pick', async (items: IQuickPickItem[]) => { picked.push(items.map(item => item.label)); return items.find(item => item.label === pickLabel); });
 		const service = disposables.add(instantiationService.createInstance(CommentService));
 		instantiationService.stub(ICommentService, service);
 		service.enableCommenting(true);
@@ -81,7 +84,7 @@ suite('CommentThreadsView', () => {
 			}
 		});
 		const view = disposables.add(instantiationService.createInstance(CommentThreadsView, resource));
-		return { view, submitted, toggled, service, threads, templateRanges };
+		return { view, submitted, toggled, service, threads, templateRanges, picked };
 	}
 
 	test('shows the threads that have comments, with the reply action of their controller', async () => {
@@ -154,5 +157,35 @@ suite('CommentThreadsView', () => {
 
 		await assert.rejects(() => view.runAction('test::gone:reply:0', 'Draft'));
 		assert.deepStrictEqual(submitted, []);
+	});
+
+	test('reveals a thread that is requested to be revealed, also once its controller shows it', async () => {
+		const { view, service, threads } = createView();
+		await Event.toPromise(view.onDidChange);
+		const revealed: string[] = [];
+		store.add(view.onDidRevealThread(id => revealed.push(id)));
+
+		service.requestRevealThread({ resource, threadId: 'reviewed' });
+		service.requestRevealThread({ resource: URI.parse('file:///other.md'), threadId: 'reviewed' });
+		view.revealThread('later');
+		const later = createThread('later', [{ uniqueIdInThread: 1, body: 'Soon', userName: 'Ben' }]);
+		threads.push(later);
+		const update = Event.toPromise(view.onDidChange);
+		service.updateComments('test', { added: [later], removed: [], changed: [], pending: [] });
+		await update;
+
+		assert.deepStrictEqual(revealed, ['test::reviewed', 'test::later']);
+	});
+
+	test('offers a target for comments that no controller shows next to the controllers', async () => {
+		const { view, submitted, picked } = createView('Feedback');
+		await Event.toPromise(view.onDidChange);
+		const created: string[] = [];
+		const target = { label: 'Feedback', create: (_range: IRange, text: string) => created.push(text) };
+
+		await view.createThread(range, 'Picked', target);
+		await view.createThread({ startLineNumber: 9, startColumn: 1, endLineNumber: 9, endColumn: 2 }, 'Only target', target);
+
+		assert.deepStrictEqual({ picked, created, submitted }, { picked: [['Test', 'Feedback']], created: ['Picked', 'Only target'], submitted: [] });
 	});
 });

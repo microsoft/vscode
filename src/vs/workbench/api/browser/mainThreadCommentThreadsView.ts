@@ -46,7 +46,13 @@ class ResourceCommentThreads extends Disposable {
 		this._register(this._agentComments.onDidChangeComments(() => this._onDidChange.fire()));
 		this._register(this._view.onDidRevealThread(id => this._onDidRevealThread.fire(id)));
 		this._register(this._agentComments.onDidRevealComment(event => {
-			if (isEqual(event.resource, _resource)) {
+			if (!isEqual(event.resource, _resource)) {
+				return;
+			}
+			// A comment controller that shows the comments gives its threads the ids of the comments.
+			if (this._agentComments.isShownByCommentController(_resource)) {
+				this._view.revealThread(event.id);
+			} else {
 				this._onDidRevealThread.fire(AGENT_COMMENT_THREAD_ID_PREFIX + event.id);
 			}
 		}));
@@ -86,11 +92,11 @@ class ResourceCommentThreads extends Disposable {
 	}
 
 	async createThread(range: IRange, text: string): Promise<void> {
-		if (!this._view.snapshot.canCreateThread && this._agentComments.acceptsComments(this._resource)) {
-			this._agentComments.addComment(this._resource, range, text);
-			return;
-		}
-		await this._view.createThread(range, text);
+		const takesAgentComments = this._agentComments.acceptsComments(this._resource) && !this._agentComments.isShownByCommentController(this._resource);
+		await this._view.createThread(range, text, takesAgentComments ? {
+			label: localize('agentFeedbackCreationTarget', "Feedback"),
+			create: (range, text) => this._agentComments.addComment(this._resource, range, text),
+		} : undefined);
 	}
 
 	async runAction(actionId: string, text: string | undefined): Promise<void> {

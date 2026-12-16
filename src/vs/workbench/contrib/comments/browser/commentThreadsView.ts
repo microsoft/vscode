@@ -35,6 +35,12 @@ interface IReplyAction {
 
 const TEMPLATE_TIMEOUT_MS = 10_000;
 
+/** Takes new comments that no comment controller shows. */
+export interface ICommentThreadsViewCreationTarget {
+	readonly label: string;
+	create(range: IRange, text: string): void;
+}
+
 /**
  * The comment threads that all comment controllers show for a document, for an editor that renders the document
  * itself (such as a custom editor) rather than in a code editor. Threads come with the actions that the comment
@@ -59,6 +65,10 @@ export class CommentThreadsView extends Disposable {
 	private _updateSequence = 0;
 	private readonly _bodyRenderer: CommentBodyRenderer;
 	private _renderedBodyKeys = new Set<string>();
+	/** The view ids of the threads, by the ids that their controllers give them. */
+	private _threadIdsByControllerThreadId = new Map<string, string[]>();
+	/** A thread to reveal once a controller shows it. */
+	private _pendingRevealThreadId: string | undefined;
 
 	constructor(
 		readonly resource: URI,
@@ -77,6 +87,11 @@ export class CommentThreadsView extends Disposable {
 		this._register(this._commentService.onDidSetDataProvider(scheduleUpdate));
 		this._register(this._commentService.onDidDeleteDataProvider(scheduleUpdate));
 		this._register(this._commentService.onDidChangeCommentingEnabled(scheduleUpdate));
+		this._register(this._commentService.onDidRequestRevealThread(request => {
+			if (isEqual(request.resource, this.resource)) {
+				this.revealThread(request.threadId);
+			}
+		}));
 		// Actions depend on menus, which extensions contribute as they activate.
 		this._register(MenuRegistry.onDidChangeMenu(e => {
 			if ([MenuId.CommentThreadTitle, MenuId.CommentThreadActions, MenuId.CommentThreadAdditionalActions, MenuId.CommentTitle, MenuId.CommentActions].some(id => e.has(id))) {
@@ -84,6 +99,18 @@ export class CommentThreadsView extends Disposable {
 			}
 		}));
 		this._update();
+	}
+
+	/**
+	 * Reveals the threads with the id that their comment controller gives them, as soon as they are shown when they aren't
+	 * yet.
+	 */
+	revealThread(controllerThreadId: string): void {
+		const ids = this._threadIdsByControllerThreadId.get(controllerThreadId);
+		this._pendingRevealThreadId = ids ? undefined : controllerThreadId;
+		for (const id of ids ?? []) {
+			this._onDidRevealThread.fire(id);
+		}
 	}
 
 	/**
@@ -101,9 +128,10 @@ export class CommentThreadsView extends Disposable {
 	/**
 	 * Starts a thread with a first comment, the way the primary action of a new thread in a code editor would: a
 	 * comment controller that takes comments at the range creates a new (template) thread, and its first reply action
-	 * submits the comment. The user picks the controller when there are several.
+	 * submits the comment. The user picks the controller when there are several, or `additionalTarget`, which takes
+	 * comments that no comment controller shows.
 	 */
-	async createThread(range: IRange, text: string): Promise<void> {
+	async createThread(range: IRange, text: string, additionalTarget?: ICommentThreadsViewCreationTarget): Promise<void> {
 		// Like the code editor: a selection is clipped to the commenting range it intersects; a controller that only
 		// takes comments on the whole file gets a whole-file thread.
 		const candidates = this._infos.flatMap((info): { readonly info: ICommentInfo; readonly range: IRange | undefined }[] => {
@@ -113,9 +141,18 @@ export class CommentThreadsView extends Disposable {
 			}
 			return info.commentingRanges.fileComments ? [{ info, range: undefined }] : [];
 		});
-		const candidate = candidates.length > 1
-			? (await this._quickInputService.pick(candidates.map(candidate => ({ label: candidate.info.label ?? candidate.info.uniqueOwner, candidate })), { placeHolder: localize('pickCommentController', "Select Comment Provider") }))?.candidate
-			: candidates[0];
+		const picks = [
+			...candidates.map(candidate => ({ label: candidate.info.label ?? candidate.info.uniqueOwner, candidate, additional: false })),
+			...(additionalTarget ? [{ label: additionalTarget.label, candidate: undefined, additional: true }] : []),
+		];
+		const pick = picks.length > 1
+			? await this._quickInputService.pick(picks, { placeHolder: localize('pickCommentController', "Select Comment Provider") })
+			: picks[0];
+		if (pick?.additional) {
+			additionalTarget!.create(range, text);
+			return;
+		}
+		const candidate = pick?.candidate;
 		if (!candidate) {
 			return;
 		}
@@ -182,6 +219,7 @@ export class CommentThreadsView extends Disposable {
 		this._threadListeners.clear();
 		this._actions = new Map();
 		this._renderedBodyKeys = new Set();
+		this._threadIdsByControllerThreadId = new Map();
 		const threads: ICommentThreadsViewThread[] = [];
 		for (const info of infos) {
 			const controller = this._commentService.getCommentController(info.uniqueOwner);
@@ -191,7 +229,9 @@ export class CommentThreadsView extends Disposable {
 					continue;
 				}
 				this._listenToThread(thread, info.uniqueOwner);
-				threads.push(this._toThread(info.uniqueOwner, controller, thread));
+				const viewThread = this._toThread(info.uniqueOwner, controller, thread);
+				threads.push(viewThread);
+				this._threadIdsByControllerThreadId.set(thread.threadId, [...this._threadIdsByControllerThreadId.get(thread.threadId) ?? [], viewThread.id]);
 			}
 		}
 		this._bodyRenderer.retain(this._renderedBodyKeys);
@@ -200,6 +240,9 @@ export class CommentThreadsView extends Disposable {
 			canCreateThread: infos.some(info => info.commentingRanges.fileComments || info.commentingRanges.ranges.length > 0),
 		};
 		this._onDidChange.fire();
+		if (this._pendingRevealThreadId !== undefined && this._threadIdsByControllerThreadId.has(this._pendingRevealThreadId)) {
+			this.revealThread(this._pendingRevealThreadId);
+		}
 	}
 
 	private _listenToThread(thread: CommentThread<IRange>, owner: string): void {
