@@ -809,7 +809,7 @@ export class RawDebugSession implements IDisposable {
 			result = new errors.ErrorNoTelemetry(userMessage);
 		}
 
-		// `showUser` alone decides whether the error is shown beyond the UI that made the request; a `url` only adds an action.
+		// For DAP notifications, `showUser` controls visibility; a `url` only adds an action.
 		// Requests sent with `showErrors: false` (initialize, launch/attach) leave showing it to the caller, which honors `showUser`.
 		(result as { showUser?: boolean }).showUser = error?.showUser;
 		if (showErrors && error?.showUser) {

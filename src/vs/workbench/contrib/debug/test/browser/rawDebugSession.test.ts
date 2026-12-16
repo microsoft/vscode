@@ -103,4 +103,36 @@ suite('RawDebugSession', () => {
 			]
 		});
 	});
+
+	test('setBreakpoints error preserves showUser and url action', async () => {
+		const shown: string[] = [];
+		const { debugAdapter, session } = createTestObjects(upcastPartial<INotificationService>({
+			error: (e: Error) => { shown.push(`${e.message} [${isErrorWithActions(e) ? e.actions.map(a => a.label).join() : ''}]`); }
+		}));
+		debugAdapter.sendResponseBody = request => {
+			const response: DebugProtocol.Response = {
+				seq: 1,
+				type: 'response',
+				request_seq: request.seq,
+				command: request.command,
+				success: false,
+				body: { error: { id: 1, format: 'Breakpoint failed', showUser: true, url: 'https://example.com', urlLabel: 'Docs' } }
+			};
+			debugAdapter.acceptMessage(response);
+		};
+
+		const error = await session.setBreakpoints({ source: { name: 'app.ts' }, lines: [], breakpoints: [], sourceModified: false }).catch(error => error);
+
+		assert.deepStrictEqual({
+			shown,
+			message: error.message,
+			showUser: error.showUser,
+			actions: isErrorWithActions(error) ? error.actions.map(action => action.label) : []
+		}, {
+			shown: ['Breakpoint failed [Docs]'],
+			message: 'Breakpoint failed',
+			showUser: true,
+			actions: ['Docs']
+		});
+	});
 });
