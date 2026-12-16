@@ -224,11 +224,13 @@ export class ConfigurationManager implements IConfigurationManager {
 			return acc;
 		}, new Map<string, string | undefined>());
 
+		const registeredProviderTypes = new Set<string>();
 		for (const configProvider of this.configProviders) {
 			if (configProvider.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic) {
-				if (configProvider.extensionId || !debugDynamicExtensionsTypes.has(configProvider.type)) {
+				if (!registeredProviderTypes.has(configProvider.type) && (configProvider.extensionId || !debugDynamicExtensionsTypes.has(configProvider.type))) {
 					debugDynamicExtensionsTypes.set(configProvider.type, configProvider.extensionId);
 				}
+				registeredProviderTypes.add(configProvider.type);
 			}
 		}
 
