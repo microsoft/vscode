@@ -1810,7 +1810,7 @@ export class AgentSideEffects extends Disposable {
 				this._logService.warn(`[AgentSideEffects] Rejecting permission without an active turn: toolCallId=${e.state.toolCallId}`);
 			}
 			this._toolCallAgents.delete(toolCallKey);
-			agent.respondToPermissionRequest(e.state.toolCallId, approved, { decisionSource: approved ? 'host_policy' : 'unattended_fallback' });
+			agent.respondToPermissionRequest(e.state.toolCallId, approved, approved ? { decisionSource: 'host_policy', confirmed: autoApproval } : { decisionSource: 'unattended_fallback' });
 			return;
 		}
 		if (clientShouldAutoApprove) {
@@ -1818,7 +1818,7 @@ export class AgentSideEffects extends Disposable {
 			effective = { ...e, state: { ...e.state, _meta: { ...toolCall?._meta, ...e.state._meta, ...toToolCallMeta({ autoApproveBySetting: true }) } } };
 		} else if (autoApproval !== undefined) {
 			this._toolCallAgents.delete(toolCallKey);
-			agent.respondToPermissionRequest(e.state.toolCallId, true, { decisionSource: 'host_policy' });
+			agent.respondToPermissionRequest(e.state.toolCallId, true, { decisionSource: 'host_policy', confirmed: autoApproval });
 			// Strip confirmationTitle so createToolReadyAction emits the
 			// auto-approved (no-options) action.
 			effective = { ...e, state: { ...e.state, confirmationTitle: undefined } };
@@ -1922,7 +1922,7 @@ export class AgentSideEffects extends Disposable {
 			this._stateManager.dispatchServerAction(sessionKey, { type: ActionType.ChatToolCallConfirmed, turnId, toolCallId, approved: true, confirmed: autoApproval });
 			this._turnTracker.markActivity(sessionKey, turnId, ActionType.ChatToolCallConfirmed);
 			const agent = this._options.agents.get().find(a => a.id === route.agentId);
-			agent?.respondToPermissionRequest(toolCallId, true, { decisionSource: 'host_policy' });
+			agent?.respondToPermissionRequest(toolCallId, true, { decisionSource: 'host_policy', confirmed: autoApproval });
 		}
 	}
 
@@ -2032,6 +2032,7 @@ export class AgentSideEffects extends Disposable {
 						...readAgentPermissionResponseMeta(action),
 						...(permissionFeedback !== undefined ? { userFeedback: permissionFeedback } : {}),
 						selectedOptionId: action.selectedOptionId,
+						...(action.approved ? { confirmed: action.confirmed } : {}),
 						origin: clientId !== undefined && clientSeq !== undefined ? { clientId, clientSeq } : undefined,
 					});
 				} else {

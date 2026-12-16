@@ -6915,6 +6915,57 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
+	test('a client tool result answers its permission request whether it arrives before or after canUseTool', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const sessionId = created.sdkSessionId;
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
+		const confirmations: string[] = [];
+		const lateConfirmation = new DeferredPromise<void>();
+		disposables.add(agent.onDidChatProgress(e => {
+			if (e.kind === 'pending_confirmation') {
+				confirmations.push(e.state.toolCallId);
+				lateConfirmation.complete();
+			}
+		}));
+		const behaviors: Record<string, string | undefined> = {};
+		sdk.queryAdvance = async idx => {
+			if (idx !== 6) {
+				return;
+			}
+			const canUseTool = sdk.capturedStartupOptions[0]!.canUseTool!;
+			const options = (toolUseID: string) => ({ signal: new AbortController().signal, toolUseID, requestId: toolUseID });
+			// The workbench ran the tool before the SDK asked for permission.
+			agent.onClientToolCallComplete(chat, 'tu_early', result, chatContext(chat));
+			behaviors.early = (await canUseTool('mcp__client__echo', {}, options('tu_early')))?.behavior;
+			// The SDK parked on permission after the workbench's confirmation was dropped.
+			const late = canUseTool('mcp__client__echo', {}, options('tu_late'));
+			await lateConfirmation.p;
+			agent.onClientToolCallComplete(chat, 'tu_late', result, chatContext(chat));
+			behaviors.late = (await late)?.behavior;
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			makeStreamEvent(sessionId, makeMessageStart()),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(0, 'tu_early', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(0)),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(1, 'tu_late', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(1)),
+			makeStreamEvent(sessionId, makeMessageStop()),
+			makeResultSuccess(sessionId),
+		];
+
+		await agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({ behaviors, confirmations }, {
+			behaviors: { early: 'allow', late: 'allow' },
+			confirmations: ['tu_late'],
+		});
+	});
+
 	test('aborting a turn drops an unconsumed early client tool result and rejects late ones', async () => {
 		const { agent, sdk } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');

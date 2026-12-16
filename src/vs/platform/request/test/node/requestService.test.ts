@@ -10,6 +10,7 @@ import type * as https from 'https';
 import type { Duplex } from 'stream';
 import { streamToBuffer } from '../../../../base/common/buffer.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import type { INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -673,5 +674,46 @@ suite('Request Service', () => {
 				{ url: 'http://marketplace.example/', ca: undefined },
 			]);
 		});
+	});
+
+	test('sends http.proxyAuthorization only with the Node.js network stack', async () => {
+		const http = await import('http');
+		const server = http.createServer((_req, res) => res.end());
+		await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+		const address = server.address();
+		assert.ok(address && typeof address !== 'string');
+		const basic = `Basic ${Buffer.from('user:password').toString('base64')}`;
+		const sent: { setting: string | undefined; isChromiumNetwork: boolean; headers: http.RequestOptions['headers'] }[] = [];
+		const logService = store.add(new NullLogService());
+		try {
+			for (const setting of [undefined, 'user:password', basic]) {
+				const configuration = new TestConfigurationService({ 'http.proxyAuthorization': setting });
+				store.add(configuration.onDidChangeConfigurationEmitter);
+				const service = store.add(new RequestService('local', configuration, upcastPartial<INativeEnvironmentService>({ args: { _: [], 'force-disable-user-env': true } }), logService));
+				for (const isChromiumNetwork of [false, true]) {
+					const context = await service.request({
+						url: `http://127.0.0.1:${address.port}/`,
+						isChromiumNetwork,
+						getRawRequest: () => (opts, callback) => {
+							sent.push({ setting, isChromiumNetwork, headers: opts.headers });
+							return http.request({ ...opts, agent: false }, callback);
+						},
+						callSite: 'requestService.test.proxyAuthorization'
+					}, CancellationToken.None);
+					await streamToBuffer(context.stream);
+				}
+			}
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+		}
+		assert.deepStrictEqual(sent, [
+			{ setting: undefined, isChromiumNetwork: false, headers: undefined },
+			{ setting: undefined, isChromiumNetwork: true, headers: undefined },
+			{ setting: 'user:password', isChromiumNetwork: false, headers: { 'Proxy-Authorization': 'user:password' } },
+			{ setting: 'user:password', isChromiumNetwork: true, headers: undefined },
+			{ setting: basic, isChromiumNetwork: false, headers: { 'Proxy-Authorization': basic } },
+			{ setting: basic, isChromiumNetwork: true, headers: undefined }
+		]);
 	});
 });

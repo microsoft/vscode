@@ -1295,7 +1295,7 @@
 													}
 												},
 												"enumeratePaths": {
-													"description": "Paths granted enumerate-only access on Linux (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"description": "Accepted for schema parity with Windows, but ignored on Linux and other non-Windows hosts (enumerate-only grants apply on Windows only). Managed policy can only shrink the effective grant (intersection).",
 													"type": "array",
 													"items": {
 														"type": "string"
@@ -1342,7 +1342,7 @@
 													}
 												},
 												"enumeratePaths": {
-													"description": "Paths granted enumerate-only access on macOS (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"description": "Accepted for schema parity with Windows, but ignored on macOS and other non-Windows hosts (enumerate-only grants apply on Windows only). Managed policy can only shrink the effective grant (intersection).",
 													"type": "array",
 													"items": {
 														"type": "string"

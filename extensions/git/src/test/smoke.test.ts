@@ -156,6 +156,26 @@ suite('git smoke test', function () {
 		assert.strictEqual(repository.state.indexChanges.length, 0);
 	});
 
+	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
+		const staged = file('local.txt');
+		fs.writeFileSync(staged, 'local change');
+		await repository.add([staged]);
+		repository.inputBox.value = 'local commit';
+
+		try {
+			await commands.executeCommand('git.commit', repository.rootUri, 'git.push');
+
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				message: (await repository.getCommit('HEAD')).message,
+				command: button?.command.command,
+				enabled: button?.enabled
+			}, { message: 'local commit', command: 'git.publish', enabled: true });
+		} finally {
+			await commands.executeCommand('notifications.clearAll');
+		}
+	});
+
 	test('reads non-UTF-8 encoded commit messages as UTF-8', async function () {
 		const expectCommitMessage = 'テスト';
 		const commitMessage = Buffer.from('a5c6a5b9a5c8', 'hex'); // Encoded in EUC-JP

@@ -180,7 +180,7 @@ suite('Chat copy action feedback', () => {
 		viewItem.actionRunner = actionRunner;
 		viewItem.render(container);
 
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		await actionRunner.run(action);
 		const failedState = {
 			copied: viewItem.element?.classList.contains('copied') ?? false,

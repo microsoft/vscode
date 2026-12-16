@@ -1306,7 +1306,7 @@ suite('Async', () => {
 
 	suite('ProcessTimeRunOnceScheduler', () => {
 		test('does not count wall-clock jumps', () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
 			const calls: boolean[] = [];
 			const scheduler = store.add(new async.ProcessTimeRunOnceScheduler(() => calls.push(true), 3000));
 
