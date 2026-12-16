@@ -131,11 +131,13 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(drafts.getSuggestedRequests(session).map(d => d.id), ['d2']);
 		assert.deepStrictEqual(resolved.map(r => [r.draft.id, r.outcome]), [['d1', 'expired']]);
 
-		const composer = URI.parse('vscode-chat-input:input-1');
-		drafts.takeForEditing('d2', composer);
+		drafts.takeForEditing('d2');
 		assert.strictEqual(drafts.getSuggestedRequests(session).length, 0);
-		assert.deepStrictEqual([composer, URI.parse('vscode-chat-input:input-2')].map(input => drafts.editingSuggestedRequest(session, input)?.id), ['d2', undefined]);
-		drafts.resolveSuggestedRequest('d2', 'steered');
+		// A newer take replaces the one the session was editing.
+		drafts.setSuggestedRequest({ id: 'd3', session, text: 'Run only the parser tests', label: 'Suggested', createdAt: 3 });
+		drafts.takeForEditing('d3');
+		assert.deepStrictEqual([drafts.editingSuggestedRequest(session)?.id, resolved.at(-1)?.draft.id, resolved.at(-1)?.outcome], ['d3', 'd2', 'expired']);
+		drafts.resolveSuggestedRequest('d3', 'steered');
 		assert.deepStrictEqual(resolved.at(-1), { draft: resolved.at(-1)!.draft, outcome: 'steered' });
 		assert.strictEqual(drafts.editingSuggestedRequest(session), undefined);
 	});
@@ -202,7 +204,8 @@ suite('chatSessionObserver', () => {
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
 		const configuration = new TestConfigurationService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration, store.add(new ChatSuggestedRequestService())));
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration, drafts));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -220,7 +223,7 @@ suite('chatSessionObserver', () => {
 			store.add(claim.bindAnswerBox(model, index, count));
 			return model;
 		};
-		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration };
+		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration, drafts };
 	}
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
@@ -313,7 +316,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([claim.answer, changes, await provide(answerBox)], [undefined, 1, undefined]);
 	});
 
-	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
+	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with the suggestion taken in it', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s7');
 		const { service, states, submissions, provide, provider, answerBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'm1', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
@@ -333,7 +336,7 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(session, { id: 'm3', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
 		claim.submit(['Weekly'], 'Personal');
 		assert.deepStrictEqual(states.filter(s => s.state === 'accepted' && s.id === 'm3'), []);
-		assert.deepStrictEqual(submissions.map(s => [s.text, s.fromSuggestion?.id]), [['Weekly — Personal', 'm3']]);
+		assert.deepStrictEqual(submissions.map(s => [s.text, s.fromSuggestion?.id]), [['Weekly — Personal', 'm1']], 'the suggestion the user took, not the newer one');
 
 		// Each question is compared with its own suggested answer: a pick suggested for another question isn't the suggestion's.
 		const yesNo = (questionId: string) => service.setSuggestion(session, { id: questionId, answer: { questionId, questions: [{ selectedOptions: ['Yes'] }, { selectedOptions: ['No'] }] } });
@@ -635,13 +638,36 @@ suite('chatSessionObserver', () => {
 		const resolved: string[] = [];
 		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.outcome} ${r.reason}`)));
 		drafts.setSuggestedRequest({ id: 's1', session, text: 'Run only the parser tests', label: 'Suggested', createdAt: 0 });
-		drafts.takeForEditing('s1', model.uri);
+		drafts.takeForEditing('s1');
 		const editing: (string | undefined)[] = [];
 		for (const text of ['Run only the parser tests', 'Run only the parser tests, then lint', 'Run only', 'Lint the docs']) {
 			model.setValue(text);
 			editing.push(drafts.editingSuggestedRequest(session)?.id);
 		}
 		assert.deepStrictEqual({ editing, resolved }, { editing: ['s1', 's1', 's1', 's1'], resolved: [] });
+	});
+
+	test('input suggestions: a newer take replaces the last, Esc after a take only hides the rest of it, and turning Next Action Prediction off ends it', async () => {
+		const session = URI.parse('agent-host-copilot:/takes');
+		const { service, states, submissions, provide, provider, escape, accepted, configuration, drafts } = suggestionHarness(session);
+		const send = () => accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Something else', fromInput: true });
+		const tab = async (id: string) => {
+			service.setSuggestion(session, { id, text: 'Run the tests, then lint.' });
+			const item = (await provide())!;
+			provider.handlePartialAccept?.({ items: [item] }, item, 4, undefined as never);
+			return item;
+		};
+		escape(await tab('r1'));
+		send();
+		await tab('r2');
+		drafts.setSuggestedRequest({ id: 's1', session, text: 'Lint the docs', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s1');
+		send();
+		await tab('r3');
+		const editing = drafts.editingSuggestedRequest(session);
+		configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === NextActionPredictionEnabledSettingId, affectedKeys: new Set([NextActionPredictionEnabledSettingId]), change: { keys: [NextActionPredictionEnabledSettingId], overrides: [] }, source: ConfigurationTarget.USER });
+		send();
+		assert.deepStrictEqual({ rejected: states.filter(s => s.state === 'rejected'), editing, sent: submissions.map(s => s.fromSuggestion?.id) }, { rejected: [], editing: undefined, sent: ['r1', undefined, undefined] });
 	});
 
 	test('input suggestions: an untaken send never goes with the reply, even exactly its words', () => {

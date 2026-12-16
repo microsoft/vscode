@@ -178,9 +178,10 @@ export interface IChatSuggestedRequestService {
 	readonly onDidChangeSuggestedRequestState: Event<{ readonly draft: IChatSuggestedRequest; readonly state: 'shown' | 'editing' }>;
 	readonly onDidResolveSuggestedRequest: Event<IChatSuggestedRequestResolution>;
 	reportSuggestedRequestShown(id: string): void;
-	takeForEditing(id: string, inputUri: URI): IChatSuggestedRequest | undefined;
-	releaseInput(inputUri: URI): void;
-	editingSuggestedRequest(session: URI, inputUri?: URI): IChatSuggestedRequest | undefined;
+	/** Takes the suggested request `id` to edit, in place of the one its session was editing. */
+	takeForEditing(id: string): IChatSuggestedRequest | undefined;
+	/** The suggested request the session is editing, until a send from any of its inputs or a newer take. */
+	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined;
 }
 
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';

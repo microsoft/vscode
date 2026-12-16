@@ -2813,7 +2813,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			|| this.viewModel?.editing || this._scheduledRequestEdit || this.getInput() || this.input.attachmentModel.attachments.length) {
 			return;
 		}
-		if (drafts.takeForEditing(id, this.input.inputUri)) {
+		if (drafts.takeForEditing(id)) {
 			this.input.setValue(draft.text, false);
 			this.refreshParsedInput();
 			this.focusInput();
@@ -3347,11 +3347,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			input.layout(this.bodyDimension.width);
 		}
 
-		store.add(toDisposable(() => this.suggestedRequests?.releaseInput(input.inputUri)));
-		store.add(input.onDidLoadInputState(() => {
-			this.clearEditedSuggestedRequest(input);
-			this.refreshParsedInput();
-		}));
+		store.add(input.onDidLoadInputState(() => this.refreshParsedInput()));
 		store.add(input.onDidChangeDraft(() => this._onDidChangeDraft.fire()));
 		store.add(input.onDidFocus(() => this._onDidFocus.fire()));
 		store.add(input.onDidAcceptFollowup(e => {
@@ -3397,9 +3393,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			});
 		}));
 		store.add(input.inputEditor.onDidChangeModelContent(() => {
-			if (this.suggestedRequests && input.inputEditor.getModel()?.getValueLength() === 0) {
-				this.clearEditedSuggestedRequest(input);
-			}
 			this.parsedChatRequest = undefined;
 			this.updateChatInputContext();
 		}));
@@ -4010,17 +4003,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}
 
-	private clearEditedSuggestedRequest(input: ChatInputPart): void {
-		const draft = input.boundSessionResource && this.suggestedRequests?.editingSuggestedRequest(input.boundSessionResource, input.inputUri);
-		if (draft) {
-			this.suggestedRequests?.resolveSuggestedRequest(draft.id, 'expired', { reason: 'cleared' });
-		}
-	}
-
 	setInput(value = '', options?: { undoable: boolean }): void {
 		const input = this.input;
 		const model = options?.undoable ? input.inputEditor.getModel() : undefined;
-		this.clearEditedSuggestedRequest(input);
 		if (model?.getValueLength()) {
 			const editor = input.inputEditor;
 			const text = value.replace(/\r\n|\r|\n/g, model.getEOL());
@@ -4535,7 +4520,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const isUserQuery = !query;
 		const inputValue = isUserQuery ? this.getInput() : query.query;
 		const draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
-			: isUserQuery && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource, this.input.inputUri) : undefined;
+			: isUserQuery && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource) : undefined;
 		if (options.suggestedRequestId && (!draft || !isEqual(draft.session, this.viewModel.sessionResource) || draft.text !== inputValue)) {
 			return;
 		}

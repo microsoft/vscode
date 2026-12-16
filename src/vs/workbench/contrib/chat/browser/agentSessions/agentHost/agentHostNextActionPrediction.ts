@@ -279,10 +279,10 @@ export class AgentHostNextActionPrediction extends Disposable {
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
 						this._render(entry, resource);
-						const editing = this._drafts.editingSuggestedRequest(resource);
-						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
-							this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
-						}
+					}
+					const editing = resource && !this._enabled() ? this._drafts.editingSuggestedRequest(resource) : undefined;
+					if (editing && entry.suggestionId(editing.id) !== undefined) {
+						this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
 					}
 				}
 				this._sendPresence();
@@ -331,10 +331,6 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const entry = this._entries.get(chat);
 		if (entry) {
 			this._render(entry, resource);
-			const draft = this._drafts.editingSuggestedRequest(resource);
-			if (draft && entry.suggestionId(draft.id) !== undefined) {
-				this._drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
-			}
 			entry.servedResource = undefined;
 			this._sendPresence();
 		}
@@ -635,7 +631,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		} else if (!steer && entry.steerId) {
 			const id = entry.localId(entry.steerId);
 			entry.steerId = undefined;
-			// One the user took to edit here stays theirs, with its id, until they send or clear it.
+			// One the user took to edit stays theirs, with its id, until they send it or take another.
 			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
 				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
 			}
@@ -722,7 +718,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		channel.subscription.dispatch({ type: NextActionPredictionActionType.InteractionReported, report });
 	}
 
-	attributionFor(resource: URI, text: string): INextActionSuggestionTake | undefined {
+	attributionFor(resource: URI, text: string, fromInput = false): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
 		}
@@ -738,7 +734,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 		if (recorded >= 0) {
 			return this._submissions.splice(recorded, 1)[0].take;
 		}
-		const taken = this._suggestions.getTakenSuggestion(resource);
+		// A message the composer queues is attributed before its send is accepted: with the take the composer holds.
+		const taken = fromInput ? this._suggestions.getTakenSuggestion(resource) : undefined;
 		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
 		return id !== undefined ? { id } : undefined;
 	}

@@ -113,6 +113,8 @@ interface IAnswerSurface {
 	readonly kind: AnswerKind;
 	readonly requestId: string | undefined;
 	shown?: IEntry;
+	/** The suggestion the user took here, which the answer goes with whatever comes after it. */
+	taken?: IEntry;
 }
 
 export class ChatInputSuggestionService extends Disposable implements IChatInputSuggestionService {
@@ -131,9 +133,15 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatService chatService: IChatService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IChatSuggestedRequestService suggestedRequests: IChatSuggestedRequestService,
+		@IChatSuggestedRequestService private readonly suggestedRequests: IChatSuggestedRequestService,
 	) {
 		super();
+		// Each take replaces the last: a steer taken to edit, the reply taken with Tab.
+		this._register(suggestedRequests.onDidChangeSuggestedRequestState(({ draft, state }) => {
+			if (state === 'editing') {
+				this.taken.delete(draft.session);
+			}
+		}));
 		const provider: InlineCompletionsProvider<InlineCompletions<ISuggestionItem>> = {
 			groupId: 'chatInputSuggestion',
 			onDidChangeInlineCompletions: Event.map(this._onDidChangeSuggestions.event, () => undefined),
@@ -202,8 +210,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if ((e.affectsConfiguration(NextActionPredictionEnabledSettingId) || e.affectsConfiguration(ChatAIDisabledSettingId))
 				&& (configurationService.getValue(NextActionPredictionEnabledSettingId) !== true || configurationService.getValue(ChatAIDisabledSettingId) === true)) {
+				this.taken.clear();
 				for (const session of new ResourceSet([...this.entries.keys(), ...this.answerSurfaces.keys()])) {
-					this.answerSurfaces.get(session)?.forEach(surface => surface.shown = undefined);
+					this.answerSurfaces.get(session)?.forEach(surface => surface.shown = surface.taken = undefined);
 					this.setSuggestion(session, undefined);
 				}
 			}
@@ -397,6 +406,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				const entry = entryForSurface();
 				if (entry) {
 					target.shown = entry;
+					if (state === 'accepted') {
+						target.taken = entry;
+					}
 					this.reportInteraction(session, entry, state);
 				}
 			},
@@ -405,11 +417,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					return;
 				}
 				const entry = entryForSurface();
-				const used = entry && answerUsesSuggestion(entry, selected, questions);
+				const used = target.taken ?? (entry && answerUsesSuggestion(entry, selected, questions) ? entry : undefined);
 				dispose();
 				this._onDidSubmitRequest.fire({
 					session, requestId, text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,
-					...(entry && used ? { fromSuggestion: { id: entry.suggestion.id } } : {}),
+					...(used ? { fromSuggestion: { id: used.suggestion.id } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
 					this.entries.delete(session);
@@ -524,6 +536,15 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (e) {
 			if (!item.answerRequestId) {
 				this.taken.set(item.session, e.suggestion.id);
+				const steer = this.suggestedRequests.editingSuggestedRequest(item.session);
+				if (steer) {
+					this.suggestedRequests.resolveSuggestedRequest(steer.id, 'expired', { reason: 'superseded' });
+				}
+			} else {
+				const surface = this.answerBox(item.session, item.answerRequestId);
+				if (surface) {
+					surface.taken = e;
+				}
 			}
 			this.reportInteraction(item.session, e, 'accepted');
 		}
@@ -537,8 +558,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
 			this.onAccepted(item);
 		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected && escaping) {
+			// After a take, Esc only hides what is left of it: the take stands.
+			const taken = item.answerRequestId ? this.answerBox(item.session, item.answerRequestId)?.taken === e : this.taken.get(item.session) === e.suggestion.id;
 			e.dismissed = true;
-			this.fire(item.session, e, 'rejected');
+			if (!taken) {
+				this.fire(item.session, e, 'rejected');
+			}
 			if (item.answerRequestId) {
 				this._onDidChangeSuggestions.fire(item.session);
 			}

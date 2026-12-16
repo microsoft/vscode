@@ -14,7 +14,7 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	declare readonly _serviceBrand: undefined;
 
 	private readonly byId = new Map<string, IChatSuggestedRequest>();
-	private readonly editing = new ResourceMap<{ draft: IChatSuggestedRequest; inputUri: URI }>();
+	private readonly editing = new ResourceMap<IChatSuggestedRequest>();
 	private readonly shown = new Set<string>();
 
 	private readonly _onDidChangeSuggestedRequests = this._register(new Emitter<URI>());
@@ -35,7 +35,7 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 	}
 
 	resolveSuggestedRequest(id: string, outcome: ChatSuggestedRequestOutcome, details: { reason?: string } = {}): void {
-		const d = this.byId.get(id) ?? [...this.editing.values()].find(x => x.draft.id === id)?.draft;
+		const d = this.byId.get(id) ?? [...this.editing.values()].find(x => x.id === id);
 		if (!d) {
 			return;
 		}
@@ -65,28 +65,23 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 		this._onDidChangeSuggestedRequestState.fire({ draft: d, state: 'shown' });
 	}
 
-	takeForEditing(id: string, inputUri: URI): IChatSuggestedRequest | undefined {
+	takeForEditing(id: string): IChatSuggestedRequest | undefined {
 		const draft = this.byId.get(id);
-		if (!draft || this.editing.has(draft.session)) {
+		if (!draft) {
 			return undefined;
 		}
+		const held = this.editing.get(draft.session);
+		if (held) {
+			this.resolveSuggestedRequest(held.id, 'expired', { reason: 'superseded' });
+		}
 		this.byId.delete(id);
-		this.editing.set(draft.session, { draft, inputUri });
+		this.editing.set(draft.session, draft);
 		this._onDidChangeSuggestedRequests.fire(draft.session);
 		this._onDidChangeSuggestedRequestState.fire({ draft, state: 'editing' });
 		return draft;
 	}
 
-	editingSuggestedRequest(session: URI, inputUri?: URI): IChatSuggestedRequest | undefined {
-		const editing = this.editing.get(session);
-		return !inputUri || isEqual(editing?.inputUri, inputUri) ? editing?.draft : undefined;
-	}
-
-	releaseInput(inputUri: URI): void {
-		for (const editing of this.editing.values()) {
-			if (isEqual(editing.inputUri, inputUri)) {
-				this.resolveSuggestedRequest(editing.draft.id, 'expired', { reason: 'inputDisposed' });
-			}
-		}
+	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined {
+		return this.editing.get(session);
 	}
 }

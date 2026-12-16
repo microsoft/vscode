@@ -3835,7 +3835,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	});
 
-	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
+	test('a rejected edit keeps its draft, and so does replacing the composer, until the next send', async () => {
 		const fixture = createSubmissionWidget(undefined, '');
 		const drafts = store.add(new ChatSuggestedRequestService());
 		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
@@ -3857,7 +3857,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual({
 			retained, editing: drafts.editingSuggestedRequest(draft.session),
 			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata, options.fromInput]),
-		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', undefined, true]] });
+		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', draft.requestMetadata, true]] });
 	});
 
 	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {
