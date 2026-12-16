@@ -2390,6 +2390,176 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
+		async function provideSessionWithPendingToolSearchConfirmation(handler: AgentHostSessionHandler, connection: MockAgentHostConnection): Promise<URI> {
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+			const chatURI = URI.parse(buildDefaultChatUri(backendSession));
+			const pendingCall = {
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmationTitle: 'Allow Search Tools?',
+				options: [
+					{ id: 'allow-once', label: 'Allow Once', kind: ConfirmationOptionKind.Approve },
+					{ id: 'skip', label: 'Skip', kind: ConfirmationOptionKind.Deny },
+				],
+			};
+
+			connection.applySessionAction(chatURI, chatTurnStarted('turn-1', 'find a calculator', '2025-01-01T00:00:00.000Z'));
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallStart,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+			} as ChatAction);
+			connection.applySessionAction(chatURI, { type: ActionType.ChatToolCallReady, turnId: 'turn-1', ...pendingCall } as ChatAction);
+
+			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), {
+				type: ActionType.SessionInputNeededSet,
+				request: {
+					id: 'confirmation-tool-search-call-1',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: chatURI.toString(),
+					turnId: 'turn-1',
+					toolCall: {
+						...pendingCall,
+						status: ToolCallStatus.PendingConfirmation,
+						toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+						displayName: 'Search Tools',
+						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+					},
+				},
+			});
+			await timeout(0);
+			await timeout(0);
+			return chatURI;
+		}
+
+		function getToolSearchConfirmationAndCompletionActions(connection: MockAgentHostConnection) {
+			return connection.dispatchedActions.flatMap((entry): { type: ActionType; approved?: boolean; decisionSource?: string; success?: boolean }[] => {
+				const action = entry.action;
+				if (action.type === ActionType.ChatToolCallConfirmed && action.toolCallId === 'tool-search-call-1') {
+					return [{ type: action.type, approved: action.approved, decisionSource: readAgentPermissionResponseMeta(action).decisionSource }];
+				}
+				if (action.type === ActionType.ChatToolCallComplete && action.toolCallId === 'tool-search-call-1') {
+					return [{ type: action.type, success: action.result.success }];
+				}
+				return [];
+			});
+		}
+
+		test('asks to approve a tool search before it runs, then searches the candidates that follow', async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const chatURI = await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+			const invocation = toolsService.begunToolCalls[0];
+			const beforeApproval = {
+				state: invocation?.state.get().type,
+				title: invocation?.confirmationMessages?.title,
+				invocations: toolsService.invokedToolCalls.length,
+			};
+
+			IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.UserAction, selectedButton: 'allow-once', selectedButtonKind: ConfirmationOptionKind.Approve });
+			await timeout(0);
+			const afterApproval = {
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			};
+
+			const toolSearchCandidates = [{ name: 'calculator', description: 'Adds numbers' }];
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), { type: ActionType.SessionInputNeededRemoved, id: 'confirmation-tool-search-call-1' });
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallReady,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.NotNeeded,
+				_meta: { toolSearchCandidates },
+			} as ChatAction);
+			applyRunningClientExecution(connection, chatURI.toString(), 'turn-1', {
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				_meta: { toolSearchCandidates },
+			});
+			await timeout(0);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				beforeApproval,
+				afterApproval,
+				parameters: toolsService.invokedToolCalls.map(call => call.parameters),
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				beforeApproval: { state: IChatToolInvocation.StateKind.WaitingForConfirmation, title: 'Allow Search Tools?', invocations: 0 },
+				afterApproval: {
+					invocations: 0,
+					actions: [{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response' }],
+				},
+				parameters: [{ query: 'calculator', candidateTools: toolSearchCandidates }],
+				actions: [
+					{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response' },
+					{ type: ActionType.ChatToolCallComplete, success: true },
+				],
+			});
+		});
+
+		test('reports a denied tool search confirmation without running the search', async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+
+			IChatToolInvocation.confirmWith(toolsService.begunToolCalls[0], { type: ToolConfirmKind.UserAction, selectedButton: 'skip', selectedButtonKind: ConfirmationOptionKind.Deny });
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				invocations: 0,
+				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'human_response' }],
+			});
+		});
+
+		test('rejects a tool search confirmation no chat claims', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+
+			connection.applySessionAction(URI.parse(backendSession), {
+				type: ActionType.SessionInputNeededSet,
+				request: {
+					id: 'confirmation-tool-search-call-1',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: buildSubagentChatUri(backendSession, 'task-call-1'),
+					turnId: 'subagent-turn-1',
+					toolCall: {
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'tool-search-call-1',
+						toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+						displayName: 'Search Tools',
+						invocationMessage: 'Search Tools',
+						toolInput: '{"query":"calculator"}',
+						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+					},
+				},
+			});
+			await timeout(UNOBSERVED_CLIENT_TOOL_GRACE_MS + 1);
+
+			assert.deepStrictEqual({
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				invocations: 0,
+				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'unattended_fallback' }],
+			});
+		}));
+
 		test('shows another client tool as cancellable progress without invoking or confirming it', async () => {
 			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);
 			const sessionResource = URI.parse('agent-host-copilot:/session-1');

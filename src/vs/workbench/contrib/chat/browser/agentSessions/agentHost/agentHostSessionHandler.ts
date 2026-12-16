@@ -3544,6 +3544,24 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 					if (request.toolCall.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME
 						&& readToolCallMeta(request.toolCall).toolSearchCandidates === undefined) {
+						// The host attaches the candidates only when the search runs,
+						// which is after any permission it needs (such as a managed
+						// approval), so that permission is answered without running.
+						if (request.toolCall.status === ToolCallStatus.PendingConfirmation) {
+							if (claimant) {
+								startedRequest = request;
+								unobservedTimer.clear();
+								this._requestToolSearchConfirmation(key, request, backendSession, execution.source.token, itemStore);
+							} else if (!unobservedTimer.value) {
+								const requestGeneration = generation;
+								unobservedTimer.value = disposableTimeout(() => {
+									if (requestGeneration === generation && !startedRequest) {
+										startedRequest = request;
+										this._rejectToolSearchConfirmation(request);
+									}
+								}, UNOBSERVED_CLIENT_TOOL_GRACE_MS);
+							}
+						}
 						return;
 					}
 					const execute = (context: IRenderedRequestClaim | undefined) => {
@@ -3591,6 +3609,46 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}));
 			}
 		}));
+	}
+
+	/**
+	 * Asks the user to approve a tool search the host has not run yet. Its
+	 * candidates arrive only after approval, when the host's ready action makes
+	 * the watcher run the search. The turn observer reports the answer through
+	 * the shared invocation's confirmation gate.
+	 */
+	private _requestToolSearchConfirmation(key: string, request: ClientToolExecutionRequest, backendSession: URI, token: CancellationToken, store: DisposableStore): void {
+		const invocation = this._clientToolInvocations.get(key);
+		if (!invocation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		invocation.requestConfirmation(toolCallStateToPreparedInvocation(request.toolCall, backendSession, this._config.connectionAuthority, undefined, undefined, this._config.connection.resourceUris));
+		if (invocation.state.get().type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		this._signalToolConfirmation();
+		// The request is withdrawn when the confirmation is settled elsewhere or the turn ends.
+		store.add(token.onCancellationRequested(() => IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.Denied })));
+	}
+
+	/**
+	 * Rejects a tool search permission that cannot be shown to the user. The
+	 * call cannot be completed instead: a managed approval stays pending until
+	 * it is answered.
+	 */
+	private _rejectToolSearchConfirmation(request: ClientToolExecutionRequest): void {
+		const toolCall = request.toolCall;
+		this._logService.warn(`[AgentHost] Rejecting tool search permission (callId=${toolCall.toolCallId}): no chat can show its confirmation`);
+		this._resolveToolCall(request.chat.toString(), request.turnId, toolCall.toolCallId, {
+			type: ActionType.ChatToolCallConfirmed,
+			turnId: request.turnId,
+			toolCallId: toolCall.toolCallId,
+			approved: false,
+			reason: ToolCallCancellationReason.Denied,
+			_meta: toAgentPermissionResponseMeta({ decisionSource: 'unattended_fallback' }),
+		});
 	}
 
 	private _isOwnedClientToolRequest(request: ObservedSessionInputRequest): request is ClientToolExecutionRequest {
