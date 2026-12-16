@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IContextMenuProvider } from '../../contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../contextmenu.js';
 import * as DOM from '../../dom.js';
 import { ActionBar, ActionsOrientation, IActionViewItem, IActionViewItemProvider } from '../actionbar/actionbar.js';
 import { BaseActionViewItem } from '../actionbar/actionViewItems.js';
@@ -59,7 +59,7 @@ export interface IToolBarOptions {
 	/**
 	 * Host dropdown menus as popovers inside the dropdown element, see {@link IContextMenuDelegate.hostAsPopover}.
 	 */
-	renderDropdownAsPopover?: boolean;
+	renderDropdownAsPopover?: IContextMenuDelegate['hostAsPopover'];
 	moreIcon?: ThemeIcon;
 	allowContextMenu?: boolean;
 	focusOnlyEnabledItems?: boolean;
@@ -159,7 +159,7 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							isMenu: true,
 							hoverDelegate: this.options.hoverDelegate
@@ -195,7 +195,7 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							hoverDelegate: this.options.hoverDelegate
 						}
