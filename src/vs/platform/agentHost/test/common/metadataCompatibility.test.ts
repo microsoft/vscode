@@ -171,7 +171,7 @@ suite('Metadata compatibility', () => {
 			]),
 			legacyPrefix: readAgentMessagePresentation({ ...message({ 'copilot.visibility': 'internal' }), text: '<!-- vscode-hidden-from-transcript -->\ndisplay' }),
 		}, {
-			context: undefined, toolOutput: [undefined, undefined, undefined, undefined],
+			context, toolOutput: [undefined, undefined, undefined, undefined],
 			legacyPrefix: { ...presentation, hiddenFromTranscript: true },
 		});
 	});
