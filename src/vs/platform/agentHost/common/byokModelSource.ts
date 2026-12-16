@@ -188,7 +188,7 @@ function readModel(value: unknown): IByokEndpointModel | undefined {
 		return undefined;
 	}
 	const { id, name, toolCalling, vision, maxInputTokens, maxOutputTokens, maxContextWindowTokens, reasoningEfforts, defaultReasoningEffort, adaptiveThinking, aliases } = value;
-	const endpoint = readEndpoint(value.endpoint);
+	const endpoint = readByokEndpoint(value.endpoint);
 	if (!endpoint || !isString(id) || !isOptional(name, isString) || !isOptional(defaultReasoningEffort, isString)
 		|| !isOptional(toolCalling, isBoolean) || !isOptional(vision, isBoolean)
 		|| !isOptional(adaptiveThinking, isBoolean) || (adaptiveThinking !== undefined && endpoint.type !== 'anthropic')
@@ -212,7 +212,8 @@ function readModel(value: unknown): IByokEndpointModel | undefined {
 	};
 }
 
-function readEndpoint(value: unknown): IByokEndpoint | undefined {
+/** Validates an endpoint and its non-secret headers before a catalog or model request. */
+export function readByokEndpoint(value: unknown): IByokEndpoint | undefined {
 	if (!isRecord(value) || !hasOnlyKeys(value, ['type', 'wireApi', 'baseUrl', 'azureApiVersion', 'auth', 'headers'])) {
 		return undefined;
 	}

@@ -1657,10 +1657,21 @@ configurationRegistry.registerConfiguration({
 			ignoreSync: true,
 			disallowConfigurationDefault: true,
 			tags: ['experimental', 'advanced'],
-			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host. Requires `#{0}#`. Never include credentials here.", AgentHostByokDirectEndpointsSettingId),
+			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host. Omit `models` to discover the signed-in account's models at `<baseUrl>/models`. Requires `#{0}#`. Never include credentials here.", AgentHostByokDirectEndpointsSettingId),
+			policy: {
+				name: 'ChatModelGateways',
+				category: PolicyCategory.InteractiveSession,
+				minimumVersion: '1.152',
+				localization: {
+					description: {
+						key: 'chat.modelGateways.policy',
+						value: nls.localize('chat.modelGateways.policy', "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and optional model lists. Replaces the user list. Does not grant access, enable direct endpoints or restrict other model providers. Do not include secrets."),
+					},
+				},
+			},
 			items: {
 				type: 'object',
-				required: ['name', 'baseUrl', 'wireApi', 'authentication', 'models'],
+				required: ['name', 'baseUrl', 'wireApi', 'authentication'],
 				additionalProperties: false,
 				properties: {
 					name: { type: 'string', minLength: 1 },

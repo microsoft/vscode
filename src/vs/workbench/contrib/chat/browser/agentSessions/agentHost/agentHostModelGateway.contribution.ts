@@ -9,6 +9,7 @@ import { IAgentHostConnectionsService } from '../../../../../../platform/agentHo
 import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostByokDirectEndpointsSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -42,6 +43,9 @@ registerAction2(class ManageModelGateways extends Action2 {
 		const registrar = getWorkbenchContribution<AgentHostModelSourceRegistrar>(AgentHostModelSourceRegistrar.ID);
 		const gateways = registrar.getGateways();
 		if (!gateways.length) {
+			if (accessor.get(IConfigurationService).inspect(ModelGatewaysSettingId).policyValue !== undefined) {
+				throw new Error(localize('gateway.managedEmpty', "Your organization has not made any model gateways available."));
+			}
 			await accessor.get(IPreferencesService).openUserSettings({ jsonEditor: true, revealSetting: { key: ModelGatewaysSettingId, edit: true } });
 			return;
 		}
@@ -57,7 +61,7 @@ registerAction2(class ManageModelGateways extends Action2 {
 			const host = (isAmbient ? remoteAuthority : address) ?? name;
 			return gateways.flatMap(gateway => {
 				const connected = registrar.isGatewayConnected(connection, gateway.name);
-				const item = { connection, host, gateway, description: host, detail: gateway.baseUrl };
+				const item = { connection, host, gateway, description: host, detail: gateway.endpoint.baseUrl };
 				const signIn = { ...item, disconnect: false, label: connected ? localize('gateway.reconnect', "Sign In Again to {0}", gateway.name) : localize('gateway.connect', "Sign In to {0}", gateway.name) };
 				return connected ? [signIn, { ...item, disconnect: true, label: localize('gateway.disconnect', "Disconnect {0}", gateway.name) }] : [signIn];
 			});
@@ -77,7 +81,7 @@ registerAction2(class ManageModelGateways extends Action2 {
 		const { confirmed } = await dialogs.confirm({
 			type: 'warning',
 			message: localize('gateway.confirm', "Share access to {0} with {1}?", gateway.name, host),
-			detail: localize('gateway.details', "VS Code will send a renewable access token to this agent host. Its connected clients can use the models. Continue only if you trust the host and endpoint.\n\nEndpoint: {0}\nAuthentication provider: {1}\nAuthorization server: {2}\nClient: {3}\nScopes: {4}", gateway.baseUrl, gateway.providerId, gateway.authorizationServer, gateway.clientId, gateway.scopes.join(', ')),
+			detail: localize('gateway.details', "VS Code will send a renewable access token to this agent host. Its connected clients can use the models. Continue only if you trust the host and endpoint.\n\nEndpoint: {0}\nModels: {1}\nAuthentication provider: {2}\nAuthorization server: {3}\nClient: {4}\nScopes: {5}", gateway.endpoint.baseUrl, gateway.definition ? localize('gateway.configured', "Configured list") : localize('gateway.discover', "Fetch from this gateway using your account"), gateway.providerId, gateway.authorizationServer, gateway.clientId, gateway.scopes.join(', ')),
 			primaryButton: localize('gateway.signIn', "Sign In"),
 		});
 		if (confirmed) {

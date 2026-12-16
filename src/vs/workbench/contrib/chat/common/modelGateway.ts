@@ -7,25 +7,25 @@ import { StringSHA1 } from '../../../../base/common/hash.js';
 import { isObject, isStringArray } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
-import { readByokEndpointsDefinition, type IByokEndpointsDefinition } from '../../../../platform/agentHost/common/byokModelSource.js';
+import { readByokEndpoint, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointsDefinition } from '../../../../platform/agentHost/common/byokModelSource.js';
 
 export const ModelGatewaysSettingId = 'chat.modelGateways';
 export const MODEL_GATEWAY_VENDOR = 'model-gateway';
 
 export interface IModelGateway {
 	readonly name: string;
-	readonly baseUrl: string;
+	readonly endpoint: IByokEndpoint;
 	readonly providerId: string;
 	readonly clientId: string;
 	readonly authorizationServer: string;
 	readonly scopes: readonly string[];
-	readonly definition: IByokEndpointsDefinition;
+	readonly definition?: IByokEndpointsDefinition;
 }
 
 /** A gateway selection survives credential rotation but cannot silently switch accounts or audiences. */
 export function getModelGatewayGroup(gateway: IModelGateway, accountId: string): string {
 	const hash = new StringSHA1();
-	hash.update(JSON.stringify([gateway.name, gateway.baseUrl, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
+	hash.update(JSON.stringify([gateway.name, gateway.endpoint.baseUrl, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
 	return hash.digest();
 }
 
@@ -42,7 +42,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 		}
 		const { name, baseUrl, authentication, wireApi, models, headers } = item;
 		if (typeof name !== 'string' || !name.trim() || names.has(name) || typeof baseUrl !== 'string' || !isPublicHttpsUrl(baseUrl)
-			|| !isRecord(authentication) || !Array.isArray(models) || (wireApi !== 'responses' && wireApi !== 'completions')) {
+			|| !isRecord(authentication) || (models !== undefined && !Array.isArray(models)) || (wireApi !== 'responses' && wireApi !== 'completions')) {
 			throw invalid();
 		}
 		names.add(name);
@@ -65,8 +65,11 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 			}
 			issuer = new URL(authorizationServer).href;
 		}
-		const endpoint = { type: 'openai', wireApi, baseUrl: new URL(baseUrl).href, headers };
-		const definition = readByokEndpointsDefinition({
+		const endpoint = readByokEndpoint({ type: 'openai', wireApi, baseUrl: new URL(baseUrl).href, headers });
+		if (!endpoint) {
+			throw invalid();
+		}
+		const definition = models === undefined ? undefined : readByokEndpointsDefinition({
 			requiresCredential: true,
 			models: models.map(model => {
 				if (!isObject(model) || Object.hasOwn(model, 'aliases') || Object.hasOwn(model, 'endpoint')) {
@@ -75,7 +78,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 				return { ...model, endpoint };
 			}),
 		});
-		return { name, baseUrl: endpoint.baseUrl, providerId, clientId, authorizationServer: issuer, scopes: [...scopes].sort(), definition };
+		return { name, endpoint, providerId, clientId, authorizationServer: issuer, scopes: [...scopes].sort(), definition };
 	});
 }
 

@@ -5,10 +5,11 @@
 
 import { disposableTimeout, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { hash } from '../../../../../../base/common/hash.js';
-import { Disposable, DisposableMap } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -40,6 +41,7 @@ import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup 
 import { getModelGatewayGroup, type IModelGateway, isPublicHttpsUrl, MODEL_GATEWAY_VENDOR, ModelGatewaysSettingId, readModelGateways } from '../../../common/modelGateway.js';
 import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
 import { IAgentHostModelSourceStatusService, type ByokModelUnavailableReason } from './agentHostModelSourceStatusService.js';
+import { discoverGatewayModels } from './modelGatewayCatalog.js';
 
 function setEquals(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 	return a.size === b.size && [...a].every(value => b.has(value));
@@ -583,6 +585,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	private readonly _relayCapabilities = this._register(new DisposableMap<IAgentConnection>());
 	private _sources: readonly IByokModelSource[] = [];
 	private readonly _gateways = new Map<IAgentConnection, Map<string, IByokModelSource>>();
+	private readonly _lifetime = cancelOnDispose(this._store);
 	private _configurationReady = false;
 	/** The `accountId` of each configured group's key, by {@link groupKey}. */
 	private readonly _accountIds = new Map<string, string | undefined>();
@@ -681,7 +684,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 
 	getGateways(): readonly IModelGateway[] {
 		const setting = this._configurationService.inspect<unknown>(ModelGatewaysSettingId);
-		return readModelGateways(setting.applicationValue ?? setting.userLocalValue ?? []);
+		return readModelGateways(setting.policyValue !== undefined ? setting.policyValue : setting.applicationValue ?? setting.userLocalValue ?? []);
 	}
 
 	isGatewayConnected(connection: IAgentConnection, name: string): boolean {
@@ -705,7 +708,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				throw new Error(localize('modelGateway.disabled', "Custom models are unavailable for this account."));
 			}
 		}
-		const { providerId, clientId, scopes, definition } = config;
+		const { providerId, clientId, scopes } = config;
 		const authorizationServer = URI.parse(config.authorizationServer);
 		if (await this._authenticationService.getOrActivateProviderIdForServer(authorizationServer) !== providerId) {
 			throw new Error(localize('modelGateway.provider', "No matching authentication provider is available for this gateway's authorization server."));
@@ -715,6 +718,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		if (!sessionCredential(session) || !scopes.every(scope => session.scopes.includes(scope))) {
 			throw new Error(localize('modelGateway.session', "Sign-in did not grant the requested model permissions."));
 		}
+		checkCurrent();
+		const definition = config.definition ?? await this._discoverGateway(connection, config, session);
 		checkCurrent();
 		const group = getModelGatewayGroup(config, session.account.id);
 		if (previous && previous.group !== group) {
@@ -731,6 +736,33 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			gateway: { config, account: session.account, replaces: previous?.accountId },
 		});
 		this._updateConnections();
+	}
+
+	private async _discoverGateway(connection: IAgentConnection, config: IModelGateway, session: AuthenticationSession): Promise<IByokEndpointsDefinition> {
+		const lifetime = new DisposableStore();
+		try {
+			const source = lifetime.add(new CancellationTokenSource(this._lifetime));
+			lifetime.add(this._authenticationService.onDidChangeSessions(({ providerId, event }) => {
+				if (providerId === config.providerId && event.removed?.some(item => item.account.id === session.account.id)) {
+					source.cancel();
+				}
+			}));
+			lifetime.add(this._configurationService.onDidChangeConfiguration(event => {
+				if (event.affectsConfiguration(ModelGatewaysSettingId) || !areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService)) {
+					source.cancel();
+				}
+			}));
+			lifetime.add(this._connectionsService.onDidChangeConnections(() => {
+				if (!this._connections.has(connection)) {
+					source.cancel();
+				}
+			}));
+			const result = await discoverGatewayModels(config.endpoint, session.accessToken, source.token);
+			CancellationToken.throwIfCanceled(source.token);
+			return result;
+		} finally {
+			lifetime.dispose();
+		}
 	}
 
 	disconnectGateway(connection: IAgentConnection, name: string): void {
