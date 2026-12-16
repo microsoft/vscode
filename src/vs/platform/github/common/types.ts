@@ -78,6 +78,8 @@ export interface RequestContext {
 	readonly domain?: GitHubRequestDomain;
 	readonly resource: string;
 	readonly priority: RequestPriority;
+	/** Further priorities the request is also sent for, such as earlier promotions of its operation; it is admitted as soon as one of them may be. */
+	readonly alsoServes?: readonly RequestPriority[];
 	readonly deadline: number;
 	readonly cancellationToken: CancellationToken;
 	readonly owner?: object;

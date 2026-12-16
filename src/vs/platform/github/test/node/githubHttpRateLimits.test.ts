@@ -93,6 +93,8 @@ suite('GitHub HTTP rate limits', () => {
 		const refused = await graphql('interactive');
 		const cooldown = transport.rateLimits.getDelay(account, 'graphql');
 		scheduler.advanceBy(1_000);
+		// A response GitHub sent before the refusal arrives during its cooldown.
+		transport.rateLimits.updateFromResponse(account, new Response(null, { headers: graphQLQuota(50) }), undefined, 'graphql');
 		// An automatic refresh during the cooldown learns that it ends in six seconds, not at the reset.
 		const duringCooldown = await graphql('background');
 		scheduler.advanceBy(6_000);
@@ -268,9 +270,14 @@ suite('GitHub HTTP rate limits', () => {
 		// The shared token belongs to no single operation.
 		transport.promote(CancellationToken.None, 'interactive');
 		const pages = { first: await firstPage, second: await read('/repos/o/r/pulls/1/reviews?page=2', operation), otherOperation: await read('/repos/o/r/pulls/2/reviews', CancellationToken.None) };
-		assert.deepStrictEqual({ pages, sent }, {
+		// Enrichment ranks below background but may use the reserve, which every request of its operation keeps.
+		const enrichment = store.add(new CancellationTokenSource()).token;
+		transport.promote(enrichment, 'enrichment');
+		const enrichmentPages = [await read('/repos/o/r/pulls/3/reviews', enrichment), await read('/repos/o/r/pulls/3/reviews?page=2', enrichment)];
+		assert.deepStrictEqual({ pages, enrichmentPages, sent }, {
 			pages: { first: 'sent', second: 'sent', otherOperation: 'rateLimit' },
-			sent: ['/repos/o/r/pulls/1/reviews', '/repos/o/r/pulls/1/reviews'],
+			enrichmentPages: ['sent', 'sent'],
+			sent: ['/repos/o/r/pulls/1/reviews', '/repos/o/r/pulls/1/reviews', '/repos/o/r/pulls/3/reviews', '/repos/o/r/pulls/3/reviews'],
 		});
 	});
 

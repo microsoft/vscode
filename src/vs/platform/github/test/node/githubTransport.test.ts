@@ -1464,8 +1464,9 @@ suite('GitHubTransport', () => {
 			}, scheduler));
 			const pending = transport.graphql(accountA, 'token-a', 'https://api.example.test/graphql', 'query { viewer { id } }', {}, cancellationToken());
 			await started.p;
+			// A Retry-After cooldown while the window's quota is unspent: a spent quota's zero would last as long as its cooldown.
 			transport.rateLimits.updateFromResponse(accountA, new Response(null, {
-				headers: { ...graphQLHeaders, 'x-ratelimit-remaining': '0', 'retry-after': '90' },
+				headers: { ...graphQLHeaders, 'x-ratelimit-remaining': '5000', 'retry-after': '90' },
 			}));
 			scheduler.advanceBy(1_000);
 			await response.complete(new Response(JSON.stringify({ errors: [{ type, message: 'Rate limited' }] }), {

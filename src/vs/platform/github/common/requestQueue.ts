@@ -57,9 +57,9 @@ interface IQueuedRequest {
 	readonly expire: () => void;
 }
 
-/** The request's context at each priority it serves, optionally for another resource such as a redirect target. */
-function requestContexts(request: IQueuedRequest, resource = request.context.resource): RequestContext[] {
-	return [...request.priorities].map(priority => priority === request.context.priority && resource === request.context.resource ? request.context : { ...request.context, priority, resource });
+/** A request's context at each of `priorities`, optionally for another resource such as a redirect target. */
+function contextsAt(context: RequestContext, priorities: Iterable<RequestPriority>, resource = context.resource): RequestContext[] {
+	return [...priorities].map(priority => priority === context.priority && resource === context.resource ? context : { ...context, priority, resource });
 }
 
 /** Whether a running request may still be sent, for any caller it serves, by the delays the queue admitted it by. */
@@ -123,8 +123,9 @@ export class RequestQueue extends Disposable {
 		if (context.deadline <= this._scheduler.now()) {
 			return Promise.reject(new RequestTimeoutError());
 		}
-		if (this._waitPolicy && !this._waitPolicy.mayWait(context)) {
-			const delay = this._getDelay(context);
+		const priorities = new Set([context.priority, ...context.alsoServes ?? []]);
+		if (this._waitPolicy && !this._mayWait(context, priorities)) {
+			const delay = this._delay(context, priorities);
 			if (delay > 0) {
 				return Promise.reject(new RequestRateLimitError(delay));
 			}
@@ -176,8 +177,8 @@ export class RequestQueue extends Disposable {
 				context,
 				accountKey,
 				host: context.account.host.toLowerCase(),
-				priority: context.priority,
-				priorities: new Set([context.priority]),
+				priority: [...priorities].reduce((highest, candidate) => compareRequestPriority(candidate, highest) < 0 ? candidate : highest),
+				priorities,
 				sequence: this._sequence++,
 				timing,
 				run: () => {
@@ -189,8 +190,8 @@ export class RequestQueue extends Disposable {
 							CancellationToken.throwIfCanceled(controller.token);
 							dispatched = true;
 						}, {
-							getDelay: resource => this._delay(request, resource),
-							mayWait: resource => this._mayWait(request, resource),
+							getDelay: resource => this._delay(request.context, request.priorities, resource),
+							mayWait: resource => this._mayWait(request.context, request.priorities, resource),
 						});
 					}).then(
 						value => {
@@ -290,7 +291,7 @@ export class RequestQueue extends Disposable {
 			const getDelay = (request: IQueuedRequest): number => {
 				let delay = cooldowns.get(request);
 				if (delay === undefined) {
-					delay = this._delay(request);
+					delay = this._delay(request.context, request.priorities);
 					cooldowns.set(request, delay);
 					request.timing?.updateCooldown(delay);
 				}
@@ -299,7 +300,7 @@ export class RequestQueue extends Disposable {
 			// A wait that starts while a request is queued would otherwise hold its slot until the wait ends.
 			if (this._waitPolicy) {
 				for (const request of [...this._pending]) {
-					if (!this._mayWait(request)) {
+					if (!this._mayWait(request.context, request.priorities)) {
 						const delay = getDelay(request);
 						if (delay > 0) {
 							request.cancel(new RequestRateLimitError(delay));
@@ -334,14 +335,14 @@ export class RequestQueue extends Disposable {
 		}
 	}
 
-	/** The request may be sent once it may be sent for any caller it serves. */
-	private _delay(request: IQueuedRequest, resource?: string): number {
-		return Math.min(...requestContexts(request, resource).map(context => this._getDelay(context)));
+	/** A request may be sent once it may be sent at one of the priorities it serves. */
+	private _delay(context: RequestContext, priorities: Iterable<RequestPriority>, resource?: string): number {
+		return Math.min(...contextsAt(context, priorities, resource).map(candidate => this._getDelay(candidate)));
 	}
 
-	private _mayWait(request: IQueuedRequest, resource?: string): boolean {
+	private _mayWait(context: RequestContext, priorities: Iterable<RequestPriority>, resource?: string): boolean {
 		const waitPolicy = this._waitPolicy;
-		return !waitPolicy || requestContexts(request, resource).some(context => waitPolicy.mayWait(context));
+		return !waitPolicy || contextsAt(context, priorities, resource).some(candidate => waitPolicy.mayWait(candidate));
 	}
 
 	private _nextIndex(getDelay: (request: IQueuedRequest) => number): number {

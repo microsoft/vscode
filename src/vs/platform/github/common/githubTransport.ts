@@ -185,8 +185,8 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 	private readonly _restCache = new LRUCache<string, IRestCacheEntry>(500);
 	private readonly _redirects = new Map<string, string>();
 	private readonly _inFlight = new Map<string, IInFlightOperation<GitHubRestResponse<string>>>();
-	/** What callers promoted the operation of each cancellation token to, which its later requests keep. */
-	private readonly _promotions = new WeakMap<CancellationToken, RequestPriority>();
+	/** The priorities callers promoted the operation of each cancellation token to, which its later requests also serve. */
+	private readonly _promotions = new WeakMap<CancellationToken, Set<RequestPriority>>();
 	private readonly _graphQlInFlight = new Map<string, IInFlightOperation<IGraphQLResult>>();
 	private readonly _options: GitHubTransportOptions;
 	private readonly _accounts = new Map<string, RequestAccount>();
@@ -297,6 +297,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		const coalesced = shared !== undefined;
 		if (!shared) {
 			const controller = new CancellationTokenSource();
+			this._sharePromotions(cancellationToken, controller.token);
 			const requestDeadline = this._deadline({});
 			let admitted = false;
 			const promise = this._executeRest(account, token, { ...request, deadline: requestDeadline }, controller.token, cacheKey, anonymousApiBasePath, () => { admitted = true; });
@@ -340,7 +341,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		if (coalesced) {
 			this._telemetry?.record('coalesced');
 		}
-		this._queue.promote(shared.controller.token, request.priority ?? 'interactive');
+		this._promoteShared(shared.controller.token, cancellationToken, request.priority ?? 'interactive');
 		try {
 			return await shared.waiters.wait(cancellationToken, deadline, this._scheduler, () => new GitHubRequestTimeoutError(), account.kind === 'bootstrap' ? {
 				error: delay => new GitHubRequestRateLimitError(delay), onBlockedUntil,
@@ -588,6 +589,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		const coalesced = shared !== undefined;
 		if (!shared) {
 			const controller = new CancellationTokenSource();
+			this._sharePromotions(cancellationToken, controller.token);
 			const requestDeadline = this._deadline({});
 			let admitted = false;
 			const promise = this._executeGraphQL(account, token, url, request, bodyText, controller.token, priority, { caller: options.caller, domain: options.domain, deadline: requestDeadline }, () => { admitted = true; });
@@ -623,7 +625,7 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		if (coalesced) {
 			this._telemetry?.record('coalesced');
 		}
-		this._queue.promote(shared.controller.token, priority);
+		this._promoteShared(shared.controller.token, cancellationToken, priority);
 		try {
 			return await this._waitForShared(shared, cancellationToken, options.deadline);
 		} finally {
@@ -706,7 +708,12 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		if (cancellationToken === CancellationToken.None || cancellationToken === CancellationToken.Cancelled) {
 			return;
 		}
-		this._promotions.set(cancellationToken, this._promotedPriority(cancellationToken, priority) ?? priority);
+		let promotions = this._promotions.get(cancellationToken);
+		if (!promotions) {
+			promotions = new Set();
+			this._promotions.set(cancellationToken, promotions);
+		}
+		promotions.add(priority);
 		for (const shared of [...this._inFlight.values(), ...this._graphQlInFlight.values()]) {
 			if (shared.waiters.hasToken(cancellationToken)) {
 				this._queue.promote(shared.controller.token, priority);
@@ -715,10 +722,30 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		this._queue.promote(cancellationToken, priority);
 	}
 
-	/** The higher of `priority` and what the operation of `cancellationToken` was promoted to. */
+	/** The highest of `priority` and the priorities the operation of `cancellationToken` was promoted to, which orders its request. */
 	private _promotedPriority(cancellationToken: CancellationToken, priority: RequestPriority | undefined): RequestPriority | undefined {
-		const promoted = this._promotions.get(cancellationToken);
-		return promoted !== undefined && priority !== undefined && compareRequestPriority(promoted, priority) < 0 ? promoted : priority;
+		let highest = priority;
+		for (const promoted of priority === undefined ? [] : this._promotions.get(cancellationToken) ?? []) {
+			if (highest === undefined || compareRequestPriority(promoted, highest) < 0) {
+				highest = promoted;
+			}
+		}
+		return highest;
+	}
+
+	/** Lets the request a caller's operation coalesces into serve the priorities that operation was promoted to. */
+	private _sharePromotions(callerToken: CancellationToken, requestToken: CancellationToken): void {
+		const promotions = this._promotions.get(callerToken);
+		if (promotions) {
+			this._promotions.set(requestToken, new Set(promotions));
+		}
+	}
+
+	/** Lets a shared request serve a caller that joins it, at its priority and at those its operation was promoted to. */
+	private _promoteShared(sharedToken: CancellationToken, callerToken: CancellationToken, priority: RequestPriority): void {
+		for (const served of [priority, ...this._promotions.get(callerToken) ?? []]) {
+			this._queue.promote(sharedToken, served);
+		}
 	}
 
 	invalidateAccount(account: RequestAccount, reason?: unknown): void {
@@ -933,8 +960,10 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 		options: GitHubRequestOptions,
 		onAdmitted?: () => void,
 	): Promise<T> {
+		const promotions = this._promotions.get(cancellationToken);
 		const context: RequestContext = {
 			account, resource, priority, cancellationToken, owner: this,
+			...(promotions ? { alsoServes: [...promotions] } : {}),
 			caller: options.caller ?? 'github',
 			domain: options.domain,
 			deadline: this._deadline(options),

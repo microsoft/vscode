@@ -48,8 +48,8 @@ type QuotaCounters = Pick<RateLimitState, 'limit' | 'remaining' | 'used' | 'rese
  * Merges observed quota counters into the window known so far. Quota only drains within a window, so counters that report
  * more of it left in the same window, or that were counted in a window that has reset since, come from a response GitHub
  * sent before one already observed. Counters without a reset belong to the known window, and a new window starts without
- * the previous one's counters. A spent quota is not kept here: the cooldown it causes is, so a zero recorded for a shorter
- * cooldown cannot outlast it.
+ * the previous one's counters. A spent quota lasts as long as the cooldown it causes: its zero is kept while that cooldown
+ * lasts and replaced by the next observation after it, so a zero recorded for a shorter cooldown cannot outlast it.
  */
 function mergeQuotaCounters(previous: RateLimitState | undefined, observed: QuotaCounters, now: number): QuotaCounters {
 	const known = (state: RateLimitState): QuotaCounters => ({ limit: state.limit, remaining: state.remaining, used: state.used, resetAt: state.resetAt });
@@ -58,7 +58,8 @@ function mergeQuotaCounters(previous: RateLimitState | undefined, observed: Quot
 	}
 	const sameWindow = observed.resetAt === undefined || observed.resetAt === previous?.resetAt;
 	const remaining = observed.remaining ?? (sameWindow ? previous?.remaining : undefined);
-	if (previous?.remaining !== undefined && sameWindow && previous.remaining > 0 && remaining !== undefined && remaining > previous.remaining) {
+	const keepsLowerCounter = previous?.remaining !== undefined && (previous.remaining > 0 || previous.blockedUntil !== undefined && previous.blockedUntil > now);
+	if (previous?.remaining !== undefined && sameWindow && keepsLowerCounter && remaining !== undefined && remaining > previous.remaining) {
 		return known(previous);
 	}
 	return {
