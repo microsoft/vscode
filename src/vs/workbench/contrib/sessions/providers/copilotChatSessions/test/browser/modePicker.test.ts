@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { hash } from '../../../../../../../base/common/hash.js';
 import { IDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { constObservable, derived, observableValue } from '../../../../../../../base/common/observable.js';
@@ -234,6 +234,48 @@ suite('ScopedModePickerModelCache', () => {
 
 suite('ModePicker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('does not show the default agent while restoring a remembered selection', () => {
+		const session = upcastPartial<ITestSessionWithChat>({ resource: URI.parse('agent-host-copilotcli:/draft') });
+		const sessionSource = constObservable(session);
+		const mode = observableValue<{ readonly id: string; readonly kind: string } | undefined>('mode', undefined);
+		const pending = observableValue('pendingAgent', true);
+		const modesChanged = store.add(new Emitter<void>());
+		let askAvailable = false;
+		const instantiationService = store.add(new TestInstantiationService());
+		const chatSessions = new MockChatSessionsService();
+		instantiationService.stub(IChatSessionsService, chatSessions);
+		instantiationService.stub(IChatModeService, {
+			createModes: () => upcastPartial<IChatModes & IDisposable>({
+				onDidChange: modesChanged.event,
+				findModeById: id => id === ChatMode.Ask.id && askAvailable ? ChatMode.Ask : undefined,
+				dispose: () => { },
+			}),
+		});
+		const source: ISessionChatSource = { session: sessionSource, chat: constObservable(upcastPartial<IChat>({ mode })) };
+		const cache = store.add(new ScopedModePickerModelCache(() => true, (_session, selection, reader) => pending.read(reader) || !!selection));
+		const { model } = store.add(cache.acquire(source, instantiationService));
+		const picker = store.add(new ModePicker(
+			model, source,
+			upcastPartial<IActionWidgetService>({}),
+			upcastPartial<ICommandService>({}), new TestTelemetryService(),
+			upcastPartial<IChatService>({}), chatSessions,
+			upcastPartial<IEditorService>({}), upcastPartial<IFileService>({}), upcastPartial<IProductService>({}),
+		));
+		const slot = picker.render(document.createElement('div'));
+		const snapshot = () => [slot.textContent, slot.querySelector('a')?.ariaLabel];
+		const beforeCatalog = snapshot();
+		mode.set({ id: ChatMode.Ask.id, kind: ChatMode.Ask.kind }, undefined);
+		pending.set(false, undefined);
+		const beforeModes = snapshot();
+		askAvailable = true;
+		modesChanged.fire();
+		assert.deepStrictEqual([beforeCatalog, beforeModes, snapshot()], [
+			['Restoring Agent...', 'Pick Mode, Restoring Agent...'],
+			['Restoring Agent...', 'Pick Mode, Restoring Agent...'],
+			['Ask', 'Pick Mode, Ask'],
+		]);
+	});
 
 	const fileCases: { source: IAgentSource; resource: URI; actionLabel?: string }[] = [
 		{ source: { storage: PromptsStorage.local }, resource: URI.file('/workspace/reviewer.agent.md'), actionLabel: 'Edit Reviewer agent' },

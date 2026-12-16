@@ -329,6 +329,22 @@ suite('Webview shell messaging', () => {
 		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
 	});
 
+	test('forwards wheel ticks alongside pixel deltas unless the frame is scrolling', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const handler = html.match(/const handleWheel = \(event\) => \{[\s\S]*?\r?\n\t{2}\};/)?.[0];
+		assert.ok(handler);
+		const posted: unknown[] = [];
+		const hostMessaging = { postMessage: (channel: string, data: unknown) => posted.push({ channel, data }) };
+		const tick = { type: 'wheel', shiftKey: true, altKey: true, deltaMode: 0, deltaX: 0, deltaY: 100, deltaZ: 0, wheelDelta: -120, wheelDeltaX: 0, wheelDeltaY: -120, detail: 0 };
+		const handle = new Function('hostMessaging', 'isHandlingScroll', 'event', `${handler}\nhandleWheel(event);`);
+		handle(hostMessaging, true, tick);
+		assert.deepStrictEqual(posted, []);
+		handle(hostMessaging, false, tick);
+		assert.deepStrictEqual(posted, [{ channel: 'did-scroll-wheel', data: tick }]);
+	});
+
 	test('matches the preload script CSP hash', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');

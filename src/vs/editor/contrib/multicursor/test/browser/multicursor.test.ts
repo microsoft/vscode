@@ -1008,7 +1008,7 @@ suite('Multicursor selection', () => {
 		});
 
 		test('selection highlighting refreshes on case-only configuration changes without cursor movement', () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			const actual: number[][][] = [];
 			testMulticursor(text, editor => {
 				editor.registerAndInstantiateContribution(SelectionHighlighter.ID, SelectionHighlighter);

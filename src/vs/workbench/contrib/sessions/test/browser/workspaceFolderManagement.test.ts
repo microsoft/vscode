@@ -1201,6 +1201,36 @@ suite('WorkspaceFolderManagementContribution', () => {
 		assert.deepStrictEqual({ filterOnly, withUntrustedDraft: mountedPaths(workspaceEditing) }, { filterOnly: ['/filter'], withUntrustedDraft: [] });
 	});
 
+	test('keeps showing an editor window\'s own untrusted workspace, as it showed it in Restricted Mode, for a new session or session in its folders, but not another untrusted session\'s folder', async () => {
+		const own = { file: URI.file('/work/product.code-workspace'), folders: [URI.file('/alpha'), URI.file('/beta')] };
+		const inOwnWorkspace = (workspace: ISessionWorkspace): ISessionWorkspace => ({ ...workspace, workspaceConfig: { uri: own.file, name: 'product', folders: own.folders } });
+		const { activeSession, newSession, setScope, workspaceEditing, workspaceTrust } = createContribution({ ownWorkspace: own });
+		const shown = () => ({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path });
+		// The window entered the mode on its own workspace, whose folders the user doesn't trust
+		await workspaceEditing.showWorkspace({ folders: own.folders.map(uri => ({ uri })), workspaceFile: own.file }, () => true);
+		setScope(own.file);
+		await settle();
+
+		newSession.set(makeDraft(inOwnWorkspace(makeWorkspace([localFolder('/alpha'), localFolder('/beta')], true))), undefined);
+		await settle();
+		const draft = shown();
+
+		activeSession.set(makeActiveSession('a', inOwnWorkspace(makeWorkspace(localFolder('/alpha'), true))), undefined);
+		await settle();
+		const session = shown();
+
+		activeSession.set(makeActiveSession('b', makeWorkspace(localFolder('/untrusted'), true)), undefined);
+		await settle();
+
+		const ownWorkspace = { folders: ['/alpha', '/beta'], workspaceFile: '/work/product.code-workspace' };
+		assert.deepStrictEqual({ draft, session, otherSession: shown(), granted: workspaceTrust.setUrisTrustCalls }, {
+			draft: ownWorkspace,
+			session: ownWorkspace,
+			otherSession: { folders: [], workspaceFile: undefined },
+			granted: [],
+		});
+	});
+
 	suite('in an Agents workspace', () => {
 
 		/** Shows a chat whose workspace the test replaces, as providers do when a session's details arrive. */

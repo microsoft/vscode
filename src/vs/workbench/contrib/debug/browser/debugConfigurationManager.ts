@@ -49,7 +49,7 @@ const DEBUG_SELECTED_TYPE = 'debug.selectedtype';
 const DEBUG_RECENT_DYNAMIC_CONFIGURATIONS = 'debug.recentdynamicconfigurations';
 const ON_DEBUG_DYNAMIC_CONFIGURATIONS_NAME = 'onDebugDynamicConfigurations';
 
-interface IDynamicPickItem { label: string; launch: ILaunch; config: IConfig }
+interface IDynamicPickItem { label: string; launch: ILaunch; config: IConfig; extensionId?: string }
 
 export class ConfigurationManager implements IConfigurationManager {
 	private launches!: ILaunch[];
@@ -195,7 +195,7 @@ export class ConfigurationManager implements IConfigurationManager {
 		return results.reduce((first, second) => first.concat(second), []);
 	}
 
-	async getDynamicProviders(): Promise<{ label: string; type: string; getProvider: () => Promise<IDebugConfigurationProvider | undefined>; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string } | undefined> }[]> {
+	async getDynamicProviders(): Promise<{ label: string; type: string; extensionId?: string; extensionDisplayName?: string; getProvider: () => Promise<IDebugConfigurationProvider | undefined>; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string; extensionId?: string } | undefined> }[]> {
 		await this.extensionService.whenInstalledExtensionsRegistered();
 		const debugDynamicExtensionsTypes = this.extensionService.extensions.reduce((acc, e) => {
 			if (!e.activationEvents) {
@@ -213,34 +213,43 @@ export class ConfigurationManager implements IConfigurationManager {
 			}
 
 			if (explicitTypes.length) {
-				explicitTypes.forEach(t => acc.add(t));
+				explicitTypes.forEach(t => acc.set(t, e.identifier.value));
 			} else if (hasGenericEvent) {
 				const debuggerType = e.contributes?.debuggers?.[0].type;
 				if (debuggerType) {
-					acc.add(debuggerType);
+					acc.set(debuggerType, e.identifier.value);
 				}
 			}
 
 			return acc;
-		}, new Set<string>());
+		}, new Map<string, string | undefined>());
 
+		const registeredProviderTypes = new Set<string>();
 		for (const configProvider of this.configProviders) {
 			if (configProvider.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic) {
-				debugDynamicExtensionsTypes.add(configProvider.type);
+				if (!registeredProviderTypes.has(configProvider.type) && (configProvider.extensionId || !debugDynamicExtensionsTypes.has(configProvider.type))) {
+					debugDynamicExtensionsTypes.set(configProvider.type, configProvider.extensionId);
+				}
+				registeredProviderTypes.add(configProvider.type);
 			}
 		}
 
-		return [...debugDynamicExtensionsTypes].map(type => {
+		return [...debugDynamicExtensionsTypes].map(([type, extensionId]) => {
+			const providerExtensionId = extensionId;
 			return {
 				label: this.adapterManager.getDebuggerLabel(type)!,
+				extensionId: providerExtensionId,
+				extensionDisplayName: this.getExtensionDisplayName(providerExtensionId),
 				getProvider: async () => {
 					await this.adapterManager.activateDebuggers(ON_DEBUG_DYNAMIC_CONFIGURATIONS_NAME, type);
-					return this.configProviders.find(p => p.type === type && p.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic && p.provideDebugConfigurations);
+					return this.configProviders.find(p => p.type === type && p.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic && (!providerExtensionId || p.extensionId === providerExtensionId) && p.provideDebugConfigurations);
 				},
 				type,
 				pick: async () => {
 					// Do a late 'onDebugDynamicConfigurationsName' activation so extensions are not activated too early #108578
 					await this.adapterManager.activateDebuggers(ON_DEBUG_DYNAMIC_CONFIGURATIONS_NAME, type);
+					const registeredProvider = this.configProviders.find(p => p.type === type && p.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic && p.provideDebugConfigurations);
+					const selectedExtensionId = registeredProvider?.extensionId ?? providerExtensionId;
 
 					const disposables = new DisposableStore();
 					const token = new CancellationTokenSource();
@@ -258,7 +267,7 @@ export class ConfigurationManager implements IConfigurationManager {
 							// Only Launch have a pin trigger button
 							await (launch as Launch).writeConfiguration(config);
 							await this.selectConfiguration(launch, config.name);
-							this.removeRecentDynamicConfigurations(config.name, config.type);
+							this.removeRecentDynamicConfigurations(config.name, config.type, context.item.extensionId);
 						}));
 						disposables.add(input.onDidHide(() => resolve(undefined)));
 					}).finally(() => token.cancel());
@@ -268,7 +277,7 @@ export class ConfigurationManager implements IConfigurationManager {
 						// This await invokes the extension providers, which might fail due to several reasons,
 						// therefore we gate this logic under a try/catch to prevent leaving the Debug Tab
 						// selector in a borked state.
-						items = await this.getDynamicConfigurationsByType(type, token.token);
+						items = await this.getDynamicConfigurationsByType(type, token.token, registeredProvider?.extensionId);
 					} catch (err) {
 						this.logService.error(err);
 						disposables.dispose();
@@ -281,24 +290,25 @@ export class ConfigurationManager implements IConfigurationManager {
 					const chosen = await chosenPromise;
 					disposables.dispose();
 
-					return chosen;
+					return chosen && { ...chosen, extensionId: selectedExtensionId };
 				}
 			};
 		});
 	}
 
-	async getDynamicConfigurationsByType(type: string, token: CancellationToken = CancellationToken.None): Promise<IDynamicPickItem[]> {
+	async getDynamicConfigurationsByType(type: string, token: CancellationToken = CancellationToken.None, extensionId?: string): Promise<IDynamicPickItem[]> {
 		// Do a late 'onDebugDynamicConfigurationsName' activation so extensions are not activated too early #108578
 		await this.adapterManager.activateDebuggers(ON_DEBUG_DYNAMIC_CONFIGURATIONS_NAME, type);
 
 		const picks: Promise<IDynamicPickItem[]>[] = [];
-		const provider = this.configProviders.find(p => p.type === type && p.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic && p.provideDebugConfigurations);
+		const provider = this.configProviders.find(p => p.type === type && p.triggerKind === DebugConfigurationProviderTriggerKind.Dynamic && (!extensionId || p.extensionId === extensionId) && p.provideDebugConfigurations);
 		this.getLaunches().forEach(launch => {
 			if (provider) {
 				picks.push(provider.provideDebugConfigurations!(launch.workspace?.uri, token).then(configurations => configurations.map(config => ({
 					label: config.name,
 					description: launch.name,
 					config,
+					extensionId: provider.extensionId,
 					buttons: [{
 						iconClass: ThemeIcon.asClassName(debugConfigure),
 						tooltip: nls.localize('editLaunchConfig', "Edit Debug Configuration in launch.json")
@@ -325,8 +335,8 @@ export class ConfigurationManager implements IConfigurationManager {
 		return getVisibleAndSorted(all);
 	}
 
-	removeRecentDynamicConfigurations(name: string, type: string) {
-		const remaining = this.getRecentDynamicConfigurations().filter(c => c.name !== name || c.type !== type);
+	removeRecentDynamicConfigurations(name: string, type: string, extensionId?: string) {
+		const remaining = this.getRecentDynamicConfigurations().filter(c => c.name !== name || c.type !== type || (extensionId !== undefined && c.extensionId !== extensionId));
 		this.storageService.store(DEBUG_RECENT_DYNAMIC_CONFIGURATIONS, JSON.stringify(remaining), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		if (this.selectedConfiguration.name === name && this.selectedType === type && this.selectedDynamic) {
 			this.selectConfiguration(undefined, undefined);
@@ -335,8 +345,20 @@ export class ConfigurationManager implements IConfigurationManager {
 		}
 	}
 
-	getRecentDynamicConfigurations(): { name: string; type: string }[] {
-		return JSON.parse(this.storageService.get(DEBUG_RECENT_DYNAMIC_CONFIGURATIONS, StorageScope.WORKSPACE, '[]'));
+	getRecentDynamicConfigurations(): { name: string; type: string; extensionId?: string; extensionDisplayName?: string }[] {
+		return JSON.parse(this.storageService.get(DEBUG_RECENT_DYNAMIC_CONFIGURATIONS, StorageScope.WORKSPACE, '[]')).map((configuration: { name: string; type: string; extensionId?: string }) => ({
+			...configuration,
+			extensionDisplayName: this.getExtensionDisplayName(configuration.extensionId)
+		}));
+	}
+
+	private getExtensionDisplayName(extensionId: string | undefined): string | undefined {
+		if (!extensionId) {
+			return undefined;
+		}
+
+		const extension = this.extensionService.extensions.find(extension => extension.identifier.value.toLowerCase() === extensionId.toLowerCase());
+		return extension ? extension.displayName || extension.name : extensionId;
 	}
 
 	private registerListeners(): void {
@@ -415,7 +437,7 @@ export class ConfigurationManager implements IConfigurationManager {
 		return undefined;
 	}
 
-	async selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfig?: { type?: string }): Promise<void> {
+	async selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfig?: { type?: string; extensionId?: string }): Promise<void> {
 		if (typeof launch === 'undefined') {
 			const rootUri = this.historyService.getLastActiveWorkspaceRoot();
 			launch = this.getLaunch(rootUri);
@@ -449,7 +471,7 @@ export class ConfigurationManager implements IConfigurationManager {
 			// And potentially auto select the previously used dynamic configuration #96293
 			type = dynamicConfig.type;
 			if (!config) {
-				const providers = (await this.getDynamicProviders()).filter(p => p.type === type);
+				const providers = (await this.getDynamicProviders()).filter(p => p.type === type && (!dynamicConfig.extensionId || p.extensionId === dynamicConfig.extensionId));
 				this.getSelectedConfig = async () => {
 					const activatedProviders = await Promise.all(providers.map(p => p.getProvider()));
 					const provider = activatedProviders.length > 0 ? activatedProviders[0] : undefined;
@@ -470,8 +492,8 @@ export class ConfigurationManager implements IConfigurationManager {
 			let recentDynamicProviders = this.getRecentDynamicConfigurations();
 			if (name && dynamicConfig.type) {
 				// We need to store the recently used dynamic configurations to be able to show them in UI #110009
-				recentDynamicProviders.unshift({ name, type: dynamicConfig.type });
-				recentDynamicProviders = distinct(recentDynamicProviders, t => `${t.name} : ${t.type}`);
+				recentDynamicProviders.unshift({ name, type: dynamicConfig.type, extensionId: dynamicConfig.extensionId });
+				recentDynamicProviders = distinct(recentDynamicProviders, t => `${t.name} : ${t.type} : ${t.extensionId ?? ''}`);
 				this.storageService.store(DEBUG_RECENT_DYNAMIC_CONFIGURATIONS, JSON.stringify(recentDynamicProviders), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 			}
 		} else if (!this.selectedName || names.indexOf(this.selectedName) === -1) {

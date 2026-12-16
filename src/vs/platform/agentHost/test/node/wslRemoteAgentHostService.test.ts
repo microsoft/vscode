@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as cp from 'child_process';
 import { EventEmitter } from 'events';
+import type { AddressInfo } from 'net';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { newWriteableBufferStream, VSBuffer } from '../../../../base/common/buffer.js';
 import type { IRequestContext } from '../../../../base/parts/request/common/request.js';
@@ -116,6 +117,16 @@ class TestableWSLRemoteAgentHostMainService extends WSLRemoteAgentHostMainServic
 		const ws = deferred ? await deferred.p : new MockWebSocket();
 		this.webSockets.push(ws);
 		return ws as never;
+	}
+
+	/** Opens a WebSocket with `ws` instead of the stub above. */
+	openRealWebSocket(url: string, distro: string): Promise<WebSocket> {
+		return super._openWebSocket(url, distro);
+	}
+
+	/** The unit test runner can't load `ws` with the `require` of `node:module`. */
+	protected override async _loadWebSocket(): Promise<typeof WebSocket> {
+		return (await import('ws')).WebSocket;
 	}
 }
 
@@ -370,6 +381,25 @@ suite('WSL Remote Agent Host Service', () => {
 			});
 		});
 	}
+
+	test('explains why the agent host could not start from the body of its response to the WebSocket upgrade', async () => {
+		const service = disposables.add(createService());
+		const http = await import('http');
+		const server = http.createServer((_request, response) => {
+			response.writeHead(503).end('The agent host server failed to start: it exited before it was ready (exit status: 127). Error output:\n'
+				+ 'Error relocating /root/.vscode-server/server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found');
+		});
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const { port } = server.address() as AddressInfo;
+			await assert.rejects(service.openRealWebSocket(`ws://127.0.0.1:${port}/?tkn=token`, 'Alpine'), {
+				message: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.',
+			});
+		} finally {
+			server.closeAllConnections();
+			await new Promise(resolve => server.close(resolve));
+		}
+	});
 
 	test('WebSocket open failure on an existing session closes all leases and the next connect re-bootstraps', async () => {
 		const service = disposables.add(createService());

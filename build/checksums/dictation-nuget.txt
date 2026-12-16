@@ -1,0 +1,4 @@
+# SHA-512 of the official NuGet packages. Source: the PackageHash (SHA512) in each package's https://www.nuget.org/api/v2/Packages(Id='<name>',Version='<version>') metadata, decoded from base64.
+# Update these pins only after reviewing a foundry-local-sdk native dependency bump; never take a replacement hash from the build's NuGet feed response.
+27b6ab4e7fbb9eb59d67e3c5d9297d68d5b5fc16b90c2b75cb0677af99772caab38f7c3ca02ec297fb9a806dd7a758afb98258400312b9ec3479fffbe1fed70b  Microsoft.ML.OnnxRuntime/1.31.0.nupkg
+43e63a7bff4fbbe02bf7731acdf02c64df6e2d08be6d3fc639ffa5e9ac6f73a5aa5e5f553adc0eb3b1304d83be8f7ebbf13220d77898d01873d94fbbe518370a  Microsoft.ML.OnnxRuntimeGenAI.Foundry/0.18.0.nupkg

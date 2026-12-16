@@ -7,7 +7,7 @@ import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSetting
 import { ONBOARDING_TARGET_ATTR } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { SpotlightOverlay } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightOverlay.js';
 import { ComponentFixtureContext, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionEnvironment, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { getTestSessionResource, getTestWorkspaceFile } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -16,6 +16,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
@@ -38,6 +40,21 @@ const NESTED_CHAT_SESSION: ISessionsListFixtureSession = {
 		{ id: 'task-b', title: 'Task B', minutesAgo: 43 },
 	],
 };
+/** An unread session whose unread nested chats show nested status, followed by a read session. */
+const NESTED_STATUS_HIERARCHY_SESSIONS: readonly ISessionsListFixtureSession[] = [
+	{
+		id: 'follow-ups',
+		title: 'Harvest follow-ups',
+		workspace: 'vscode',
+		minutesAgo: 2,
+		isRead: false,
+		chats: [
+			{ id: 'menu', title: 'New Group menu', minutesAgo: 5, isRead: false },
+			{ id: 'picker', title: 'Color picker focus', minutesAgo: 9, isRead: false },
+		],
+	},
+	{ id: 'selection', title: 'Preserve session selection', workspace: 'vscode', minutesAgo: 30 },
+];
 /** Two sessions whose nested chats form separate hierarchies, followed by a session without chats. */
 const NESTED_CHAT_HIERARCHY_SESSIONS: readonly ISessionsListFixtureSession[] = [
 	NESTED_CHAT_SESSION,
@@ -387,6 +404,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
+		interaction: { contextMenu: { group: 'release' } },
+	}),
+	// With Appearance enabled, the same group offers Appearance and inline Rename instead of Edit Group.
+	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
 	// The pointer over the Workspaces header: its twistie after the label and its actions on the right
@@ -421,9 +446,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_FocusedWorkspace: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },
+		settings: {
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
 		// The fixtures compare paths without case, as the row ids do
 		interaction: { focused: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
-	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	}, {
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['The focused, expanded Agents workspace has a green guide beside its sessions. Other workspace and group guides remain neutral, and the workspace retains its keyboard focus outline.'],
+	}),
 
 	SessionsList_Inbox: defineSessionsListFixture({
 		header: { navigationShortcuts: true },
@@ -839,6 +871,32 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the Release work group header. It shows its hover background, a chevron in place of the group icon, and New Session and Archive All actions on the right.'],
 	}),
+	SessionsList_WorkspaceGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Workspace, false),
+	SessionsList_WorkspaceGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Workspace, true),
+	SessionsList_EnvironmentGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Environment, false),
+	SessionsList_EnvironmentGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Environment, true),
+	SessionsList_HeaderAppearance: defineSessionsListFixture({
+		sessions: [
+			{ id: 'build', title: 'Prepare release', workspace: 'engine' },
+			{ id: 'test', title: 'Verify fixes', workspace: 'engine' },
+			{ id: 'docs', title: 'Draft guide', workspace: 'docs-site' },
+			{ id: 'sample', title: 'Update examples', workspace: 'samples' },
+		],
+		groups: [
+			{ id: 'release', name: 'Release work', sessions: ['build'], icon: 'rocket', color: 'terminal.ansiBrightGreen' },
+			{ id: 'triage', name: 'Triage', sessions: ['test'], icon: '❤', color: '#aa4582' },
+		],
+		view: { collapsed: 'all', grouping: SessionsGrouping.Workspace, width: 220, height: 116 },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkModern', 'light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Release work shows a bright-green codicon and a readable green label. Triage has an untinted text-presentation heart and a rose label. The docs-site books emoji keeps its own colors while its label uses red. In high contrast all labels use the theme foreground. The samples fallback folder and label remain untinted.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { icon: '📚', color: 'terminal.ansiRed' });
+			groups.setSectionAppearance('workspace:samples', { icon: 'future-icon', color: 'future-tint' });
+		},
+	}),
 	SessionsList_Groups_CustomColors: defineSessionsListFixture({
 		sessions: GROUP_SESSIONS,
 		groups: [{ ...RELEASE_GROUP, color: 'charts.blue' }, TRIAGE_GROUP],
@@ -971,9 +1029,10 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { height: 520 },
 		frame: { ...CONTEXT_MENU_FRAME, height: 560 },
 		interaction: { contextMenu: { group: 'hotfixes' } },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Change Icon..., Change Color..., Rename..., and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,
@@ -1188,6 +1247,15 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	}, {
 		labels: { kind: 'screenshot', blocksCi: true },
 		expectedVisualDescriptions: ['A compact expanded session shows its active child as an indented leaf connected to the parent by the hierarchy guide. Only the hovered parent shows Pin and Mark as Done actions and its collapse twistie. Its done child is not nested under it but is its own unindented row in the expanded Done section, with its completed archive icon and no hierarchy guide.'],
+	}),
+	SessionsList_CompactNestedStatusHierarchy: defineSessionsListFixture({
+		sessions: NESTED_STATUS_HIERARCHY_SESSIONS,
+		view: { compact: true, nestedStatus: true, width: 340 },
+		interaction: { hovered: { session: 'follow-ups' } },
+		settings: { [SESSIONS_LIST_INDENT_ITEMS_SETTING]: true, [SESSIONS_LIST_NESTED_STATUS_SETTING]: true },
+	}, {
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['With nested status in the compact view, the unread nested chats of the hovered Harvest follow-ups session start clearly to the right of its title, connected by the hierarchy guide. The unread dots of the parent, which shows its row actions, and of its nested chats line up at the end of their rows.'],
 	}),
 	SessionsList_CompactNestedChatsCollapsed: defineSessionsListFixture({
 		sessions: [ARCHIVED_CHAT_SESSION],
@@ -1541,3 +1609,39 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 
 	//#endregion
 });
+
+function coloredSectionGuides(grouping: SessionsGrouping, appearanceEnabled: boolean): ReturnType<typeof defineSessionsListFixture> {
+	return defineSessionsListFixture({
+		sessions: [
+			{ id: 'grouped', title: 'Review release notes', workspace: 'engine', minutesAgo: 1 },
+			{ id: 'workspace', title: 'Verify workspace changes', workspace: 'Engine', workspaceFile: 'Engine', minutesAgo: 2, chats: [{ id: 'review', title: 'Review nested chat' }] },
+			{ id: 'environment', title: 'Verify remote changes', workspace: 'docs-site', environment: 'devbox', providerId: 'devbox', minutesAgo: 3 },
+			{ id: 'default', title: 'Keep default guide colors', workspace: 'samples', environment: 'cloud', providerId: 'cloud', minutesAgo: 4 },
+		],
+		environments: REPOSITORY_ENVIRONMENTS,
+		groups: [{ id: 'release', name: 'Release work', sessions: ['grouped'], color: 'terminal.ansiMagenta' }],
+		workspaces: [{
+			uri: getTestWorkspaceFile('Engine'), name: 'Engine',
+			folders: [URI.file('/home/user/projects/engine')], owned: true, color: 'terminal.ansiBlue',
+		}],
+		settings: {
+			[AppearanceCustomizationSettings.ENABLED]: appearanceEnabled,
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			[SESSIONS_WORKSPACES_ENABLED_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
+		view: { grouping, width: 320, height: 380 },
+		interaction: { focused: { section: grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site' }, listFocused: false },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Only the focused, expanded docs-site or devbox section draws a green child guide. The surrounding group and workspace guides and the nested chat guide remain neutral. Stored colors render identically with appearance editing enabled or disabled.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { color: 'terminal.ansiGreen' });
+			groups.setSectionAppearance('environment:devbox', { color: 'terminal.ansiGreen' });
+			const release = groups.getGroups().find(group => group.name === 'Release work')!;
+			groups.moveSection(grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site', release.id);
+		},
+	});
+}

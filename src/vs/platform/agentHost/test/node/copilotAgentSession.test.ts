@@ -4,15 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type Anthropic from '@anthropic-ai/sdk';
-import type { CopilotClient, CopilotSession, CurrentToolMetadata, MessageOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, Tool, ToolResultObject, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { CopilotClient, CopilotSession, CurrentToolMetadata, MessageOptions, NextActionPredictionSnapshot, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, Tool, ToolResultObject, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import { spy, stub } from 'sinon';
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { PluginFormat, toParsedAgent } from '../../../agentPlugins/common/pluginParsers.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
+import { CopilotPluginMutationQueue } from '../../node/copilot/copilotPluginMutationQueue.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { DeferredPromise, raceTimeout, retry, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -43,7 +44,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/tel
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { CapturingTelemetryService as PlatformCapturingTelemetryService, TestDataTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
-import { AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, createUnknownAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { AgentHostProviderTiming } from '../../common/agentHostProviderTiming.js';
@@ -77,12 +78,12 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { ActionType, isChatAction, type ChatDeltaAction, type ChatErrorAction, type ChatInputRequestedAction, type ChatResponsePartAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatTurnCompleteAction, type ChatUsageAction, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
-import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment } from '../../common/state/sessionState.js';
+import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolCallContributor, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment } from '../../common/state/sessionState.js';
 import { chatReducer, sessionReducer } from '../../common/state/sessionReducers.js';
 import { BackgroundWorkKind, TerminalClaimKind, type BackgroundWork, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { canStopBackgroundWork, toStoppableBackgroundWorkMeta } from '../../common/meta/agentHostBackgroundWorkStopMeta.js';
 import { readCopilotShellAttachment, toCopilotBackgroundShellMeta } from '../../common/meta/copilotBackgroundWorkMeta.js';
-import { toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
+import { toAttachmentSourceUriMeta, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../common/streamingToolCallDisplay.js';
 import { CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, type Customization, type CustomizationEnablement, type McpServerCustomization } from '../../common/state/protocol/channels-session/state.js';
 import { MCP_SKILLS_METADATA_KEY, type ICachedMcpSkill } from '../../node/shared/mcpSkillCache.js';
@@ -106,6 +107,7 @@ import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from '../..
 import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilotGeneratedImages.js';
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
+import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -138,7 +140,7 @@ import { TestAgentHostTerminalManager } from './testAgentHostTerminalManager.js'
 import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '../../node/copilot/copilotSystemNotification.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, CopilotSearchSubagentGrepNudgeSettingId } from '../../common/copilotCliConfig.js';
 import { setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
@@ -566,6 +568,11 @@ class MockCopilotSession {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
 		},
+		nextActionPrediction: {
+			reportInteraction: async () => { },
+			updateInput: async () => { },
+			reportSessions: async () => { },
+		} as unknown,
 		name: {
 			get: async () => {
 				await this.nameGetGate;
@@ -1465,6 +1472,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	appRoot?: string;
 	appBundleRoot?: string;
 	getSessionPathRoots?: () => readonly ISessionPathRoot[];
+	pluginMutations?: CopilotPluginMutationQueue;
 	clientSnapshot?: IActiveClientSnapshot;
 	builtinPluginDirectories?: readonly URI[];
 	activeClientToolSet?: ActiveClientToolSet;
@@ -1489,6 +1497,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	rootValues?: Record<string, unknown>;
 	fileContents?: Record<string, string>;
 	fileReadErrors?: readonly string[];
+	fileDeleteErrors?: readonly string[];
 	fileWriteError?: Error;
 	shellInitWriteFailures?: number;
 	fileAtomicWrite?: boolean;
@@ -1504,6 +1513,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	editServices?: { readonly attribution: IAgentEditAttributionService; readonly survival: IEditSurvivalReporterFactory };
 	/** Configure the mock session before {@link CopilotAgentSession.initializeSession} runs. */
 	configureMockSession?: (session: MockCopilotSession) => void;
+	startSessionSync?: () => void;
 	getUserMcpServerNames?: () => Promise<ReadonlySet<string>>;
 	getUserMcpServers?: () => Promise<Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>['servers']>;
 	disabledRootMcpServers?: readonly string[];
@@ -1584,6 +1594,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	signals?: AgentSignal[];
 	/** Receives the session before it initializes, so tests can dispose a session whose initialization fails. */
 	onSessionCreated?: (session: CopilotAgentSession) => void;
+	nextActionPrediction?: CopilotNextActionPredictionHub;
 	/** Called the first time the session starts root work. */
 	onHistoryRewritten?: () => void;
 	onHostInstructionsDelivered?: () => void;
@@ -1664,7 +1675,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	const launchPlanBase = {
 		client: {
 			rpc: {
-				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })) },
+				managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: sandboxCertificateRpc, getHostSupport: options?.getSandboxHostSupport ?? (async () => ({ supported: true, capabilities: [] })), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } },
 				...(options?.mcpInstallations ? { mcp: { installations: options.mcpInstallations } as unknown as CopilotClient['rpc']['mcp'] } : {}),
 			},
 			createSession: async () => mockSession as unknown as CopilotSession,
@@ -1719,7 +1730,10 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			if (duringLaunch) {
 				await duringLaunch;
 			}
-			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
+			const wrapper = new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
+			// As the launcher leaves it when the runtime takes the default-off option.
+			wrapper.launchNextActionPrediction = { enabled: false };
+			return wrapper;
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
 	};
@@ -1786,6 +1800,9 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			return { resource } as Awaited<ReturnType<IFileService['writeFile']>>;
 		},
 		del: async (resource: URI, delOptions?: { recursive?: boolean }) => {
+			if (options?.fileDeleteErrors?.includes(resource.toString()) || options?.fileDeleteErrors?.includes(resource.fsPath)) {
+				throw new Error('delete failed');
+			}
 			if (resource.path.includes('/agentHost/shellInit/')) {
 				mockSession.operationLog.push('file.delete:shellInit');
 			}
@@ -1853,9 +1870,11 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		resolveConfigurationOwner: session => session,
 		getSessionSandboxPolicy: () => options?.sandboxPolicy,
 		getSessionSandboxPaths: () => sessionSandboxPaths,
-		setSessionSandboxPaths: (session, paths) => {
+		setSessionSandboxPaths: (session, paths, excludeChat) => {
 			sessionSandboxPaths = paths;
-			sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			if (excludeChat !== chatChannelUri.toString()) {
+				sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			}
 		},
 		getSessionSandboxEnabled: () => sandboxEnabled,
 		setSessionSandboxPolicy: () => { },
@@ -2010,11 +2029,13 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	const session = disposables.add(instantiationService.createInstance(
 		CopilotAgentSession,
 		{
+			startSessionSync: options?.startSessionSync,
 			owner: options?.owner ?? fixedChatOwnerRef(sessionUri),
 			resource: options?.resource,
 			chatChannelUri,
 			rawSessionId: 'test-session-1',
 			getSessionPathRoots: options?.getSessionPathRoots,
+			pluginMutations: options?.pluginMutations,
 			pathMapper: options?.pathMapper ?? createCopilotSdkPathMapper(toCopilotWorkspace(options?.workingDirectory ?? URI.file(process.cwd()))),
 			onDidSessionProgress: progressEmitter,
 			sessionLauncher,
@@ -2052,6 +2073,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			restrictedTelemetryEnabled: () => options?.restrictedTelemetryEnabled ?? false,
 			computerUsePermissionSetup: options?.computerUsePermissionSetup,
 			getInstalledPlugins: options?.getInstalledPlugins,
+			nextActionPrediction: options?.nextActionPrediction,
 		},
 	));
 	options?.onSessionCreated?.(session);
@@ -4287,6 +4309,25 @@ suite('CopilotAgentSession', () => {
 				[`${sourceR.name}/m3`, 'none'],
 				[`${sourceA.name}/m1`, 'detailed'],
 				['gpt-5.4', undefined],
+			]);
+		});
+
+		test('an adaptively thinking model with no efforts to choose from asks for high effort, unless the user chose one', async () => {
+			const modelB = { id: 'm2', provider: sourceB.name, modelId: 'm2', capabilities: { supports: { adaptive_thinking: 'required' as const } } };
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: selected => selected === `${sourceB.name}/m2` ? { providers: [sourceB], models: [modelB] } : selected === `${sourceA.name}/m1` ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			await session.setModel(`${sourceB.name}/m2`);
+			await session.setModel(`${sourceB.name}/m2`, 'low');
+			await session.setModel(`${sourceA.name}/m1`);
+
+			assert.deepStrictEqual(mockSession.setModelCalls.map(([model, options]) => [model, options?.reasoningEffort]), [
+				[`${sourceB.name}/m2`, 'high'],
+				[`${sourceB.name}/m2`, 'low'],
+				[`${sourceA.name}/m1`, undefined],
 			]);
 		});
 
@@ -7953,7 +7994,7 @@ suite('CopilotAgentSession', () => {
 		);
 	});
 
-	test('logs indexed search events without sensitive error details', async () => {
+	test('logs indexed search events without sensitive error details, and incremental progress only at trace', async () => {
 		const logService = new CapturingLogService();
 		const { mockSession } = await createAgentSession(disposables, { logService });
 
@@ -7965,12 +8006,16 @@ suite('CopilotAgentSession', () => {
 			warmStart: true,
 			errorMessage: '/private/repository failed to index',
 		});
+		mockSession.fire('session.indexed_search', { kind: 'incremental', phase: 'updated', totalChangeCount: 3 });
 
+		const indexedSearch = (entries: readonly { message: string }[]) => entries.filter(t => t.message.includes('session.indexed_search')).map(t => t.message);
 		assert.deepStrictEqual({
-			indexedSearch: logService.traces.filter(t => t.message.includes('session.indexed_search')).map(t => t.message),
+			info: indexedSearch(logService.infos),
+			trace: indexedSearch(logService.traces),
 			unhandled: logService.traces.filter(t => t.message.includes('Unhandled SDK event')).map(t => t.message),
 		}, {
-			indexedSearch: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			info: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			trace: ['[Copilot:test-session-1] session.indexed_search: {"kind":"incremental","phase":"updated","totalChangeCount":3}'],
 			unhandled: [],
 		});
 	});
@@ -9224,9 +9269,20 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
-	test('sends a snapshotted image as a read-only file reference (#331154)', async () => {
-		const snapshotUri = URI.file('/data/attachments/id/Pasted Image.png');
-		const { session, mockSession } = await createAgentSession(disposables);
+	function createFileSessionDataService(): ISessionDataService {
+		const base = createSessionDataService();
+		return {
+			...base,
+			getSessionDataDir: session => URI.file(`/session-data${session.authority ? `/${session.authority}` : ''}${session.path}`),
+		};
+	}
+
+	test('sends a snapshotted image as a read-only file reference when sandbox is off (#331154)', async () => {
+		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			fileContents: { [snapshotUri.toString()]: 'fake-png-bytes' },
+		});
 
 		await session.send('what is in this image?', [{
 			type: MessageAttachmentKind.Resource,
@@ -9236,8 +9292,9 @@ suite('CopilotAgentSession', () => {
 			_meta: toHostSnapshotAttachmentMeta('image/png'),
 		}]);
 
-		// The runtime materializes the image from its on-disk path, so it is sent as a file reference
-		// rather than an inline blob; the read-only signal rides the additionalContext note.
+		// When the attachments folder is readable (sandbox off), the runtime materializes the
+		// image from its on-disk path rather than re-encoding it into an inline blob; the
+		// read-only signal rides the additionalContext note.
 		assert.deepStrictEqual({
 			sendRequests: mockSession.sendRequests,
 			additionalContext: session.handleUserPromptSubmitted(),
@@ -9247,6 +9304,237 @@ suite('CopilotAgentSession', () => {
 				attachments: [{ type: 'file', path: snapshotUri.fsPath, displayName: 'Pasted Image' }],
 			}],
 			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([snapshotUri.fsPath]) },
+		});
+	});
+
+	test('falls back to a file reference when reading a blocked verified image snapshot fails (#352803)', async () => {
+		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+			fileReadErrors: [snapshotUri.toString()],
+			realpath: path => Promise.resolve(path),
+		});
+
+		await session.send('what is in this image?', [{
+			type: MessageAttachmentKind.Resource,
+			label: 'Pasted Image',
+			displayKind: 'image',
+			uri: snapshotUri.toString(),
+			_meta: toHostSnapshotAttachmentMeta('image/png'),
+		}]);
+
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'what is in this image?',
+				attachments: [{ type: 'file', path: snapshotUri.fsPath, displayName: 'Pasted Image' }],
+			}],
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([snapshotUri.fsPath]) },
+		});
+	});
+
+	test('does not inline an image claiming snapshot metadata outside the session attachments folder (#352803)', async () => {
+		const externalUri = URI.file('/data/attachments/id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+			fileContents: { [externalUri.toString()]: 'secret-bytes' },
+			realpath: path => Promise.resolve(path),
+		});
+
+		await session.send('what is in this image?', [{
+			type: MessageAttachmentKind.Resource,
+			label: 'Pasted Image',
+			displayKind: 'image',
+			uri: externalUri.toString(),
+			_meta: toHostSnapshotAttachmentMeta('image/png'),
+		}]);
+
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'what is in this image?',
+				attachments: [{ type: 'file', path: externalUri.fsPath, displayName: 'Pasted Image' }],
+			}],
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([externalUri.fsPath]) },
+		});
+	});
+
+	test('does not inline host snapshots escaping the session attachments folder via file, ancestor-directory, or unresolvable symlinks (#352803)', async () => {
+		const attachmentsDir = URI.file('/session-data/test-session-1/attachments');
+		const fileSymlinkUri = URI.joinPath(attachmentsDir, 'id/file-link.png');
+		const ancestorDirSymlinkUri = URI.joinPath(attachmentsDir, 'linked-dir/secret.txt');
+		const unresolvableUri = URI.joinPath(attachmentsDir, 'id/dangling.png');
+		const logService = new CapturingLogService();
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+			logService,
+			fileContents: {
+				[fileSymlinkUri.toString()]: 'secret-png-bytes',
+				[ancestorDirSymlinkUri.toString()]: 'secret-text',
+				[unresolvableUri.toString()]: 'unreachable-bytes',
+			},
+			realpath: path => {
+				if (path === fileSymlinkUri.fsPath) {
+					return Promise.resolve(URI.file('/outside/secret.png').fsPath);
+				}
+				if (path === ancestorDirSymlinkUri.fsPath) {
+					return Promise.resolve(URI.file('/outside/dir/secret.txt').fsPath);
+				}
+				if (path === unresolvableUri.fsPath) {
+					return Promise.reject(new Error('ENOENT'));
+				}
+				return Promise.resolve(path);
+			},
+		});
+
+		await session.send('read these', [
+			{ type: MessageAttachmentKind.Resource, label: 'file-link.png', displayKind: 'image', uri: fileSymlinkUri.toString(), _meta: toHostSnapshotAttachmentMeta('image/png') },
+			{ type: MessageAttachmentKind.Resource, label: 'secret.txt', displayKind: 'document', uri: ancestorDirSymlinkUri.toString(), _meta: toHostSnapshotAttachmentMeta('text/plain') },
+			{ type: MessageAttachmentKind.Resource, label: 'dangling.png', displayKind: 'image', uri: unresolvableUri.toString(), _meta: toHostSnapshotAttachmentMeta('image/png') },
+		]);
+
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+			containmentWarnings: logService.warnings.map(warning => warning.message).filter(message => message.includes('Could not verify host snapshot containment')),
+		}, {
+			sendRequests: [{
+				prompt: 'read these',
+				attachments: [
+					{ type: 'file', path: fileSymlinkUri.fsPath, displayName: 'file-link.png' },
+					{ type: 'file', path: ancestorDirSymlinkUri.fsPath, displayName: 'secret.txt' },
+					{ type: 'file', path: unresolvableUri.fsPath, displayName: 'dangling.png' },
+				],
+			}],
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([fileSymlinkUri.fsPath, ancestorDirSymlinkUri.fsPath, unresolvableUri.fsPath]) },
+			containmentWarnings: [`[Copilot:test-session-1] Could not verify host snapshot containment: ${unresolvableUri.toString()}`],
+		});
+	});
+
+	test('inlines verified host snapshot when the session attachments root itself resolves through a symlink (#352803)', async () => {
+		const attachmentsDir = URI.file('/session-data/test-session-1/attachments');
+		const canonicalAttachmentsDir = URI.file('/private/session-data/test-session-1/attachments');
+		const snapshotUri = URI.joinPath(attachmentsDir, 'id/Pasted Image.png');
+		const canonicalSnapshotUri = URI.joinPath(canonicalAttachmentsDir, 'id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+			fileContents: { [snapshotUri.toString()]: 'png-bytes' },
+			realpath: path => {
+				if (path === attachmentsDir.fsPath) {
+					return Promise.resolve(canonicalAttachmentsDir.fsPath);
+				}
+				if (path === snapshotUri.fsPath) {
+					return Promise.resolve(canonicalSnapshotUri.fsPath);
+				}
+				return Promise.resolve(path);
+			},
+		});
+
+		await session.send('describe', [{
+			type: MessageAttachmentKind.Resource,
+			label: 'Pasted Image',
+			displayKind: 'image',
+			uri: snapshotUri.toString(),
+			_meta: toHostSnapshotAttachmentMeta('image/png'),
+		}]);
+
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'describe',
+				attachments: [{
+					type: 'blob',
+					data: encodeBase64(VSBuffer.fromString('png-bytes')),
+					mimeType: 'image/png',
+					displayName: 'Pasted Image',
+				}],
+			}],
+			additionalContext: undefined,
+		});
+	});
+
+	test('rejects real filesystem ancestor-directory and file symlinks escaping session attachments (#352803)', async () => {
+		const tmpRoot = mkdtempSync(join(tmpdir(), 'copilot-attachment-symlink-'));
+		disposables.add(toDisposable(() => rmSync(tmpRoot, { recursive: true, force: true })));
+
+		const outsideDir = join(tmpRoot, 'outside');
+		const outsideSecret = join(outsideDir, 'secret.txt');
+		const sessionDataDir = join(tmpRoot, 'session-data', 'test-session-1');
+		const attachmentsDir = join(sessionDataDir, 'attachments');
+		const validSubdir = join(attachmentsDir, 'id');
+		const validImage = join(validSubdir, 'Pasted Image.png');
+		const linkedDir = join(attachmentsDir, 'linked-dir');
+		const linkedDirSecret = join(linkedDir, 'secret.txt');
+		const linkedFile = join(validSubdir, 'file-link.txt');
+
+		mkdirSync(outsideDir, { recursive: true });
+		mkdirSync(validSubdir, { recursive: true });
+		writeFileSync(outsideSecret, 'top-secret');
+		writeFileSync(validImage, 'png-bytes');
+		symlinkSync(outsideDir, linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+		let createdFileSymlink = false;
+		try {
+			symlinkSync(outsideSecret, linkedFile);
+			createdFileSymlink = true;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'EPERM') {
+				throw err;
+			}
+		}
+
+		const validImageUri = URI.file(validImage);
+		const linkedDirSecretUri = URI.file(linkedDirSecret);
+		const linkedFileUri = URI.file(linkedFile);
+		const baseSessionDataService = createSessionDataService();
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: {
+				...baseSessionDataService,
+				getSessionDataDir: () => URI.file(sessionDataDir),
+			},
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+			fileContents: {
+				[validImageUri.toString()]: 'png-bytes',
+				[linkedDirSecretUri.toString()]: 'top-secret',
+				...(createdFileSymlink ? { [linkedFileUri.toString()]: 'top-secret' } : {}),
+			},
+		});
+
+		await session.send('inspect', [
+			{ type: MessageAttachmentKind.Resource, label: 'Pasted Image', displayKind: 'image', uri: validImageUri.toString(), _meta: toHostSnapshotAttachmentMeta('image/png') },
+			{ type: MessageAttachmentKind.Resource, label: 'dir-secret.txt', displayKind: 'document', uri: linkedDirSecretUri.toString(), _meta: toHostSnapshotAttachmentMeta('text/plain') },
+			...(createdFileSymlink ? [{ type: MessageAttachmentKind.Resource as const, label: 'file-secret.txt', displayKind: 'document', uri: linkedFileUri.toString(), _meta: toHostSnapshotAttachmentMeta('text/plain') }] : []),
+		]);
+
+		const expectedBlockedPaths = [linkedDirSecretUri.fsPath, ...(createdFileSymlink ? [linkedFileUri.fsPath] : [])];
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'inspect',
+				attachments: [
+					{ type: 'blob', data: encodeBase64(VSBuffer.fromString('png-bytes')), mimeType: 'image/png', displayName: 'Pasted Image' },
+					{ type: 'file', path: linkedDirSecretUri.fsPath, displayName: 'dir-secret.txt' },
+					...(createdFileSymlink ? [{ type: 'file' as const, path: linkedFileUri.fsPath, displayName: 'file-secret.txt' }] : []),
+				],
+			}],
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote(expectedBlockedPaths) },
 		});
 	});
 
@@ -9409,20 +9697,33 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
-	test('records the turn that owned each compaction attempt for forwarded compaction telemetry', async () => {
+	test('records the turn and chat identity that owned each compaction attempt for forwarded compaction telemetry', async () => {
 		const { session, mockSession } = await createAgentSession(disposables);
+		const ownerSessionId = AgentSession.id(session.ownerSessionUri);
+		const mainChatSessionId = getTelemetryChatSessionId(session.chatChannelUri);
 		session.resetTurnState('compaction-turn');
+		mockSession.fire('subagent.started', { toolCallId: 'subagent-tool-1', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Explore codebase' }, { agentId: 'sdk-subagent-1' });
 		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-in-turn' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-subagent' } as SessionEventPayload<'session.compaction_start'>['data'], { agentId: 'sdk-subagent-1' });
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-unknown-subagent' } as SessionEventPayload<'session.compaction_start'>['data'], { agentId: 'sdk-subagent-missing' });
 		session.discardActiveTurn();
 		// Completion is recorded under the turn that was active when the attempt started.
 		mockSession.fire('session.compaction_complete', { success: true, compactionAttemptId: 'attempt-in-turn' } as SessionEventPayload<'session.compaction_complete'>['data']);
 		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-between-turns' } as SessionEventPayload<'session.compaction_start'>['data']);
 		mockSession.fire('session.compaction_complete', { success: false, compactionAttemptId: 'attempt-without-start' } as SessionEventPayload<'session.compaction_complete'>['data']);
 
-		assert.deepStrictEqual(await Promise.all(['attempt-in-turn', 'attempt-between-turns', 'attempt-without-start'].map(id => session.compactionTurnCorrelation.resolve(id))), [
-			{ turnId: 'compaction-turn', outcome: 'mappingAvailable' },
-			{ turnId: undefined, outcome: 'noOwningTurn' },
-			{ turnId: undefined, outcome: 'noOwningTurn' },
+		assert.deepStrictEqual(await Promise.all([
+			'attempt-in-turn',
+			'attempt-subagent',
+			'attempt-unknown-subagent',
+			'attempt-between-turns',
+			'attempt-without-start',
+		].map(id => session.compactionTurnCorrelation.resolve(id))), [
+			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
+			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: ownerSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
 		]);
 	});
 
@@ -11641,13 +11942,16 @@ suite('CopilotAgentSession', () => {
 		test('canonical built-in /fleet starts via rpc.fleet.start, keeps the turn open, and completes once on idle', async () => {
 			const database = new TestSessionDatabase();
 			await database.setMetadata(COPILOT_DEFERRED_SDK_EXECUTION_METADATA_KEY, JSON.stringify({ sdkSessionId: 'test-session-1', startTime: 1, modifiedTime: 1 }));
-			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase: database });
+			const starts: string[] = [];
+			const { session, mockSession, signals } = await createAgentSession(disposables, { sessionDatabase: database, startSessionSync: () => { starts.push('sync'); } });
 			mockSession.commandListResult = { commands: [fleetCommand()] };
+			mockSession.onFleetStart = () => { starts.push('fleet'); };
 
 			await session.send('/fleet the full analysis', undefined, 'turn-fleet', 'interactive');
 
 			assert.deepStrictEqual({
 				marker: await database.getMetadata(COPILOT_DEFERRED_SDK_EXECUTION_METADATA_KEY),
+				starts,
 				fleetStartCalls: mockSession.fleetStartCalls,
 				commandInvokeCalls: mockSession.commandInvokeCalls,
 				sendRequests: mockSession.sendRequests,
@@ -11656,6 +11960,7 @@ suite('CopilotAgentSession', () => {
 				diagnostics: session.getTurnDiagnosticSnapshot('turn-fleet'),
 			}, {
 				marker: undefined,
+				starts: ['sync', 'fleet'],
 				fleetStartCalls: [{ prompt: 'the full analysis' }],
 				commandInvokeCalls: [],
 				sendRequests: [],
@@ -12088,6 +12393,36 @@ suite('CopilotAgentSession', () => {
 		await assert.rejects(session.reloadPlugins('enablement'), /Plugin reload failed: extension reload failed: provider unavailable/);
 	});
 
+	test('sequences chat plugin commands and reloads behind host plugin mutations', async () => {
+		const queue = disposables.add(new CopilotPluginMutationQueue(new NullLogService()));
+		const { session, mockSession } = await createAgentSession(disposables, { pluginMutations: queue });
+		mockSession.commandListResult = {
+			commands: [{ name: 'plugin', kind: 'builtin', description: 'Manage plugins', allowDuringAgentExecution: true }],
+		};
+		const reloadCalls = spy(mockSession.rpc.plugins, 'reload');
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const hostUpdate = queue.run('update plugin', async () => {
+			started.complete();
+			await pending.p;
+		});
+		await started.p;
+		const command = session.send('/plugin install docs@mp', undefined, 'turn-plugin', 'interactive');
+		const reload = session.reloadPlugins('update');
+		await timeout(0);
+		const installsWhileUpdating = [...mockSession.pluginInstallCalls];
+		const reloadsWhileUpdating = reloadCalls.callCount;
+		pending.complete();
+		await Promise.all([hostUpdate, command, reload]);
+
+		assert.deepStrictEqual({ installsWhileUpdating, reloadsWhileUpdating, reloads: reloadCalls.callCount, installs: mockSession.pluginInstallCalls }, {
+			installsWhileUpdating: [],
+			reloadsWhileUpdating: 0,
+			reloads: 2,
+			installs: [{ source: 'docs@mp' }],
+		});
+	});
+
 	test('leaves post-uninstall reloads to the agent coordinator', async () => {
 		const { session, mockSession } = await createAgentSession(disposables);
 		mockSession.pluginReloadErrors = ['reload failed'];
@@ -12466,6 +12801,60 @@ suite('CopilotAgentSession', () => {
 
 		assert.strictEqual(confirmation.kind === 'pending_confirmation' && confirmation.parentToolCallId, 'tc-subagent');
 	});
+
+	for (const { label, approved, context, expectedConfirmed } of [
+		{ label: 'a person approves it', approved: true, context: undefined, expectedConfirmed: ToolCallConfirmationReason.UserAction },
+		{ label: 'the host auto-approves it', approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting }, expectedConfirmed: ToolCallConfirmationReason.Setting },
+		{ label: 'it is rejected', approved: false, context: undefined, expectedConfirmed: ToolCallConfirmationReason.NotNeeded },
+	] satisfies { label: string; approved: boolean; context: IAgentPermissionResponseContext | undefined; expectedConfirmed: ToolCallConfirmationReason }[]) {
+		test(`holds a late subagent tool start's ready while its confirmation is pending, then publishes it when ${label} (#350268)`, async () => {
+			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+
+			session.resetTurnState('turn-1');
+			mockSession.fire('subagent.started', {
+				toolCallId: 'tc-subagent',
+				agentName: 'leaf',
+				agentDisplayName: 'Leaf',
+				agentDescription: 'Runs commands',
+			} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-1' });
+			mockSession.fire('assistant.tool_call_delta', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				inputDelta: '{"command":"node tools/hello.mjs leaf"}',
+			}, { agentId: 'agent-1' });
+
+			const request = { kind: 'shell', toolCallId: 'tc-inner', fullCommandText: 'node tools/hello.mjs leaf', intention: 'Run hello' } as const;
+			const result = runtime.handlePermissionRequest(request);
+			mockSession.fire('permission.requested', {
+				requestId: 'req-1',
+				permissionRequest: request,
+			} as SessionEventPayload<'permission.requested'>['data'], { agentId: 'agent-1' });
+			await waitForSignal(signal => signal.kind === 'pending_confirmation');
+
+			// The tool start arrives while the confirmation is still awaiting an answer.
+			mockSession.fire('tool.execution_start', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				arguments: { command: 'node tools/hello.mjs leaf' },
+			} as SessionEventPayload<'tool.execution_start'>['data'], { agentId: 'agent-1' });
+			const readies = () => signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'tc-inner'
+				? [{ parentToolCallId: signal.parentToolCallId, confirmed: signal.action.confirmed }] : []);
+			await timeout(0);
+			const readiesWhilePending = readies();
+
+			session.respondToPermissionRequest('tc-inner', approved, context);
+			await result;
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				readiesWhilePending,
+				readiesAfterAnswer: readies(),
+			}, {
+				readiesWhilePending: [],
+				readiesAfterAnswer: [{ parentToolCallId: 'tc-subagent', confirmed: expectedConfirmed }],
+			});
+		});
+	}
 
 	for (const executionMode of ['sync', 'background']) {
 		test(`reports a ${executionMode} subagent model before its first usage event`, async () => {
@@ -13367,6 +13756,43 @@ suite('CopilotAgentSession', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual(getTurnOutline(signals), ['error']);
+		});
+
+		test('fails a turn that ends without an answer after a static-context block', async () => {
+			// Recorded from a Fusion Keep Going run: the blocked phase was committed empty with no `session.error`.
+			const blocked: SessionEventPayload<'session.warning'>['data'] = {
+				warningType: 'compaction_static_context_blocked',
+				message: 'Static system messages and tool definitions exceed the model\'s usable context budget. Reduce static context or switch to a larger-context model.',
+			};
+			const run = async (options: { readonly answer?: string; readonly taskComplete?: boolean; readonly agentId?: string }) => {
+				const { session, mockSession, signals } = await createAgentSession(disposables);
+				await session.send('hello', undefined, 'turn-1');
+				mockSession.fire('user.message', { content: 'hello', messageId: 'message-1', turnId: '0' } as SessionEventPayload<'user.message'>['data']);
+				mockSession.fire('session.warning', blocked, options.agentId ? { agentId: options.agentId } : undefined);
+				if (options.answer) {
+					mockSession.fire('assistant.message', { messageId: 'reply', content: options.answer } as SessionEventPayload<'assistant.message'>['data']);
+				}
+				if (options.taskComplete) {
+					mockSession.fire('tool.execution_start', { toolCallId: 'tc-task-complete', toolName: 'task_complete', arguments: { summary: 'Done.' } } as SessionEventPayload<'tool.execution_start'>['data']);
+					mockSession.fire('tool.execution_complete', { toolCallId: 'tc-task-complete', success: true, result: { content: 'Done.' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+					mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+				}
+				mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
+				await timeout(0);
+				return getTurnOutline(signals);
+			};
+
+			assert.deepStrictEqual({
+				unanswered: await run({}),
+				recovered: await run({ answer: 'ok' }),
+				recoveredByTaskComplete: await run({ taskComplete: true }),
+				subagentOnly: await run({ agentId: 'agent-1' }),
+			}, {
+				unanswered: ['error'],
+				recovered: ['markdown turn-1', 'complete turn-1'],
+				recoveredByTaskComplete: ['markdown turn-1', 'complete turn-1'],
+				subagentOnly: ['complete turn-1'],
+			});
 		});
 	});
 
@@ -14675,7 +15101,7 @@ suite('CopilotAgentSession', () => {
 
 	suite('permission handling', () => {
 
-		test('attributes manual approval, rejection and host-policy responses without changing their results', async () => {
+		test('attributes manual approval, rejection and host-policy responses, and does not say the user made a host-policy rejection', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
 			const results = [];
 			for (const source of ['human_response', 'host_policy', undefined] as const) {
@@ -14693,7 +15119,7 @@ suite('CopilotAgentSession', () => {
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
 				{ kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'auto_approved' } },
-				{ kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
+				{ kind: 'attributed', result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' }, decisionContext: { source: 'host_policy', surface: 'sdk', outcome: 'autopilot_denied' } },
 				{ kind: 'approve-once' },
 				{ kind: 'reject', feedback: 'The user denied permission.' },
 			]);
@@ -15766,8 +16192,8 @@ suite('CopilotAgentSession', () => {
 				]);
 				assert.ok(confirmation.kind === 'pending_confirmation');
 				session.respondToPermissionRequest(toolCallId, false);
-				assert.deepStrictEqual({ requiresUserConfirmation: confirmation.requiresUserConfirmation, result: await pending }, {
-					requiresUserConfirmation: true,
+				assert.deepStrictEqual({ approvalRequirement: confirmation.approvalRequirement, result: await pending }, {
+					approvalRequirement: AgentApprovalRequirement.AssistedReview,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
 			});
@@ -16060,11 +16486,11 @@ suite('CopilotAgentSession', () => {
 				const pending = runtime.handlePermissionRequest(request, { sessionId: session.sessionId, promptRequest });
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managed: signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(request.toolCallId, false),
 					result: await pending,
 				}, {
-					managed: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
@@ -16103,7 +16529,7 @@ suite('CopilotAgentSession', () => {
 
 			await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.strictEqual(signals.length, 1);
-			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired, true);
+			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].approvalRequirement, AgentApprovalRequirement.Managed);
 			assert.ok(session.respondToPermissionRequest('tc-managed', true));
 			assert.strictEqual((await resultPromise).kind, 'approve-once');
 		});
@@ -16133,11 +16559,11 @@ suite('CopilotAgentSession', () => {
 
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managedApprovalRequired: signals[0].kind === 'pending_confirmation' ? signals[0].managedApprovalRequired : undefined,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(toolCallId, false),
 					result: await resultPromise,
 				}, {
-					managedApprovalRequired: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				}, testCase.name);
@@ -16161,7 +16587,7 @@ suite('CopilotAgentSession', () => {
 				promptRequest: { ...request, assistedApproval: { recommendation: 'requireApproval', reason: 'Ask before reading files.' } },
 			});
 			const confirmation = await Promise.race([
-				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.requiresUserConfirmation === true),
+				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.approvalRequirement === AgentApprovalRequirement.AssistedReview),
 				pending,
 			]);
 			assert.ok(confirmation.kind === 'pending_confirmation');
@@ -16283,10 +16709,10 @@ suite('CopilotAgentSession', () => {
 			}, { sessionId: session.sessionId, promptRequest: permissionEvent.promptRequest });
 			const confirmation = await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.deepStrictEqual(confirmation.kind === 'pending_confirmation' ? {
-				requiresUserConfirmation: confirmation.requiresUserConfirmation,
+				approvalRequirement: confirmation.approvalRequirement,
 				riskAssessment: confirmation.state.riskAssessment,
 			} : undefined, {
-				requiresUserConfirmation: true,
+				approvalRequirement: AgentApprovalRequirement.AssistedReview,
 				riskAssessment: {
 					kind: ToolCallRiskAssessmentKind.Judge,
 					status: ToolCallRiskAssessmentStatus.Complete,
@@ -18893,9 +19319,392 @@ suite('CopilotAgentSession', () => {
 					namesBlockedPath: additionalContext.includes(`- ${nativePath}`),
 					discouragesPolicyChange: additionalContext.includes('Do not ask the user to change the sandbox policy'),
 				}, {
-					readonlyPaths: [platform === 'win32' ? '\\managed' : '/managed'],
+					readonlyPaths: ['/managed'],
 					namesBlockedPath: true,
 					discouragesPolicyChange: true,
+				});
+			});
+
+			test(`sandbox inlines verified host snapshots as blobs under managed readonlyPaths without widening policy, while keeping ordinary files blocked on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
+				const codeUri = URI.file('/session-data/test-session-1/attachments/id-3/snippet.ts');
+				const svgUri = URI.file('/session-data/test-session-1/attachments/id-4/diagram.svg');
+				const pdfUri = URI.file('/session-data/test-session-1/attachments/id-5/report.pdf');
+				const desktopImage = URI.file('/home/u/Desktop/secret.png');
+				const desktopNativePath = platform === 'win32' ? desktopImage.path.replace(/\//g, '\\') : desktopImage.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+						[codeUri.toString()]: 'export const x = 1;',
+						[svgUri.toString()]: '<svg/>',
+						[pdfUri.toString()]: '%PDF-1.4',
+						[desktopImage.toString()]: 'secret-png',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+					{ type: MessageAttachmentKind.Resource, uri: codeUri.toString(), label: 'snippet.ts', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta(undefined) },
+					{ type: MessageAttachmentKind.Resource, uri: svgUri.toString(), label: 'diagram.svg', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/svg+xml') },
+					{ type: MessageAttachmentKind.Resource, uri: pdfUri.toString(), label: 'report.pdf', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('application/pdf') },
+					{ type: MessageAttachmentKind.Resource, uri: desktopImage.toString(), label: 'secret.png', displayKind: 'image' },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					readonlyPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.readonlyPaths,
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedDesktopFile: additionalContext.includes(`- ${desktopNativePath}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+				}, {
+					readonlyPaths: undefined,
+					attachments: [
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('png-bytes')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted text')), mimeType: 'text/plain', displayName: 'Pasted text #1' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('export const x = 1;')), mimeType: 'text/plain', displayName: 'snippet.ts' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('<svg/>')), mimeType: 'text/xml', displayName: 'diagram.svg' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('%PDF-1.4')), mimeType: 'application/pdf', displayName: 'report.pdf' },
+						{ type: 'file', path: desktopImage.fsPath, displayName: 'secret.png' },
+					],
+					mentionsBlockedDesktopFile: true,
+					mentionsSnapshotReadonlyNote: false,
+				});
+			});
+
+			test(`sandbox inlines verified host snapshots as blobs when deniedPaths covers the session attachments folder on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/session-data'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					additionalContext: session.handleUserPromptSubmitted(),
+				}, {
+					attachments: [
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('png-bytes')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted text')), mimeType: 'text/plain', displayName: 'Pasted text #1' },
+					],
+					additionalContext: undefined,
+				});
+			});
+
+			test(`sandbox keeps image and non-image host snapshots as file references when attachments folder is readable on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+					},
+				});
+
+				await session.send('summarize', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					additionalContext: session.handleUserPromptSubmitted(),
+				}, {
+					attachments: [
+						{ type: 'file', path: imageUri.fsPath, displayName: 'Pasted Image' },
+						{ type: 'file', path: textUri.fsPath, displayName: 'Pasted text #1' },
+					],
+					additionalContext: { additionalContext: expectedSnapshotReadonlyNote([imageUri.fsPath, textUri.fsPath]) },
+				});
+			});
+
+			test(`sandbox blocks host snapshots backed by unreadable disk images and dirty saved files under managed readonlyPaths on ${platform} (#353150)`, async () => {
+				const desktopImage = URI.file('/home/u/Desktop/shot.png');
+				const desktopDirtyFile = URI.file('/home/u/Desktop/notes.txt');
+				const desktopDirtySelection = URI.file('/home/u/Desktop/selected.txt');
+				const allowedImage = URI.file('/allowed/ok.png');
+				const workspaceImage = URI.file('/workspace/in-repo.png');
+
+				const desktopImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/shot.png');
+				const desktopDirtySnap = URI.file('/session-data/test-session-1/attachments/id-2/notes.txt');
+				const desktopDirtySelSnap = URI.file('/session-data/test-session-1/attachments/id-3/selected.txt');
+				const allowedImageSnap = URI.file('/session-data/test-session-1/attachments/id-4/ok.png');
+				const workspaceImageSnap = URI.file('/session-data/test-session-1/attachments/id-5/in-repo.png');
+				const pastedImageSnap = URI.file('/session-data/test-session-1/attachments/id-6/Pasted Image.png');
+				const untitledSnap = URI.file('/session-data/test-session-1/attachments/id-7/Untitled-1.txt');
+
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession, storedFileContents } = await createAgentSession(disposables, {
+					platform,
+					workingDirectory: URI.file('/workspace'),
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: ['/allowed'] },
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { readonlyPaths: ['/allowed'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[desktopImageSnap.toString()]: 'secret-png',
+						[desktopDirtySnap.toString()]: 'secret-dirty-text',
+						[desktopDirtySelSnap.toString()]: 'secret-selected-text',
+						[allowedImageSnap.toString()]: 'allowed-png',
+						[workspaceImageSnap.toString()]: 'workspace-png',
+						[pastedImageSnap.toString()]: 'pasted-png',
+						[untitledSnap.toString()]: 'untitled-draft',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: desktopImageSnap.toString(), label: 'shot.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(desktopImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: desktopDirtySnap.toString(), label: 'notes.txt', displayKind: 'document', _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(desktopDirtyFile) } },
+					{ type: MessageAttachmentKind.Resource, uri: desktopDirtySelSnap.toString(), label: 'selected.txt', displayKind: 'selection', selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } } }, _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(desktopDirtySelection) } },
+					{ type: MessageAttachmentKind.Resource, uri: allowedImageSnap.toString(), label: 'ok.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(allowedImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: workspaceImageSnap.toString(), label: 'in-repo.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(workspaceImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: pastedImageSnap.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: untitledSnap.toString(), label: 'Untitled-1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedImage: additionalContext.includes(`- ${nativePath(desktopImage)}`),
+					mentionsBlockedDirtyFile: additionalContext.includes(`- ${nativePath(desktopDirtyFile)}`),
+					mentionsBlockedDirtySelection: additionalContext.includes(`- ${nativePath(desktopDirtySelection)}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+					deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					deletedBlockedSnapshots: [
+						!storedFileContents.has(desktopImageSnap.toString()),
+						!storedFileContents.has(desktopDirtySnap.toString()),
+						!storedFileContents.has(desktopDirtySelSnap.toString()),
+					],
+					keptAllowedSnapshots: [
+						storedFileContents.has(allowedImageSnap.toString()),
+						storedFileContents.has(pastedImageSnap.toString()),
+					],
+				}, {
+					attachments: [
+						{ type: 'file', path: desktopImage.fsPath, displayName: 'shot.png' },
+						{ type: 'file', path: desktopDirtyFile.fsPath, displayName: 'notes.txt' },
+						{ type: 'file', path: desktopDirtySelection.fsPath, displayName: 'selected.txt' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('allowed-png')), mimeType: 'image/png', displayName: 'ok.png' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('workspace-png')), mimeType: 'image/png', displayName: 'in-repo.png' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted-png')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('untitled-draft')), mimeType: 'text/plain', displayName: 'Untitled-1' },
+					],
+					mentionsBlockedImage: true,
+					mentionsBlockedDirtyFile: true,
+					mentionsBlockedDirtySelection: true,
+					mentionsSnapshotReadonlyNote: false,
+					deniedPaths: [nativePath(desktopImageSnap), nativePath(desktopDirtySnap), nativePath(desktopDirtySelSnap)],
+					deletedBlockedSnapshots: [true, true, true],
+					keptAllowedSnapshots: [true, true],
+				});
+			});
+
+			test(`sandbox blocks snapshots backed by deniedPaths and denies the snapshot copy when attachments folder is readable on ${platform} (#353150)`, async () => {
+				const deniedImage = URI.file('/confidential/diagram.png');
+				const deniedDirtyFile = URI.file('/confidential/secrets.txt');
+				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');
+				const deniedDirtySnap = URI.file('/session-data/test-session-1/attachments/id-2/secrets.txt');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[deniedImageSnap.toString()]: 'secret-png',
+						[deniedDirtySnap.toString()]: 'secret-dirty',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: deniedDirtySnap.toString(), label: 'secrets.txt', displayKind: 'document', _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(deniedDirtyFile) } },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					mentionsDeniedImage: additionalContext.includes(`- ${nativePath(deniedImage)}`),
+					mentionsDeniedDirty: additionalContext.includes(`- ${nativePath(deniedDirtyFile)}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+				}, {
+					attachments: [
+						{ type: 'file', path: deniedImage.fsPath, displayName: 'diagram.png' },
+						{ type: 'file', path: deniedDirtyFile.fsPath, displayName: 'secrets.txt' },
+					],
+					deniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap), nativePath(deniedDirtySnap)],
+					mentionsDeniedImage: true,
+					mentionsDeniedDirty: true,
+					mentionsSnapshotReadonlyNote: false,
+				});
+			});
+
+			test(`sandbox persists denied snapshot paths across host restart and session resume on ${platform} (#353150)`, async () => {
+				const deniedImage = URI.file('/confidential/diagram.png');
+				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+				const persistedMetadata = new Map<string, string>();
+				const sharedStateStore = new class extends mock<IAgentHostSessionStateStore>() {
+					override async readWithoutImport(): Promise<ReadonlyMap<string, string>> { return new Map(persistedMetadata); }
+					override async update(_session: URI, key: string, updater: (previous: string | undefined) => string | null): Promise<number> {
+						const value = updater(persistedMetadata.get(key));
+						if (value === null) {
+							persistedMetadata.delete(key);
+						} else {
+							persistedMetadata.set(key, value);
+						}
+						return 1;
+					}
+				}();
+				const sharedOptions = {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPathStateStore: sharedStateStore,
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: (path: string) => Promise.resolve(path),
+					fileContents: {
+						[deniedImageSnap.toString()]: 'secret-png',
+					},
+				};
+
+				const firstRun = await createAgentSession(disposables, sharedOptions);
+				await firstRun.session.send('inspect this', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) } },
+				], 'turn-1');
+
+				const resumedRun = await createAgentSession(disposables, { ...sharedOptions, resume: true });
+				await resumedRun.session.send('re-attached copy without source meta', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{
+						type: MessageAttachmentKind.Resource,
+						uri: deniedImageSnap.toString(),
+						label: 'diagram.png',
+						displayKind: 'selection',
+						selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } } },
+						_meta: toHostSnapshotAttachmentMeta('text/plain'),
+					},
+				], 'turn-2');
+
+				assert.deepStrictEqual({
+					deletedOnFirstRun: !firstRun.storedFileContents.has(deniedImageSnap.toString()),
+					resumedLaunchDeniedPaths: (resumedRun.mockSession.sandboxConfigUpdates[0] as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					reattachedCopyAttachments: (resumedRun.mockSession.sendRequests[0] as MessageOptions).attachments,
+				}, {
+					deletedOnFirstRun: true,
+					resumedLaunchDeniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap)],
+					reattachedCopyAttachments: [
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+					],
+				});
+			});
+
+			test(`sandbox blocks snapshots whose backing sourceUri is a symlink escaping the workspace on ${platform} (#353150)`, async () => {
+				const workspaceLink = URI.file('/workspace/sneaky.png');
+				const outsideTarget = URI.file('/outside/secret.png');
+				const snapUri = URI.file('/session-data/test-session-1/attachments/id-1/sneaky.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					workingDirectory: URI.file('/workspace'),
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					realpath: path => Promise.resolve(path === workspaceLink.fsPath ? outsideTarget.fsPath : path),
+					fileContents: { [snapUri.toString()]: 'secret-png' },
+				});
+
+				await session.send('describe', [
+					{ type: MessageAttachmentKind.Resource, uri: snapUri.toString(), label: 'sneaky.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(workspaceLink) } },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedLink: additionalContext.includes(`- ${nativePath(workspaceLink)}`),
+					mentionsOutsideTarget: additionalContext.includes(nativePath(outsideTarget)),
+				}, {
+					attachments: [{ type: 'file', path: workspaceLink.fsPath, displayName: 'sneaky.png' }],
+					mentionsBlockedLink: true,
+					mentionsOutsideTarget: false,
+				});
+			});
+
+			test(`sandbox blocks raw EmbeddedResource carrying a blocked sourceUri fallback on ${platform} (#353150)`, async () => {
+				const desktopImage = URI.file('/home/u/Desktop/shot.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					realpath: path => Promise.resolve(path),
+				});
+
+				await session.send('describe', [{
+					type: MessageAttachmentKind.EmbeddedResource,
+					label: 'shot.png',
+					displayKind: 'image',
+					data: encodeBase64(VSBuffer.fromString('png-bytes')),
+					contentType: 'image/png',
+					_meta: toAttachmentSourceUriMeta(desktopImage),
+				}], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedImage: additionalContext.includes(`- ${nativePath(desktopImage)}`),
+				}, {
+					attachments: [{ type: 'file', path: desktopImage.fsPath, displayName: 'shot.png' }],
+					mentionsBlockedImage: true,
 				});
 			});
 
@@ -18976,6 +19785,35 @@ suite('CopilotAgentSession', () => {
 				...sandbox,
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['C:\\src3\\'] },
 			}));
+		});
+
+		test('per-request sandbox: grants local additional working directories as readwritePaths', async () => {
+			const results = [];
+			for (const options of [
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b'), URI.file('/repo-c'), URI.parse('vscode-vfs://host/virtual')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], workspaceless: true },
+				{ workingDirectory: URI.parse('vscode-vfs://host/workspace'), additionalDirectories: [URI.file('/repo-b')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], sandboxPolicy: { enabled: true, readwritePaths: ['/managed'] } },
+			]) {
+				let launchReadwrite: string[] | undefined;
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform: 'darwin',
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					...options,
+					duringLaunch: runtime => { launchReadwrite = runtime.getLaunchSandboxConfig(false)?.userPolicy?.filesystem?.readwritePaths; },
+				});
+				await session.send('hello', undefined, 'turn-1');
+				results.push({
+					launch: launchReadwrite,
+					turn: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig | undefined)?.userPolicy?.filesystem?.readwritePaths,
+				});
+			}
+			assert.deepStrictEqual(results, [
+				{ launch: ['/repo-b', '/repo-c'], turn: ['/repo-b', '/repo-c'] },
+				{ launch: undefined, turn: undefined },
+				{ launch: undefined, turn: undefined },
+				{ launch: ['/managed'], turn: ['/managed'] },
+			]);
 		});
 
 		test('per-request sandbox: explicitly disabled when the sandbox setting is off', async () => {
@@ -19419,6 +20257,7 @@ suite('CopilotAgentSession', () => {
 			// the attachment keeps its plain display name.
 			assert.deepStrictEqual(mockSession.sendRequests, [{
 				prompt: `use this\n\n<reminder>\n${expectedSnapshotReadonlyNote([snapshotUri.fsPath])}\n</reminder>`,
+				displayPrompt: 'use this',
 				attachments: [{
 					type: 'file',
 					path: snapshotUri.fsPath,
@@ -19426,6 +20265,135 @@ suite('CopilotAgentSession', () => {
 				}],
 				mode: 'immediate',
 			}]);
+		});
+
+		test('sends a verified pasted image snapshot in a steering message as an inline blob without a <reminder> path (#352803)', async () => {
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				sessionDataService: createFileSessionDataService(),
+				sandboxPolicy: { enabled: true, readonlyPaths: [] },
+				rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'png-bytes' },
+			});
+
+			await session.sendSteering({
+				id: 'steer-image',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'Pasted Image',
+						displayKind: 'image',
+						_meta: toHostSnapshotAttachmentMeta('image/png'),
+					}],
+				},
+			});
+
+			assert.deepStrictEqual(mockSession.sendRequests, [{
+				prompt: 'look at this',
+				attachments: [{
+					type: 'blob',
+					data: encodeBase64(VSBuffer.fromString('png-bytes')),
+					mimeType: 'image/png',
+					displayName: 'Pasted Image',
+				}],
+				mode: 'immediate',
+			}]);
+		});
+
+		test('blocks a disk-backed image snapshot in a steering message and denies its snapshot copy before sending (#353150)', async () => {
+			const deniedImage = URI.file('/confidential/shot.png');
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/shot.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				platform: 'linux',
+				sessionDataService: createFileSessionDataService(),
+				rootValues: {
+					[AgentHostSandboxConfigKey.Sandbox]: {
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+					},
+				},
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'secret-png' },
+			});
+
+			await session.sendSteering({
+				id: 'steer-blocked-image',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'shot.png',
+						displayKind: 'image',
+						_meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) },
+					}],
+				},
+			});
+
+			const sent = mockSession.sendRequests[0] as MessageOptions;
+			assert.deepStrictEqual({
+				attachments: sent.attachments,
+				mentionsBlockedSource: sent.prompt.includes('- /confidential/shot.png'),
+				mentionsSnapshotPath: sent.prompt.includes(snapshotUri.fsPath),
+				deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+			}, {
+				attachments: [{ type: 'file', path: deniedImage.fsPath, displayName: 'shot.png' }],
+				mentionsBlockedSource: true,
+				mentionsSnapshotPath: false,
+				deniedPaths: ['/confidential', '/session-data/test-session-1/attachments/id/shot.png'],
+			});
+		});
+
+		test('aborts active turn and skips steering send when blocked snapshot deletion and sandbox denial update both fail (#353150)', async () => {
+			const deniedImage = URI.file('/confidential/shot.png');
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/shot.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				platform: 'linux',
+				sessionDataService: createFileSessionDataService(),
+				rootValues: {
+					[AgentHostSandboxConfigKey.Sandbox]: {
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+					},
+				},
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'secret-png' },
+				fileDeleteErrors: [snapshotUri.toString()],
+			});
+
+			await session.send('running turn', undefined, 'turn-1');
+			mockSession.sendRequests.length = 0;
+			let abortCalls = 0;
+			mockSession.abort = async () => { abortCalls++; };
+			mockSession.rpc.options.update = async () => { throw new Error('sandbox update failed'); };
+
+			await session.sendSteering({
+				id: 'steer-blocked-fail-closed',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'shot.png',
+						displayKind: 'image',
+						_meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) },
+					}],
+				},
+			});
+
+			assert.deepStrictEqual({
+				steeringSent: mockSession.sendRequests.length,
+				abortCalls,
+			}, {
+				steeringSent: 0,
+				abortCalls: 1,
+			});
 		});
 
 		test('promotes steering to its own turn when the SDK echoes the user message', async () => {
@@ -19937,6 +20905,125 @@ Use the attached image as context.
 
 			const turnStarted = signals.find(s => s.kind === 'action' && (s as IAgentActionSignal).action.type === ActionType.ChatTurnStarted);
 			assert.strictEqual(turnStarted, undefined, 'synthetic user messages should not promote steering to a turn');
+		});
+
+		test('a steer Next Action Prediction applied starts its own turn, as steering does, labeled the assistant\'s and without its note for the model', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('turn-original');
+
+			mockSession.fire('user.message', {
+				content: 'Run the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>',
+				source: 'autopilot',
+				agentAuthored: true,
+				interactionId: 'interaction-steer',
+			} as SessionEventPayload<'user.message'>['data']);
+			mockSession.fire('assistant.message_delta', { deltaContent: 'Running them' } as SessionEventPayload<'assistant.message_delta'>['data']);
+
+			const actions = getActions(signals);
+			const started = actions.filter(a => a.type === ActionType.ChatTurnStarted);
+			assert.deepStrictEqual({
+				completedOriginal: actions.some(a => a.type === ActionType.ChatTurnComplete && a.turnId === 'turn-original'),
+				started: started.map(a => ({ message: a.message, queued: hasKey(a, { queuedMessageId: true }) })),
+				markdown: actions.flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Markdown ? [{ turn: a.turnId === started[0]?.turnId ? 'steer' : a.turnId, content: a.part.content }] : []),
+			}, {
+				completedOriginal: true,
+				started: [{ message: { text: 'Run the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } }, queued: false }],
+				markdown: [{ turn: 'steer', content: 'Running them' }],
+			});
+		});
+
+		test('an answer the runtime gave on the user\'s behalf is shown as answered by the assistant, by its predicted marker: other host automation is not', async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			// Text that reads like the runtime's note marks nothing.
+			const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+			for (const [toolCallId, answer, content, predicted] of [['host', 'stderr', `User responded: stderr${note}`, undefined], ['nap', 'stdout', 'User responded: stdout', 'true']]) {
+				mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
+				mockSession.fire('tool.execution_complete', { toolCallId, success: true, result: { content }, ...(predicted ? { toolTelemetry: { properties: { predicted } } } : {}) } as SessionEventPayload<'tool.execution_complete'>['data']);
+			}
+			await waitForSignal(signal => isAction(signal, ActionType.ChatResponsePart) && ((signal as IAgentActionSignal).action as ChatResponsePartAction).part.kind === ResponsePartKind.SystemNotification);
+			const labels = getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
+			assert.deepStrictEqual(labels, ['Answered by your assistant: stdout']);
+		});
+
+		test('an answer whose record is marked predicted is labeled once: by its record when its call shows no tool events, as in a staged Fusion pass, else by its completion', async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			const record = (toolCallId: string, answer: string) => mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
+			record('staged', 'stdout');
+			mockSession.fire('tool.execution_start', { toolCallId: 'kept', toolName: 'ask_user', arguments: { question: 'stdout or stderr?' } } as SessionEventPayload<'tool.execution_start'>['data']);
+			record('kept', 'stderr');
+			mockSession.fire('tool.execution_complete', { toolCallId: 'kept', success: true, result: { content: 'User responded: stderr' }, toolTelemetry: { properties: { predicted: 'true' } } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const labels = () => getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
+			await waitForSignal(() => labels().length === 2);
+			assert.deepStrictEqual(labels(), ['Answered by your assistant: stdout', 'Answered by your assistant: stderr']);
+		});
+
+		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const published: IAgentNextActionPredictionChange[] = [];
+			disposables.add(hub.onDidChange(change => published.push(change)));
+			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it' };
+			await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				duringLaunch: runtime => runtime.onSessionEvent?.({
+					type: 'next_action_prediction.changed', id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
+					data: { epoch: 2, revision: 1, suggestions: [reply] } satisfies NextActionPredictionSnapshot,
+				} as unknown as SessionEvent),
+			});
+			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
+		});
+
+		test('a message sent from a suggestion the user took reaches the runtime right after its take, without waiting for the report, and carries no id', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const order: string[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				configureMockSession: value => {
+					// The runtime has not answered the reports yet.
+					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
+						reportInteraction: (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); return new Promise(() => { }); },
+					};
+					const send = value.send.bind(value);
+					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
+				},
+			});
+			hub.attribute('turn-1', { id: 'r' });
+			await raceTimeout(session.send('Run the tests', undefined, 'turn-1'), 500);
+			await raceTimeout(session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } }), 500);
+			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
+			hub.attribute('turn-2', { id: 'r2' });
+			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system');
+			await session.sendSteering({ id: 'steer-2', message: { text: 'And the lexer', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's2' } } }, undefined, { kind: 'automation', id: 'nightly' });
+			assert.deepStrictEqual(order, ['accepted r', 'send ', 'accepted s', 'send ', 'send ', 'send ']);
+		});
+
+		test('enabling, disabling and resetting Next Action Prediction updates a live session', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const updates: unknown[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				configureMockSession: value => {
+					const update = value.rpc.options.update;
+					value.rpc.options.update = async params => {
+						if (params.execution) {
+							updates.push((params.execution as { nextActionPrediction?: unknown }).nextActionPrediction);
+						}
+						return update(params);
+					};
+				},
+			});
+			await timeout(0);
+			const configuration = (session as unknown as { _configurationService: IAgentConfigurationService })._configurationService;
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true });
+			await timeout(0);
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: false });
+			await timeout(0);
+			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false }]);
 		});
 
 		test('does not flip turns for subagent user messages', async () => {
@@ -28098,6 +29185,32 @@ Use the attached image as context.
 			});
 		});
 
+		test('a phase chat answer committed with task_complete becomes the response, closed by its summary', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('fusion-turn');
+			const replay = (commitId?: string) => {
+				const options = commitId ? undefined : { ephemeral: true };
+				mockSession.fire('assistant.message', { messageId: 'm1', content: 'Final answer', model: 'model-a', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_start', { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_complete', { toolCallId: 'tc-done', success: true, result: { content: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+			};
+
+			mockSession.fire('assistant.fusion_phase_started', fusionTestData.started);
+			replay();
+			mockSession.fire('assistant.fusion_phase_completed', fusionTestData.phaseCompleted);
+			const beforeCommit = signals.length;
+			replay('commit-1');
+			mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+			mockSession.fire('session.fusion_completed', fusionTestData.completed);
+			mockSession.fire('session.idle', {});
+
+			assert.deepStrictEqual(fusionTranscript(signals.slice(beforeCommit)), [
+				'root: Final answer',
+				'root: \n\n**Task completed:**\n\nDone.',
+				'subagent_completed fusion:fusion-1:phase-1',
+			]);
+		});
+
 		test('a rejected main pass shows its work but not its answer; the repair phase keeps its work in its chat and its committed answer becomes the response', async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
 			session.resetTurnState('fusion-turn');
@@ -32405,6 +33518,171 @@ Use the attached image as context.
 			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
 		});
 
+		const pullRequestTool: ToolDefinition = { ...snapshot.tools[0], name: 'create_pull_request' };
+		const runtimeView: CurrentToolMetadata = { name: 'view', description: 'Runtime view' };
+
+		async function createPullRequestSession(clientTools: readonly ToolDefinition[], ownerTools: readonly ToolDefinition[] = clientTools) {
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', ownerTools);
+			const rig = await createAgentSession(disposables, { clientSnapshot: { ...snapshot, tools: clientTools }, activeClientToolSet });
+			return {
+				...rig,
+				activeClientToolSet,
+				startPullRequest: (toolCallId: string) => rig.mockSession.fire('tool.execution_start', { toolCallId, toolName: 'create_pull_request', arguments: { title: 'Fix' } } as SessionEventPayload<'tool.execution_start'>['data']),
+				startTurn: async (turnId: string) => {
+					rig.mockSession.fire('assistant.turn_start', { turnId });
+					await timeout(0);
+				},
+				sdkTools: () => rig.mockSession.setToolsCalls.map(tools => tools.map(({ name, overridesBuiltInTool }) => ({ name, overridesBuiltInTool }))),
+				pullRequestCalls: () => getActions(rig.signals).flatMap((action): [string, ToolCallContributor | boolean | undefined][] =>
+					action.type === ActionType.ChatToolCallStart && action.toolName === 'create_pull_request' ? [[action.toolCallId, action.contributor]]
+						: action.type === ActionType.ChatToolCallComplete ? [[action.toolCallId, action.result.success]] : []),
+			};
+		}
+
+		const offeredPullRequestTools = [{ name: 'create_pull_request', overridesBuiltInTool: true }, { name: snapshot.tools[0].name, overridesBuiltInTool: undefined }];
+		const clientContributor = { kind: ToolCallContributorKind.Client, clientId: 'test-client' };
+
+		for (const runtimeTools of [['view', 'create_pull_request'], ['view']]) {
+			test(`a client create_pull_request is offered only once the runtime turns out to have none (runtime tools: ${runtimeTools.join(', ')})`, async () => {
+				const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+				startPullRequest('before-launch');
+				const atLaunch = runtime.createClientSdkTools(false).map(tool => tool.name);
+				runtime.configureClientTools!(clientToolConfiguration());
+				// Before it initializes its tools, the runtime lists only the host's.
+				mockSession.currentToolMetadata = [{ name: snapshot.tools[0].name, description: 'Client tool' }];
+				mockSession.fire('session.tools_updated', { model: 'claude-sonnet-4.5' });
+				await timeout(0);
+				startPullRequest('before-check');
+				mockSession.currentToolMetadata = [...mockSession.currentToolMetadata, ...runtimeTools.map(name => ({ name, description: `Runtime ${name}` }))];
+				await startTurn('sdk-initialized');
+				startPullRequest('after-check');
+				const fallback = !runtimeTools.includes('create_pull_request');
+				assert.deepStrictEqual({ atLaunch, updates: sdkTools(), calls: pullRequestCalls() }, {
+					atLaunch: [snapshot.tools[0].name],
+					updates: fallback ? [offeredPullRequestTools] : [],
+					calls: [
+						['before-launch', undefined],
+						['before-check', undefined],
+						['after-check', fallback ? clientContributor : undefined],
+					],
+				});
+			});
+		}
+
+		test('a rejected create_pull_request fallback fails the calls it held and is offered again at the next turn', async () => {
+			const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			mockSession.setToolsError = new Error('replacement rejected');
+			await startTurn('sdk-rejected');
+			startPullRequest('while-pending');
+			gate.complete();
+			await timeout(0);
+			mockSession.setToolsGate = undefined;
+			mockSession.setToolsError = undefined;
+			await startTurn('sdk-retry');
+			startPullRequest('after-retry');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls(), metadataReads: mockSession.currentToolMetadataReads }, {
+				updates: [offeredPullRequestTools, offeredPullRequestTools],
+				calls: [
+					['while-pending', undefined],
+					['while-pending', false],
+					['after-retry', clientContributor],
+				],
+				// Read once per launch: once a fallback may be registered, the runtime lists the client's tool too.
+				metadataReads: 1,
+			});
+		});
+
+		test('a create_pull_request fallback whose client tool update failed is offered at the next turn', async () => {
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			const readMetadata = mockSession.rpc.tools.getCurrentMetadata;
+			mockSession.rpc.tools.getCurrentMetadata = async () => { throw new Error('Metadata unavailable'); };
+			await startTurn('sdk-unread');
+			mockSession.rpc.tools.getCurrentMetadata = readMetadata;
+			// The update learns the runtime has no create_pull_request, but the SDK rejects the tools it offers.
+			mockSession.setToolsError = new Error('replacement rejected');
+			await assert.rejects(session.updateClientTools([pullRequestTool, ...snapshot.tools, { name: 'added' }]), /replacement rejected/);
+			mockSession.setToolsError = undefined;
+			await startTurn('sdk-retry');
+			startPullRequest('after-retry');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls(), metadataReads: mockSession.currentToolMetadataReads }, {
+				updates: [[...offeredPullRequestTools, { name: 'added', overridesBuiltInTool: undefined }], offeredPullRequestTools],
+				calls: [['after-retry', clientContributor]],
+				metadataReads: 1,
+			});
+		});
+
+		test('a create_pull_request the host reserves is never offered, nor retried at every turn', async () => {
+			const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			const hostToolNames = new Set(['create_pull_request']);
+			runtime.createClientSdkTools(false, hostToolNames);
+			runtime.configureClientTools!(clientToolConfiguration(false, hostToolNames));
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-first');
+			await startTurn('sdk-second');
+			startPullRequest('host-call');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, { updates: [], calls: [['host-call', undefined]] });
+		});
+
+		test('an offered create_pull_request keeps its client while an MCP App tool of that name replaces it', async () => {
+			const appPullRequestTool = withAgentToolOrigin(pullRequestTool, 'mcpApp');
+			const { session, runtime, mockSession, activeClientToolSet, startPullRequest, startTurn, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			activeClientToolSet.set('app-client', [appPullRequestTool, ...snapshot.tools]);
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			const updating = session.updateClientTools([appPullRequestTool, ...snapshot.tools]);
+			// Until the SDK accepts the replacement, the runtime still runs the client's tool.
+			startPullRequest('during-replacement');
+			gate.complete();
+			await updating;
+			startPullRequest('after-replacement');
+			assert.deepStrictEqual(pullRequestCalls(), [
+				['during-replacement', clientContributor],
+				['after-replacement', undefined],
+			]);
+		});
+
+		test('a create_pull_request the client adds after the runtime initialized its tools is offered with that update', async () => {
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession(snapshot.tools, [pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			await session.updateClientTools([pullRequestTool, ...snapshot.tools]);
+			startPullRequest('after-update');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, {
+				updates: [offeredPullRequestTools],
+				calls: [['after-update', clientContributor]],
+			});
+		});
+
+		test('an MCP App create_pull_request never takes the runtime-owned name, even when the runtime has none', async () => {
+			const appPullRequestTool = withAgentToolOrigin(pullRequestTool, 'mcpApp');
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools], [appPullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			await session.updateClientTools([appPullRequestTool, ...snapshot.tools]);
+			startPullRequest('app-call');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, {
+				updates: [offeredPullRequestTools, [{ name: snapshot.tools[0].name, overridesBuiltInTool: undefined }]],
+				calls: [['app-call', undefined]],
+			});
+		});
+
 		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
 			const name = 'runPlaywrightCode';
 			const toolCallId = 'playwright-mid-turn';
@@ -33697,7 +34975,7 @@ Use the attached image as context.
 			return created;
 		}
 
-		async function createMcpRoutingSession(connected = false, routingEnabled = true, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
+		async function createMcpRoutingSession(connected = false, routingEnabled?: boolean, serverEnabled = true, telemetryService?: ITelemetryService, serverName = 'docs') {
 			const configuration = {
 				type: McpServerType.REMOTE,
 				url: 'https://docs.example.com/mcp',
@@ -33734,7 +35012,7 @@ Use the attached image as context.
 					}),
 				}),
 				rootValues: {
-					...(routingEnabled ? { [AgentHostMcpToolRoutingEnabledConfigKey]: true } : {}),
+					...(routingEnabled === undefined ? {} : { [AgentHostMcpToolRoutingEnabledConfigKey]: routingEnabled }),
 				},
 				configureMockSession: mock => {
 					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
@@ -33822,7 +35100,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP tools add a routing proxy that performs live discovery without executing cached tools', async () => {
+		test('cached MCP tools add a routing proxy by default that performs live discovery without executing cached tools', async () => {
 			const { session, runtime, mockSession, signals, storageService, configuration } = await createMcpRoutingSession();
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
@@ -35214,7 +36492,7 @@ Use the attached image as context.
 			});
 		});
 
-		test('cached MCP routing proxy is disabled by default', async () => {
+		test('cached MCP routing proxy is disabled when routing is off', async () => {
 			const { runtime, storageService, configuration } = await createMcpRoutingSession(false, false);
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
@@ -36292,6 +37570,8 @@ Use the attached image as context.
 			requiresConfirmation(_sessionUri: string, toolName: string): boolean { return this.sessionConfirmationToolNames.has(toolName); }
 			confirmationDisplay: IServerToolConfirmationDisplay | undefined;
 			getConfirmationDisplay(): IServerToolConfirmationDisplay | undefined { return this.confirmationDisplay; }
+			skippedResult: string | undefined;
+			getSkippedResult(): string | undefined { return this.skippedResult; }
 
 			executeTool(sessionUri: string, toolName: string, rawArgs: unknown): string {
 				this.executions.push({ sessionUri, toolName, rawArgs });
@@ -36687,6 +37967,40 @@ Use the attached image as context.
 
 			assert.deepStrictEqual(await permission, { kind: 'reject', feedback: 'The user denied permission.' });
 		});
+
+		const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+			{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+			{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+			{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+		];
+		for (const { name, context, skipped } of skipCases) {
+			test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+				const serverToolHost = new FakeServerToolHost();
+				const toolName = serverToolHost.toolNames[0];
+				serverToolHost.confirmationToolNames.add(toolName);
+				serverToolHost.sessionConfirmationToolNames.add(toolName);
+				serverToolHost.skippedResult = 'Nothing was moved. Continue the task in place.';
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, { serverToolHost });
+
+				const permission = runtime.handlePermissionRequest({ kind: 'custom-tool', toolCallId: 'tc-skip', toolName, args: { folders: ['/work/backend'] } });
+				await waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.state.toolCallId === 'tc-skip');
+				session.respondToPermissionRequest('tc-skip', false, context);
+				const result = await permission;
+				const toolResult = result.kind === 'approve-once'
+					? await invokeClientToolHandler(runtime.createServerSdkTools()[0], 'tc-skip', { folders: ['/work/backend'] })
+					: undefined;
+
+				assert.deepStrictEqual({ result, toolResult, executions: serverToolHost.executions }, skipped ? {
+					result: { kind: 'approve-once' },
+					toolResult: { textResultForLlm: 'Nothing was moved. Continue the task in place.', resultType: 'success' },
+					executions: [],
+				} : {
+					result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' },
+					toolResult: undefined,
+					executions: [],
+				});
+			});
+		}
 
 		test('shows the confirmation the host builds for a server tool', async () => {
 			const serverToolHost = new FakeServerToolHost();
@@ -37403,7 +38717,8 @@ Use the attached image as context.
 				type: 'session.mcp_server_status_changed', id: `status-${status}`, timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
 				data: { serverName: 'private-server', status },
 			});
-			const { session } = await createAgentSession(disposables, {
+			const reported = Event.toPromise(Event.filter(telemetryService.onDidLog, () => runtimeRestartEvents(telemetryService).length > 0), disposables);
+			const { mockSession } = await createAgentSession(disposables, {
 				telemetryService,
 				resume: true,
 				configureMockSession: mock => {
@@ -37419,23 +38734,30 @@ Use the attached image as context.
 					}
 				},
 			});
-			assert.strictEqual(await session.completedTurnHistory, true);
-			await timeout(0);
+			await reported;
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				historyReads: mockSession.eventLogReadRequests.length,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { historyReads: 1, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
-		test('reports MCP restarts after a completed turn as later-turn restarts', async () => {
+		test('reports MCP restarts after a live turn completes without rereading persisted history', async () => {
 			const telemetryService = new CapturingTelemetryService();
-			const { session, mockSession } = await createAgentSession(disposables, { telemetryService });
+			const { session, mockSession } = await createAgentSession(disposables, { telemetryService, resume: true });
+			await session.getMessages();
 			session.resetTurnState('completed-turn');
 			mockSession.fire('assistant.turn_start', { turnId: 'sdk-completed-turn' });
 			mockSession.fire('session.idle', {});
+			const historyReadsBeforeRestart = mockSession.eventLogReadRequests.length;
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'connected' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'not_configured' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'pending' });
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				additionalHistoryReads: mockSession.eventLogReadRequests.length - historyReadsBeforeRestart,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { additionalHistoryReads: 0, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
 		for (const pending of [false, true]) {
@@ -39685,6 +41007,36 @@ Use the attached image as context.
 				});
 			});
 
+			test('keeps Connectors that the inventory omits, settled as stopped unless they failed', async () => {
+				const { session, mockSession } = await createAgentSession(disposables, { rootValues });
+				const connectors = [['mail', 'Work Mail'], ['chat', 'Team Chat'], ['docs', 'Docs']];
+				mockSession.onConnectorReconcile = async () => {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: connectors.map(([name, displayName]) => ({ name, displayName, status: 'error' as const, runtimeServerIds: [`connector-${name}`] })) },
+						runtimeServers: connectors.map(([name]) => ({ connectorName: name, runtimeServerId: `connector-${name}`, status: 'not_configured' as const })),
+					};
+					mockSession.mcpListResult = { servers: [] };
+				};
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-mail', status: 'not_configured' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-chat', status: 'failed', error: 'boom' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-docs', status: 'pending' });
+				const reported = session.topLevelMcpCustomizations().map(server => `${server.name} ${server.state.kind}`);
+
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					reported,
+					afterRefresh: session.topLevelMcpCustomizations().map(server => `${server.name} ${readMcpServerDisplayName(server)} ${server.state.kind}`),
+				}, {
+					reported: [`connector-mail ${McpServerStatus.Stopped}`, `connector-chat ${McpServerStatus.Error}`, `connector-docs ${McpServerStatus.Starting}`],
+					afterRefresh: [`connector-mail Work Mail ${McpServerStatus.Stopped}`, `connector-chat Team Chat ${McpServerStatus.Error}`, `connector-docs Docs ${McpServerStatus.Stopped}`],
+				});
+			});
+
 			test('opens without waiting for launch-time reconciliation, then publishes it before sends and MCP controls run', async () => {
 				const launchReconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
 				const { session, mockSession } = await createAgentSession(disposables, {
@@ -41482,6 +42834,43 @@ Use the attached image as context.
 
 			assert.strictEqual(await session.resolveMcpAuthentication({ resource: 'https://api.githubcopilot.com/mcp', scopes: ['repo', 'notifications'], token: 'token-1' }), true);
 			assert.deepStrictEqual(await authPromise, { kind: 'token', accessToken: 'token-1' });
+		});
+
+		test('MCP auth request requires the configured scopes when the challenge names none', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+
+			const authPromise = runtime.handleMcpAuthRequest({
+				requestId: 'auth-configured-scopes',
+				serverName: 'slack',
+				serverUrl: 'https://mcp.slack.com/mcp',
+				reason: 'initial',
+				staticClientConfig: { clientId: 'configured-client-id', publicClient: true, scope: 'search:read.public users:read' },
+				configuredScope: 'search:read.public users:read',
+				resourceMetadata: JSON.stringify({
+					resource: 'https://mcp.slack.com',
+					authorization_servers: ['https://mcp.slack.com'],
+					scopes_supported: ['chat:write', 'search:read.public', 'users:read'],
+				}),
+				wwwAuthenticateParams: { resourceMetadataUrl: 'https://mcp.slack.com/.well-known/oauth-protected-resource' },
+			}, { sessionId: 'test-session-1' });
+
+			const signal = await waitForSignal(s => isAction(s, ActionType.SessionCustomizationUpdated)) as IAgentActionSignal;
+			const customization = (signal.action as Extract<SessionAction, { type: ActionType.SessionCustomizationUpdated }>).customization;
+			if (customization.type !== CustomizationType.McpServer || customization.state.kind !== McpServerStatus.AuthRequired) {
+				assert.fail('Expected an MCP server that requires authentication');
+			}
+
+			assert.deepStrictEqual({
+				requiredScopes: customization.state.requiredScopes,
+				resolvedWithFewerScopes: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['users:read'], token: 'partial-token' }),
+				resolved: await session.resolveMcpAuthentication({ resource: 'https://mcp.slack.com', scopes: ['search:read.public', 'users:read'], token: 'token-1' }),
+				result: await authPromise,
+			}, {
+				requiredScopes: ['search:read.public', 'users:read'],
+				resolvedWithFewerScopes: false,
+				resolved: true,
+				result: { kind: 'token', accessToken: 'token-1' },
+			});
 		});
 
 		test('initial auth for a server impersonating the GitHub MCP name uses the normal auth flow', async () => {

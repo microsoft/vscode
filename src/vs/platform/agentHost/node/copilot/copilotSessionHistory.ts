@@ -21,9 +21,13 @@ import { isShellTool } from './copilotToolDisplay.js';
  */
 const unusedHistoryEventTypes: ReadonlySet<string> = new Set(['system.message', 'hook.start', 'hook.end', 'permission.requested', 'permission.completed']);
 
-/** Reads a complete backward-paged snapshot from either the live or persisted SDK event log. */
-export async function readCopilotSessionEvents(readPage: (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>, token: CancellationToken): Promise<SessionEvent[]> {
-	const pages: SessionEvent[][] = [];
+type ReadSessionEventPage = (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>;
+
+/**
+ * Yields journal pages in request order, with only events that reconstruction uses.
+ * Observes cancellation at page boundaries without aborting an in-flight read.
+ */
+export async function* readCopilotSessionEventPages(readPage: ReadSessionEventPage, token: CancellationToken): AsyncIterable<SessionEvent[]> {
 	const seenCursors = new Set<string>();
 	let cursor: string | undefined;
 	while (true) {
@@ -40,7 +44,20 @@ export async function readCopilotSessionEvents(readPage: (cursor: string | undef
 		if (page.hasMore && (!page.cursor || seenCursors.has(page.cursor))) {
 			throw new Error(localize('copilot.invalidHistoryCursor', "The Copilot runtime returned an invalid history cursor. Reopen the session to try again."));
 		}
-		pages.push(page.events.filter(event => !unusedHistoryEventTypes.has(event.type)).map(event => {
+		yield page.events.filter(event => !unusedHistoryEventTypes.has(event.type));
+		if (!page.hasMore) {
+			return;
+		}
+		seenCursors.add(page.cursor);
+		cursor = page.cursor;
+	}
+}
+
+/** Reads a complete backward-paged snapshot from either the live or persisted SDK event log. */
+export async function readCopilotSessionEvents(readPage: ReadSessionEventPage, token: CancellationToken): Promise<SessionEvent[]> {
+	const pages: SessionEvent[][] = [];
+	for await (const events of readCopilotSessionEventPages(readPage, token)) {
+		pages.push(events.map(event => {
 			if (event.type !== 'assistant.message') {
 				return event;
 			}
@@ -50,11 +67,6 @@ export async function readCopilotSessionEvents(readPage: (cursor: string | undef
 			delete data.reasoningBlocks;
 			return { ...event, data };
 		}));
-		if (!page.hasMore) {
-			break;
-		}
-		seenCursors.add(page.cursor);
-		cursor = page.cursor;
 	}
 	return pages.reverse().flat();
 }

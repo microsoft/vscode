@@ -69,7 +69,7 @@ import { AccessibilityVerbositySettingId } from '../../accessibility/browser/acc
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
-import product from '../../../../platform/product/common/product.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 
 export const SCMInputContextKeys = {
@@ -85,7 +85,7 @@ const enum SCMInputWidgetStorageKey {
 	LastActionId = 'scm.input.lastActionId'
 }
 
-class SCMInputWidgetActionRunner extends ActionRunner {
+export class SCMInputWidgetActionRunner extends ActionRunner {
 
 	private readonly _runningActions = new Set<IAction>();
 	public get runningActions(): Set<IAction> { return this._runningActions; }
@@ -94,12 +94,17 @@ class SCMInputWidgetActionRunner extends ActionRunner {
 
 	constructor(
 		private readonly input: ISCMInput,
+		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
+		@IProductService private readonly productService: IProductService,
 		@IStorageService private readonly storageService: IStorageService
 	) {
 		super();
 	}
 
 	protected override async runAction(action: IAction): Promise<void> {
+		const generateCommitMessageCommand = this.productService.defaultChatAgent?.generateCommitMessageCommand;
+		const actionId = action.id === SCMInputWidgetCommandId.SetupAction ? generateCommitMessageCommand ?? action.id : action.id;
+
 		try {
 			// Cancel previous action
 			if (this.runningActions.size !== 0) {
@@ -122,15 +127,18 @@ class SCMInputWidgetActionRunner extends ActionRunner {
 			// Run action
 			this._runningActions.add(action);
 			this._cts = new CancellationTokenSource();
-			await action.run(...[this.input.repository.provider.rootUri, context, this._cts.token]);
+			const token = this._cts.token;
+			const result = await action.run(this.input.repository.provider.rootUri, context, token);
+
+			// The input can also change while generation is pending, so announce only the command's result.
+			if (actionId === generateCommitMessageCommand && !token.isCancellationRequested && typeof result === 'string' && result.trim() && this.accessibilityService.isScreenReaderOptimized()) {
+				this.accessibilityService.alert(result);
+			}
 		} finally {
 			this._runningActions.delete(action);
 
 			// Save last action
 			if (this._runningActions.size === 0) {
-				const actionId = action.id === SCMInputWidgetCommandId.SetupAction
-					? product.defaultChatAgent?.generateCommitMessageCommand ?? action.id
-					: action.id;
 				this.storageService.store(SCMInputWidgetStorageKey.LastActionId, actionId, StorageScope.PROFILE, StorageTarget.USER);
 			}
 		}
@@ -156,6 +164,7 @@ class SCMInputWidgetToolbar extends WorkbenchToolBar {
 	constructor(
 		container: HTMLElement,
 		options: IMenuWorkbenchToolBarOptions | undefined,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IContextMenuService contextMenuService: IContextMenuService,
@@ -222,7 +231,7 @@ class SCMInputWidgetToolbar extends WorkbenchToolBar {
 		this._disposables.value.add(input.repository.provider.onDidChangeResources(() => updateToolbar()));
 		this._disposables.value.add(this.storageService.onDidChangeValue(StorageScope.PROFILE, SCMInputWidgetStorageKey.LastActionId, this._disposables.value)(() => updateToolbar()));
 
-		this.actionRunner = this._disposables.value.add(new SCMInputWidgetActionRunner(input, this.storageService));
+		this.actionRunner = this._disposables.value.add(this.instantiationService.createInstance(SCMInputWidgetActionRunner, input));
 		this._disposables.value.add(this.actionRunner.onWillRun(e => {
 			if ((this.actionRunner as SCMInputWidgetActionRunner).runningActions.size === 0) {
 				super.setActions([this._cancelAction], []);
@@ -869,20 +878,16 @@ registerAction2(class extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<string | undefined> {
 		const commandService = accessor.get(ICommandService);
+		const command = accessor.get(IProductService).defaultChatAgent?.generateCommitMessageCommand;
 
 		const result = await commandService.executeCommand(CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID, { telemetrySource: 'scm' });
-		if (!result) {
+		if (!result || !command) {
 			return;
 		}
 
-		const command = product.defaultChatAgent?.generateCommitMessageCommand;
-		if (!command) {
-			return;
-		}
-
-		await commandService.executeCommand(command, ...args);
+		return commandService.executeCommand<string>(command, ...args);
 	}
 });
 

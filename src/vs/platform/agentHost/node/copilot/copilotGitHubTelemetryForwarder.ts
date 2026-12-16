@@ -18,6 +18,8 @@ export interface ICopilotModelCallCorrelationTelemetry {
 	readonly ahSessionDisposedDuringWait?: boolean;
 	readonly originalTurnId?: string;
 	readonly steeredFromTurn?: string;
+	readonly agentSessionId?: string;
+	readonly chatSessionId?: string;
 }
 
 type ModelCallTurnCorrelatedEvent = {
@@ -71,6 +73,8 @@ type ModelCallTurnCorrelatedClassification = {
 
 /* __GDPR__FRAGMENT__
 	"CopilotModelCallCorrelation": {
+		"agentSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Owning Agent Host session identifier, matching agentHost.turnCompleted.agentSessionId; absent when the owning session cannot be resolved." },
+		"chatSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe hashed chat identifier within the owning Agent Host session, matching agentHost.turnCompleted.chatSessionId; absent when the executing chat cannot be resolved without guessing or when a subagent compaction is attributed to its owning root turn." },
 		"originalTurnId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Known original execution in the steering chain, attached to exactly correlated responses." },
 		"steeredFromTurn": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Observed host steering predecessor. Runtime continuity is reported by turnSteered.attributionStatus." },
 		"ahCorrelationOutcome": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Host correlation decision: mappingAvailable, mappingWaited, waitExpired, responseAlreadyForwarded, sessionNotFound, activeTurnFallback, or noActiveTurn. A conversation-compaction response is correlated through its compaction attempt instead and may also report noOwningTurn (the compaction ran between turns) or missingAttemptId. A wait expiry does not establish that a completion was produced." },
@@ -854,6 +858,12 @@ export class CopilotGitHubTelemetryForwarder {
 						data.ahSessionDisposedDuringWait = correlation.ahSessionDisposedDuringWait;
 					}
 				}
+				if (correlation.agentSessionId) {
+					data.agentSessionId = correlation.agentSessionId;
+					if (correlation.chatSessionId) {
+						data.chatSessionId = correlation.chatSessionId;
+					}
+				}
 			}
 			const knownCounters = [data.promptTokenCount, data.completionTokens, data.promptCacheTokenCount]
 				.filter(value => typeof value === 'number' && Number.isFinite(value) && value >= 0).length;
@@ -915,6 +925,8 @@ export class CopilotGitHubTelemetryForwarder {
 			initiatorClientType: clientType,
 		};
 		delete data.secondary_assignment_context;
+		delete data.agentSessionId;
+		delete data.chatSessionId;
 		delete data.originalTurnId;
 		delete data.steeredFromTurn;
 		delete data.ahCorrelationOutcome;

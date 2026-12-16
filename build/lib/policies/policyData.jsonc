@@ -1242,6 +1242,27 @@
             }
         },
         {
+            "key": "sessions.list.needsYou.enabled",
+            "name": "ChatSessionsDecisionModels",
+            "category": "InteractiveSession",
+            "minimumVersion": "1.150",
+            "localization": {
+                "description": {
+                    "key": "sessions.list.decisionModels.policy",
+                    "value": "Controls whether the sessions list may ask Copilot decision models about sessions in the background: whether a finished session needs the user (`sessions.list.needsYou.enabled`) and which of the user's Inbox priorities a session matches (`sessions.list.inboxPriorities.enabled`). Asking sends session titles, the agents' last messages and the user's priorities to a decision model with the user's Copilot account."
+                }
+            },
+            "type": "boolean",
+            "default": false,
+            "included": true,
+            "agentHost": {
+                "status": "enforced"
+            },
+            "referencedSettings": [
+                "sessions.list.inboxPriorities.enabled"
+            ]
+        },
+        {
             "key": "telemetry.feedback.enabled",
             "name": "EnableFeedback",
             "category": "Telemetry",

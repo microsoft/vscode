@@ -69,7 +69,7 @@ import { withSessionSandboxState } from '../../../../../../platform/agentHost/co
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import type { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { AgentHostChatInputPicker, getAgentHostSandboxSettingId, getConfigPickerAccessibleTriggerLabel, getConfigPickerItemHover, getConfigPickerListOptions, getConfigPickerTriggerHover, getConfigPickerTriggerLabel, isGenericConfigPickerProperty, resolveConfigChipValue } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
+import { AgentHostChatInputPicker, getAgentHostSandboxSettingId, getConfigPickerAccessibleTriggerLabel, getConfigPickerItemHover, getConfigPickerListOptions, getConfigPickerTriggerHover, getConfigPickerTriggerLabel, resolveConfigChipValue } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IChatSessionOptionsChangeEvent, IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
 import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostFolderPickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
@@ -770,68 +770,13 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		});
 	});
 
-	test('malformed VS approval keys use generic fallback without mixing Copilot aliases', () => {
+	test('malformed VS approval keys hide the picker without mixing Copilot aliases', () => {
 		const rig = setup(false);
 		rig.config.schema.properties.autoApprove = { type: 'string', title: 'Custom approvals', enum: ['custom'], sessionMutable: true };
 		rig.config.schema.properties.approvalMode = { type: 'string', title: 'Native approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true };
 		rig.config.values = { autoApprove: 'custom', approvalMode: 'allow-all' };
 		rig.permissionPicker.render(rig.permissionContainer);
-		assert.deepStrictEqual({
-			hidden: rig.permissionContainer.style.display,
-			generic: Object.entries(rig.config.schema.properties).filter(([key, schema]) => isGenericConfigPickerProperty(key, schema, true, rig.config.schema)).map(([key]) => key),
-		}, {
-			hidden: 'none', generic: ['autoApprove'],
-		});
-	});
-
-	test('hides the input request timeout picker without hiding other host options', () => {
-		const schema: SessionConfigPropertySchema = {
-			type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true,
-		};
-
-		assert.deepStrictEqual([false, true].map(isStartedSession => ({
-			timeout: isGenericConfigPickerProperty('inputRequestTimeout', schema, isStartedSession),
-			other: isGenericConfigPickerProperty('customChoice', schema, isStartedSession),
-		})), [
-			{ timeout: false, other: true },
-			{ timeout: false, other: true },
-		]);
-	});
-
-	test('hides CLI bootstrap controls without hiding other boolean or enum options', () => {
-		const schemas: SessionConfigPropertySchema[] = [
-			{ type: 'boolean', title: 'Toggle', sessionMutable: true },
-			{ type: 'string', title: 'Choice', enum: ['off', 'export', 'on'], sessionMutable: true },
-		];
-		assert.deepStrictEqual(schemas.flatMap(schema => [false, true].map(isStartedSession =>
-			['remoteSession', 'enableManagedSettings', 'enableSessionStore', 'imageGeneration', 'allowTranscriptRecovery', 'customOption'].map(property =>
-				isGenericConfigPickerProperty(property, schema, isStartedSession)
-			)
-		)), Array.from({ length: 4 }, () => [false, false, false, false, false, true]));
-	});
-
-	test('never exposes the worktree folders choice as a generic config chip', () => {
-		const schema: SessionConfigPropertySchema = { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: true };
-
-		assert.deepStrictEqual([false, true].map(isStartedSession => isGenericConfigPickerProperty(SessionConfigKey.WorktreeFolders, schema, isStartedSession)), [false, false]);
-	});
-
-	test('never exposes the pull request URL as a generic config chip', () => {
-		const property = { type: 'string' as const, title: 'Pull Request', readOnly: true, sessionMutable: true };
-		const schemas = [
-			property,
-			{ ...property, enum: ['https://github.com/microsoft/vscode/pull/42'] },
-			{ ...property, enumDynamic: true },
-		];
-
-		assert.deepStrictEqual(schemas.map(schema => ({
-			draft: isGenericConfigPickerProperty(SessionConfigKey.PullRequestUrl, schema, false),
-			started: isGenericConfigPickerProperty(SessionConfigKey.PullRequestUrl, schema, true),
-		})), [
-			{ draft: false, started: false },
-			{ draft: false, started: false },
-			{ draft: false, started: false },
-		]);
+		assert.strictEqual(rig.permissionContainer.style.display, 'none');
 	});
 
 	test('native base-branch completions and selections retain baseBranch rather than the new branch name', async () => {
@@ -1483,7 +1428,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			permissionColor: true,
 			icons: 1,
 			separatePicker: 'none',
-			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandboxing for terminal', ActionListItemKind.Separator, 'Learn more about permissions'],
+			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandbox', ActionListItemKind.Separator, 'Learn more about permissions'],
 			permissionLevels: ['Manual permissions', 'Assisted permissions', 'Allow all', 'Learn more about permissions'],
 			aria: 'Pick Mode and Permissions, Interactive, Assisted permissions',
 		});
@@ -1646,7 +1591,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			collapsed: ['agentHostModePicker.permissions'],
 			expanded: ['agentHostModePicker.mode'],
 			showFilter: undefined,
-			sandbox: { label: 'Sandboxing for terminal', icon: 'shield', checked: false },
+			sandbox: { label: 'Sandbox', icon: 'shield', checked: false },
 			dispatches: [{ type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } }],
 			settingsRequests: [{ jsonEditor: false, query: AGENT_HOST_PERMISSIONS_SETTINGS_QUERY }],
 		});
@@ -2169,7 +2114,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+							: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
 						writes: disabled ? [] : (managed || configured === AgentSandboxEnabledValue.On ? ['off', 'on'] : ['on']).map(value => ({
 							channel: 'copilotcli:/test-session', action: { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.SandboxEnabled]: value } },
 						})),
@@ -2216,7 +2161,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
-			{ disabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.' },
+			{ disabled: false, title: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 		]);
@@ -2425,7 +2370,7 @@ suite('AgentHostChatInputPicker - resolveConfigChipValue', () => {
 				sandboxed: getConfigPickerTriggerHover(SessionConfigKey.AutoApprove, approvalsSchema, 'autoApprove', false, true),
 			}, {
 				unsandboxed: 'Copilot runs all tools without asking for approval.',
-				sandboxed: 'Copilot runs all tools without asking for approval. Terminal commands are sandboxed.',
+				sandboxed: 'Copilot runs all tools without asking for approval. Sandbox is on.',
 			});
 		});
 

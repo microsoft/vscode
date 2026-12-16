@@ -17,7 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { AuthenticateParams, AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
-import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection, type IAgentHostModelSourceRegistration } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
@@ -30,6 +30,7 @@ import { ActionType, type ActionEnvelope, type ClientModelSourceAction, type Roo
 import { rootReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import type { IContextKeyChangeEvent } from '../../../../../../platform/contextkey/common/contextkey.js';
 import type { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
@@ -38,25 +39,37 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { INotificationHandle, IPromptChoice, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
-import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
-import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { ChatEntitlement, ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
-import { AgentHostModelSourceRegistrar, AgentHostModelSourceStatusService, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
-import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
+import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
+import { AgentHostModelSourceRegistrar, getByokModelSources, isPublicHttpsUrl } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
+import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelProviderDescriptor, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 
 const PUBLIC_URL = 'https://models.example.test/v1/chat/completions';
 const PRIVATE_URL = 'http://10.0.0.5:8000/v1/chat/completions';
 const SOURCE_ID = getByokModelSourceId('copilotcli', { vendor: 'customendpoint', group: 'Example' });
+
+/** Records the `agentHost.byokModelRoute` events, besides the experiment triggers. */
+class TestTelemetryService extends TestExperimentTriggerTelemetryService {
+	readonly routes: object[] = [];
+
+	override publicLog2(eventName?: string, data?: object): void {
+		super.publicLog2(eventName, data);
+		if (eventName === 'agentHost.byokModelRoute' && data) {
+			this.routes.push(data);
+		}
+	}
+}
 
 class FakeRootSubscription implements IAgentSubscription<RootState> {
 	private readonly _onDidChange = new Emitter<RootState>();
@@ -110,9 +123,15 @@ class FakeConnection extends mock<IAgentConnection>() {
 	private readonly _pending: RootModelSourceRegisterRequestedAction[] = [];
 	private readonly _connectionAvailable = observableValue(this, true);
 	override readonly connectionAvailable = this._connectionAvailable;
+	/** Whether the connection can deliver model source keys, as a relayed one only can when it seals them to the host. */
+	sealsModelSourceKeys = false;
 
 	constructor(override readonly rootState: FakeRootSubscription, override readonly clientConnectionKind: AgentHostClientConnectionKind, private readonly _publishAfterConfirming = false) {
 		super();
+	}
+
+	override canSendModelSourceCredentials(): boolean {
+		return this.sealsModelSourceKeys;
 	}
 
 	override dispatch(_channel: string, action: ClientModelSourceAction): void {
@@ -157,10 +176,14 @@ class FakeConnection extends mock<IAgentConnection>() {
 		});
 	}
 
-	override async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
+	override async authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult> {
 		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
+		this.keyRegistrations.push(modelSource);
 		return { authenticated: true };
 	}
+
+	/** The registration each key was delivered for, as the window passed it. */
+	readonly keyRegistrations: (IAgentHostModelSourceRegistration | undefined)[] = [];
 
 	/** The retention of each registration this window requested. */
 	get retentions(): (ModelSourceRetentionPolicy | undefined)[] {
@@ -170,15 +193,6 @@ class FakeConnection extends mock<IAgentConnection>() {
 	/** The definitions this window registered. */
 	get definitions(): (Record<string, unknown> | undefined)[] {
 		return this.actions.flatMap(action => action.type === ActionType.RootModelSourceRegisterRequested ? [action.registration.definition] : []);
-	}
-}
-
-class PromptRecorder extends TestNotificationService {
-	readonly prompts: { readonly message: NotificationMessage; readonly choices: IPromptChoice[] }[] = [];
-
-	override prompt(severity: Severity, message: NotificationMessage, choices: IPromptChoice[]): INotificationHandle {
-		this.prompts.push({ message, choices });
-		return super.prompt(severity, message, choices);
 	}
 }
 
@@ -242,13 +256,22 @@ interface IFakeLanguageModels {
 	readonly keys: Map<string, string>;
 	/** Groups whose models failed to list, as `vendor/group`. */
 	readonly failedGroups?: Set<string>;
+	/** The vendors the Copilot extension contributes with their settings, before it starts their providers. All, by default. */
+	readonly contributedVendors?: string[];
 	/** When set, reading a group's key waits for this. */
 	keyGate?: Promise<void>;
 }
 
-function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGroups: Event<readonly ILanguageModelsProviderGroup[]> = Event.None) {
+const BYOK_VENDORS = ['customendpoint', 'customoai', 'azure', 'openai', 'anthropic', 'gemini', 'xai', 'openrouter', 'ollama'];
+
+function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGroups: Event<readonly ILanguageModelsProviderGroup[]> = Event.None, onDidChangeVendors: Event<readonly string[]> = Event.None) {
 	const languageModelsService = new class extends mock<ILanguageModelsService>() {
 		override readonly onDidChangeLanguageModels = Event.None;
+		override readonly onDidChangeLanguageModelVendors = onDidChangeVendors;
+		override getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+			// The descriptor's type is derived from the contribution schema, which can't express the configuration schema.
+			return (models.contributedVendors ?? BYOK_VENDORS).includes(vendor) ? { vendor, displayName: vendor, configuration: { properties: {} } as unknown as undefined, managementCommand: undefined, when: undefined, isDefault: false } : undefined;
+		}
 		override hasResolvedVendor(vendor: string): boolean {
 			return models.resolvedVendors.has(vendor);
 		}
@@ -259,6 +282,9 @@ function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGro
 		}
 		override lookupLanguageModel(identifier: string): ILanguageModelChatMetadata | undefined {
 			return models.metadata.get(identifier);
+		}
+		override getLanguageModelIds(): string[] {
+			return [...models.metadata.keys()];
 		}
 		override async resolveLanguageModelsProviderGroupApiKey(vendor: string, group: string): Promise<string | undefined> {
 			await models.keyGate;
@@ -279,7 +305,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean } = {}) {
+	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean; readonly sealsModelSourceKeys?: boolean; readonly signedOut?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -287,7 +313,9 @@ suite('AgentHostModelSourceRegistrar', () => {
 			modelSources: [...options.existing ?? []],
 		}));
 		const connection = new FakeConnection(root, options.kind ?? AgentHostClientConnectionKind.Local, options.publishAfterConfirming);
+		connection.sealsModelSourceKeys = options.sealsModelSourceKeys === true;
 		const onDidChangeGroups = disposables.add(new Emitter<readonly ILanguageModelsProviderGroup[]>());
+		const onDidChangeVendors = disposables.add(new Emitter<readonly string[]>());
 		const configuredModels = options.models ?? [{ id: 'gpt-x', url: PUBLIC_URL }];
 		const models: IFakeLanguageModels = options.languageModels ?? {
 			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: configuredModels.map(model => ({ ...model, toolCalling: true })) }],
@@ -296,12 +324,13 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: new Map([['customendpoint/Example', 'key-1']]),
 			failedGroups: new Set(),
 		};
-		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event, onDidChangeVendors.event);
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
-		const telemetryService = new TestExperimentTriggerTelemetryService();
-		const notificationService = new PromptRecorder();
+		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
+		const onDidChangeContext = disposables.add(new Emitter<IContextKeyChangeEvent>());
+		let clientByokEnabled = true;
 
 		const registrar = disposables.add(new AgentHostModelSourceRegistrar(
 			new class extends mock<IAgentHostConnectionsService>() {
@@ -311,16 +340,15 @@ suite('AgentHostModelSourceRegistrar', () => {
 			languageModelsService,
 			languageModelsConfigurationService,
 			new class extends mock<IChatEntitlementService>() {
-				override readonly clientByokEnabled = true;
+				override get clientByokEnabled() { return clientByokEnabled; }
+				override readonly entitlement = options.signedOut ? ChatEntitlement.Unknown : ChatEntitlement.Pro;
+				override readonly onDidChangeEntitlement = Event.None;
 				override readonly sentiment = { hidden: false };
 				override readonly onDidChangeSentiment = Event.None;
 			},
 			configurationService,
-			new MockContextKeyService(),
-			notificationService,
-			disposables.add(new InMemoryStorageService()),
-			new class extends mock<IWorkbenchEnvironmentService>() {
-				override readonly remoteAuthority = undefined;
+			new class extends MockContextKeyService {
+				override get onDidChangeContext() { return onDidChangeContext.event; }
 			},
 			statusService,
 			authentication.authenticationService,
@@ -332,14 +360,25 @@ suite('AgentHostModelSourceRegistrar', () => {
 		));
 		const modelSources = () => root.value.modelSources ?? [];
 		return {
-			registrar, connection, root, models, notificationService, statusService, modelSources, authentication, telemetryService,
+			registrar, connection, root, models, statusService, modelSources, authentication, telemetryService,
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
 			},
+			/** The extension is scanned, and contributes `vendor`. */
+			contributeVendor(vendor: string) {
+				models.contributedVendors?.push(vendor);
+				onDidChangeVendors.fire([vendor]);
+			},
 			async setEnabled(enabled: boolean, setting = AgentHostByokDirectEndpointsSettingId) {
 				await configurationService.setUserConfiguration(setting, enabled);
 				configurationService.onDidChangeConfigurationEmitter.fire({ source: ConfigurationTarget.USER, affectedKeys: new Set([setting]), change: { keys: [setting], overrides: [] }, affectsConfiguration: section => section === setting });
+			},
+			/** The Copilot extension reports whether client BYOK is allowed. */
+			setClientByokEnabled(enabled: boolean) {
+				clientByokEnabled = enabled;
+				const key = ChatEntitlementContextKeys.clientByokEnabled.key;
+				onDidChangeContext.fire({ affectsSome: keys => keys.has(key), allKeysContainedIn: keys => keys.has(key) });
 			},
 		};
 	}
@@ -410,6 +449,67 @@ suite('AgentHostModelSourceRegistrar', () => {
 			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved],
 			remaining: [],
 			servedAfterRemoval: [],
+		});
+	});
+
+	test('registers a group its configuration describes once the Copilot extension is scanned, without waiting for the vendor\'s provider', async () => {
+		const { connection, root, statusService, contributeVendor } = createRegistrar({
+			// The extension allows client BYOK for a user it knows is signed out.
+			signedOut: true,
+			languageModels: {
+				groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, toolCalling: true, vision: false, maxInputTokens: 100, maxOutputTokens: 20 }] }],
+				// The provider never lists the group's models, as when the extension can't start it.
+				metadata: new Map(),
+				resolvedVendors: new Set(),
+				keys: new Map([['customendpoint/Example', 'key-1']]),
+				contributedVendors: [],
+			},
+		});
+		await timeout(0);
+		const beforeScan = connection.actions.length;
+		contributeVendor('customendpoint');
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.Ready }, { accountId: connection.keys[0]?.accountId });
+
+		assert.deepStrictEqual({ beforeScan, definitions: connection.definitions, keys: connection.keys.map(key => key.token), served: [...statusService.locallyServedModels] }, {
+			beforeScan: 0,
+			definitions: [{
+				models: [{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, vision: false, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: ['customendpoint/Example/gpt-x'] }],
+				requiresCredential: true,
+			}],
+			keys: ['key-1'],
+			// The identifier the bridge would list the model under.
+			served: ['customendpoint/Example/gpt-x'],
+		});
+	});
+
+	test('withdraws a group read from the configuration as it does one its provider listed, once client BYOK isn\'t allowed', async () => {
+		const grokId = getByokModelSourceId('copilotcli', { vendor: 'xai', group: 'Grok' });
+		const { connection, modelSources, statusService, setClientByokEnabled } = createRegistrar({
+			signedOut: true,
+			languageModels: {
+				groups: [
+					{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] },
+					{ name: 'Grok', vendor: 'xai', apiKey: '${input:chat.lm.secret.xai}' },
+				],
+				metadata: new Map([['xai/Grok/grok-4', metadataOf('xai', 'grok-4')]]),
+				// Only xAI's provider has listed its models.
+				resolvedVendors: new Set(['xai']),
+				keys: new Map(),
+			},
+		});
+		await timeout(0);
+		const registered = modelSources().map(modelSource => modelSource.id);
+		setClientByokEnabled(false);
+		await timeout(0);
+
+		assert.deepStrictEqual({ registered, actions: connection.actions.map(action => action.type === ActionType.RootModelSourceRemoved ? `removed ${action.modelSourceId}` : action.type), remaining: modelSources(), served: [...statusService.locallyServedModels] }, {
+			registered: [SOURCE_ID, grokId],
+			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested, `removed ${SOURCE_ID}`, `removed ${grokId}`],
+			remaining: [],
+			served: [],
 		});
 	});
 
@@ -497,6 +597,33 @@ suite('AgentHostModelSourceRegistrar', () => {
 			afterReconnect: 1,
 			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved],
 			remaining: 0,
+		});
+	});
+
+	test('leaves the sources other clients register on the local host while turned off, and withdraws them only when turned off again', async () => {
+		// Other devices, such as ones connected over Mission Control, register their groups on this machine's host.
+		const other = (group: string): ModelSource => ({ id: getByokModelSourceId('copilotcli', { vendor: 'openrouter', group }), provider: 'copilotcli', displayName: group, state: { kind: ModelSourceStatus.Ready } });
+		const { connection, root, modelSources, setEnabled } = createRegistrar({ enabled: false, existing: [other('Laptop')] });
+		const ids = () => modelSources().map(modelSource => modelSource.displayName);
+		await timeout(0);
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Phone') });
+		await timeout(0);
+		const whileOff = ids();
+		await setEnabled(true);
+		await timeout(0);
+		const whileOn = ids();
+		await setEnabled(false);
+		await timeout(0);
+		const turnedOff = ids();
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Tablet') });
+		await timeout(0);
+
+		assert.deepStrictEqual({ whileOff, whileOn, turnedOff, afterwards: ids(), removed: connection.actions.flatMap(action => action.type === ActionType.RootModelSourceRemoved ? [action.modelSourceId] : []) }, {
+			whileOff: ['Laptop', 'Phone'],
+			whileOn: ['Laptop', 'Phone', 'Example'],
+			turnedOff: [],
+			afterwards: ['Tablet'],
+			removed: [other('Laptop').id, other('Phone').id, SOURCE_ID],
 		});
 	});
 
@@ -622,49 +749,223 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 		assert.deepStrictEqual({
 			local: await triggers({}),
-			// Before the remote host asks for consent.
 			remote: await triggers({ kind: AgentHostClientConnectionKind.SSH }),
 			remoteWithPrivateEndpointsOnly: await triggers({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'private', url: PRIVATE_URL }] }),
 			keyNotInSecretStorage: await triggers({ languageModels: plainKey }),
 		}, {
 			local: [trigger, trigger],
 			remote: [trigger, trigger],
-			remoteWithPrivateEndpointsOnly: [[], []],
+			remoteWithPrivateEndpointsOnly: [trigger, trigger],
 			keyNotInSecretStorage: [[], []],
 		});
 	});
 
-	test('asks before using a remote host, and registers only the endpoints it can reach', async () => {
+	test('reports how many models of each vendor connected hosts call directly, and why the others don\'t, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
+			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
+				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
+				{ id: 'responses-x', url: 'https://models.example.test/v1/responses' },
+				{ id: 'streamless', url: PUBLIC_URL, ...(streaming ? {} : { streaming: false }) },
+			]
+		});
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [exampleGroup(false), { name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' }],
+			metadata: new Map([
+				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x')],
+				['customendpoint/Example/responses-x', metadataOf('customendpoint', 'responses-x')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
+		// A remote host gets private endpoints too.
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
-		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
+		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
 		await timeout(0);
-		const beforeConsent = remote.modelSources().length;
-		const servingBeforeConsent = remote.statusService.isServing('host');
-		remote.notificationService.prompts[0].choices[0].run();
+		const beforeSettling = telemetryService.routes.length;
+		await timeout(30_000);
+		const settled = telemetryService.routes.splice(0);
+		const remoteSettled = remote.telemetryService.routes.splice(0);
+		// A refresh with the same result reports nothing.
+		changeGroups(() => { });
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+		await timeout(30_000);
+		const unchanged = telemetryService.routes.splice(0);
+		changeGroups(() => { models.groups[0] = exampleGroup(true); });
+		await timeout(30_000);
+
+		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes, remote: [remoteSettled, remote.telemetryService.routes] }, {
+			beforeSettling: 0,
+			// Never a model id, group name, URL or anything else the user typed.
+			settled: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'streaming', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			unchanged: [],
+			changed: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 2 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			turnedOff: [],
+			remote: [
+				[{ vendor: 'customendpoint', route: 'direct', modelCount: 2 }],
+				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 2 }],
+			],
+		});
+	}));
+
+	test('registers every endpoint with a remote host, loopback and private HTTP ones too, and none over a relay that can\'t seal keys', async () => {
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }, { id: 'loopback', url: 'http://localhost:11434/v1/chat/completions' }] });
+		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
 		await timeout(0);
 		const servingWhileStarting = remote.statusService.isServing('host');
 		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+		const model = (id: string, baseUrl: string) => ({ id, name: id.toUpperCase(), endpoint: { type: 'openai', wireApi: 'completions', baseUrl }, toolCalling: true, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: [`customendpoint/Example/${id}`] });
 
 		assert.deepStrictEqual({
-			beforeConsent,
-			prompts: remote.notificationService.prompts.length,
 			definitions: remote.connection.definitions,
 			retention: remote.connection.retentions,
 			// The editor warns that BYOK models are missing unless the host serves them, or is setting them up.
-			serving: [servingBeforeConsent, servingWhileStarting, remote.statusService.isServing('host')],
-			relayed: { prompts: relayed.notificationService.prompts.length, actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
+			serving: [servingWhileStarting, remote.statusService.isServing('host')],
+			relayed: { actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
 		}, {
-			beforeConsent: 0,
-			prompts: 1,
+			// The host calls each endpoint from its own machine and network.
 			definitions: [{
-				models: [{ id: 'public', name: 'PUBLIC', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: ['customendpoint/Example/public'] }],
+				models: [model('loopback', 'http://localhost:11434/v1'), model('private', 'http://10.0.0.5:8000/v1'), model('public', 'https://models.example.test/v1')],
 				requiresCredential: true,
 			}],
 			// A remote host's sources leave with this window.
 			retention: [ModelSourceRetentionPolicy.ContributingClient],
-			serving: [false, true, false],
+			serving: [true, false],
 			// A relay could read the keys.
-			relayed: { prompts: 0, actions: 0, serving: false },
+			relayed: { actions: 0, serving: false },
+		});
+	});
+
+	test('registers with a remote host the models of a group that signs in with a Microsoft account only at public https endpoints', async () => {
+		const azureModels = (): IFakeLanguageModels => ({
+			groups: [{ name: 'Foundry', vendor: 'azure', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com' }, { id: 'proxy', url: 'http://localhost:4000/v1/chat/completions' }] }],
+			metadata: new Map([['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o')], ['azure/Foundry/proxy', metadataOf('azure', 'proxy')]]),
+			resolvedVendors: new Set(['azure']),
+			keys: new Map(),
+		});
+		const microsoft = { accounts: ['work@example.test'], preference: 'work@example.test' };
+		const local = createRegistrar({ languageModels: azureModels(), microsoft });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: azureModels(), microsoft });
+		await timeout(0);
+		const modelIds = ({ connection }: ReturnType<typeof createRegistrar>) => connection.definitions.map(definition => readByokEndpointsDefinition(definition).models.map(model => model.id));
+
+		// The account's token is good for every Azure resource the user can use, so it never goes to the remote host's own machine or network.
+		assert.deepStrictEqual({ local: modelIds(local), remote: modelIds(remote) }, { local: [['gpt-4o', 'proxy']], remote: [['gpt-4o']] });
+	});
+
+	test('tells which hosts would call the models the user adds directly', async () => {
+		const noModels = (): IFakeLanguageModels => ({ groups: [], metadata: new Map(), resolvedVendors: new Set(['customendpoint']), keys: new Map() });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels() });
+		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub, languageModels: noModels() });
+		const turnedOff = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels(), enabled: false });
+		const olderHost = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels(), formats: [] });
+		await timeout(0);
+		const olderHostBeforeUpdate = olderHost.statusService.canServe('host');
+		// The host's agents change, as when it is updated, or its agent list arrives after this window connected.
+		olderHost.root.apply({ type: ActionType.RootAgentsChanged, agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: [{ format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT }] } } }] });
+		const remoteBeforeTurningOff = remote.statusService.canServe('host');
+		await remote.setEnabled(false);
+
+		assert.deepStrictEqual({
+			remote: [remoteBeforeTurningOff, remote.statusService.canServe('host')],
+			relayed: relayed.statusService.canServe('host'),
+			turnedOff: turnedOff.statusService.canServe('host'),
+			// An agent that doesn't read the format would never use what the user adds.
+			olderHost: [olderHostBeforeUpdate, olderHost.statusService.canServe('host')],
+		}, {
+			// Before the user has added any model.
+			remote: [true, false],
+			relayed: false,
+			turnedOff: false,
+			olderHost: [false, true],
+		});
+	});
+
+	test('tells why a remote host doesn\'t have each BYOK model it doesn\'t get or declined', async () => {
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [
+				{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }, { id: 'streamless', url: PUBLIC_URL, streaming: false }] },
+				{ name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' },
+				// Signs in with a Microsoft account, whose token never goes to the remote host's own machine or network.
+				{ name: 'Foundry', vendor: 'azure', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com' }, { id: 'proxy', url: 'http://localhost:4000/v1/chat/completions' }] },
+			],
+			metadata: new Map([
+				['customendpoint/Example/public', metadataOf('customendpoint', 'public')],
+				['customendpoint/Example/private', metadataOf('customendpoint', 'private')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+				['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o')],
+				['azure/Foundry/proxy', metadataOf('azure', 'proxy')],
+				// Only the window's bridge serves models of another provider.
+				['other/Other/model', metadataOf('other', 'model')],
+				// Neither Copilot's own models nor a host's copies are BYOK models of this window.
+				['copilot/gpt', metadataOf('copilot', 'gpt', { isBYOK: false })],
+				['other/Other/copy', metadataOf('other', 'copy', { targetChatSessionType: 'remote-host-copilot' })],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai', 'azure', 'other', 'copilot']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const microsoft = () => ({ accounts: ['work@example.test'], preference: 'work@example.test' });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels(), microsoft: microsoft() });
+		const local = createRegistrar({ languageModels: languageModels(), microsoft: microsoft() });
+		const turnedOff = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels(), enabled: false });
+		await timeout(0);
+		const unavailable = ({ statusService }: ReturnType<typeof createRegistrar>) => Object.fromEntries(statusService.getUnavailableModels('host'));
+		const whileServing = unavailable(remote);
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+
+		// A remote host gets the model at a private endpoint of a group with a key.
+		const reasons = {
+			'customendpoint/Example/streamless': 'streaming',
+			'xai/Grok/grok-4': 'apiKeyNotInSecretStorage',
+			'azure/Foundry/proxy': 'privateEndpoint',
+			'other/Other/model': 'otherProvider',
+		};
+		assert.deepStrictEqual({ whileServing, declined: unavailable(remote), local: unavailable(local), turnedOff: unavailable(turnedOff) }, {
+			whileServing: reasons,
+			declined: { ...reasons, 'customendpoint/Example/public': 'hostDeclined', 'customendpoint/Example/private': 'hostDeclined' },
+			// This window serves the local host the models it doesn't have itself.
+			local: {},
+			turnedOff: {},
+		});
+	});
+
+	test('uses a Mission Control connection, and lets the user add models for it, only while it can seal keys to its host', async () => {
+		const { connection, root, statusService } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl });
+		await timeout(0);
+		const withoutHostKey = { actions: connection.actions.length, canServe: statusService.canServe('host') };
+		// The host's key arrives, or the window verifies it, with a later root state.
+		connection.sealsModelSourceKeys = true;
+		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 1 });
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		const withHostKey = { retentions: connection.retentions, keys: connection.keys.map(key => key.token), canServe: statusService.canServe('host'), serving: statusService.isServing('host') };
+		// The host stops advertising its key, as after it restarts without one.
+		connection.sealsModelSourceKeys = false;
+		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
+		await timeout(0);
+
+		assert.deepStrictEqual({ withoutHostKey, withHostKey, keyRegistrations: connection.keyRegistrations, afterHostKey: { canServe: statusService.canServe('host'), serving: statusService.isServing('host') } }, {
+			withoutHostKey: { actions: 0, canServe: false },
+			// Without asking: the key reaches only the host, which the user owns.
+			withHostKey: { retentions: [ModelSourceRetentionPolicy.ContributingClient], keys: ['key-1'], canServe: true, serving: true },
+			// Each key is bound to the registration this window sent, not to the copy the host, or a relay, reports.
+			keyRegistrations: [{ provider: 'copilotcli', registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: connection.definitions[0] } }],
+			afterHostKey: { canServe: false, serving: false },
 		});
 	});
 });
@@ -770,7 +1071,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 	const routerText = (guidance: string, name?: string) => [...(name ? [`name: ${name}`] : []), 'version: 1', 'description: Test.', 'routes:', '  - name: feature', '    model: claude-sonnet', '    when: Building.', `    guidance: ${guidance}`, ''].join('\n');
 
 	/** A host, a connection to it, and the user's folders, with `daily` in them. The registrar starts when asked to. */
-	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean } = {}) {
+	async function createRouterRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly enabled?: boolean; readonly publishAfterConfirming?: boolean; readonly ignoresCase?: boolean; readonly storage?: InMemoryStorageService; readonly copilotHome?: URI } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const fileService = disposables.add(new FileService(new NullLogService()));
 		const provider = disposables.add(new UnreliableFileSystemProvider());
@@ -784,8 +1085,9 @@ suite('AgentHostModelRouterRegistrar', () => {
 		let currentConnection = connection;
 		const write = (name: string, text: string, inFolder = folder) => fileService.writeFile(joinPath(inFolder, name), VSBuffer.fromString(text));
 		await write('daily.model-router.yaml', routerText('Plan first.'));
-		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: joinPath(home, '.copilot'), source: 'userHome' };
+		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: options.copilotHome ?? joinPath(home, '.copilot'), source: 'userHome' };
 		const onDidChangeConnections = disposables.add(new Emitter<void>());
+		const status = disposables.add(new AgentHostModelRouterStatusService());
 		let connected = true;
 		const start = async () => {
 			disposables.add(new AgentHostModelRouterRegistrar(
@@ -812,12 +1114,19 @@ suite('AgentHostModelRouterRegistrar', () => {
 				new class extends mock<IUriIdentityService>() {
 					override readonly extUri = options.ignoresCase ? extUriIgnorePathCase : extUri;
 				},
+				options.storage ?? disposables.add(new InMemoryStorageService()),
 				new NullLogService(),
+				status,
 			));
 			await settle();
 		};
 		return {
 			root, connection, provider, fileService, write, start,
+			/** Whether this window says it registers the user's routers with the host, and the file it names for `daily`, when it knows that file as a router's. */
+			status: () => {
+				const file = status.getFile(DAILY_ID);
+				return { registers: status.registersWith('host'), file: file && status.hasFile(file) ? file.path : undefined };
+			},
 			/** The host is reconnecting, and has no connection meanwhile, or is back with the connection it had. */
 			setConnected: (value: boolean) => {
 				connected = value;
@@ -879,6 +1188,33 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
+	test('says which hosts take the user\'s routers from this window, and where the file of each router is', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const remote = await createRouterRegistrar();
+		const beforeStart = remote.status();
+		await remote.start();
+		const registered = remote.status();
+		remote.setTakesRouters(false);
+		const noLongerTaken = remote.status();
+		const statusOf = async (options: Parameters<typeof createRouterRegistrar>[0]) => {
+			const other = await createRouterRegistrar(options);
+			await other.start();
+			return other.status();
+		};
+		const file = joinPath(folder, 'daily.model-router.yaml').path;
+
+		assert.deepStrictEqual({
+			beforeStart, registered, noLongerTaken,
+			relay: await statusOf({ kind: AgentHostClientConnectionKind.MissionControl }),
+			routersOff: await statusOf({ enabled: false }),
+		}, {
+			beforeStart: { registers: false, file: undefined },
+			registered: { registers: true, file },
+			noLongerTaken: { registers: false, file },
+			relay: { registers: false, file },
+			routersOff: { registers: false, file: undefined },
+		});
+	}));
+
 	test('registers a changed router again, keeps its last good version while its file has errors, and removes it only once its file is gone', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const { provider, fileService, write, start, requests, sources } = await createRouterRegistrar();
 		await start();
@@ -902,6 +1238,94 @@ suite('AgentHostModelRouterRegistrar', () => {
 			whileUnavailable: [DAILY_ID],
 			requests: [`register ${DAILY_ID}: Plan first.`, `register ${DAILY_ID}: Plan again.`, `remove ${DAILY_ID}`],
 			remaining: [],
+		});
+	}));
+
+	test('a window opened while a router\'s file has errors registers the version an earlier window read, and one opened once the file is gone removes the router', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const first = await createRouterRegistrar({ storage });
+		await first.start();
+		const whileInvalid = await createRouterRegistrar({ storage });
+		await whileInvalid.write('daily.model-router.yaml', 'version: 2\n');
+		await whileInvalid.start();
+		// The host still has the router from another window, and is connected only once the folders were read.
+		const onceGone = await createRouterRegistrar({ storage });
+		await onceGone.fileService.del(joinPath(folder, 'daily.model-router.yaml'));
+		onceGone.root.apply({ type: ActionType.RootModelSourceSet, modelSource: first.root.value.modelSources![0] });
+		onceGone.setConnected(false);
+		await onceGone.start();
+		onceGone.setConnected(true);
+		await settle();
+		// No window has read the router since it was removed.
+		const afterwards = await createRouterRegistrar({ storage });
+		await afterwards.write('daily.model-router.yaml', 'version: 2\n');
+		await afterwards.start();
+
+		assert.deepStrictEqual({ whileInvalid: whileInvalid.requests(), onceGone: onceGone.requests(), afterwards: afterwards.requests() }, {
+			whileInvalid: [`register ${DAILY_ID}: Plan first.`],
+			onceGone: [`remove ${DAILY_ID}`],
+			afterwards: [],
+		});
+	}));
+
+	test('a window opened while a router\'s file has errors registers the newest version any window read of the files in its folders, and leaves the others kept', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const invalid = 'version: 2\n';
+		const copilotFolder = joinPath(home, '.copilot', 'model-routers');
+		// Two windows read the router. Only one of them reads its next version before the file has errors.
+		const ahead = await createRouterRegistrar({ storage });
+		const behind = await createRouterRegistrar({ storage });
+		await ahead.write('review.model-router.yaml', routerText('Review first.'), copilotFolder);
+		await ahead.start();
+		await behind.start();
+		await ahead.write('daily.model-router.yaml', routerText('Plan again.'));
+		await settle();
+		await ahead.write('daily.model-router.yaml', invalid);
+		await settle();
+		await behind.write('daily.model-router.yaml', invalid);
+		await settle();
+		// The next window reads another Copilot home, while the file in the earlier one is still there.
+		const next = await createRouterRegistrar({ storage, copilotHome: joinPath(home, '.other') });
+		await next.write('daily.model-router.yaml', invalid);
+		await next.write('review.model-router.yaml', routerText('Review first.'), copilotFolder);
+		await next.start();
+		// The window after it reads the first Copilot home again, where the file has errors by now.
+		const back = await createRouterRegistrar({ storage });
+		await back.write('review.model-router.yaml', invalid, copilotFolder);
+		await back.start();
+
+		assert.deepStrictEqual({ next: next.requests(), back: back.requests() }, {
+			next: [`register ${DAILY_ID}: Plan again.`],
+			back: ['register vscode.model-router/copilotcli/review: Review first.', `register ${DAILY_ID}: Plan first.`],
+		});
+	}));
+
+	test('a router kept from two files of a window\'s folders is the one of the file they list first, and is gone with that file', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const invalid = 'version: 2\n';
+		const file = joinPath(folder, 'daily.model-router.yaml');
+		const copilotFolder = joinPath(home, '.copilot', 'model-routers');
+		// A window reads the router from its Copilot home, and one of another Copilot home reads it from the folder both share.
+		const fromCopilotHome = await createRouterRegistrar({ storage });
+		await fromCopilotHome.fileService.del(file);
+		await fromCopilotHome.write('daily.model-router.yaml', routerText('From the Copilot home.'), copilotFolder);
+		await fromCopilotHome.start();
+		const fromSharedFolder = await createRouterRegistrar({ storage, copilotHome: joinPath(home, '.other') });
+		await fromSharedFolder.start();
+		// The shared file is removed and the other one has errors, while no window is open.
+		const onceGone = await createRouterRegistrar({ storage });
+		await onceGone.fileService.del(file);
+		await onceGone.write('daily.model-router.yaml', invalid, copilotFolder);
+		onceGone.root.apply({ type: ActionType.RootModelSourceSet, modelSource: fromSharedFolder.root.value.modelSources![0] });
+		await onceGone.start();
+		const afterwards = await createRouterRegistrar({ storage });
+		await afterwards.fileService.del(file);
+		await afterwards.write('daily.model-router.yaml', invalid, copilotFolder);
+		await afterwards.start();
+
+		assert.deepStrictEqual({ onceGone: onceGone.requests(), afterwards: afterwards.requests() }, {
+			onceGone: [`remove ${DAILY_ID}`],
+			afterwards: [],
 		});
 	}));
 
@@ -1177,6 +1601,144 @@ suite('getByokModelSources', () => {
 		});
 	});
 
+	test('a Messages model that thinks adaptively is registered as one', () => {
+		const models: IFakeLanguageModels = {
+			groups: [{ name: 'Claude', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.claude}', models: [{ id: 'adaptive', url: 'https://anthropic.example.test/v1/messages', adaptiveThinking: true }] }],
+			metadata: new Map([['customendpoint/Claude/adaptive', metadataOf('customendpoint', 'adaptive')]]),
+			resolvedVendors: new Set(['customendpoint']),
+			keys: new Map(),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const [source] = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
+
+		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [{ id: 'adaptive', adaptiveThinking: true }]);
+	});
+
+	test('reads the models a group configures as the vendor\'s provider lists them, so its source doesn\'t wait for the provider', () => {
+		const groups: ILanguageModelsProviderGroup[] = [
+			{
+				name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.example}', models: [
+					{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, toolCalling: true, vision: false, maxInputTokens: 100000, maxOutputTokens: 8000 },
+					// The context window is taken as given, and the input tokens are what remains of it.
+					{ id: 'claude-x', name: 'Claude X', url: 'https://anthropic.example.test/v1/messages', toolCalling: true, contextWindow: 1000000, maxOutputTokens: 64000, supportsReasoningEffort: ['low', 'medium', 'high'] },
+					{ id: 'reasoner', name: 'Reasoner', url: PUBLIC_URL, contextWindow: 3000, maxOutputTokens: 4000, supportsReasoningEffort: ['minimal', 'low'], defaultReasoningEffort: 'low' },
+					// The provider lists a model without a name with an empty one, which a definition can't carry.
+					{ id: 'unnamed', url: PUBLIC_URL, maxOutputTokens: 20 },
+					// The window lists a model the group has twice once, as the first.
+					{ id: 'gpt-x', name: 'Again', url: PUBLIC_URL, maxOutputTokens: 1 },
+				],
+			},
+			{ name: 'Foundry', vendor: 'azure', apiKey: '${input:chat.lm.secret.azure}', models: [{ id: 'gpt-4o', name: 'GPT-4o', url: 'https://r.openai.azure.com', maxInputTokens: 128000, maxOutputTokens: 16000 }] },
+			// Both groups list a model as `customendpoint/Team/preview/gpt-x`, which the window has as the first.
+			{ name: 'Team', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.team}', models: [{ id: 'preview/gpt-x', name: 'Preview', url: PUBLIC_URL, maxOutputTokens: 20 }] },
+			{ name: 'Team/preview', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.preview}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] },
+		];
+		const sourcesOf = (models: IFakeLanguageModels) => {
+			const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+			return getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, true);
+		};
+		// The user is signed out, and the extension hasn't started the vendors' providers.
+		const fromConfiguration = sourcesOf({ groups, metadata: new Map(), resolvedVendors: new Set(), keys: new Map() });
+		// Until the extension is scanned, the window waits for the providers, which list the models with this metadata.
+		const fromProviders = sourcesOf({
+			groups, resolvedVendors: new Set(['customendpoint', 'azure']), keys: new Map(), contributedVendors: [], metadata: new Map([
+				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x', { name: 'GPT X', maxInputTokens: 100000, maxOutputTokens: 8000, maxContextWindowTokens: 108000 })],
+				['customendpoint/Example/claude-x', metadataOf('customendpoint', 'claude-x', { name: 'Claude X', maxInputTokens: 936000, maxOutputTokens: 64000, maxContextWindowTokens: 1000000, configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: ['low', 'medium', 'high'], default: 'high' } } } })],
+				['customendpoint/Example/reasoner', metadataOf('customendpoint', 'reasoner', { name: 'Reasoner', maxInputTokens: 0, maxOutputTokens: 3000, maxContextWindowTokens: 3000, configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: ['minimal', 'low'], default: 'low' } } } })],
+				['customendpoint/Example/unnamed', metadataOf('customendpoint', 'unnamed', { name: '', maxInputTokens: 0, maxOutputTokens: 20, maxContextWindowTokens: 20 })],
+				['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o', { name: 'GPT-4o', maxInputTokens: 128000, maxOutputTokens: 16000, maxContextWindowTokens: 144000 })],
+				['customendpoint/Team/preview/gpt-x', metadataOf('customendpoint', 'preview/gpt-x', { name: 'Preview', maxInputTokens: 0, maxOutputTokens: 20, maxContextWindowTokens: 20 })],
+			]),
+		});
+
+		// The same sources, with the identifiers saved chats, hidden models and the bridge know the models by.
+		assert.deepStrictEqual(fromConfiguration, fromProviders);
+		assert.deepStrictEqual(fromConfiguration.map(source => ({ definition: source.definition, modelIdentifiers: [...source.modelIdentifiers] })), [
+			{
+				definition: {
+					models: [
+						// A Claude model defaults to high effort, as the extension's provider picks it.
+						{ id: 'claude-x', name: 'Claude X', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, toolCalling: true, maxInputTokens: 936000, maxOutputTokens: 64000, maxContextWindowTokens: 1000000, reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'high', aliases: ['customendpoint/Example/claude-x'] },
+						{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, vision: false, maxInputTokens: 100000, maxOutputTokens: 8000, maxContextWindowTokens: 108000, aliases: ['customendpoint/Example/gpt-x'] },
+						{ id: 'reasoner', name: 'Reasoner', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 3000, maxContextWindowTokens: 3000, reasoningEfforts: ['minimal', 'low'], defaultReasoningEffort: 'low', aliases: ['customendpoint/Example/reasoner'] },
+					],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['gpt-x', 'customendpoint/Example/gpt-x'], ['claude-x', 'customendpoint/Example/claude-x'], ['reasoner', 'customendpoint/Example/reasoner']],
+			},
+			{
+				definition: {
+					models: [{ id: 'preview/gpt-x', name: 'Preview', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 20, maxContextWindowTokens: 20, aliases: ['customendpoint/Team/preview/gpt-x'] }],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['preview/gpt-x', 'customendpoint/Team/preview/gpt-x']],
+			},
+			{
+				definition: {
+					models: [{ id: 'gpt-4o', name: 'GPT-4o', endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview' }, maxInputTokens: 128000, maxOutputTokens: 16000, maxContextWindowTokens: 144000, aliases: ['azure/Foundry/gpt-4o'] }],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['gpt-4o', 'azure/Foundry/gpt-4o']],
+			},
+		]);
+	});
+
+	test('reads a group from the configuration only once client BYOK is confirmed allowed: signed out, or once the provider has listed', () => {
+		const models: IFakeLanguageModels = {
+			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.example}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] }],
+			metadata: new Map(),
+			resolvedVendors: new Set(),
+			keys: new Map(),
+			// The provider failed to list the group's models.
+			failedGroups: new Set(['customendpoint/Example']),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const groups = (signedOut: boolean) => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, signedOut).map(source => `${source.vendor}/${source.group}`);
+		// The extension hasn't checked whether a signed-in user's organization allows client BYOK.
+		const signedInBeforeProviderLists = groups(false);
+		const signedOut = groups(true);
+		// The extension registers the provider only once it allows client BYOK.
+		models.resolvedVendors.add('customendpoint');
+
+		assert.deepStrictEqual({ signedInBeforeProviderLists, signedOut, signedInOnceProviderListed: groups(false) }, {
+			signedInBeforeProviderLists: [],
+			signedOut: ['customendpoint/Example'],
+			signedInOnceProviderListed: ['customendpoint/Example'],
+		});
+	});
+
+	test('waits for the provider of a group whose configuration doesn\'t say how the provider lists its models', () => {
+		const models: IFakeLanguageModels = {
+			groups: [
+				// The schema requires a model's output tokens.
+				{ name: 'Partial', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.partial}', models: [{ id: 'gpt-x', url: PUBLIC_URL, maxOutputTokens: 20 }, { id: 'gpt-y', url: PUBLIC_URL }] },
+				// The provider discovers the models at the group's URL.
+				{ name: 'Discovered', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.discovered}', url: 'https://models.example.test/v1' },
+				// The provider fails to list a group with an Azure model URL it can't resolve.
+				{ name: 'Foundry', vendor: 'azure', apiKey: '${input:chat.lm.secret.azure}', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com', maxOutputTokens: 20 }, { id: 'other', url: 'https://models.example.test', maxOutputTokens: 20 }] },
+			],
+			metadata: new Map([
+				['customendpoint/Partial/gpt-x', metadataOf('customendpoint', 'gpt-x')],
+				['customendpoint/Partial/gpt-y', metadataOf('customendpoint', 'gpt-y')],
+				['customendpoint/Discovered/llama', metadataOf('customendpoint', 'llama')],
+			]),
+			resolvedVendors: new Set(),
+			keys: new Map(),
+			failedGroups: new Set(['azure/Foundry']),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		// Signed out, the configuration could be read, but doesn't say how the provider lists these models.
+		const summary = () => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, true).map(source => ({ group: `${source.vendor}/${source.group}`, models: source.definition.models.map(model => `${model.name} (${model.maxInputTokens})`) }));
+		const starting = summary();
+		models.resolvedVendors.add('customendpoint').add('azure');
+
+		assert.deepStrictEqual({ starting, listed: summary() }, {
+			starting: [],
+			// A discovered model has no settings the runtime could call it with.
+			listed: [{ group: 'customendpoint/Partial', models: ['GPT-X (100)', 'GPT-Y (100)'] }],
+		});
+	});
+
 	test('registers at most the models a definition holds, leaving the rest on the bridge', () => {
 		const ids = Array.from({ length: MAX_BYOK_ENDPOINTS_MODELS + 1 }, (_, index) => `vendor/model-${String(index).padStart(4, '0')}`);
 		const models: IFakeLanguageModels = {
@@ -1191,8 +1753,8 @@ suite('getByokModelSources', () => {
 		assert.deepStrictEqual({ count: source.definition.models.length, last: source.definition.models.at(-1)?.id }, { count: MAX_BYOK_ENDPOINTS_MODELS, last: ids.at(-2) });
 	});
 
-	test('a remote agent host gets only public https endpoints', () => {
+	test('tells public https URLs from plain http ones and ones on loopback, private, link-local or single-label hosts', () => {
 		const urls = ['https://api.example.test/v1', 'http://api.example.test/v1', 'https://localhost:8000', 'https://127.0.0.1', 'https://10.1.2.3', 'https://172.20.0.1', 'https://192.168.1.2', 'https://169.254.169.254', 'https://[::1]', 'https://[fd00::1]', 'https://intranet', 'https://gpu.local', 'https://8.8.8.8'];
-		assert.deepStrictEqual(urls.filter(isReachableFromRemoteAgentHost), ['https://api.example.test/v1', 'https://8.8.8.8']);
+		assert.deepStrictEqual(urls.filter(isPublicHttpsUrl), ['https://api.example.test/v1', 'https://8.8.8.8']);
 	});
 });

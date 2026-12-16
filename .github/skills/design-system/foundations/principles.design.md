@@ -2,8 +2,6 @@
 title: "Design principles"
 kind: "foundation"
 isDraft: true
-order: 1
-presentation: "guidance"
 ---
 
 # Design principles
@@ -23,7 +21,6 @@ Sources: [Colors](colors.design.md), [Elevation](elevation.design.md), [Accessib
 
 These values name qualities that are easy to lose in a dense, long-lived tool. They can conflict; make the tradeoff deliberate rather than treating any one value as an absolute.
 
-<a id="principles-practice"></a>
 ## Principles
 
 ### Calm
