@@ -1321,8 +1321,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		});
 		const toThread = (thread: vscode.CommentThreadsViewThread): MarkdownEditorCommentThread => {
 			// Like the code editor, a thread about a position rather than a range is about its line, and one about the whole
-			// file is shown at its start.
-			const range = !thread.range ? document.lineAt(0).range : thread.range.isEmpty ? document.lineAt(thread.range.start.line).range : thread.range;
+			// file is shown at its start. A thread can still be about a line past the end of a shortened document.
+			const range = !thread.range ? document.lineAt(0).range : thread.range.isEmpty ? document.lineAt(document.validatePosition(thread.range.start).line).range : thread.range;
 			return {
 				id: thread.id,
 				start: document.offsetAt(range.start),

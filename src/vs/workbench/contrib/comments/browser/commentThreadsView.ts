@@ -14,7 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { Comment, CommentMode, CommentReaction, CommentThread, CommentThreadCollapsibleState } from '../../../../editor/common/languages.js';
 import { localize } from '../../../../nls.js';
-import { IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../platform/actions/common/actions.js';
+import { IMenuService, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
@@ -86,9 +86,16 @@ export class CommentThreadsView extends Disposable {
 		this._update();
 	}
 
-	/** Runs an action of the current snapshot. Does nothing when the snapshot no longer has the action. */
+	/**
+	 * Runs an action of the current snapshot. Fails when the snapshot no longer has the action, so that the editor
+	 * keeps what the user typed.
+	 */
 	async runAction(actionId: string, text: string | undefined): Promise<void> {
-		await this._actions.get(actionId)?.(text);
+		const action = this._actions.get(actionId);
+		if (!action) {
+			throw new Error(localize('staleCommentAction', "The comment thread changed. Please try again."));
+		}
+		await action(text);
 	}
 
 	/**
@@ -97,13 +104,29 @@ export class CommentThreadsView extends Disposable {
 	 * submits the comment. The user picks the controller when there are several.
 	 */
 	async createThread(range: IRange, text: string): Promise<void> {
-		const infos = this._infos.filter(info => info.commentingRanges.fileComments || info.commentingRanges.ranges.some(r => Range.areIntersectingOrTouching(r, range)));
-		const info = infos.length > 1
-			? (await this._quickInputService.pick(infos.map(info => ({ label: info.label ?? info.uniqueOwner, info })), { placeHolder: localize('pickCommentController', "Select Comment Provider") }))?.info
-			: infos[0];
-		if (!info) {
+		// Like the code editor: a selection is clipped to the commenting range it intersects; a controller that only
+		// takes comments on the whole file gets a whole-file thread.
+		const candidates = this._infos.flatMap((info): { readonly info: ICommentInfo; readonly range: IRange | undefined }[] => {
+			const commentingRange = info.commentingRanges.ranges.find(r => Range.areIntersectingOrTouching(r, range));
+			if (commentingRange) {
+				return [{ info, range: clipToCommentingRange(Range.lift(range), Range.lift(commentingRange)) }];
+			}
+			return info.commentingRanges.fileComments ? [{ info, range: undefined }] : [];
+		});
+		const candidate = candidates.length > 1
+			? (await this._quickInputService.pick(candidates.map(candidate => ({ label: candidate.info.label ?? candidate.info.uniqueOwner, candidate })), { placeHolder: localize('pickCommentController', "Select Comment Provider") }))?.candidate
+			: candidates[0];
+		if (!candidate) {
 			return;
 		}
+		const { info } = candidate;
+		const owner = info.uniqueOwner;
+		// A template is recognized by its controller and document, so creations of the same controller and document
+		// (also from other views) must not overlap.
+		await serializeTemplateCreation(`${owner}|${this.resource.toString()}`, () => this._createThreadWithTemplate(info, candidate.range, text));
+	}
+
+	private async _createThreadWithTemplate(info: ICommentInfo, range: IRange | undefined, text: string): Promise<void> {
 		const owner = info.uniqueOwner;
 		const thread = await this._createTemplate(owner, range);
 		try {
@@ -123,7 +146,7 @@ export class CommentThreadsView extends Disposable {
 		}
 	}
 
-	private _createTemplate(owner: string, range: IRange): Promise<CommentThread<IRange>> {
+	private _createTemplate(owner: string, range: IRange | undefined): Promise<CommentThread<IRange>> {
 		return new Promise<CommentThread<IRange>>((resolve, reject) => {
 			const store = new DisposableStore();
 			const timeout = setTimeout(() => {
@@ -139,7 +162,7 @@ export class CommentThreadsView extends Disposable {
 					resolve(thread);
 				}
 			}));
-			this._commentService.createCommentThreadTemplate(owner, this.resource, Range.lift(range)).catch(error => {
+			this._commentService.createCommentThreadTemplate(owner, this.resource, range ? Range.lift(range) : undefined).catch(error => {
 				store.dispose();
 				reject(error);
 			});
@@ -221,8 +244,7 @@ export class CommentThreadsView extends Disposable {
 		const commentKey = `${getThreadId(owner, thread)}/${comment.uniqueIdInThread}`;
 		const contextKeyService = threadContextKeyService.createOverlay([[CommentContextKeys.commentContext.key, comment.contextValue]]);
 		const actions = this._menuService.getMenuActions(MenuId.CommentTitle, contextKeyService, { shouldForwardArgs: true })
-			.flatMap(([group, actions]) => actions
-				.filter(action => action instanceof MenuItemAction)
+			.flatMap(([group, actions]) => flattenMenuActions(actions)
 				.map(action => this._addAction(`${commentKey}:title:${action.id}`, toActionInfo(action), () => action.run(
 					{ thread, commentUniqueId: comment.uniqueIdInThread, $mid: MarshalledId.CommentNode },
 					{ commentControlHandle: thread.controllerHandle, commentThreadHandle: thread.commentThreadHandle, $mid: MarshalledId.CommentThread },
@@ -289,8 +311,7 @@ export class CommentThreadsView extends Disposable {
 
 	private _getMenuActions(menuId: MenuId, contextKeyService: IContextKeyService): MenuItemAction[] {
 		return this._menuService.getMenuActions(menuId, contextKeyService, { shouldForwardArgs: true })
-			.flatMap(([, actions]) => actions)
-			.filter(action => action instanceof MenuItemAction);
+			.flatMap(([, actions]) => flattenMenuActions(actions));
 	}
 
 	/**
@@ -310,6 +331,33 @@ export class CommentThreadsView extends Disposable {
 function toActionInfo(action: MenuItemAction): Omit<ICommentThreadsViewAction, 'id' | 'inline'> {
 	const icon = action.item.icon;
 	return { label: action.label, icon: ThemeIcon.isThemeIcon(icon) ? icon.id : undefined, enabled: action.enabled };
+}
+
+/** The actions of a menu group, with the actions of its submenus in their place: the editor shows no submenus. */
+function flattenMenuActions(actions: readonly (MenuItemAction | SubmenuItemAction)[]): MenuItemAction[] {
+	return actions.flatMap(action => action instanceof SubmenuItemAction
+		? action.actions.filter(child => child instanceof MenuItemAction)
+		: action instanceof MenuItemAction ? [action] : []);
+}
+
+function clipToCommentingRange(range: Range, commentingRange: Range): Range {
+	const start = range.getStartPosition().isBefore(commentingRange.getStartPosition()) ? commentingRange.getStartPosition() : range.getStartPosition();
+	const end = commentingRange.getEndPosition().isBefore(range.getEndPosition()) ? commentingRange.getEndPosition() : range.getEndPosition();
+	return Range.fromPositions(start, end);
+}
+
+const templateCreations = new Map<string, Promise<void>>();
+
+function serializeTemplateCreation(key: string, create: () => Promise<void>): Promise<void> {
+	const result = (templateCreations.get(key) ?? Promise.resolve()).then(create);
+	const settled = result.catch(() => { });
+	templateCreations.set(key, settled);
+	settled.then(() => {
+		if (templateCreations.get(key) === settled) {
+			templateCreations.delete(key);
+		}
+	});
+	return result;
 }
 
 function getThreadId(owner: string, thread: CommentThread<IRange>): string {

@@ -56,6 +56,7 @@ suite('CommentThreadsView', () => {
 		];
 		const submitted: { threadId: string; text: string }[] = [];
 		const toggled: string[] = [];
+		const templateRanges: (IRange | undefined)[] = [];
 		service.registerCommentController('test', new class extends mock<ICommentController>() {
 			override readonly id = 'test';
 			override readonly label = 'Test';
@@ -72,14 +73,15 @@ suite('CommentThreadsView', () => {
 			override async submitCommentThread(thread: CommentThread, text: string): Promise<void> {
 				submitted.push({ threadId: thread.threadId, text });
 			}
-			override async createCommentThreadTemplate(): Promise<void> {
+			override async createCommentThreadTemplate(_resource: unknown, templateRange: IRange | undefined): Promise<void> {
+				templateRanges.push(templateRange);
 				const template = createThread('new', [], true);
 				threads.push(template);
 				service.updateComments('test', { added: [template], removed: [], changed: [], pending: [] });
 			}
 		});
 		const view = disposables.add(instantiationService.createInstance(CommentThreadsView, resource));
-		return { view, submitted, toggled, service, threads };
+		return { view, submitted, toggled, service, threads, templateRanges };
 	}
 
 	test('shows the threads that have comments, with the reply action of their controller', async () => {
@@ -135,5 +137,22 @@ suite('CommentThreadsView', () => {
 			toggled: ['+1'],
 			sameIds: ids,
 		});
+	});
+
+	test('clips a selection to the commenting range it intersects, like the code editor', async () => {
+		const { view, templateRanges } = createView();
+		await Event.toPromise(view.onDidChange);
+
+		await view.createThread({ startLineNumber: 1, startColumn: 3, endLineNumber: 3, endColumn: 2 }, 'Whole section?');
+
+		assert.deepStrictEqual(templateRanges.map(r => r && { ...r }), [{ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 5 }]);
+	});
+
+	test('fails to run an action that is gone, so that the editor keeps the draft', async () => {
+		const { view, submitted } = createView();
+		await Event.toPromise(view.onDidChange);
+
+		await assert.rejects(() => view.runAction('test::gone:reply:0', 'Draft'));
+		assert.deepStrictEqual(submitted, []);
 	});
 });
