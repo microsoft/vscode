@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { nativeImage, screen, WebContentsView, webContents } from 'electron';
+import { nativeImage, nativeTheme, screen, WebContentsView, webContents } from 'electron';
 import { randomUUID } from 'crypto';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -32,6 +32,11 @@ import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
 import { RunOnceScheduler, Sequencer } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
+
+const nativeColorScheme = {
+	get shouldUseDarkColors() { return nativeTheme.shouldUseDarkColors; },
+	onDidChange: Event.fromNodeEventEmitter<void>(nativeTheme, 'updated'),
+};
 
 enum NewPageLocation {
 	Foreground = 'foreground',
@@ -273,7 +278,7 @@ export class BrowserView extends Disposable {
 		this.debugger = new BrowserViewDebugger(this);
 		this._registerRenderThrottling();
 		this._registerDialogs();
-		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
+		this.emulator = this._register(new BrowserViewEmulator(this, this.logService, nativeColorScheme));
 		this.inspector = this._register(new BrowserViewInspector(this));
 
 		this._register(this.session.permissions.onDidRequestPermission(e => {
@@ -724,6 +729,7 @@ export class BrowserView extends Disposable {
 			elementSelectionState: this.inspector.elementSelectionState,
 			isAreaSelectionActive: this.inspector.isAreaSelectionActive,
 			device: this.emulator.device,
+			colorScheme: this.emulator.colorScheme,
 			audiences: [...this._audiences]
 		};
 	}

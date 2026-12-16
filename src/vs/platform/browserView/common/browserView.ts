@@ -169,6 +169,8 @@ export interface IBrowserViewWindowConfiguration {
 	 * Electron user agent is used. Device emulation still takes precedence.
 	 */
 	readonly userAgent?: string;
+	/** Default color scheme for the window's browser views. Unset means follow Electron's native theme. */
+	readonly colorScheme?: BrowserViewColorScheme;
 	/** Maximum number of entries to retain per browser session history. */
 	readonly maxHistoryEntries?: number;
 	/**
@@ -488,6 +490,7 @@ export interface IBrowserViewState {
 	elementSelectionState: IBrowserElementSelectionState;
 	isAreaSelectionActive: boolean;
 	device: IBrowserDeviceProfile | undefined;
+	colorScheme: IBrowserViewColorScheme;
 	audiences: IBrowserViewAudience[];
 }
 
@@ -707,6 +710,16 @@ export interface IBrowserDeviceProfile {
 	readonly deviceScaleFactor?: number;
 }
 
+export type BrowserViewColorScheme = 'light' | 'dark';
+
+export interface IBrowserViewColorScheme {
+	readonly override: BrowserViewColorScheme | undefined;
+	/** The effective color scheme for the view. */
+	readonly dark: boolean;
+	/** The color scheme the view would use without an override. */
+	readonly defaultDark: boolean;
+}
+
 /**
  * This should match the isolated world ID defined in `preload-browserView.ts`.
  */
@@ -730,6 +743,7 @@ export interface BrowserViewEventData {
 	onDidPickArea: IBrowserViewRect | undefined;
 	onDidChangeAreaSelectionActive: boolean;
 	onDidChangeDeviceEmulation: IBrowserDeviceProfile | undefined;
+	onDidChangeColorScheme: IBrowserViewColorScheme;
 	onDidChangeAudiences: IBrowserViewAudience[];
 	onDidRequestPermission: IBrowserViewPermissionRequestEvent;
 	onDidChangeDialog: IBrowserViewDialog | undefined;
@@ -933,6 +947,9 @@ export interface IBrowserViewService {
 
 	/** Set or clear the active device profile for a browser view. */
 	setDeviceEmulation(id: string, device: IBrowserDeviceProfile | undefined): Promise<void>;
+
+	/** Override the view's color scheme, or clear the override to follow the window default. */
+	setColorScheme(id: string, scheme: BrowserViewColorScheme | undefined): Promise<void>;
 
 	/**
 	 * Trust a certificate for a given host in the browser view's session.

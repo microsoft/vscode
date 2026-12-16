@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
@@ -313,6 +313,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).emulator.setDevice(device);
 	}
 
+	async setColorScheme(id: string, scheme: BrowserViewColorScheme | undefined): Promise<void> {
+		return this._getBrowserView(id).emulator.setColorScheme(scheme);
+	}
+
 	async trustCertificate(id: string, host: string, fingerprint: string): Promise<void> {
 		return this._getBrowserView(id).trustCertificate(host, fingerprint);
 	}
@@ -370,6 +374,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const didThemeChange = !equals(oldConfig?.theme, config.theme);
 		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
 		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
+		const didColorSchemeChange = oldConfig?.colorScheme !== config.colorScheme;
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -381,6 +386,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 				}
 				if (didUserAgentChange) {
 					view.emulator.setBaseUserAgent(config.userAgent);
+				}
+				if (didColorSchemeChange) {
+					view.emulator.setWindowColorScheme(config.colorScheme);
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -473,6 +481,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.userAgent) {
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
+		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme);
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);
@@ -541,6 +550,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			onDidPickArea: view.inspector.onDidPickArea,
 			onDidChangeAreaSelectionActive: view.inspector.onDidChangeAreaSelectionActive,
 			onDidChangeDeviceEmulation: view.emulator.onDidChange,
+			onDidChangeColorScheme: view.emulator.onDidChangeColorScheme,
 			onDidChangeAudiences: view.onDidChangeAudiences,
 			onDidRequestPermission: view.onDidRequestPermission,
 			onDidChangeDialog: view.onDidChangeDialog,
