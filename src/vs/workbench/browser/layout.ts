@@ -870,16 +870,19 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.doUpdateLayoutConfiguration();
 	}
 
-	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
-		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
-
-		this.stateModel = new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService);
+	protected initLayoutStateModel(): void {
+		this.stateModel = this._register(new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService));
 		this.stateModel.load({
 			mainContainerDimension: this._mainContainerDimension,
 			resetLayout: Boolean(this.layoutOptions?.resetLayout)
 		});
 
 		this._register(this.stateModel.onDidChangeState(change => this.onDidChangeLayoutState(change)));
+	}
+
+	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
+		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+		this.initLayoutStateModel();
 
 		// Layout Initialization State
 		const initialEditorsState = this.getInitialEditorsState();
@@ -1664,19 +1667,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			// Zen Mode Configuration Changes
 			this.state.runtime.zenMode.transitionDisposables.set('configurationChange', this.configurationService.onDidChangeConfiguration(e => {
 
-				// Activity Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR) || e.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-					const zenModeHideActivityBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR);
-					const activityBarLocation = this.configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
-					this.setActivityBarHidden(zenModeHideActivityBar ? true : (activityBarLocation === ActivityBarPosition.TOP || activityBarLocation === ActivityBarPosition.BOTTOM));
-				}
-
-				// Status Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR)) {
-					const zenModeHideStatusBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR);
-					this.setStatusBarHidden(zenModeHideStatusBar);
-				}
-
 				// Center Layout
 				if (e.affectsConfiguration(ZenModeSettings.CENTER_LAYOUT)) {
 					const zenModeCenterLayout = this.configurationService.getValue<boolean>(ZenModeSettings.CENTER_LAYOUT);
@@ -1722,13 +1712,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.setSideBarHidden(false);
 			}
 
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true)) {
-				this.setActivityBarHidden(false);
-			}
-
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true)) {
-				this.setStatusBarHidden(false);
-			}
+			this.setActivityBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true));
+			this.setStatusBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true));
 
 			if (zenModeExitInfo.transitionedToCenteredEditorLayout) {
 				this.centerMainEditorLayout(false, true);
@@ -4080,12 +4065,15 @@ class LayoutStateModel extends Disposable {
 	}
 
 	private updateStateFromLegacySettings(configurationChangeEvent: IConfigurationChangeEvent): void {
-		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, this.isActivityBarHidden());
+		const inZenMode = this.getRuntimeValue(LayoutStateKeys.ZEN_MODE_ACTIVE);
+		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR))) {
+			const hidden = this.isActivityBarHidden() || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, hidden);
 		}
 
-		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE));
+		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR))) {
+			const hidden = !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, hidden);
 		}
 
 		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.SIDEBAR_POSITION)) {

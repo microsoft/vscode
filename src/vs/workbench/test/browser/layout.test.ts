@@ -11,7 +11,7 @@ import { mainWindow } from '../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { toDisposable } from '../../../base/common/lifecycle.js';
+import { DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
@@ -23,7 +23,9 @@ import { Registry } from '../../../platform/registry/common/platform.js';
 import { Extensions as ViewExtensions, IViewDescriptor, IViewsRegistry, ViewContainer, ViewContainerLocation } from '../../common/views.js';
 import { ZenModeLineNumbers } from '../../browser/zenModeLineNumbers.js';
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../services/editor/common/editorService.js';
+import { IConfigurationChangeEvent } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestContextService, TestStorageService } from '../common/workbenchTestServices.js';
 import { IActiveCodeEditor, ICodeEditor } from '../../../editor/browser/editorBrowser.js';
 import { EditorType } from '../../../editor/common/editorCommon.js';
 import { IEditorOptions } from '../../../editor/common/config/editorOptions.js';
@@ -274,6 +276,7 @@ suite('Workbench layout chat part', () => {
 			override layout() { (Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(configuration.widths?.window ?? 1600, 900); }
 			protected override getPart(id: Parts) { return views.get(id)!; }
 			listenToParts() { this.listenToGridPartVisibility(); }
+			useLayoutStateModel() { this.initLayoutStateModel(); }
 		}(mainWindow.document.body));
 		Object.assign(layout, {
 			...parts,
@@ -481,6 +484,75 @@ suite('Workbench layout chat part', () => {
 			onDidChangeLayoutState.call(layout, { key: keys.get('statusBar.hidden'), value: true });
 			onDidChangeLayoutState.call(layout, { key: keys.get('activityBar.hidden'), value: true });
 			onDidChangeLayoutState.call(layout, { key: keys.get('sideBar.position'), value: Position.RIGHT });
+		});
+	});
+
+	suite('Zen Mode bar visibility', () => {
+		function createZenLayout() {
+			const { layout, grid, views, visibility } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center' });
+			const settings = {
+				'workbench.activityBar.location': 'default',
+				'workbench.statusBar.visible': true,
+				zenMode: { hideActivityBar: true, hideStatusBar: true }
+			};
+			const configurationService = new TestConfigurationService(settings);
+			Object.assign(layout, {
+				configurationService,
+				contextService: new TestContextService(),
+				storageService: store.add(new TestStorageService()),
+				environmentService: {},
+				state: { runtime: { menuBar: { toggled: false }, zenMode: { transitionDisposables: store.add(new DisposableMap()) } } },
+				notificationService: { getFilter: () => undefined },
+				editorGroupService: { partOptions: {}, whenRestored: Promise.resolve() },
+				centerMainEditorLayout: () => { },
+				zenModeLineNumbers: { restore: () => { } }
+			});
+			layout.useLayoutStateModel();
+			const change = (...keys: string[]) => configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => keys.includes(key) }));
+			const bars = [Parts.ACTIVITYBAR_PART, Parts.STATUSBAR_PART];
+			const visible = () => ({
+				model: bars.map(part => layout.isVisible(part, mainWindow)),
+				grid: bars.map(part => grid.isViewVisible(views.get(part)!))
+			});
+			return { layout, settings, change, visible, visibility };
+		}
+
+		test('disabling Zen hiding keeps normally hidden bars out of the grid, including on exit', () => {
+			const { layout, settings, change, visible } = createZenLayout();
+			settings['workbench.activityBar.location'] = 'hidden';
+			settings['workbench.statusBar.visible'] = false;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			layout.toggleZenMode();
+			settings.zenMode.hideActivityBar = settings.zenMode.hideStatusBar = false;
+			change('zenMode.hideActivityBar', 'zenMode.hideStatusBar');
+			const during = visible();
+			layout.toggleZenMode();
+			assert.deepStrictEqual({ during, after: visible() }, {
+				during: { model: [false, false], grid: [false, false] },
+				after: { model: [false, false], grid: [false, false] }
+			});
+		});
+
+		test('normal settings changed in Zen Mode take effect once Zen stops hiding each bar', () => {
+			const { layout, settings, change, visible, visibility } = createZenLayout();
+			layout.toggleZenMode();
+			visibility.length = 0;
+			settings['workbench.activityBar.location'] = 'top';
+			settings['workbench.statusBar.visible'] = false;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			settings['workbench.activityBar.location'] = 'default';
+			settings['workbench.statusBar.visible'] = true;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			const transitions = visibility.filter(event => /^(activitybar|statusbar) /.test(event));
+			settings.zenMode.hideActivityBar = false;
+			change('zenMode.hideActivityBar');
+			const during = visible();
+			layout.toggleZenMode();
+			assert.deepStrictEqual({ transitions, during, after: visible() }, {
+				transitions: [],
+				during: { model: [true, false], grid: [true, false] },
+				after: { model: [true, true], grid: [true, true] }
+			});
 		});
 	});
 
