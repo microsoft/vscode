@@ -3562,6 +3562,33 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(carousel.answerPresentation, 'conversation');
 		});
 
+		test('preserves handoff option details and requires explicit submission', () => {
+			const carousel = createInputRequestCarousel(withChatInputRequestPurpose({
+				id: 'handoff-input',
+				questions: [{
+					id: 'handoff',
+					kind: ChatInputQuestionKind.SingleSelect,
+					title: 'Hand Off',
+					message: 'The plan is ready.',
+					required: true,
+					options: [{ id: '0', label: 'Implement', description: 'Agent: Writer\nPrompt: Implement the plan.' }],
+				}],
+			}, ChatInputRequestPurpose.Handoff), 'local');
+			const question = carousel.questions[0];
+
+			assert.deepStrictEqual({
+				submitOnOptionSelection: question.submitOnOptionSelection,
+				showDetailedMessageInSummary: question.showDetailedMessageInSummary,
+				detailedMessage: question.detailedMessage instanceof MarkdownString ? question.detailedMessage.value : question.detailedMessage,
+				options: question.options,
+			}, {
+				submitOnOptionSelection: false,
+				showDetailedMessageInSummary: true,
+				detailedMessage: 'The plan is ready.',
+				options: [{ id: '0', label: 'Implement', value: '0', description: 'Agent: Writer\nPrompt: Implement the plan.' }],
+			});
+		});
+
 		test('presents a structured ask_user batch as one carousel with stable question IDs and freeform choices', () => {
 			const carousel = createInputRequestCarousel({
 				id: 'bulk-input',

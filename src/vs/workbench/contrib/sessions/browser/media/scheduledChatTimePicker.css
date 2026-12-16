@@ -6,12 +6,42 @@
 /* The picker beside the control that opened it. It shares the surface of the action list it follows. */
 .action-widget.scheduled-chat-time-popup {
 	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
 	width: 380px;
 	max-width: calc(100vw - var(--vscode-spacing-size320));
-	/* A window too short for the picker scrolls it instead of clipping it. */
+	/* A window too short for the picker scrolls its content instead of clipping it. */
 	max-height: calc(100vh - var(--vscode-spacing-size320));
-	overflow-y: auto;
+	overflow: hidden;
 	padding: 0;
+}
+
+/*
+ * The VS Code scrollbars take the place of the native ones. The viewport still scrolls natively, for touch and to
+ * reveal the focus, without painting its native scrollbars.
+ */
+.scheduled-chat-time-scrollbar,
+.scheduled-chat-time-scrollbar > .scheduled-chat-time-viewport {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.scheduled-chat-time-scrollbar > .scheduled-chat-time-viewport {
+	scrollbar-width: none;
+}
+
+.scheduled-chat-time-scrollbar > .scheduled-chat-time-viewport::-webkit-scrollbar {
+	display: none;
+}
+
+/* Content wider than the picker grows past it, so that it scrolls sideways and its scrollbar measures it. */
+.scheduled-chat-time-content {
+	flex: none;
+	width: fit-content;
+	min-width: 100%;
 }
 
 .scheduled-chat-time-title {

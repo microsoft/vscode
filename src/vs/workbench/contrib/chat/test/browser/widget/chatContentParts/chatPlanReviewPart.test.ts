@@ -137,8 +137,11 @@ suite('ChatPlanReviewPart', () => {
 				onSubmit?.();
 			}
 		};
-		widget = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
-		mainWindow.document.body.appendChild(widget.domNode);
+		const created = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
+		mainWindow.document.body.appendChild(created.domNode);
+		// A test can create several widgets, and teardown only removes the last one from the page.
+		store.add(toDisposable(() => created.domNode.remove()));
+		widget = created;
 		return widget;
 	}
 
@@ -1341,18 +1344,21 @@ suite('ChatPlanReviewPart', () => {
 	suite('Suggested decision (Next Action Prediction)', () => {
 		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
+			const focus: [number, boolean][] = [];
+			const submits: [readonly string[], boolean | undefined][] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
 					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
 					onDidChangeAnswer: VSCodeEvent.None,
 					dispose() { },
-					submit() { },
+					submit: (selected, _text, _questions, asSuggested) => submits.push([selected, asSuggested]),
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
-					focusAnswer() { },
+					noteWords() { },
+					focusAnswer: (index, focused) => focus.push([index, focused !== false]),
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
-			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+			return { interactions, focus, submits, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
@@ -1374,6 +1380,37 @@ suite('ChatPlanReviewPart', () => {
 			assert.strictEqual(s.interactions.at(-1), 'accepted');
 		});
 
+		test('an approving suggestion is followed, untaken, by another action that runs the plan, and not by one that doesn\'t', async () => {
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			const chosen: { submits: unknown[]; accepted: boolean }[] = [];
+			for (const label of ['Implement with Autopilot', 'Approve Plan Only']) {
+				const s = suggesting('approve');
+				createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+				const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
+				(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
+				await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === label)!.run();
+				await tick();
+				chosen.push({ submits: s.submits, accepted: s.interactions.includes('accepted') });
+			}
+			assert.deepStrictEqual(chosen, [
+				{ submits: [[['Implement with Autopilot'], true]], accepted: false },
+				{ submits: [[['Approve Plan Only'], false]], accepted: false },
+			]);
+		});
+
+		test('an action picked with feedback asks for changes, so it doesn\'t follow a suggested approval', async () => {
+			const s = suggesting('approve');
+			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true, actions: [{ id: 'interactive', label: 'Implement Plan', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }] }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
+			(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
+			await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === 'Implement with Autopilot')!.run();
+			await tick();
+			assert.deepStrictEqual({ submits: s.submits, feedback: lastSubmitResult?.feedback }, { submits: [[['Implement with Autopilot'], false]], feedback: 'Split step two' });
+		});
+
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
 			const s = suggesting('reject');
 			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);
@@ -1393,6 +1430,45 @@ suite('ChatPlanReviewPart', () => {
 			getReviewButton(widget)!.click();
 			await tick();
 			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
+		test('an empty feedback box grows to show all of a long suggested feedback and its hint', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '240px';
+			getReviewButton(widget)!.click();
+			await tick();
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			assert.ok(textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box`);
+		});
+
+		test('an empty feedback box fits its suggested feedback again when the panel narrows', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '2000px';
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			// As the stylesheet sizes it.
+			textarea.style.width = '100%';
+			getReviewButton(widget)!.click();
+			await tick();
+			const wide = textarea.offsetHeight;
+			widget.domNode.style.width = '240px';
+			await new Promise(resolve => mainWindow.requestAnimationFrame(() => setTimeout(resolve, 0)));
+			assert.ok(textarea.offsetHeight > wide && textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box, ${wide}px wide`);
+		});
+
+		test('the feedback box tells its review the words the user types, and its surface while it has focus', () => {
+			const s = suggesting(undefined);
+			const review = createReviewDataWithPlan();
+			const typed: string[] = [];
+			review.onDidChangeDraftFeedback = text => typed.push(text);
+			createWidget(review, undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new FocusEvent('focus'));
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			textarea.dispatchEvent(new FocusEvent('blur'));
+			assert.deepStrictEqual([typed, s.focus], [['Split step two'], [[0, true], [0, false]]]);
 		});
 
 		test('a different review cannot show or insert the suggested decision and feedback', () => {

@@ -562,6 +562,8 @@ export interface IChatWidget {
 	readonly onDidChangeParsedInput: Event<void>;
 	readonly onDidChangeActiveInputEditor: Event<void>;
 	readonly onDidFocus: Event<void>;
+	/** Fires when the user types or pastes into the main input or attaches context, but not when the input is restored or set programmatically. */
+	readonly onDidChangeDraft: Event<void>;
 	readonly onDidScroll: Event<void>;
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
@@ -602,7 +604,8 @@ export interface IChatWidget {
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
-	setInput(query?: string): void;
+	/** Replaces the input, optionally keeping the existing draft in the undo history. */
+	setInput(query?: string, options?: { undoable: boolean }): void;
 	getInput(): string;
 	refreshParsedInput(): void;
 	/** Floats persistent input content and reserves matching space below the transcript. */

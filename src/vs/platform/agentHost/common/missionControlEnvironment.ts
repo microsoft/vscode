@@ -79,12 +79,14 @@ export type GitHubEnvironmentSharingFailureReason =
 	| 'ownerMismatch'
 	/** Enterprise policy prohibits sharing this machine. */
 	| 'policyDisabled'
+	/** GitHub refused to register the environment for an account without a GitHub Copilot plan. */
+	| 'copilotRequired'
 	/** Registering or connecting the environment failed. */
 	| 'connection';
 
 /** Explains why GitHub environment sharing could not be enabled, with structured details that do not identify the user. */
 export class GitHubEnvironmentSharingError extends Error {
-	/** Present for {@link GitHubEnvironmentSharingFailureReason} `connection`, `ownerMismatch`, and `signInFailed`. */
+	/** Present for {@link GitHubEnvironmentSharingFailureReason} `connection`, `copilotRequired`, `ownerMismatch`, `policyDisabled`, and `signInFailed`. */
 	readonly diagnostic: IConnectionDiagnosticError | undefined;
 	/** Present for {@link GitHubEnvironmentSharingFailureReason} `fileSystemRoot` and `projectFolder`. */
 	readonly fileErrorCode: FileSystemProviderErrorCode | undefined;

@@ -1609,6 +1609,7 @@ suite('SessionDatabase', () => {
 			await database.insertPersistedTurn({ kind: 'local', turnId: 'local-own', chatUri: 'chat:owner', anchorTurnId: undefined, payload: '{"id":"local-own"}' });
 			await database.insertPersistedTurn({ kind: 'local', turnId: 'local-foreign', chatUri: 'chat:other', anchorTurnId: undefined, payload: '{"id":"local-foreign"}' });
 			const visible = [...await database.getTurnMetadata(key)];
+			const filtered = await Promise.all(['own', 'own-event', 'foreign-event'].map(async id => [...await database.getTurnMetadata(key, id)]));
 			await database.deleteAllTurns();
 			const deleted = {
 				visible: [...await database.getTurnMetadata(key)],
@@ -1617,8 +1618,9 @@ suite('SessionDatabase', () => {
 			};
 			await database.remapTurnIds(new Map());
 
-			assert.deepStrictEqual({ visible, deleted, forkRows: await database.getRaw('SELECT COUNT(*) AS count FROM session_metadata WHERE turn_id IS NOT NULL') }, {
+			assert.deepStrictEqual({ visible, filtered, deleted, forkRows: await database.getRaw('SELECT COUNT(*) AS count FROM session_metadata WHERE turn_id IS NOT NULL') }, {
 				visible: [['own', firstValue], ['own-event', firstValue]],
+				filtered: [[['own', firstValue], ['own-event', firstValue]], [['own', firstValue], ['own-event', firstValue]], []],
 				deleted: { visible: [], child: { turn_id: 'foreign' }, localTurns: ['local-foreign'] },
 				forkRows: { count: 0 },
 			});

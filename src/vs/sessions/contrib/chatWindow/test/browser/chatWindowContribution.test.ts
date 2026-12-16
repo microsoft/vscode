@@ -180,7 +180,7 @@ suite('Chat window contribution', () => {
 		});
 	});
 
-	test('the title bar of a chat window shows the command center, with the session of its active chat, the actions of its session and a New Session button that starts one in that window, as the main window\'s does; not the main window\'s navigation, nor what applies to the whole app', () => {
+	test('the title bar of a chat window shows the command center, with the session of its active chat, the actions of its session and a New Session button that starts one in that window, as the main window\'s does; not the main window\'s navigation, nor what applies to the whole app; an editor window, such as the Process Explorer, shows none of them, though it inherits the keys of the main window', () => {
 		disposables.add(registerSessionsTitleBarMenus());
 		disposables.add(appendNewSessionTitleBarMenuItem());
 		const menus = {
@@ -210,6 +210,7 @@ suite('Chat window contribution', () => {
 		assert.deepStrictEqual({
 			mainWindow: shown({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, ...newSessionShows }),
 			chatWindow: shown(chatWindow),
+			editorWindow: shown({ [IsSessionsWindowContext.key]: true, [IsAuxiliaryWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, ...newSessionShows }),
 			commands: {
 				mainWindow: newSessionCommands({ [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, ...newSessionShows }),
 				chatWindow: newSessionCommands(chatWindow),
@@ -222,6 +223,7 @@ suite('Chat window contribution', () => {
 		}, {
 			mainWindow: { left: ['New Session', 'Toggle Side Bar'], centerLeft: ['Go Back', 'Go Forward'], commandCenter: ['Agent Sessions'], centerRight: ['Run'], right: ['Agents Account and Status'] },
 			chatWindow: { left: ['New Session'], centerLeft: [], commandCenter: ['Agent Sessions'], centerRight: ['Run'], right: [] },
+			editorWindow: { left: [], centerLeft: [], commandCenter: [], centerRight: [], right: [] },
 			commands: {
 				mainWindow: [NEW_SESSION_ACTION_ID],
 				// The window's own New Session, which starts the session in that window, as its key does

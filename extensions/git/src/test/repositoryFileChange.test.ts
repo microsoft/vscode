@@ -8,13 +8,14 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Uri } from 'vscode';
+import { OperationKind } from '../operation';
 import { Repository } from '../repository';
 
 interface IFileChangeHarness {
 	readonly isRepositoryHuge: false | { limit: number };
 	readonly root: string;
 	readonly dotGit: { path: string; commonPath?: string };
-	readonly operations: { isIdle(): boolean };
+	readonly operations: { isIdle(): boolean; isRunning(kind: OperationKind): boolean };
 	readonly logger: { trace(message: string): void };
 	eventuallyUpdateWhenIdleAndWait(): void;
 }
@@ -26,7 +27,7 @@ suite('Repository - onFileChange', () => {
 	const root = path.join(base, 'worktree');
 	const dotGit = path.join(base, 'main', '.git', 'worktrees', 'worktree');
 
-	function scheduledUpdates(isRepositoryHuge: false | { limit: number }, paths: string[]): string[] {
+	function scheduledUpdates(isRepositoryHuge: false | { limit: number }, paths: string[], operation?: OperationKind): string[] {
 		const scheduled: string[] = [];
 		for (const changedPath of paths) {
 			let updated = false;
@@ -34,7 +35,7 @@ suite('Repository - onFileChange', () => {
 				isRepositoryHuge,
 				root,
 				dotGit: { path: dotGit, commonPath: path.join(base, 'main', '.git') },
-				operations: { isIdle: () => true },
+				operations: { isIdle: () => operation === undefined, isRunning: kind => operation === kind },
 				logger: { trace: () => { } },
 				eventuallyUpdateWhenIdleAndWait: () => { updated = true; }
 			};
@@ -46,12 +47,15 @@ suite('Repository - onFileChange', () => {
 		return scheduled;
 	}
 
-	test('a huge repository still refreshes when its root or git folder changes', () => {
+	test('a huge repository still refreshes when its root, git folder or index changes', () => {
 		const paths = [
 			root,
 			path.join(root, 'src', 'file.ts'),
+			path.join(root, 'index'),
 			dotGit,
 			path.join(dotGit, 'index'),
+			path.join(dotGit, 'index.lock'),
+			path.join(base, 'main', '.git', 'index'),
 			path.join(base, 'main', '.git', 'worktrees')
 		];
 
@@ -61,9 +65,24 @@ suite('Repository - onFileChange', () => {
 		}, {
 			huge: [
 				path.join('worktree'),
-				path.join('main', '.git', 'worktrees', 'worktree')
+				path.join('main', '.git', 'worktrees', 'worktree'),
+				path.join('main', '.git', 'worktrees', 'worktree', 'index')
 			],
 			notHuge: paths.map(p => path.relative(base, p))
+		});
+	});
+
+	test('an index change during a status check schedules a follow-up, but a checkout already updates status', () => {
+		const paths = [path.join(root, 'file.ts'), path.join(dotGit, 'index')];
+		const index = path.relative(base, path.join(dotGit, 'index'));
+		assert.deepStrictEqual({
+			status: scheduledUpdates({ limit: 10000 }, paths, OperationKind.Status),
+			refresh: scheduledUpdates(false, paths, OperationKind.Refresh),
+			checkout: scheduledUpdates({ limit: 10000 }, paths, OperationKind.Checkout)
+		}, {
+			status: [index],
+			refresh: [index],
+			checkout: []
 		});
 	});
 });

@@ -46,6 +46,9 @@ import { ComposerInputSnapshot, IComposerInputSnapshot, IComposerSendAttempt, re
 import { IChat } from '../../../../../services/sessions/common/session.js';
 import { ITestSessionWithChat } from '../sessionHostTestUtils.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestResult } from '../../../../chat/browser/chatSubmitRequestHandlerService.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING } from '../../../browser/chat/sessionsChatHistory.js';
 
 suite('SharedChatInputComposer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -1363,12 +1366,13 @@ suite('SharedChatInputComposer', () => {
 		assert.deepStrictEqual(busy.filter(value => value !== ''), []);
 	}));
 
-	function renderComposer(voiceTarget?: boolean) {
+	function renderComposer(voiceTarget?: boolean, session: IObservable<{ sessionId: string } | undefined> = constObservable(undefined), configurationService = new TestConfigurationService()) {
 		const renderStore = store.add(new DisposableStore());
 		const windowContainer = dom.$('.monaco-workbench');
 		let widgetOptions: IChatWidgetViewOptions | undefined;
 		let selectedComposer: SharedChatInputComposer | undefined;
 		const transitions: string[] = [];
+		const historyKeys: (string | undefined)[] = [];
 		const widget = {
 			render: () => { },
 			setVisible: () => { },
@@ -1379,12 +1383,13 @@ suite('SharedChatInputComposer', () => {
 			attachmentModel: { onDidChange: Event.None },
 			scopedContextKeyService: new MockContextKeyService(),
 			input: { gettingStartedTipContainerElement: dom.$('div'), registerChatPetHorizontalPlatformProvider: () => Disposable.None, onDidChangeContext: Event.None },
-			inputPart: {},
+			inputPart: { setHistoryKey: (key: string | undefined) => { historyKeys.push(key); } },
 			dispose: () => { },
 		};
 		const composer: SharedChatInputComposer = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: renderStore,
-			options: { session: constObservable(undefined), voiceTarget },
+			options: { session, voiceTarget },
+			configurationService,
 			newChatVoiceTargetService: {
 				beginVoiceTransition: () => {
 					transitions.push('begin');
@@ -1416,7 +1421,7 @@ suite('SharedChatInputComposer', () => {
 		});
 
 		composer.render(dom.$('div'), dom.$('div'));
-		return { composer, widgetOptions, windowContainer, transitions, get selectedComposer() { return selectedComposer; } };
+		return { composer, widgetOptions, windowContainer, transitions, historyKeys, get selectedComposer() { return selectedComposer; } };
 	}
 
 	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
@@ -1430,6 +1435,16 @@ suite('SharedChatInputComposer', () => {
 			overflowWidgetsElement: undefined,
 			windowContainerChildren: 0,
 		});
+	});
+
+	test('scopes its input history to its draft session, so the session recalls the prompt it was started with, unless input history is shared', () => {
+		const session = observableValue<{ sessionId: string } | undefined>('session', { sessionId: 'draft-1' });
+		const configurationService = new TestConfigurationService({ [AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING]: true });
+		const { historyKeys } = renderComposer(undefined, session, configurationService);
+		session.set({ sessionId: 'draft-2' }, undefined);
+		configurationService.setUserConfiguration(AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING }));
+		assert.deepStrictEqual(historyKeys, ['draft-1', 'draft-2', undefined]);
 	});
 
 	for (const enabled of [true, false]) {
