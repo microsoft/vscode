@@ -6,8 +6,9 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { localize } from '../../../../nls.js';
 import { daysInYear, dayOfYear } from '../common/unwrapped.js';
-import { IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedChars, unwrappedCols, unwrappedNoise, unwrappedRows } from './unwrappedField.js';
+import { IUnwrappedEffects, IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedField, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedChars, unwrappedCols, unwrappedNoise, unwrappedRows } from './unwrappedField.js';
 import { formatUnwrappedNumber } from './unwrappedPresentation.js';
+import { IUnwrappedSnakeEat, UnwrappedSnakeBoard, UnwrappedSnakeGame, unwrappedSnakeColumns, unwrappedSnakeRight, unwrappedSnakeRoute, unwrappedSnakeRows } from './unwrappedSnake.js';
 
 /** Rows a scene may draw in, below or around the page's text. */
 export interface IUnwrappedSceneLayout {
@@ -1231,6 +1232,328 @@ export function unwrappedVortexScene(): IUnwrappedScene {
 			const behind = (((head - angle) % 1) + 1) % 1;
 			const lit = Math.max(0, 1 - behind / 0.35);
 			return set(out, livelyBit(c, r, t, context.reduced), 0.4 + 0.6 * lit, lit > 0.25 ? 'gold' : 'accent');
+		},
+	};
+}
+
+export interface IUnwrappedSnakeOptions {
+	readonly daily: readonly number[];
+	readonly year: number;
+	/** The last day that has happened, by day of the year. */
+	readonly last: number;
+	/** How a count reads, such as "12 chat turns". */
+	readonly describe: (count: number) => string;
+	/** What a day is worth, such as "chat turns". */
+	readonly unit: string;
+}
+
+/**
+ * Snake on your year: the calendar from Your Year, with one row per month and one column per date. A demo eats your
+ * days in order while the score counts what they were worth, then you take over and steer with the arrow keys.
+ */
+export function unwrappedSnakeScene(options: IUnwrappedSnakeOptions, layout: IUnwrappedSceneLayout): IUnwrappedScene {
+	const { daily, year, last, describe, unit } = options;
+	const left = 6;
+	const right = left + unwrappedSnakeColumns;
+	// A score line, a gap, then twelve months two rows apart.
+	const height = 2 + unwrappedSnakeRows * 2 - 1;
+	const header = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - height) / 2));
+	const boardTop = header + 2;
+	const board = new UnwrappedSnakeBoard(daily, year, last, unwrappedLongestRun(daily));
+	const max = Math.max(1, ...daily.slice(0, last + 1));
+	const monthLabels = Array.from({ length: unwrappedSnakeRows }, (_, month) => new Date(year, month, 1).toLocaleDateString(undefined, { month: 'narrow' }));
+	const cellOf = (slot: number) => ({ c: left + slot % unwrappedSnakeColumns, r: boardTop + Math.floor(slot / unwrappedSnakeColumns) * 2 });
+	const dayText = (day: number) => {
+		const date = new Date(year, 0, 1 + day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+		return localize('unwrapped.scene.day', "{0}: {1}", date, describe(daily[day] ?? 0));
+	};
+
+	// The demo hurries over empty days and lingers a little on the days you showed up.
+	const route = unwrappedSnakeRoute(board);
+	const demoStart = 350;
+	const arrivals: number[] = [demoStart];
+	for (let k = 1; k < route.length; k++) {
+		const kind = board.kind(board.slotOf(route[k]));
+		arrivals.push(arrivals[k - 1] + (kind === 'active' ? 17 : kind === 'void' ? 5 : 10));
+	}
+	const demoEnd = arrivals[arrivals.length - 1];
+	const demoSteps = (t: number) => {
+		let lo = 0;
+		let hi = arrivals.length - 1;
+		if (t < arrivals[0]) {
+			return 0;
+		}
+		while (lo < hi) {
+			const mid = Math.ceil((lo + hi) / 2);
+			if (arrivals[mid] <= t) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return lo;
+	};
+
+	type Mode = 'demo' | 'play' | 'over';
+	let mode: Mode = 'demo';
+	const newDemo = () => new UnwrappedSnakeGame(board, route[0], unwrappedSnakeRight);
+	let game = newDemo();
+	let lastT = Number.NaN;
+	let stepAt = 0;
+	let overAt = Number.NEGATIVE_INFINITY;
+	let effects: IUnwrappedEffects | undefined;
+	let fieldRef: UnwrappedField | undefined;
+	let demoCheered = false;
+	let version = 0;
+	let indexed = -1;
+	const bodyAt = new Int16Array(board.slots);
+	const linkAt = new Int16Array(board.slots);
+
+	const interval = () => Math.max(70, 150 - game.daysEaten * 2);
+
+	const cheer = (eat: IUnwrappedSnakeEat, field: UnwrappedField, live: boolean) => {
+		const { c, r } = cellOf(eat.slot);
+		if (eat.busiest) {
+			field.burst(cellX(c), cellY(r), 30, ['gold', 'fg'], { speed: 0.3, up: 0.24 });
+			if (live) {
+				effects?.shake(0.5);
+				effects?.announce?.(localize('unwrapped.snake.busiest', "Your busiest day! {0}", dayText(eat.day)));
+			}
+		} else if (eat.streakComplete) {
+			field.burst(cellX(c), cellY(r), 26, ['gold', 'accent'], { speed: 0.26, up: 0.22 });
+			if (live) {
+				effects?.shake(0.35);
+				effects?.announce?.(localize('unwrapped.snake.streak', "You ate your whole {0}-day streak.", board.streak?.length ?? 0));
+			}
+		} else {
+			field.burst(cellX(c), cellY(r), eat.streakDay ? 5 : 3, eat.streakDay ? ['gold'] : ['blue', 'fg'], { speed: 0.12, up: 0.1 });
+		}
+	};
+
+	const advanceDemo = (t: number, field?: UnwrappedField) => {
+		const target = demoSteps(t);
+		if (target < game.steps) {
+			game = newDemo();
+			demoCheered = false;
+			version++;
+		}
+		// Only a frame's worth of steps gets its pop; catching up after a jump stays quiet.
+		const live = !!field && target - game.steps <= 4;
+		while (game.steps < target && !game.over) {
+			const from = route[game.steps];
+			const to = route[game.steps + 1];
+			game.steer({ x: to.x - from.x, y: to.y - from.y });
+			const result = game.step();
+			version++;
+			if (live && result.eat) {
+				cheer(result.eat, field!, false);
+			}
+		}
+		if (live && target === route.length - 1 && !demoCheered) {
+			demoCheered = true;
+			const { c, r } = cellOf(board.slotOf(game.head));
+			field!.firework(cellX(c), cellY(r) - 60, { tones: ['green', 'gold'], size: 64 });
+		}
+	};
+
+	const end = (t: number, field: UnwrappedField, won: boolean) => {
+		mode = 'over';
+		overAt = t;
+		version++;
+		if (won) {
+			for (let i = 0; i < 4; i++) {
+				field.firework(70 + Math.random() * (unwrappedCardWidth - 140), cellY(boardTop) - 20 + Math.random() * 80, { tones: unwrappedFireworkTones[i % unwrappedFireworkTones.length], delay: i * 260 });
+			}
+			effects?.shake(0.6);
+			effects?.announce?.(localize('unwrapped.snake.won', "You ate every day of your year, all {0}. You win!", describe(game.score)));
+		} else {
+			game.body.forEach((point, i) => {
+				if (i % 2 === 0) {
+					const { c, r } = cellOf(board.slotOf(point));
+					field.burst(cellX(c), cellY(r), 2, ['red', 'accent'], { speed: 0.2, up: 0.2 });
+				}
+			});
+			effects?.shake(0.8);
+			effects?.announce?.(localize('unwrapped.snake.over', "Game over. You ate {0} days, {1}.", game.daysEaten, describe(game.score)));
+		}
+		effects?.hint?.(localize('unwrapped.snake.again', "Play again"));
+		effects?.hold?.(false);
+		field.animateFor(2400);
+	};
+
+	const advancePlay = (t: number, field: UnwrappedField) => {
+		if (t - stepAt > interval() * 4) {
+			// After a pause, such as the tab being hidden, pick up where the snake was instead of racing to catch up.
+			stepAt = t - interval();
+		}
+		while (mode === 'play' && t - stepAt >= interval()) {
+			stepAt += interval();
+			const result = game.step();
+			version++;
+			if (result.eat) {
+				cheer(result.eat, field, true);
+			}
+			if (result.crashed || result.won) {
+				end(t, field, result.won);
+			}
+		}
+	};
+
+	const index = () => {
+		if (indexed === version) {
+			return;
+		}
+		indexed = version;
+		bodyAt.fill(-1);
+		linkAt.fill(-1);
+		const body = game.body;
+		// Head last, so it is drawn over any part of the body it shares a cell with.
+		for (let i = body.length - 1; i >= 0; i--) {
+			bodyAt[board.slotOf(body[i])] = i;
+			if (i > 0) {
+				const a = body[i];
+				const b = body[i - 1];
+				if (a.x === b.x && Math.abs(a.y - b.y) === 1) {
+					// Moving between two months fills the gap row between them, so the snake stays in one piece.
+					linkAt[board.slotOf({ x: a.x, y: Math.min(a.y, b.y) })] = i;
+				}
+			}
+		}
+	};
+
+	const snake = (out: IUnwrappedGlyph, i: number, t: number) => {
+		if (mode === 'over' && !game.won && t - overAt < 900 && Math.floor((t - overAt) / 150) % 2 === 0) {
+			return set(out, full, 0.9, 'red');
+		}
+		if (i === 0) {
+			return set(out, full, 1, 'fg');
+		}
+		return set(out, full, 0.95 - 0.45 * i / Math.max(1, game.body.length), 'accent');
+	};
+
+	const start = (field: UnwrappedField, fx: IUnwrappedEffects, t: number) => {
+		if (mode === 'play') {
+			return undefined;
+		}
+		effects = fx;
+		fieldRef = field;
+		game = new UnwrappedSnakeGame(board, { x: 0, y: 0 }, unwrappedSnakeRight);
+		mode = 'play';
+		stepAt = t;
+		overAt = Number.NEGATIVE_INFINITY;
+		version++;
+		fx.hold?.(true);
+		fx.hint?.(localize('unwrapped.snake.steer', "Steer with the arrow keys"));
+		field.sparks(cellX(left), cellY(boardTop), ['accent', 'gold']);
+		field.animateFor(600);
+		return localize('unwrapped.snake.started', "Snake. Steer with the arrow keys and press Escape to stop. Every day you showed up is food, worth its {0}.", unit);
+	};
+
+	return {
+		settle: demoEnd + 600,
+		ambient: true,
+		stableBits: true,
+		frame(t, field) {
+			if (field.reducedMotion) {
+				if (mode === 'demo') {
+					advanceDemo(Number.POSITIVE_INFINITY);
+				}
+			} else if (mode === 'demo') {
+				advanceDemo(t, field);
+			} else if (mode === 'play') {
+				advancePlay(t, field);
+			}
+			lastT = t;
+		},
+		glyph(c, r, t, out, context) {
+			if (mode === 'demo' && t !== lastT) {
+				// Sampled outside a frame, like the bits flying in: show the demo as it is at that moment.
+				advanceDemo(context.reduced ? Number.POSITIVE_INFINITY : t);
+				lastT = t;
+			}
+			index();
+			if (r === header) {
+				const label = localize('unwrapped.snake.score', "SCORE");
+				const score = textAt(`${label} ${formatUnwrappedNumber(game.score)}`, c, left);
+				if (score) {
+					return set(out, score, 1, c - left > label.length ? 'gold' : 'muted');
+				}
+				const days = localize('unwrapped.snake.days', "{0}/{1} DAYS", game.daysEaten, board.activeDays);
+				const ch = textAt(days, c, right - days.length);
+				return ch ? set(out, ch, 0.8, 'muted') : false;
+			}
+			const offset = r - boardTop;
+			if (offset < 0 || offset > (unwrappedSnakeRows - 1) * 2) {
+				return false;
+			}
+			const y = Math.floor(offset / 2);
+			if (c === left - 3 && offset % 2 === 0) {
+				return set(out, monthLabels[y], 0.7, 'muted');
+			}
+			if (c < left || c >= right) {
+				return false;
+			}
+			const slot = y * unwrappedSnakeColumns + (c - left);
+			if (offset % 2 === 1) {
+				const i = linkAt[slot];
+				return i >= 0 ? snake(out, i, t) : false;
+			}
+			const i = bodyAt[slot];
+			if (i >= 0) {
+				return snake(out, i, t);
+			}
+			switch (board.kind(slot)) {
+				case 'void':
+					return false;
+				case 'future':
+					return set(out, middleDot, 0.3, 'muted');
+				case 'empty':
+					return set(out, '0', 0.26, 'muted');
+			}
+			if (game.eaten[slot]) {
+				return set(out, middleDot, 0.4, 'accent');
+			}
+			const day = board.day(slot)!;
+			return board.isStreak(day)
+				? set(out, '1', 1, 'gold')
+				: set(out, '1', 0.5 + 0.5 * Math.log1p(board.value(slot)) / Math.log1p(max), 'blue');
+		},
+		describe(c, r) {
+			const offset = r - boardTop;
+			if (mode === 'play' || offset < 0 || offset % 2 || offset > (unwrappedSnakeRows - 1) * 2 || c < left || c >= right) {
+				return undefined;
+			}
+			const day = board.day(Math.floor(offset / 2) * unwrappedSnakeColumns + c - left);
+			return day !== undefined && day <= last ? dayText(day) : undefined;
+		},
+		toy: {
+			label: localize('unwrapped.toy.snake', "Play Snake"),
+			icon: Codicon.game,
+			hit: (c, r) => r >= header && r <= boardTop + (unwrappedSnakeRows - 1) * 2 && c >= left - 3 && c < right,
+			play: (field, fx, t) => start(field, fx, t),
+		},
+		game: {
+			get capturesKeys() {
+				// A moment after the game ends, keys still belong to it, so a last steer doesn't turn the page.
+				return mode === 'play' || (mode === 'over' && lastT - overAt < 1200);
+			},
+			steer(direction) {
+				if (mode === 'play') {
+					game.turn(direction);
+				}
+			},
+			stop() {
+				if (mode !== 'play') {
+					return;
+				}
+				mode = 'over';
+				overAt = Number.NEGATIVE_INFINITY;
+				version++;
+				effects?.announce?.(localize('unwrapped.snake.stopped', "Stopped. You ate {0} days, {1}.", game.daysEaten, describe(game.score)));
+				effects?.hint?.(localize('unwrapped.snake.again', "Play again"));
+				effects?.hold?.(false);
+				fieldRef?.animateFor(300);
+			},
 		},
 	};
 }

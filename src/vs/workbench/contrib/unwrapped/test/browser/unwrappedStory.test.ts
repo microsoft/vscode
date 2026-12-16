@@ -11,6 +11,7 @@ import { unwrappedDailyScene, unwrappedLongestRun, unwrappedRankingScene } from 
 import { unwrappedFinaleStats, unwrappedStoryPages } from '../../browser/unwrappedStory.js';
 import { IUnwrappedQuote, unwrappedQuotesForPages } from '../../browser/unwrappedQuotes.js';
 import { createUnwrappedFixtureHistory } from './unwrappedFixtureData.js';
+import { UnwrappedSnakeBoard, UnwrappedSnakeGame, unwrappedSnakeDown, unwrappedSnakeLeft, unwrappedSnakeRight, unwrappedSnakeRoute, unwrappedSnakeUp } from '../../browser/unwrappedSnake.js';
 
 /** A field that ignores every effect, for checking what a toy says it did. */
 const quietField = new Proxy({}, { get: () => () => undefined }) as unknown as UnwrappedField;
@@ -23,7 +24,7 @@ suite('VS Code Unwrapped story', () => {
 		const history = createUnwrappedFixtureHistory();
 		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby);
 		const ids = unwrappedStoryPages(history, chapters).map(page => page.id);
-		const expected = chapters.map(chapter => chapter.id).filter(id => id !== 'summary' && id !== 'editorRhythm');
+		const expected = chapters.map(chapter => chapter.id).filter(id => id !== 'summary' && id !== 'editorRhythm').flatMap(id => id === 'year' ? [id, 'snake'] : [id]);
 		assert.deepStrictEqual(ids, ['gift', 'intro', ...expected, 'verdict', 'next', 'finale']);
 	});
 
@@ -117,6 +118,34 @@ suite('VS Code Unwrapped story', () => {
 		// With fewer, the extras are left over to fall away.
 		assert.deepStrictEqual(unwrappedMorphPairs([...ring(1), ...ring(2)], ring(5)), { pairs: [0, 1, 2, 3], left: [4, 5, 6, 7] });
 		assert.deepStrictEqual(unwrappedMorphPairs([], ring(5)), { pairs: [-1, -1, -1, -1], left: [] });
+	});
+
+	test('lets the Snake demo eat every day you showed up, in order, without crossing itself', () => {
+		const daily = Array.from({ length: 365 }, (_, day) => day % 3 === 0 && day < 300 ? 2 : 0);
+		const board = new UnwrappedSnakeBoard(daily, 2026, 320);
+		const route = unwrappedSnakeRoute(board);
+		const game = new UnwrappedSnakeGame(board, route[0], unwrappedSnakeRight);
+		for (let k = 1; k < route.length; k++) {
+			game.steer({ x: route[k].x - route[k - 1].x, y: route[k].y - route[k - 1].y });
+			assert.ok(!game.step().crashed, `crashed at step ${k}`);
+		}
+		assert.deepStrictEqual({ score: game.score, days: game.daysEaten, won: game.won }, { score: board.total, days: board.activeDays, won: true });
+	});
+
+	test('ends a game of Snake when it bites its own tail, and never turns straight back', () => {
+		const board = new UnwrappedSnakeBoard(Array.from({ length: 365 }, () => 1), 2026, 364);
+		const game = new UnwrappedSnakeGame(board, { x: 5, y: 5 }, unwrappedSnakeRight, 8);
+		for (let i = 0; i < 6; i++) {
+			game.step();
+		}
+		assert.strictEqual(game.turn(unwrappedSnakeLeft), false);
+		game.turn(unwrappedSnakeDown);
+		game.step();
+		game.turn(unwrappedSnakeLeft);
+		game.step();
+		game.turn(unwrappedSnakeUp);
+		assert.strictEqual(game.step().crashed, true);
+		assert.strictEqual(game.over, true);
 	});
 
 	test('finds the longest run of active days, earliest first on ties', () => {

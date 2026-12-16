@@ -140,6 +140,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Gift: page('gift'),
 	Intro: page('intro'),
 	Year: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'year' }) }),
+	Snake: page('snake'),
 	Tokens: page('tokens'),
 	Rhythm: page('rhythm'),
 	Longest: page('longest'),

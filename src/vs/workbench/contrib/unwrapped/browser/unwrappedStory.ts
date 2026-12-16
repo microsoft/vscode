@@ -8,7 +8,7 @@ import { IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
 import { IUnwrappedChapter, IUnwrappedNextStep, IUnwrappedStat, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedNextSteps, unwrappedVerdict } from './unwrappedPresentation.js';
 import { IUnwrappedScene } from './unwrappedField.js';
-import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedRankingScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
+import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedRankingScene, unwrappedSnakeScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
 
 /** The chart color a page is built around. Each page gets its own, so moving through the story feels like turning pages. */
 export type UnwrappedAccent = 'blue' | 'purple' | 'green' | 'orange' | 'yellow';
@@ -125,6 +125,34 @@ function chapterScene(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, 
 	}
 }
 
+/** A bonus round: Snake on the calendar of the days you showed up, when there is one to play on. */
+function snakePage(snapshot: IUnwrappedSnapshot, hasChat: boolean): IUnwrappedPage | undefined {
+	const daily = hasChat ? snapshot.daily : snapshot.editor?.daily;
+	if (!daily?.some(count => count > 0)) {
+		return undefined;
+	}
+	const last = unwrappedLastDay(snapshot.year, snapshot.asOf);
+	const n = formatUnwrappedNumber;
+	const describe = hasChat
+		? (count: number) => count === 1 ? localize('unwrapped.scene.turn', "1 chat turn") : localize('unwrapped.scene.turns', "{0} chat turns", n(count))
+		: (count: number) => count === 1 ? localize('unwrapped.scene.save', "1 save") : localize('unwrapped.scene.saves', "{0} saves", n(count));
+	const unit = hasChat ? localize('unwrapped.snake.unitTurns', "chat turns") : localize('unwrapped.snake.unitSaves', "saves");
+	const eyebrow = localize('unwrapped.snake.eyebrow', "Bonus round");
+	const title = localize('unwrapped.snake.title', "Play your year.");
+	const caption = hasChat
+		? localize('unwrapped.snake.caption', "Every day you showed up is a snack, worth its chat turns. Don't bite your tail.")
+		: localize('unwrapped.snake.captionSaves', "Every day you saved something is a snack, worth its saves. Don't bite your tail.");
+	return {
+		id: 'snake', kind: 'chapter', accent: 'green',
+		eyebrow,
+		title,
+		caption,
+		duration: 9500,
+		scene: layout => unwrappedSnakeScene({ daily, year: snapshot.year, last, describe, unit }, layout),
+		text: lines(eyebrow, title, caption, localize('unwrapped.snake.text', "A game of Snake on your calendar, one row per month. Press Enter to play, steer with the arrow keys, and press Escape to stop.")),
+	};
+}
+
 /** The few numbers worth keeping from the year, for the last page. Aggregates and language names only, never projects or tools. */
 export function unwrappedFinaleStats(history: IUnwrappedHistory): IUnwrappedStat[] {
 	const { snapshot, github } = history;
@@ -204,6 +232,12 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			scene,
 			text: lines(unwrappedChapterText(chapter), note),
 		});
+	}
+	const game = snakePage(snapshot, hasChat);
+	if (game) {
+		// The game follows the calendar it is played on.
+		const after = pages.findIndex(page => page.id === (hasChat ? 'year' : 'editor'));
+		pages.splice(after >= 0 ? after + 1 : pages.length, 0, game);
 	}
 	const verdict = unwrappedVerdict(snapshot);
 	if (verdict) {
