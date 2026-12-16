@@ -484,7 +484,7 @@ export class CallStackView extends ViewPane {
 
 			const toReveal = stackFrame || session;
 			if (stackFrame && isFrameDeemphasized(stackFrame) && !this.tree.hasNode(stackFrame)) {
-				// The focused frame is hidden in a collapsed group of deemphasized frames
+				// The data source reads this set when building children, so refresh the tree after exposing the frames.
 				thread.getCallStack().forEach(sf => this.dataSource.deemphasizedStackFramesToShow.add(sf));
 				await this.tree.updateChildren();
 			}
