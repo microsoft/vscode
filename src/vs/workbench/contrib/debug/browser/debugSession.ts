@@ -450,7 +450,7 @@ export class DebugSession implements IDebugSession {
 	/**
 	 * end the current debug adapter session
 	 */
-	async disconnect(restart = false, suspend = false): Promise<void> {
+	async disconnect(restart = false, suspend = false, stopCompound = true): Promise<void> {
 		if (!this.raw) {
 			// Adapter went down but it did not send a 'terminated' event, simulate like the event has been sent
 			this.onDidExitAdapter();
@@ -458,13 +458,13 @@ export class DebugSession implements IDebugSession {
 
 		this.cancelAllRequests();
 		if (this._options.lifecycleManagedByParent && this.parentSession) {
-			await this.parentSession.disconnect(restart, suspend);
+			await this.parentSession.disconnect(restart, suspend, stopCompound);
 		} else if (this.raw) {
 			// TODO terminateDebuggee should be undefined by default?
 			await this.raw.disconnect({ restart, terminateDebuggee: false, suspendDebuggee: suspend });
 		}
 
-		if (!restart) {
+		if (!restart && stopCompound) {
 			this._options.compoundRoot?.sessionStopped();
 		}
 	}
@@ -668,7 +668,7 @@ export class DebugSession implements IDebugSession {
 		return this.raw.custom(request, args);
 	}
 
-	stackTrace(threadId: number, startFrame: number, levels: number, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined> {
+	stackTrace(threadId: number, startFrame: number, levels: number | undefined, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined> {
 		if (!this.raw) {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'stackTrace'));
 		}

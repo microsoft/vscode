@@ -659,9 +659,11 @@ export class Thread implements IThread {
 	 */
 	async fetchCallStack(levels = 20): Promise<void> {
 		if (this.stopped) {
-			const start = this.callStack.length;
-			const callStack = await this.getCallStackImpl(start, levels);
-			this.reachedEndOfCallStack = callStack.length < levels;
+			// Without supportsDelayedStackTraceLoading the adapter may not support paging, so request the whole stack at once
+			const supportsPaging = !!this.session.capabilities.supportsDelayedStackTraceLoading;
+			const start = supportsPaging ? this.callStack.length : 0;
+			const callStack = await this.getCallStackImpl(start, supportsPaging ? levels : undefined);
+			this.reachedEndOfCallStack = !supportsPaging || callStack.length < levels;
 			if (start < this.callStack.length) {
 				// Set the stack frames for exact position we requested. To make sure no concurrent requests create duplicate stack frames #30660
 				this.callStack.splice(start, this.callStack.length - start);
@@ -673,7 +675,7 @@ export class Thread implements IThread {
 		}
 	}
 
-	private async getCallStackImpl(startFrame: number, levels: number): Promise<IStackFrame[]> {
+	private async getCallStackImpl(startFrame: number, levels: number | undefined): Promise<IStackFrame[]> {
 		try {
 			const tokenSource = new CancellationTokenSource();
 			this.callStackCancellationTokens.push(tokenSource);

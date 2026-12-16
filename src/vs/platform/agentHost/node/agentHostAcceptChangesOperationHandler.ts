@@ -105,7 +105,7 @@ export class AgentHostAcceptChangesOperationHandler implements IChangesetOperati
 			tracked.dispose();
 			// A chat whose changes were accepted before another one's failed shows that too.
 			for (const chat of acceptedChats) {
-				this._changesets.onFileEditsAccepted(chat);
+				this._changesets.onFileEditsAccepted(chat, resource);
 			}
 		}
 

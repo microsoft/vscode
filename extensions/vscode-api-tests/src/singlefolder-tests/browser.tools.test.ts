@@ -6,7 +6,6 @@
 import * as assert from 'assert';
 import * as http from 'http';
 import * as path from 'path';
-import 'mocha';
 import * as vscode from 'vscode';
 import { assertNoRpc, closeAllEditors } from '../utils';
 

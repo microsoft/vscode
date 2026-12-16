@@ -296,6 +296,41 @@ suite('SessionEnvironmentPicker', () => {
 		});
 	});
 
+	test('shows the selected remote\'s connection status while it is not connected', () => {
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({ isVisible: false, hide: () => { } }));
+		instantiation.stub(IMenuService, { getMenuActions: () => [] });
+		instantiation.stub(IContextKeyService, new MockContextKeyService());
+		instantiation.stub(IKeybindingService, new MockKeybindingService());
+		instantiation.stub(IHoverService, NullHoverService);
+		instantiation.stub(ICommandService, {});
+		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: false });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiation.stub(IConfigurationService, configuration);
+		const connection = observableValue<RemoteAgentHostConnectionStatus>('connection', RemoteAgentHostConnectionStatus.connected);
+		const host = upcastPartial<IAgentHostSessionsProvider>({ ...provider('agenthost-remote', 'remote'), label: 'Build Box', connectionStatus: connection });
+		instantiation.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>(id: string) => (id === host.id ? host : undefined) as T | undefined });
+		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
+		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
+		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+		const remote: ISessionCreationEnvironment = { id: host.id, kind: 'remote', label: 'Build Box', icon: Codicon.remote, providerIds: [host.id] };
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, remote]), constObservable(remote), async () => { }, () => [], () => undefined));
+		const container = dom.$('div');
+		store.add(picker.render(container));
+		const trigger = container.querySelector<HTMLElement>('[role="button"]')!;
+		const shown = [RemoteAgentHostConnectionStatus.connected, RemoteAgentHostConnectionStatus.reconnecting, RemoteAgentHostConnectionStatus.disconnected, RemoteAgentHostConnectionStatus.connected].map(status => {
+			connection.set(status, undefined);
+			return { icon: [...trigger.querySelector('.codicon')!.classList].filter(name => name.startsWith('codicon-')).join(' '), ariaLabel: trigger.getAttribute('aria-label'), text: trigger.textContent };
+		});
+		assert.deepStrictEqual(shown, [
+			{ icon: 'codicon-remote', ariaLabel: 'Environment where the agent runs: Build Box', text: 'Build Box' },
+			{ icon: 'codicon-loading codicon-modifier-spin', ariaLabel: 'Environment where the agent runs: Build Box (Reconnecting)', text: 'Build Box' },
+			{ icon: 'codicon-debug-disconnect', ariaLabel: 'Environment where the agent runs: Build Box (Disconnected)', text: 'Build Box' },
+			{ icon: 'codicon-remote', ariaLabel: 'Environment where the agent runs: Build Box', text: 'Build Box' },
+		]);
+	});
+
 	test('shows an environment\'s detail below it and in its accessible name', () => {
 		const instantiation = store.add(new TestInstantiationService());
 		let items: readonly { readonly detail?: string; readonly label?: string }[] = [];
@@ -489,7 +524,8 @@ suite('SessionEnvironmentPicker', () => {
 					get accountKey() { return inventory.accountKey; },
 				});
 				instantiation.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>(id: string) => providers.find(provider => provider.id === id) as T | undefined });
-				let configuredEntries = entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox);
+				// A WebSocket host the user disconnected isn't dialed, so only its settings entry describes it.
+				let configuredEntries = entries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.CloudSandbox && entry.name !== 'Secure WebSocket');
 				instantiation.stub(IRemoteAgentHostService, { get configuredEntries() { return configuredEntries; } });
 				instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
 				instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
@@ -511,7 +547,7 @@ suite('SessionEnvironmentPicker', () => {
 				let hide: (() => void) | undefined;
 				let menu: { label: string | undefined; separator: boolean }[] = [];
 				let submenus: (readonly string[] | undefined)[] = [];
-				let websocketActions: readonly IAction[] | undefined;
+				let unknownActions: readonly IAction[] | undefined;
 				let hideDefaultKeybindingTooltip: boolean | undefined;
 				instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({
 					isVisible: false,
@@ -521,7 +557,7 @@ suite('SessionEnvironmentPicker', () => {
 						hideDefaultKeybindingTooltip = options?.hideDefaultKeybindingTooltip;
 						menu = items.map(item => ({ label: item.label, separator: item.kind === ActionListItemKind.Separator }));
 						submenus = items.filter(item => item.kind === ActionListItemKind.Action).map(item => item.submenuActions?.map(action => action.label));
-						websocketActions = items.find(item => item.label === 'WebSocket')?.submenuActions;
+						unknownActions = items.find(item => item.label === 'Unknown')?.submenuActions;
 						hide = () => delegate.onHide();
 						accept = index => delegate.onSelect(items[index].item!);
 					},
@@ -540,7 +576,7 @@ suite('SessionEnvironmentPicker', () => {
 				assert.deepStrictEqual(telemetry.triggers, []);
 				trigger.click();
 				const showManage = remotesEnabled && environmentPickerEnabled && manageEnabled === true;
-				await websocketActions?.[0].run();
+				await unknownActions?.[0].run();
 				if (showManage) {
 					accept!(menu.length - 1);
 					await Promise.resolve();
@@ -559,13 +595,15 @@ suite('SessionEnvironmentPicker', () => {
 					remoteSubmenus: [
 						['Manage Dev Container'],
 						showManage ? undefined : ['Manage Environment'],
-						['Manage Future Environment'], ['Manage Managed Sandbox'], ['Manage Secure WebSocket'],
+						['Manage Future Environment'], ['Manage Managed Sandbox'],
+						showManage ? undefined : ['Manage Secure WebSocket'],
 						showManage ? undefined : ['Manage SSH'],
 						showManage ? undefined : ['Manage Tunnel'],
-						['Manage Unknown'], ['Manage WebSocket'],
+						['Manage Unknown'],
+						showManage ? undefined : ['Manage WebSocket'],
 						showManage && isWindows ? undefined : ['Manage WSL'],
 					],
-					calls: ['manage:WebSocket', ...(showManage ? ['hide', `command:${OPEN_REMOTES_EDITOR_COMMAND_ID}:`] : [])],
+					calls: ['manage:Unknown', ...(showManage ? ['hide', `command:${OPEN_REMOTES_EDITOR_COMMAND_ID}:`] : [])],
 					selected: 'local', expanded: showManage ? 'false' : 'true',
 					triggers: remotesEnabled && environmentPickerEnabled ? [`config.${ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING}`] : [],
 				});
@@ -582,7 +620,7 @@ suite('SessionEnvironmentPicker', () => {
 					visibleAfterSettingChange: remotesEnabled && environmentPickerEnabled && !manageEnabled,
 					sshSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage SSH'],
 					environmentSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage Environment'],
-					websocketSubmenu: ['Manage WebSocket'],
+					websocketSubmenu: remotesEnabled && environmentPickerEnabled && !manageEnabled ? undefined : ['Manage WebSocket'],
 					triggers: remotesEnabled && environmentPickerEnabled ? [`config.${ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING}`] : [],
 				});
 				if (showManage) {

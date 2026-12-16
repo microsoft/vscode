@@ -18,6 +18,7 @@ import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotC
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
 import { resolveAgentDisableModelInvocation, type IMcpServerDefinition, type INamedPluginResource, type IParsedHookCommand, type IParsedHookGroup, type IParsedPlugin } from '../../../agentPlugins/common/pluginParsers.js';
 import type { ChildCustomization } from '../../common/state/protocol/state.js';
+import { HandoffServerToolName } from '../../common/serverToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 
@@ -186,36 +187,6 @@ function getCustomAgentHooks(md: MarkdownNode): CustomAgentConfig['hooks'] {
 	return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
-const customAgentConfigFields = new Set([
-	'name',
-	'displayName',
-	'description',
-	'prompt',
-	'tools',
-	'model',
-	'reasoningEffort',
-	'skills',
-	'hooks',
-	'infer',
-	'disableModelInvocation',
-]);
-
-/** Forwards frontmatter fields that the host does not explicitly normalize. */
-function getAdditionalCustomAgentConfig(md: MarkdownNode): Record<string, unknown> {
-	if (md.header?.type !== 'map') {
-		return {};
-	}
-
-	const config: [string, unknown][] = [];
-	for (const property of md.header.properties) {
-		const key = property.key.value.replace(/-([a-z])/g, (_match, character: string) => character.toUpperCase());
-		if (!customAgentConfigFields.has(key)) {
-			config.push([key, yamlNodeToValue(property.value)]);
-		}
-	}
-	return Object.fromEntries(config);
-}
-
 /** Whether a custom agent file declares hooks in its frontmatter. */
 export function customAgentFileDeclaresHooks(content: string): boolean {
 	const md = parseFrontMatter(content);
@@ -226,13 +197,61 @@ function customAgentDescription(name: string, description?: string): string {
 	return (description ? `${name}: ${description}` : name).replace(/\s+/g, ' ').trim();
 }
 
-/** Projects plugin agent files into SDK configs, preserving URI-based identity and the markdown prompt. */
+function getCustomAgentHandoffInstructions(md: MarkdownNode): string | undefined {
+	if (md.header?.type !== 'map') {
+		return undefined;
+	}
+	const node = md.header.properties.find(property => property.key.value === 'handoffs')?.value;
+	if (node?.type !== 'sequence') {
+		return undefined;
+	}
+	const handoffs: { label: string; agent: string; prompt: string; model?: string }[] = [];
+	for (const item of node.items) {
+		if (item.type !== 'map') {
+			continue;
+		}
+		const getString = (key: string) => {
+			const value = item.properties.find(property => property.key.value === key)?.value;
+			return value?.type === 'scalar' ? value.value : undefined;
+		};
+		const label = getString('label');
+		const agent = getString('agent');
+		const prompt = getString('prompt');
+		const model = getString('model');
+		if (label?.trim() && agent?.trim() && prompt?.trim()) {
+			handoffs.push({ label, agent, prompt, ...(model?.trim() ? { model } : {}) });
+		}
+	}
+	if (!handoffs.length) {
+		return undefined;
+	}
+	return [
+		'## Handoffs',
+		`When your task is complete in a top-level chat (not a subagent task), use the ${HandoffServerToolName.Handoff} tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.`,
+		JSON.stringify(handoffs, undefined, '\t'),
+	].join('\n\n');
+}
+
+/**
+ * Converts parsed plugin agents into the SDK's `customAgents` config.
+ *
+ * Each agent file is read and (when present) its YAML frontmatter is parsed:
+ *  - `name` is derived from the resource URI; `displayName` retains the authored name.
+ *  - `description` includes the authored name on one line so the model can discover the agent.
+ *  - Extension-qualified `tools` references are translated to their SDK registration names;
+ *    an empty / missing array becomes `null` so the SDK grants the agent access to all tools.
+ *  - `reasoning-effort` is forwarded when it is a supported runtime value.
+ *  - `prompt` is the markdown body that follows the frontmatter (or the
+ *    full file content when there is no frontmatter).
+ *  - When enabled, `handoffs` become body instructions for the host handoff tool.
+ */
 export async function toSdkCustomAgents(
 	agents: readonly ISdkCustomAgentResource[],
 	fileService: IFileService,
 	availableModelIds?: ReadonlySet<string>,
 	clientToolNames?: ReadonlyMap<string, string>,
 	includeHooks = true,
+	includeHandoffs = false,
 ): Promise<ICopilotCustomAgentConfig[]> {
 	const configs: ICopilotCustomAgentConfig[] = [];
 	for (const agent of agents) {
@@ -248,7 +267,6 @@ export async function toSdkCustomAgents(
 					prompt: raw,
 				});
 			} else {
-				const additionalConfig = getAdditionalCustomAgentConfig(md);
 				const displayName = md.getStringValue('name')?.trim() || agent.name;
 				const description = md.getStringValue('description');
 				const tools = md.getStringArrayValue('tools');
@@ -260,20 +278,22 @@ export async function toSdkCustomAgents(
 				if (infer === undefined && disableModelInvocation === true) {
 					infer = false;
 				}
-				const prompt = md.body ?? raw;
+				const handoffInstructions = includeHandoffs ? getCustomAgentHandoffInstructions(md) : undefined;
+				const prompt = handoffInstructions ? `${md.body ?? raw}\n\n${handoffInstructions}` : md.body ?? raw;
+				const sdkTools = tools && tools.length > 0 ? [...tools] : null;
+				if (handoffInstructions && sdkTools && !sdkTools.includes(HandoffServerToolName.Handoff)) {
+					sdkTools.push(HandoffServerToolName.Handoff);
+				}
 				const scalarModel = md.getStringValue('model') || undefined;
 				const models = md.getStringArrayValue('model') ?? undefined;
-				const model = scalarModel
-					? (!availableModelIds || availableModelIds.has(scalarModel) ? scalarModel : undefined)
-					: models?.find(model => !availableModelIds || availableModelIds.has(model));
+				const model = scalarModel ?? models?.find(model => availableModelIds?.has(model)) ?? models?.[0];
 				configs.push({
-					...additionalConfig,
 					name: agent.sdkName ?? getSdkCustomAgentName(agent.uri),
 					displayName,
 					description: customAgentDescription(displayName, description),
 					...(model ? { model } : {}),
 					...(isCustomAgentReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
-					tools: tools && tools.length > 0 ? tools : null,
+					tools: sdkTools,
 					...(skills !== undefined ? { skills } : {}),
 					...(hooks ? { hooks } : {}),
 					...(infer !== undefined ? { infer } : {}),

@@ -16,6 +16,10 @@
 	bottom: 3px;
 }
 
+.monaco-workbench.agent-sessions-workbench.session-activity-bar-column-visible > .notifications-toasts:not(.bottom-left) {
+	right: calc(3px + var(--session-activity-bar-column-width, 34px));
+}
+
 .monaco-workbench > .notifications-toasts.bottom-left {
 	right: auto;
 	left: 3px;

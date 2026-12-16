@@ -70,9 +70,10 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// Workbench filtering covers MCP collections and MCP-policy-disabled extension tools, not independent runtime discovery. #328241
 	ChatMCP: { status: 'partial' },
-	// Workbench server starts apply these restrictions, but VS Code-only values are not reverse-
-	// forwarded to runtime discovery. Runtime-native managed-setting enforcement, including
-	// host-supplied servers and built-in exemptions, still needs execution verification. #328241
+	// Workbench server starts and client-forwarded servers (including extension-contributed ones)
+	// are filtered by the workbench, while runtime-discovered servers are not (VS Code-only values
+	// are not reverse-forwarded to runtime discovery). Runtime-native managed-setting enforcement,
+	// including host-supplied servers and built-in exemptions, still needs execution verification. #328241
 	ChatAllowedMcpServers: { status: 'partial' },
 	ChatDeniedMcpServers: { status: 'partial' },
 	ChatAllowManagedMcpServersOnly: { status: 'partial' },
@@ -142,8 +143,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region Agent Host process configuration
 
-	// Other-provider availability is outside this Copilot-only inventory. These are not certified
-	// process-denial controls: inherited environment/root configuration can still register a provider.
+	// These client policies are outside this Copilot-only inventory and are separate from the
+	// host's managed-settings check for third-party harness availability.
 	Claude3PIntegration: { status: 'notApplicable' },
 	Codex3PIntegration: { status: 'notApplicable' },
 	// Directly controls Copilot's custom-shell creation.

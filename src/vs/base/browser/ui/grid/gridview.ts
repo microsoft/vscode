@@ -1176,6 +1176,13 @@ export class GridView implements IDisposable {
 	private maximizedNode: LeafNode | undefined = undefined;
 	private maximizedVisibleNodes: ReadonlySet<Node> | undefined;
 
+	private readonly _onWillChangeViewMaximized = new Emitter<boolean>();
+	/**
+	 * Fires before a view gets maximized (`true`) or before the maximized view
+	 * gets restored (`false`), while the grid still has its previous layout.
+	 */
+	readonly onWillChangeViewMaximized = this._onWillChangeViewMaximized.event;
+
 	private readonly _onDidChangeViewMaximized = new Emitter<boolean>();
 	readonly onDidChangeViewMaximized = this._onDidChangeViewMaximized.event;
 
@@ -1572,6 +1579,8 @@ export class GridView implements IDisposable {
 			this.exitMaximizedView();
 		}
 
+		this._onWillChangeViewMaximized.fire(true);
+
 		const excludeViewSet = new Set(excludeViews);
 		const visibleNodes = new Set<Node>();
 
@@ -1612,6 +1621,9 @@ export class GridView implements IDisposable {
 		if (!this.maximizedNode) {
 			return;
 		}
+
+		this._onWillChangeViewMaximized.fire(false);
+
 		const visibleNodes = this.maximizedVisibleNodes;
 		this.maximizedNode = undefined;
 		this.maximizedVisibleNodes = undefined;
@@ -1866,6 +1878,7 @@ export class GridView implements IDisposable {
 	}
 
 	dispose(): void {
+		this._onWillChangeViewMaximized.dispose();
 		this._onDidChangeViewMaximized.dispose();
 		this.onDidSashResetRelay.dispose();
 		this.disposable2x2.dispose();

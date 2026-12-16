@@ -166,7 +166,6 @@
 		"src/vs/workbench/contrib/externalUriOpener/common/externalUriOpener.contribution.ts",
 		"src/vs/workbench/contrib/files/browser/fileActions.contribution.ts",
 		"src/vs/workbench/contrib/files/browser/files.contribution.ts",
-		"src/vs/workbench/contrib/git/browser/git.contributions.ts",
 		"src/vs/workbench/contrib/list/browser/list.contribution.ts",
 		"src/vs/workbench/contrib/markdown/browser/markdown.contribution.ts",
 		"src/vs/workbench/contrib/mcp/browser/mcp.contribution.ts",

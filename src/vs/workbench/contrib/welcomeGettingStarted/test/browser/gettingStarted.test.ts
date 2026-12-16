@@ -20,6 +20,7 @@ import '../../../modernUI/browser/media/editorBorder.css';
 import '../../browser/media/gettingStarted.css';
 import { GettingStartedPage } from '../../browser/gettingStarted.js';
 import { GettingStartedFocusOutline, updateGettingStartedFocusOutlineRadius } from '../../browser/gettingStartedFocusOutline.js';
+import { walkthroughStepsChanged } from '../../browser/gettingStartedService.js';
 
 suite('Getting started focus styles', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -397,6 +398,29 @@ suite('Getting started slide focus', () => {
 		}, {
 			hiddenSlideOpacity: '0',
 			focusStayedOnVisibleSlide: true,
+		});
+	});
+});
+
+suite('Getting started walkthrough steps', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('treats saved step IDs with or without the walkthrough prefix as unchanged, and a different step list as changed', () => {
+		const id = 'publisher.extension#walkthrough';
+		const current = [`${id}#setUp`, `${id}#review`];
+
+		assert.deepStrictEqual({
+			savedWithoutPrefix: walkthroughStepsChanged(id, ['setUp', 'review'], current),
+			savedWithPrefix: walkthroughStepsChanged(id, current, current),
+			stepAdded: walkthroughStepsChanged(id, ['setUp'], current),
+			stepReplaced: walkthroughStepsChanged(id, ['setUp', 'ask'], current),
+			builtIn: walkthroughStepsChanged('Beginner', ['settingsAndSync', 'extensions'], ['settingsAndSync', 'terminal']),
+		}, {
+			savedWithoutPrefix: false,
+			savedWithPrefix: false,
+			stepAdded: true,
+			stepReplaced: true,
+			builtIn: true,
 		});
 	});
 });

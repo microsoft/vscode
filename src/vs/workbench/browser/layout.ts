@@ -30,8 +30,8 @@ import { EditorGroupLayout, GroupActivationReason, GroupOrientation, GroupsOrder
 import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing, GridBranchNode, GridNode, isGridBranchNode } from '../../base/browser/ui/grid/grid.js';
 import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
+import { ZenModeLineNumbers } from './zenModeLineNumbers.js';
 import { IFileService } from '../../platform/files/common/files.js';
-import { isCodeEditor } from '../../editor/browser/editorBrowser.js';
 import { coalesce } from '../../base/common/arrays.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
 import { INotificationService, NotificationsFilter } from '../../platform/notification/common/notification.js';
@@ -40,7 +40,6 @@ import { ISizeService } from '../../platform/theme/common/sizeService.js';
 import { panelsSpacing } from '../../platform/theme/common/sizeRegistry.js';
 import { isHighContrast } from '../../platform/theme/common/theme.js';
 import { WINDOW_ACTIVE_BORDER, WINDOW_INACTIVE_BORDER } from '../common/theme.js';
-import { LineNumbersType } from '../../editor/common/config/editorOptions.js';
 import { URI } from '../../base/common/uri.js';
 import { IViewDescriptorService, IViewsRegistry, ViewContainerLocation, Extensions as ViewExtensions } from '../common/views.js';
 import { Registry } from '../../platform/registry/common/platform.js';
@@ -364,6 +363,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private hostService!: IHostService;
 	private editorService!: IEditorService;
 	private mainPartEditorService!: IEditorService;
+	private zenModeLineNumbers!: ZenModeLineNumbers;
 	private editorGroupService!: IEditorGroupsService;
 	private paneCompositeService!: IPaneCompositePartService;
 	private titleService!: ITitleService;
@@ -420,6 +420,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.editorService = accessor.get(IEditorService);
 		this.editorGroupService = accessor.get(IEditorGroupsService);
 		this.mainPartEditorService = this.editorService.createScoped(this.editorGroupService.mainPart, this._store);
+		this.zenModeLineNumbers = this._register(new ZenModeLineNumbers(this.mainPartEditorService, this.configurationService));
 		this.paneCompositeService = accessor.get(IPaneCompositePartService);
 		this.viewDescriptorService = accessor.get(IViewDescriptorService);
 		this.titleService = accessor.get(ITitleService);
@@ -564,6 +565,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		// Group changes
 		this._register(this.editorGroupService.mainPart.onDidAddGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 		this._register(this.editorGroupService.mainPart.onDidRemoveGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
+		this._register(this.editorGroupService.mainPart.onWillChangeGroupMaximized(maximized => {
+			if (!maximized) {
+				// Update the centered layout before the hidden groups are restored, so
+				// that they get their previous sizes back at the final editor width
+				this.doCenterMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED), false, false);
+			}
+		}));
 		this._register(this.editorGroupService.mainPart.onDidChangeGroupMaximized(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 
 		// Prevent workbench from scrolling #55456
@@ -830,38 +838,51 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 	}
 
-	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
-		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+	/**
+	 * Applies a change of the layout state that a setting made. Until the workbench grid exists, as a window starts, only the state
+	 * changes: the parts render and the grid is created as the state says, and the parts that the changes touch do not exist yet.
+	 */
+	private onDidChangeLayoutState(change: ILayoutStateChangeEvent<StorageKeyType>): void {
+		if (!this.workbenchGrid) {
+			return;
+		}
 
-		this.stateModel = new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService);
+		if (change.key === LayoutStateKeys.ACTIVITYBAR_HIDDEN) {
+			this.setActivityBarHidden(change.value as boolean);
+		}
+
+		if (change.key === LayoutStateKeys.STATUSBAR_HIDDEN) {
+			this.setStatusBarHidden(change.value as boolean);
+		}
+
+		if (change.key === LayoutStateKeys.SIDEBAR_POSITON) {
+			this.setSideBarPosition(change.value as Position);
+		}
+
+		if (change.key === LayoutStateKeys.PANEL_POSITION) {
+			this.setPanelPosition(change.value as Position);
+		}
+
+		if (change.key === LayoutStateKeys.PANEL_ALIGNMENT) {
+			this.setPanelAlignment(change.value as PanelAlignment);
+		}
+
+		this.doUpdateLayoutConfiguration();
+	}
+
+	protected initLayoutStateModel(): void {
+		this.stateModel = this._register(new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService));
 		this.stateModel.load({
 			mainContainerDimension: this._mainContainerDimension,
 			resetLayout: Boolean(this.layoutOptions?.resetLayout)
 		});
 
-		this._register(this.stateModel.onDidChangeState(change => {
-			if (change.key === LayoutStateKeys.ACTIVITYBAR_HIDDEN) {
-				this.setActivityBarHidden(change.value as boolean);
-			}
+		this._register(this.stateModel.onDidChangeState(change => this.onDidChangeLayoutState(change)));
+	}
 
-			if (change.key === LayoutStateKeys.STATUSBAR_HIDDEN) {
-				this.setStatusBarHidden(change.value as boolean);
-			}
-
-			if (change.key === LayoutStateKeys.SIDEBAR_POSITON) {
-				this.setSideBarPosition(change.value as Position);
-			}
-
-			if (change.key === LayoutStateKeys.PANEL_POSITION) {
-				this.setPanelPosition(change.value as Position);
-			}
-
-			if (change.key === LayoutStateKeys.PANEL_ALIGNMENT) {
-				this.setPanelAlignment(change.value as PanelAlignment);
-			}
-
-			this.doUpdateLayoutConfiguration();
-		}));
+	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
+		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+		this.initLayoutStateModel();
 
 		// Layout Initialization State
 		const initialEditorsState = this.getInitialEditorsState();
@@ -1592,27 +1613,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.setZenModeActive(!this.isZenModeActive());
 		this.state.runtime.zenMode.transitionDisposables.clearAndDisposeAll();
 
-		const setLineNumbers = (lineNumbers?: LineNumbersType) => {
-			for (const editor of this.mainPartEditorService.visibleTextEditorControls) {
-
-				// To properly reset line numbers we need to read the configuration for each editor respecting it's uri.
-				if (!lineNumbers && isCodeEditor(editor) && editor.hasModel()) {
-					const model = editor.getModel();
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers', { resource: model.uri, overrideIdentifier: model.getLanguageId() });
-				}
-				if (!lineNumbers) {
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers');
-				}
-
-				editor.updateOptions({ lineNumbers });
-			}
-		};
-
 		// Check if zen mode transitioned to full screen and if now we are out of zen mode
 		// -> we need to go out of full screen (same goes for the centered editor layout)
 		let toggleMainWindowFullScreen = false;
 		const config = getZenModeConfiguration(this.configurationService);
 		const zenModeExitInfo = this.stateModel.getRuntimeValue(LayoutStateKeys.ZEN_MODE_EXIT_INFO);
+
+		if (restoring) {
+			// Older sessions only recorded whether Zen Mode turned centering on.
+			zenModeExitInfo.wasEditorCentered ??= !zenModeExitInfo.transitionedToCenteredEditorLayout && this.isMainEditorLayoutCentered();
+		}
 
 		// Zen Mode Active
 		if (this.isZenModeActive()) {
@@ -1621,7 +1631,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 			if (!restoring) {
 				zenModeExitInfo.transitionedToFullScreen = toggleMainWindowFullScreen;
-				zenModeExitInfo.transitionedToCenteredEditorLayout = !this.isMainEditorLayoutCentered() && config.centerLayout;
+				zenModeExitInfo.wasEditorCentered = this.isMainEditorLayoutCentered();
+				zenModeExitInfo.transitionedToCenteredEditorLayout = !zenModeExitInfo.wasEditorCentered && config.centerLayout;
+				zenModeExitInfo.centerLayoutChangedInZenMode = false;
 				zenModeExitInfo.handleNotificationsDoNotDisturbMode = this.notificationService.getFilter() === NotificationsFilter.OFF;
 				zenModeExitInfo.wasVisible.sideBar = this.isVisible(Parts.SIDEBAR_PART);
 				zenModeExitInfo.wasVisible.panel = this.isVisible(Parts.PANEL_PART);
@@ -1642,8 +1654,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (config.hideLineNumbers) {
-				setLineNumbers('off');
-				this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => setLineNumbers('off')));
+				this.zenModeLineNumbers.hide();
+			} else {
+				this.zenModeLineNumbers.restore();
 			}
 
 			if (config.showTabs !== this.editorGroupService.partOptions.showTabs) {
@@ -1661,22 +1674,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			// Zen Mode Configuration Changes
 			this.state.runtime.zenMode.transitionDisposables.set('configurationChange', this.configurationService.onDidChangeConfiguration(e => {
 
-				// Activity Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR) || e.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-					const zenModeHideActivityBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR);
-					const activityBarLocation = this.configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
-					this.setActivityBarHidden(zenModeHideActivityBar ? true : (activityBarLocation === ActivityBarPosition.TOP || activityBarLocation === ActivityBarPosition.BOTTOM));
-				}
-
-				// Status Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR)) {
-					const zenModeHideStatusBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR);
-					this.setStatusBarHidden(zenModeHideStatusBar);
-				}
-
 				// Center Layout
 				if (e.affectsConfiguration(ZenModeSettings.CENTER_LAYOUT)) {
 					const zenModeCenterLayout = this.configurationService.getValue<boolean>(ZenModeSettings.CENTER_LAYOUT);
+					zenModeExitInfo.centerLayoutChangedInZenMode ||= zenModeCenterLayout !== this.isMainEditorLayoutCentered();
 					this.centerMainEditorLayout(zenModeCenterLayout, true);
 				}
 
@@ -1694,11 +1695,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					}
 				}
 
-				// Center Layout
+				// Line Numbers
 				if (e.affectsConfiguration(ZenModeSettings.HIDE_LINENUMBERS)) {
-					const lineNumbersType = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_LINENUMBERS) ? 'off' : undefined;
-					setLineNumbers(lineNumbersType);
-					this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => setLineNumbers(lineNumbersType)));
+					if (this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_LINENUMBERS)) {
+						this.zenModeLineNumbers.hide();
+					} else {
+						this.zenModeLineNumbers.restore();
+					}
 				}
 			}));
 		}
@@ -1717,23 +1720,18 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.setSideBarHidden(false);
 			}
 
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true)) {
-				this.setActivityBarHidden(false);
-			}
+			this.setActivityBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true));
+			this.setStatusBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true));
 
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true)) {
-				this.setStatusBarHidden(false);
-			}
-
-			if (zenModeExitInfo.transitionedToCenteredEditorLayout) {
-				this.centerMainEditorLayout(false, true);
+			if (zenModeExitInfo.transitionedToCenteredEditorLayout || zenModeExitInfo.centerLayoutChangedInZenMode) {
+				this.centerMainEditorLayout(zenModeExitInfo.wasEditorCentered, true);
 			}
 
 			if (zenModeExitInfo.handleNotificationsDoNotDisturbMode) {
 				this.notificationService.setFilter(NotificationsFilter.OFF);
 			}
 
-			setLineNumbers();
+			this.zenModeLineNumbers.restore();
 
 			toggleMainWindowFullScreen = zenModeExitInfo.transitionedToFullScreen && this.state.runtime.mainWindowFullscreen;
 		}
@@ -2241,6 +2239,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	centerMainEditorLayout(active: boolean, skipLayout?: boolean): void {
+		this.doCenterMainEditorLayout(active, skipLayout, this.editorGroupService.mainPart.hasMaximizedGroup());
+	}
+
+	private doCenterMainEditorLayout(active: boolean, skipLayout: boolean | undefined, hasMaximizedGroup: boolean): void {
 		this.stateModel.setRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED, active);
 
 		const mainVisibleEditors = coalesce(this.editorGroupService.mainPart.groups.map(group => group.activeEditor));
@@ -2267,7 +2269,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const isCenteredLayoutAutoResizing = this.configurationService.getValue('workbench.editor.centeredLayoutAutoResize');
 		if (
 			isCenteredLayoutAutoResizing &&
-			((hasMoreThanOneColumn && !this.editorGroupService.mainPart.hasMaximizedGroup()) || isEditorComplex)
+			((hasMoreThanOneColumn && !hasMaximizedGroup) || isEditorComplex)
 		) {
 			active = false; // disable centered layout for complex editors or when there is more than one group
 		}
@@ -3964,7 +3966,9 @@ const LayoutStateKeys = {
 	// Zen Mode
 	ZEN_MODE_ACTIVE: new RuntimeStateKey<boolean>('zenMode.active', StorageScope.WORKSPACE, StorageTarget.MACHINE, false),
 	ZEN_MODE_EXIT_INFO: new RuntimeStateKey('zenMode.exitInfo', StorageScope.WORKSPACE, StorageTarget.MACHINE, {
+		wasEditorCentered: false,
 		transitionedToCenteredEditorLayout: false,
+		centerLayoutChangedInZenMode: false,
 		transitionedToFullScreen: false,
 		handleNotificationsDoNotDisturbMode: false,
 		wasVisible: {
@@ -4071,12 +4075,15 @@ class LayoutStateModel extends Disposable {
 	}
 
 	private updateStateFromLegacySettings(configurationChangeEvent: IConfigurationChangeEvent): void {
-		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, this.isActivityBarHidden());
+		const inZenMode = this.getRuntimeValue(LayoutStateKeys.ZEN_MODE_ACTIVE);
+		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR))) {
+			const hidden = this.isActivityBarHidden() || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, hidden);
 		}
 
-		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE));
+		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR))) {
+			const hidden = !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, hidden);
 		}
 
 		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.SIDEBAR_POSITION)) {

@@ -146,7 +146,7 @@ suite('applyAgentHostCompletionAction', () => {
 		assert.deepStrictEqual({ initial, explicit: getAgentHostApprovalDefault(config) }, { initial: undefined, explicit: 'default' });
 	});
 
-	test('an organization-managed approval default keeps the configured mode and explains the preference it supersedes', () => {
+	test('an organization-managed approval default keeps the configured mode and is explained without the preference it supersedes', () => {
 		const configured = { mode: 'plan', approvals: 'allowAll' };
 		const config = new class extends TestConfigurationService {
 			override inspect<T>(key: string): IConfigurationValue<T> {
@@ -160,14 +160,12 @@ suite('applyAgentHostCompletionAction', () => {
 			effective: getChatDefaultConfiguration(config),
 			organizationDefault: getOrganizationDefaultApprovalLevel(config),
 			unmanaged: getChatDefaultConfiguration(new TestConfigurationService({ [ChatConfiguration.DefaultConfiguration]: configured })),
-			superseded: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }, configured),
-			matching: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }, { approvals: 'assisted' }),
+			description: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }),
 		}, {
 			effective: { mode: 'plan', approvals: 'assisted' },
 			organizationDefault: 'assisted',
 			unmanaged: configured,
-			superseded: 'Your organization sets Assisted permissions as the default for new agent sessions. Your saved preference Allow All is preserved but does not apply while this policy is in effect. You can choose other permissions for each session.',
-			matching: 'Your organization sets Assisted permissions as the default for new agent sessions. You can choose other permissions for each session.',
+			description: 'Your organization sets Assisted permissions as the default for new agent sessions. You can choose other permissions for each session.',
 		});
 	});
 

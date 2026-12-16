@@ -22,7 +22,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatModeKind } from '../../common/constants.js';
-import { CHAT_WELCOME_SETTING_ID, CUSTOMIZATION_HINT_SETTING_ID, getPlanFactText, parseTerminalAgents, PLAN_NUDGE_IDS, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface } from '../../common/planAwareness/chatPlanAwareness.js';
+import { CHAT_WELCOME_SETTING_ID, CUSTOMIZATION_HINT_SETTING_ID, getPlanFactText, parseTerminalAgents, PLAN_NUDGE_IDS, PLAN_SUGGESTION_IDS, PLAN_SUGGESTION_KINDS_SETTING_ID, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface } from '../../common/planAwareness/chatPlanAwareness.js';
 import { ChatPlanAwarenessContextKeys, ChatPlanAwarenessDeveloperModeSettingId, FOCUS_PLAN_MOMENT_COMMAND_ID, IChatPlanAwarenessService, IPlanMoment, PlanNudgeAction } from './chatPlanAwarenessService.js';
 import { ChatPlanCardContribution } from './chatPlanCard.js';
 import { ChatPlanCustomizationBanner } from './chatPlanCustomizationBanner.js';
@@ -51,9 +51,20 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('chat.planAwareness.enabled', "Show occasional suggestions about what your Copilot plan includes, at moments where Copilot could help. Suggestions only appear for paid Copilot plans when you have not used Copilot in the last 28 days, and stop after you have seen two different ones."),
+			markdownDescription: localize('chat.planAwareness.enabled', "Show occasional suggestions about what your Copilot plan includes, at moments where Copilot could help. Suggestions only appear for paid Copilot plans when you have not used Copilot in the last 28 days, and stop after you have seen two different ones. `#{0}#` turns individual suggestions off.", PLAN_SUGGESTION_KINDS_SETTING_ID),
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
+		},
+		[PLAN_SUGGESTION_KINDS_SETTING_ID]: {
+			type: 'object',
+			default: Object.fromEntries(PLAN_SUGGESTION_IDS.map(id => [id, true])),
+			properties: Object.fromEntries(PLAN_SUGGESTION_IDS.map(id => [id, { type: 'boolean', default: true, description: getNudgeDescription(id) }])),
+			additionalProperties: false,
+			scope: ConfigurationScope.APPLICATION,
+			markdownDescription: localize('chat.planAwareness.suggestions', "Map of Copilot plan suggestion id to whether it shows when `#{0}#` is on.", PLAN_SUGGESTIONS_SETTING_ID),
+			tags: ['experimental'],
+			// Each suggestion's value is assigned by its own treatment, so that an experiment can show one suggestion without the others
+			experiment: { mode: 'auto', keyed: true },
 		},
 		[CUSTOMIZATION_HINT_SETTING_ID]: {
 			type: 'boolean',
@@ -87,7 +98,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 
 //#region Search fallback
 
-// Offered by the Search view and Quick Open when they find nothing, to users who may see suggestions
+// Offered by the Search view and Quick Open when they find nothing, to users who may see it
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
@@ -97,7 +108,7 @@ registerAction2(class extends Action2 {
 			precondition: ChatContextKeys.enabled,
 			menu: {
 				id: MenuId.SearchNoResults,
-				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatPlanAwarenessContextKeys.targeted),
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatPlanAwarenessContextKeys.searchFallback),
 			},
 		});
 	}

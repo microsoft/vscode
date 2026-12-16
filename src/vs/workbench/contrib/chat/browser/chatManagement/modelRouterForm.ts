@@ -46,8 +46,6 @@ interface IModelRouterFormRoute {
 	contextSize: ModelRouterContextSize | undefined;
 	when: string;
 	guidance: string;
-	/** Kept as read, as the form has no field for them. */
-	readonly examples: readonly string[];
 	/** The index of the route of the file it was read from, so that saving changes only what changed in it. */
 	readonly from?: number;
 }
@@ -60,7 +58,7 @@ interface IModelRouterFormInput {
 }
 
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
-	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '', examples: [] };
+	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '' };
 }
 
 /** The form for a model router, new or read from its file: its name, its description and its routes. The view model writes the file. */
@@ -109,7 +107,7 @@ export class ModelRouterForm extends Disposable {
 		super();
 		this.models = viewModel.getRoutableModels();
 		this.routes = existing
-			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', examples: route.examples, from }))
+			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		this.initialRoutes = [...this.routes];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
@@ -402,7 +400,7 @@ export class ModelRouterForm extends Disposable {
 		return {
 			name: this.nameInput.value,
 			description: this.descriptionInput.value,
-			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, examples: route.examples, from: route.from })),
+			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
 		};
 	}
 

@@ -3,7 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancelablePromise, createCancelablePromise } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
+import { Range } from '../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../editor/common/model.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -15,7 +18,7 @@ import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { createTextBufferFactoryFromStream } from '../../../../editor/common/model/textModel.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { ResourceMap } from '../../../../base/common/map.js';
-import { SEARCH_RESULT_LANGUAGE_ID } from '../../../services/search/common/search.js';
+import { ITextSearchCompleteMessage, SEARCH_RESULT_LANGUAGE_ID } from '../../../services/search/common/search.js';
 
 export type SearchEditorData = { resultsModel: ITextModel; configurationModel: SearchConfigurationModel };
 
@@ -31,8 +34,16 @@ export class SearchConfigurationModel {
 	updateConfig(config: SearchConfiguration) { this.config = config; this._onConfigDidUpdate.fire(config); }
 }
 
+interface SearchEditorResults {
+	config: SearchConfiguration;
+	text: string;
+	matchRanges: Range[];
+	messages: ITextSearchCompleteMessage[];
+}
+
 export class SearchEditorModel {
 	private readonly modelReference: ISearchEditorModelReference;
+	ongoingSearchOperation: CancelablePromise<SearchEditorResults> | undefined;
 
 	constructor(
 		private readonly resource: URI,
@@ -44,7 +55,19 @@ export class SearchEditorModel {
 		return this.modelReference.resolve();
 	}
 
+	startSearch(search: (token: CancellationToken) => Promise<SearchEditorResults>): CancelablePromise<SearchEditorResults> {
+		this.cancelSearch();
+		this.ongoingSearchOperation = createCancelablePromise(search);
+		return this.ongoingSearchOperation;
+	}
+
+	cancelSearch(): void {
+		this.ongoingSearchOperation?.cancel();
+		this.ongoingSearchOperation = undefined;
+	}
+
 	dispose(): void {
+		this.cancelSearch();
 		if (searchEditorModelFactory.models.get(this.resource) === this.modelReference) {
 			searchEditorModelFactory.models.delete(this.resource);
 		}

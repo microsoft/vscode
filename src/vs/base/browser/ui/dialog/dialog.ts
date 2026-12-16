@@ -14,7 +14,7 @@ import { IInputBoxStyles, InputBox } from '../inputbox/inputBox.js';
 import { Action, toAction } from '../../../common/actions.js';
 import { Codicon } from '../../../common/codicons.js';
 import { ThemeIcon } from '../../../common/themables.js';
-import { KeyCode, KeyMod } from '../../../common/keyCodes.js';
+import { KeyCode, KeyCodeUtils, KeyMod } from '../../../common/keyCodes.js';
 import { mnemonicButtonLabel } from '../../../common/labels.js';
 import { Disposable, toDisposable } from '../../../common/lifecycle.js';
 import { isLinux, isMacintosh, isWindows } from '../../../common/platform.js';
@@ -107,6 +107,55 @@ export interface IDialogStyles {
 interface ButtonMapEntry {
 	readonly label: string;
 	readonly index: number;
+}
+
+interface IButtonMnemonic {
+	/** The label without `&&` mnemonic markers. */
+	readonly label: string;
+	/** The lowercase access key, outside macOS. */
+	readonly key: string | undefined;
+	/** Where the access key appears in {@link label}, if it does. */
+	readonly offset: number | undefined;
+}
+
+const BUTTON_MNEMONIC_REGEX = /\(&&(?<parenthesized>[^\s&])\)|&&(?<inline>[^\s&])/;
+
+/**
+ * Removes the `&&` markers from a button label and finds its access key, either inline (`&&Yes`) or in parentheses, as in translated labels (`Label(&&Y)`).
+ */
+function parseButtonMnemonic(label: string): IButtonMnemonic {
+	const match = isMacintosh ? null : BUTTON_MNEMONIC_REGEX.exec(label);
+	if (!match?.groups || match.index === undefined) {
+		return { label: mnemonicButtonLabel(label, true), key: undefined, offset: undefined };
+	}
+
+	const before = mnemonicButtonLabel(label.substring(0, match.index), true);
+	const after = mnemonicButtonLabel(label.substring(match.index + match[0].length), true);
+	const inline = match.groups.inline;
+	if (inline) {
+		return { label: before + inline + after, key: inline.toLocaleLowerCase(), offset: before.length };
+	}
+
+	const parenthesized = match.groups.parenthesized;
+	return { label: `${before}(${parenthesized})${after}`, key: parenthesized.toLocaleLowerCase(), offset: before.length + 1 };
+}
+
+/**
+ * Wraps the access key character of a rendered button label in a `.mnemonic` span so it can be underlined while Alt is held.
+ */
+function renderButtonMnemonic(buttonElement: HTMLElement, mnemonic: IButtonMnemonic): void {
+	if (mnemonic.offset === undefined) {
+		return;
+	}
+
+	const walker = buttonElement.ownerDocument.createTreeWalker(buttonElement, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node.textContent === mnemonic.label) {
+			const offset = mnemonic.offset;
+			node.parentNode?.replaceChild($('span', undefined, mnemonic.label.substring(0, offset), $('span.mnemonic', undefined, mnemonic.label.charAt(offset)), mnemonic.label.substring(offset + 1)), node);
+			return;
+		}
+	}
 }
 
 export class Dialog extends Disposable {
@@ -308,6 +357,16 @@ export class Dialog extends Disposable {
 			const buttonBar = this.buttonBar = this._register(new ButtonBar(this.buttonsContainer, { alignment: this.options?.alignment === DialogContentsAlignment.Vertical ? ButtonBarAlignment.Vertical : ButtonBarAlignment.Horizontal }));
 			const buttonMap = this.rearrangeButtons(this.buttons, this.options.cancelId);
 
+			// Maps access keys to button positions; the caller's first button wins when labels share a key
+			const mnemonicLabels = buttonMap.map(entry => parseButtonMnemonic(entry.label));
+			const mnemonics = new Map<string, number>();
+			for (const position of [...buttonMap.keys()].sort((a, b) => buttonMap[a].index - buttonMap[b].index)) {
+				const key = mnemonicLabels[position].key;
+				if (key && !mnemonics.has(key)) {
+					mnemonics.set(key, position);
+				}
+			}
+
 			const onButtonClick = (index: number) => {
 				resolve({
 					button: buttonMap[index].index,
@@ -347,11 +406,19 @@ export class Dialog extends Disposable {
 					buttonOptions.styleButton(button);
 				}
 
-				button.label = mnemonicButtonLabel(buttonMap[index].label, true);
+				const mnemonic = mnemonicLabels[index];
+				button.label = mnemonic.label;
 				if (button instanceof ButtonWithDescription) {
 					if (buttonOptions?.sublabel) {
 						button.description = buttonOptions?.sublabel;
 					}
+				}
+				if (mnemonic.key && mnemonics.get(mnemonic.key) === index) {
+					const buttonElement = button instanceof ButtonWithDropdown ? button.primaryButton.element
+						: button instanceof ButtonWithDescription ? button.buttonElement
+							: button.element;
+					renderButtonMnemonic(buttonElement, mnemonic);
+					buttonElement.setAttribute('aria-keyshortcuts', `Alt+${mnemonic.key.toLocaleUpperCase()}`);
 				}
 				this._register(button.onDidClick(e => {
 					if (e) {
@@ -374,6 +441,20 @@ export class Dialog extends Disposable {
 
 				if (evt.equals(KeyMod.Alt)) {
 					evt.preventDefault();
+					this.element.classList.add('show-mnemonics');
+				}
+
+				// Alt+<access key> triggers the button with that mnemonic, like native dialogs on Windows and Linux
+				if (mnemonics.size > 0 && evt.altKey && !evt.ctrlKey && !evt.shiftKey && !evt.metaKey) {
+					// Match the typed key like the menu bar, falling back to the key code so Latin access keys work on other layouts
+					const index = mnemonics.get(e.key.toLocaleLowerCase()) ?? mnemonics.get(KeyCodeUtils.toString(evt.keyCode).toLocaleLowerCase());
+					if (index !== undefined) {
+						EventHelper.stop(e, true);
+						if (buttonBar.buttons[index]?.enabled) {
+							onButtonClick(index);
+						}
+						return;
+					}
 				}
 
 				if (evt.equals(KeyCode.Enter)) {
@@ -527,10 +608,17 @@ export class Dialog extends Disposable {
 				EventHelper.stop(e, true);
 				const evt = new StandardKeyboardEvent(e);
 
+				// StandardKeyboardEvent treats the Alt key itself as pressed even on keyup.
+				if (!e.altKey) {
+					this.element.classList.remove('show-mnemonics');
+				}
+
 				if (!this.options.disableCloseAction && evt.equals(KeyCode.Escape) && sawEscapeKeyDown) {
 					close();
 				}
 			}, true));
+
+			this._register(addDisposableListener(window, EventType.BLUR, () => this.element.classList.remove('show-mnemonics')));
 
 			// On mouse down rather than click, so that selecting text in the dialog doesn't close it when the mouse is released outside
 			const modalElement = this.modalElement;
