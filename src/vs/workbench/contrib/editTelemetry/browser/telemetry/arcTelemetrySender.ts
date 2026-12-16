@@ -178,7 +178,13 @@ export class EditTelemetryReportEditArcForChatOrInlineChatSender extends Disposa
 			const uniqueEditId = this._randomService.generateUuid();
 
 			const docWithJustReason = createDocWithJustReason(docWithAnnotatedEdits, this._store);
+			const comparison = changes[0].comparison;
+			const shadow = comparison?.shadow;
+			if (shadow) {
+				comparison.replay(shadow);
+			}
 			const reporter = this._store.add(this._instantiationService.createInstance(ArcTelemetryReporter, [0, 60, 300].map(s => s * 1000), _prev, docWithJustReason, scmRepoBridge, edit, res => {
+				shadow?.sample(res.timeDelayMs, res.arc, res.originalCharCount);
 				res.telemetryService.publicLog2<IEditArcTelemetryEvent, IEditArcTelemetryClassification>('editTelemetry.reportEditArc', {
 					sourceKeyCleaned: data.toKey(Number.MAX_SAFE_INTEGER, {
 						$extensionId: false,
@@ -221,6 +227,9 @@ export class EditTelemetryReportEditArcForChatOrInlineChatSender extends Disposa
 			}, () => {
 				this._store.delete(reporter);
 			}));
+			if (shadow) {
+				reporter.trackShadow(shadow, docWithJustReason);
+			}
 		}));
 	}
 }

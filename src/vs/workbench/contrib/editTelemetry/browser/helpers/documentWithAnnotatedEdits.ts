@@ -5,6 +5,14 @@
 
 import { AsyncReader, AsyncReaderEndOfStream } from '../../../../../base/common/async.js';
 import { CachedFunction } from '../../../../../base/common/cache.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ArcShadow, beginArcDiff, reportArcDiff } from '../../../../../platform/telemetry/common/arcDiffExperiment.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { getArcDiffAssignment } from '../../../../services/assignment/common/arcDiffAssignment.js';
+import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
+import { toArcTextEdit } from '../../common/arcTracker.js';
+import { EDIT_TELEMETRY_SETTING_ID } from '../settingIds.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { IObservableWithChange, ISettableObservable, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { AnnotatedStringEdit, IEditData } from '../../../../../editor/common/core/edits/stringEdit.js';
@@ -15,8 +23,15 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IObservableDocument } from './observableWorkspace.js';
 import { iterateObservableChanges, mapObservableDelta } from './utils.js';
 
+interface IArcComparison {
+	readonly shadow?: ArcShadow;
+	readonly replay: (shadow: ArcShadow) => void;
+}
+
+type DocumentChange<T extends IEditData<T>> = { edit: AnnotatedStringEdit<T>; coarseDiffCount?: number; comparison?: IArcComparison };
+
 export interface IDocumentWithAnnotatedEdits<TEditData extends IEditData<TEditData> = EditKeySourceData> {
-	readonly value: IObservableWithChange<StringText, { edit: AnnotatedStringEdit<TEditData>; coarseDiffCount?: number }>;
+	readonly value: IObservableWithChange<StringText, DocumentChange<TEditData>>;
 	/** Drains edits observed at the call boundary, invoking the callback before later edits are published. */
 	waitForQueue(onDrained?: () => void | Promise<void>): Promise<void>;
 }
@@ -26,6 +41,7 @@ export interface IDocumentWithAnnotatedEdits<TEditData extends IEditData<TEditDa
  * but with edits annotated with the source of the edit.
 */
 export class DocumentWithSourceAnnotatedEdits extends Disposable implements IDocumentWithAnnotatedEdits<EditSourceData> {
+	get localFile(): boolean { return this._originalDoc.uri.scheme === Schemas.file; }
 	public readonly value: IObservableWithChange<StringText, { edit: AnnotatedStringEdit<EditSourceData> }>;
 
 	constructor(private readonly _originalDoc: IObservableDocument) {
@@ -215,8 +231,8 @@ class UnknownEditSource extends EditSourceBase {
 }
 
 export class CombineStreamedChanges<TEditData extends (EditKeySourceData | EditSourceData) & IEditData<TEditData>> extends Disposable implements IDocumentWithAnnotatedEdits<TEditData> {
-	private readonly _value: ISettableObservable<StringText, { edit: AnnotatedStringEdit<TEditData>; coarseDiffCount?: number }>;
-	readonly value: IObservableWithChange<StringText, { edit: AnnotatedStringEdit<TEditData>; coarseDiffCount?: number }>;
+	private readonly _value: ISettableObservable<StringText, DocumentChange<TEditData>>;
+	readonly value: IObservableWithChange<StringText, DocumentChange<TEditData>>;
 	private readonly _runStore = this._register(new DisposableStore());
 	private _runQueue: Promise<void> = Promise.resolve();
 
@@ -228,7 +244,7 @@ export class CombineStreamedChanges<TEditData extends (EditKeySourceData | EditS
 	) {
 		super();
 
-		this._diffService = this._instantiationService.createInstance(DiffService);
+		this._diffService = this._instantiationService.createInstance(DiffService, _originalDoc instanceof DocumentWithSourceAnnotatedEdits && _originalDoc.localFile);
 		this.value = this._value = observableValue(this, _originalDoc.value.get());
 		this._restart();
 
@@ -267,22 +283,25 @@ export class CombineStreamedChanges<TEditData extends (EditKeySourceData | EditS
 
 				if (!chatEdit.isEmpty()) {
 					const data = chatEdit.replacements[0].data;
-					const diffEdit = await this._diffService.computeDiff(first.prevValue.value, last.value.value);
+					const source = (data instanceof EditSourceData ? data.editSource : data.representative).metadata.source;
+					const diffEdit = await this._diffService.computeDiff(first.prevValue.value, last.value.value, source === 'Chat.applyEdits' || source === 'inlineChat.applyEdits');
 					const edit = diffEdit.edit.mapData(_e => data);
-					this._value.set(last.value, undefined, { edit, coarseDiffCount: diffEdit.isCoarse ? 1 : 0 });
+					this._value.set(last.value, undefined, { edit, comparison: diffEdit.comparison, coarseDiffCount: diffEdit.isCoarse ? 1 : 0 });
 				}
 			} else {
 				reader.readBufferedOrThrow();
 				let e = AnnotatedStringEdit.compose(peeked.change.map(c => c.edit));
 				let coarseDiffCount = 0;
+				let comparison: IArcComparison | undefined;
 				if (!e.isEmpty() && e.replacements.every(r => r.data.source.category === 'external')) {
 					// Diff each reload separately so correlation keeps its before/after snapshots.
 					const data = e.replacements[0].data;
 					const diffEdit = await this._diffService.computeDiff(peeked.prevValue.value, peeked.value.value);
 					e = diffEdit.edit.mapData(() => data);
+					comparison = diffEdit.comparison;
 					coarseDiffCount = diffEdit.isCoarse ? 1 : 0;
 				}
-				this._value.set(peeked.value, undefined, { edit: e, coarseDiffCount });
+				this._value.set(peeked.value, undefined, { edit: e, coarseDiffCount, comparison });
 			}
 		}
 	}
@@ -294,13 +313,28 @@ export class CombineStreamedChanges<TEditData extends (EditKeySourceData | EditS
 
 export class DiffService {
 	constructor(
+		private readonly _localFile: boolean,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
+		@IWorkbenchAssignmentService private readonly _assignment: IWorkbenchAssignmentService,
+		@ITelemetryService private readonly _telemetry: ITelemetryService,
+		@IConfigurationService private readonly _configuration: IConfigurationService,
 	) {
 	}
 
-	public async computeDiff(original: string, modified: string): Promise<IStringEditFromDiff> {
-		const diffEdit = await this._editorWorkerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: 500 }, 'advanced');
-		return diffEdit;
+	public async computeDiff(original: string, modified: string, initial = false): Promise<IStringEditFromDiff & { comparison?: IArcComparison }> {
+		const enabled = () => this._configuration.getValue<boolean>(EDIT_TELEMETRY_SETTING_ID) !== false;
+		const run = this._localFile && enabled() && original !== modified ? beginArcDiff(this._telemetry, await getArcDiffAssignment(this._assignment), initial) : undefined;
+		if (!run) {
+			return this._editorWorkerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: 500 }, 'advanced');
+		}
+		const diff = await this._editorWorkerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: 500, computeRawChanges: 'wasm' }, 'advanced');
+		reportArcDiff(this._telemetry, run, initial ? 'initial' : 'reconcile', diff.isCoarse ? 'timeout' : diff.usedWasm ? 'wasm' : 'fallback');
+		const replay = (shadow: ArcShadow) => shadow.update(original, modified, async () => {
+			const control = await this._editorWorkerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: 50 }, 'advanced');
+			return control.isCoarse ? undefined : toArcTextEdit(control.edit.removeCommonSuffixAndPrefix(original));
+		});
+		const shadow = run.sampled && diff.usedWasm && !diff.isCoarse ? new ArcShadow(this._telemetry, enabled) : undefined;
+		return { ...diff, comparison: { replay, shadow } };
 	}
 }
 
@@ -314,7 +348,7 @@ function isChatEdit(next: { value: StringText; change: { edit: AnnotatedStringEd
 }
 
 export class MinimizeEditsProcessor<TEditData extends IEditData<TEditData>> extends Disposable implements IDocumentWithAnnotatedEdits<TEditData> {
-	readonly value: IObservableWithChange<StringText, { edit: AnnotatedStringEdit<TEditData>; coarseDiffCount?: number }>;
+	readonly value: IObservableWithChange<StringText, DocumentChange<TEditData>>;
 
 	constructor(
 		private readonly _originalDoc: IDocumentWithAnnotatedEdits<TEditData>,
@@ -330,7 +364,7 @@ export class MinimizeEditsProcessor<TEditData extends IEditData<TEditData>> exte
 			const e = eComposed.removeCommonSuffixAndPrefix(prevValue);
 			prevValue = val.value;
 
-			v.set(val, undefined, { edit: e, coarseDiffCount: edits.reduce((sum, change) => sum + (change.coarseDiffCount ?? 0), 0) });
+			v.set(val, undefined, { edit: e, comparison: edits[0].comparison, coarseDiffCount: edits.reduce((sum, change) => sum + (change.coarseDiffCount ?? 0), 0) });
 		}));
 	}
 
@@ -344,7 +378,7 @@ export class MinimizeEditsProcessor<TEditData extends IEditData<TEditData>> exte
  */
 export function createDocWithJustReason(docWithAnnotatedEdits: IDocumentWithAnnotatedEdits<EditSourceData>, store: DisposableStore): IDocumentWithAnnotatedEdits<EditKeySourceData> {
 	const docWithJustReason: IDocumentWithAnnotatedEdits<EditKeySourceData> = {
-		value: mapObservableDelta(docWithAnnotatedEdits.value, edit => ({ edit: edit.edit.mapData(d => d.data.toEditSourceData()), coarseDiffCount: edit.coarseDiffCount }), store),
+		value: mapObservableDelta(docWithAnnotatedEdits.value, edit => ({ ...edit, edit: edit.edit.mapData(d => d.data.toEditSourceData()) }), store),
 		waitForQueue: onDrained => docWithAnnotatedEdits.waitForQueue(onDrained),
 	};
 	return docWithJustReason;

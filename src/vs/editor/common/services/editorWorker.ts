@@ -21,14 +21,15 @@ export type DiffAlgorithmName = 'legacy' | 'advanced' | 'advanced-external' | 'a
 
 export interface IStringEditFromDiff {
 	readonly edit: StringEdit;
+	readonly usedWasm?: boolean;
 	/** The diff timed out or used a replacement fallback after an error. */
 	readonly isCoarse: boolean;
 }
 
 export interface IStringDiffOptions {
 	readonly maxComputationTimeMs: number;
-	/** Preserve matching characters instead of coalescing display changes. Only supported by the built-in advanced algorithm. */
-	readonly computeRawChanges?: boolean;
+	/** Preserve short matches with the built-in advanced algorithm or request the raw WASM backend. */
+	readonly computeRawChanges?: boolean | 'wasm';
 }
 
 export interface IEditorWorkerService {

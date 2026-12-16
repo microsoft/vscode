@@ -64,6 +64,14 @@ suite('EditorWebWorker', () => {
 		});
 	}
 
+	test('raw WASM serializes exact edits and backend independently of formatting', async () => {
+		const result = await worker.$computeStringDiff('a a😀a\r\n', 'b b😀b\r\n', { maxComputationTimeMs: 500, computeRawChanges: 'wasm' }, 'advanced');
+		assert.deepStrictEqual(result, {
+			edit: [0, 2, 5].map(pos => ({ pos, len: 1, txt: 'b' })),
+			isCoarse: false, usedWasm: true,
+		});
+	});
+
 	for (const hitTimeout of [false, true]) {
 		test(`raw string diffs preserve unchanged inline text and timeout status (${hitTimeout})`, async () => {
 			const original = 'beforezafter';

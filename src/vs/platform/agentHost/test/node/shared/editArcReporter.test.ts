@@ -18,6 +18,8 @@ import { NullLogService } from '../../../../log/common/log.js';
 import { TelemetryMeasurements, TelemetryProps } from '../../../node/agentHostRestrictedTelemetry.js';
 import { NullTelemetryServiceShape } from '../../../../telemetry/common/telemetryUtils.js';
 import { TelemetryLevel } from '../../../../telemetry/common/telemetry.js';
+import { ArcShadow, arcDiffTreatment, beginArcDiff } from '../../../../telemetry/common/arcDiffExperiment.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../telemetry/test/common/experimentTriggerTestUtils.js';
 import { EditArcReporterService } from '../../../node/shared/editArcReporter.js';
 import { TestDiffComputeService, createNoopGitService } from '../../common/sessionTestHelpers.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
@@ -75,6 +77,63 @@ suite('Agent Host Edit ARC Reporter', () => {
 
 	teardown(() => disposables.clear());
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('triggers both assigned arms before the only sampling draw, never on reconciliation', () => {
+		const events = [undefined, false, true].map(assignment => {
+			const service = new TestExperimentTriggerTelemetryService();
+			Object.defineProperty(service, 'telemetryLevel', { value: TelemetryLevel.USAGE });
+			let draws = 0;
+			const draw = () => {
+				assert.deepStrictEqual(service.triggers, [arcDiffTreatment]);
+				return draws++ === 0 ? 0.009 : 0.01;
+			};
+			const samples = [true, false, true].map(initial => beginArcDiff(service, assignment, initial, draw)?.sampled);
+			return { draws, samples, triggers: service.triggers };
+		});
+		assert.deepStrictEqual(events, [
+			{ draws: 0, samples: [undefined, undefined, undefined], triggers: [] },
+			{ draws: 0, samples: [undefined, undefined, undefined], triggers: [arcDiffTreatment] },
+			{ draws: 2, samples: [true, false, false], triggers: [arcDiffTreatment] },
+		]);
+		assert.strictEqual(beginArcDiff(new NullTelemetryServiceShape(), true, true, () => assert.fail()), undefined);
+	});
+
+	test('pairs the captured production counts with ordered built-in snapshots, even when the first diff is delayed', async () => {
+		const shadow = new ArcShadow(telemetry, () => true);
+		const gate = new DeferredPromise<void>();
+		shadow.update('', 'abc', async () => {
+			await gate.p;
+			return { replacements: [{ start: 0, endExclusive: 0, text: 'abc' }] };
+		});
+		shadow.sample(0, 2, 2);
+		shadow.update('abc', 'ac', async () => ({ replacements: [{ start: 1, endExclusive: 2, text: '' }] }));
+		shadow.sample(60000, 1, 2);
+		shadow.update('ac', '', async () => ({ replacements: [{ start: 0, endExclusive: 2, text: '' }] }));
+		shadow.sample(300000, 0, 2);
+		assert.deepStrictEqual(telemetry.events.length, 0);
+		await gate.complete();
+		await timeout(0);
+		assert.deepStrictEqual(telemetry.events.filter(e => e.name === 'editTelemetry.arcDiffPair').map(e => e.data), [
+			{ timeDelayMs: 0, arc: 2, originalCharCount: 2, controlArc: 3, controlOriginalCharCount: 3 },
+			{ timeDelayMs: 60000, arc: 1, originalCharCount: 2, controlArc: 2, controlOriginalCharCount: 3 },
+			{ timeDelayMs: 300000, arc: 0, originalCharCount: 2, controlArc: 0, controlOriginalCharCount: 3 },
+		]);
+	});
+
+	test('drops overloaded, disabled and failed comparisons without publishing partial pairs', async () => {
+		const busy = new ArcShadow(telemetry, () => true);
+		for (let i = 0; i < 9; i++) {
+			busy.update('', 'a', async () => assert.fail());
+		}
+		await timeout(0);
+		for (const enabled of [false, true]) {
+			const shadow = new ArcShadow(telemetry, () => enabled);
+			shadow.update('', 'a', async () => { throw new Error('comparison failed'); });
+			shadow.sample(0, 1, 1);
+		}
+		await timeout(0);
+		assert.deepStrictEqual(telemetry.events.map(e => e.data.outcome), ['busy', 'stale', 'error']);
+	});
 
 	test('emits the locked Microsoft and GitHub event shape', async () => {
 		const resource = URI.file('/workspace/file.ts');

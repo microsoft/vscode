@@ -225,7 +225,7 @@ export class EditorWorkerService extends Disposable implements IEditorWorkerServ
 		try {
 			const worker = await this._workerWithResources([]);
 			const result = await worker.$computeStringDiff(original, modified, options, algorithm);
-			return { edit: StringEdit.fromJson(result.edit), isCoarse: result.isCoarse };
+			return { ...result, edit: StringEdit.fromJson(result.edit) };
 		} catch (e) {
 			onUnexpectedError(e);
 			return { edit: StringEdit.replace(OffsetRange.ofLength(original.length), modified), isCoarse: true };

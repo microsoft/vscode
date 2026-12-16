@@ -21,6 +21,8 @@ import { Range } from '../../../../../../editor/common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../../../editor/common/diff/documentDiffProvider.js';
 import { ITextModel } from '../../../../../../editor/common/model.js';
 import { DiffAlgorithmName, IEditorWorkerService } from '../../../../../../editor/common/services/editorWorker.js';
+import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
+import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
 import { EditSources } from '../../../../../../editor/common/textModelEditSource.js';
@@ -348,6 +350,7 @@ suite('AgentHostEditReview', () => {
 			override error(message: string) { errors.push(message); }
 		}());
 		instantiation.stub(IEditorWorkerService, store.add(instantiation.createInstance(TestDelayedWorkerService)));
+		instantiation.stub(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 		const service = instantiation.get(ITextFileService);
 		store.add(service.files.retainResolvedContent());
 		await files.writeFile(URI.file('/dirty.ts'), VSBuffer.fromString(content));
@@ -487,6 +490,7 @@ suite('AgentHostEditReview', () => {
 			}
 		}());
 		collection.set(IEditorWorkerService, new SyncDescriptor(TestDelayedWorkerService));
+		collection.set(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 		collection.set(IChatService, new class extends mock<IChatService>() {
 			override getSession() {
 				return undefined;

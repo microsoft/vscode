@@ -299,8 +299,14 @@ export class FileEditTracker extends Disposable {
 		let changes: readonly IOffsetEdit[] = [];
 		let diffHitTimeout = false;
 		let initialEdit: IArcTextEdit | undefined;
+		const run = this._paths.toUri(filePath).scheme === Schemas.file ? this._editArcReporterService.beginEdit?.(clientContext, filePath, beforeText, afterText) : undefined;
+		let sampled = false;
 		try {
-			const counts = await this._diffComputeService.computeDiffCounts(beforeText, afterText);
+			const counts = run ? await this._diffComputeService.computeDiffCounts(beforeText, afterText, undefined, true) : await this._diffComputeService.computeDiffCounts(beforeText, afterText);
+			if (run) {
+				this._editArcReporterService.reportDiff?.(run, counts.hitTimeout ? 'timeout' : counts.usedWasm ? 'wasm' : 'fallback');
+				sampled = run.sampled && !!counts.usedWasm;
+			}
 			addedLines = counts.added;
 			removedLines = counts.removed;
 			changes = counts.changes;
@@ -309,6 +315,9 @@ export class FileEditTracker extends Disposable {
 				initialEdit = createArcTextEditFromDiff(changes, beforeText, afterText);
 			}
 		} catch (err) {
+			if (run) {
+				this._editArcReporterService.reportDiff?.(run, 'error');
+			}
 			this._logService.warn(`[FileEditTracker] Failed to compute diff counts: ${filePath}`, err);
 		}
 
@@ -385,6 +394,7 @@ export class FileEditTracker extends Disposable {
 				afterText,
 				changes,
 				diffHitTimeout,
+				...(run && { useRawWasm: true }),
 				modelId,
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(fusionModel !== undefined ? { fusionModel } : {}),
@@ -407,6 +417,7 @@ export class FileEditTracker extends Disposable {
 				beforeText,
 				afterText,
 				initialEdit,
+				...(run && { useRawWasm: true, sampled }),
 				modelId,
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(fusionModel !== undefined ? { fusionModel } : {}),
