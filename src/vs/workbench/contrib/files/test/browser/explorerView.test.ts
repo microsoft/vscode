@@ -476,8 +476,8 @@ suite('Files - ExplorerView', () => {
 			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
 			const twistie = row.appendChild($('span.monaco-tl-twistie.codicon'));
 			const read = () => {
-				const { backgroundColor, color, outline } = mainWindow.getComputedStyle(row);
-				return { backgroundColor, color, outline, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
+				const { backgroundColor, color, outlineColor, outlineStyle, outlineWidth } = mainWindow.getComputedStyle(row);
+				return { backgroundColor, color, outline: `${outlineColor} ${outlineStyle} ${outlineWidth}`, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
 			};
 
 			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
