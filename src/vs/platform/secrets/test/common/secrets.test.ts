@@ -202,6 +202,26 @@ suite('secrets', () => {
 			assert.strictEqual(encryptionService.decryptCalls, 1);
 		});
 
+		test('get returns undefined when a stale persisted secret cannot be removed', async () => {
+			const key = 'my-secret';
+			const storageService = store.add(new class extends InMemoryStorageService {
+				override async storeImmediately(): Promise<void> {
+					throw new Error('failed');
+				}
+			});
+			const failingService = store.add(new BaseSecretStorageService(
+				false,
+				storageService,
+				new TestFailingEncryptionService(),
+				store.add(new NullLogService()))
+			);
+
+			storageService.store(secretStorageKey(key), 'encrypted+my-secret-value', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			const result = await failingService.get(key).then(value => ({ value }), () => 'rejected');
+
+			assert.deepStrictEqual(result, { value: undefined });
+		});
+
 		test('onDidChangeSecret', async () => {
 			const key = 'my-secret';
 			const value = 'my-secret-value';

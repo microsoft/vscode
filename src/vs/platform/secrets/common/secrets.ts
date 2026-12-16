@@ -152,8 +152,13 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 				this._logService.error(e);
 				const fullKey = secretStorageKey(key);
 				this._logService.trace('[secrets] deleting invalid secret for key:', fullKey);
-				await this.removeValueFromStorage(key, fullKey, storageService);
-				this._logService.trace('[secrets] deleted invalid secret for key:', fullKey);
+				try {
+					await this.removeValueFromStorage(key, fullKey, storageService);
+					this._logService.trace('[secrets] deleted invalid secret for key:', fullKey);
+				} catch (removeError) {
+					// The secret cannot be read in both cases, so this read does not fail
+					this._logService.error(removeError);
+				}
 				return undefined;
 			}
 		});
