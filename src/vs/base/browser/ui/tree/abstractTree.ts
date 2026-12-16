@@ -1444,6 +1444,7 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 	private readonly maxWidgetViewRatio = 0.4;
 
 	private readonly _widget: StickyScrollWidget<T, TFilterData, TRef>;
+	private layoutWidth: number | undefined;
 
 	private paddingTop: number;
 
@@ -1773,6 +1774,21 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 			if (this.stickyScrollMaxItemCount !== validatedOptions.stickyScrollMaxItemCount) {
 				this.stickyScrollMaxItemCount = validatedOptions.stickyScrollMaxItemCount;
 				this.update();
+			}
+		}
+	}
+
+	layout(width: number): void {
+		// Trees with custom source ranges (e.g. chat) manage their sticky layout separately.
+		if (width === this.layoutWidth || !this.tree.options.supportDynamicHeights || this.tree.options.stickyScrollNodeSourceRangeProvider) {
+			return;
+		}
+		this.layoutWidth = width;
+
+		// List layout only remeasures visible rows. A pinned parent can be outside the viewport.
+		for (const { node, startIndex } of this._widget.state?.stickyNodes ?? []) {
+			if (startIndex < this.view.firstVisibleIndex && this.treeDelegate.hasDynamicHeight?.(node)) {
+				this.view.updateElementHeight(startIndex, undefined);
 			}
 		}
 	}
@@ -3128,6 +3144,9 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	layout(height?: number, width?: number): void {
 		this.view.layout(height, width);
+		if (width !== undefined) {
+			this.stickyScrollController?.layout(width);
+		}
 		this.findController?.layout();
 	}
 

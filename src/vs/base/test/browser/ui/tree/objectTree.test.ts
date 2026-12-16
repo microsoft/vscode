@@ -331,6 +331,42 @@ suite('ObjectTree', function () {
 		}
 	});
 
+	test('remeasures a wrapped sticky parent when the tree width changes', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		container.style.height = '200px';
+		const delegate = new class extends Delegate {
+			hasDynamicHeight(element: number) { return element === 1; }
+		};
+		const renderer = new class extends Renderer {
+			override renderElement(node: ITreeNode<number, void>, index: number, template: HTMLElement): void {
+				template.style.whiteSpace = 'normal';
+				template.style.lineHeight = '20px';
+				template.textContent = node.element === 1 ? 'wrapped parent' : `${node.element}`;
+				template.style.fontFamily = 'monospace';
+				template.style.fontSize = '16px';
+			}
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], {
+			enableStickyScroll: true,
+			supportDynamicHeights: true,
+			setRowLineHeight: false,
+		});
+		const resize = (width: number) => {
+			container.style.width = `${width}px`;
+			tree.layout(200, width);
+			return tree.stickyScrollDomNode?.style.height;
+		};
+		try {
+			resize(130);
+			tree.setChildren(null, [{ element: 1, children: Array.from({ length: 30 }, (_, i) => ({ element: i + 2 })) }]);
+			tree.scrollTop = 180;
+			assert.deepStrictEqual([tree.stickyScrollDomNode?.style.height, resize(400), resize(130)], ['40px', '20px', '40px']);
+		} finally {
+			tree.dispose();
+			container.remove();
+		}
+	});
+
 	test('tracks the sticky scroll DOM node across runtime toggles', function () {
 		const disabledContainer = document.createElement('div');
 		disabledContainer.style.width = '200px';
