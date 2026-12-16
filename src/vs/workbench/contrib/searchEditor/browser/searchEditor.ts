@@ -31,7 +31,7 @@ import { IContextViewService } from '../../../../platform/contextview/browser/co
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { IEditorProgressService, LongRunningOperation } from '../../../../platform/progress/common/progress.js';
+import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { inputBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
@@ -71,6 +71,7 @@ import { ISearchResult } from '../../search/browser/searchTreeModel/searchTreeCo
 const RESULT_LINE_REGEX = /^(\s+)(\d+)(: |  )(\s*)(.*)$/;
 const FILE_LINE_REGEX = /^(\S.*):$/;
 const DEFAULT_QUERY_EDITOR_LAYOUT_OFFSET = 28;
+const SEARCH_PROGRESS_DELAY = 500;
 
 type SearchEditorViewState = ICodeEditorViewState & { focused: 'input' | 'editor' };
 
@@ -93,7 +94,7 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 	private runSearchDelayer = this._register(new Delayer(0));
 	private pauseSearching: boolean = false;
 	private showingIncludesExcludes: boolean = false;
-	private searchOperation: LongRunningOperation;
+	private readonly searchProgressDeadlines = new WeakMap<Promise<unknown>, number>();
 	private searchHistoryDelayer: Delayer<void>;
 	private readonly messageDisposables: DisposableStore;
 	private readonly inputDisposables = this._register(new DisposableStore());
@@ -113,7 +114,7 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		@ICommandService private readonly commandService: ICommandService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IEditorProgressService progressService: IEditorProgressService,
+		@IEditorProgressService private readonly progressService: IEditorProgressService,
 		@ITextResourceConfigurationService textResourceService: ITextResourceConfigurationService,
 		@IEditorGroupsService editorGroupService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
@@ -125,7 +126,6 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		super(SearchEditor.ID, group, telemetryService, instantiationService, storageService, textResourceService, themeService, editorService, editorGroupService, fileService);
 		this.container = DOM.$('.search-editor');
 
-		this.searchOperation = this._register(new LongRunningOperation(progressService));
 		this._register(this.messageDisposables = new DisposableStore());
 
 		this.searchHistoryDelayer = this._register(new Delayer<void>(2000));
@@ -608,8 +608,7 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		const { configurationModel, resultsModel } = await startInput.resolveModels();
 		if (startInput.isDisposed()) { return; }
 		configurationModel.updateConfig(config);
-		const progress = this.searchOperation.start(500);
-		startInput.model.startSearch(async token => {
+		const operation = startInput.model.startSearch(async token => {
 			const model = this.instantiationService.createInstance(SearchModelImpl);
 			try {
 				const complete = await model.search(query, undefined, token).asyncResults;
@@ -627,10 +626,14 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 			}
 		});
 
+		this.searchProgressDeadlines.set(operation, Date.now() + SEARCH_PROGRESS_DELAY);
+		if (this.getInput() === startInput) {
+			this.progressService.showWhile(operation, SEARCH_PROGRESS_DELAY);
+		}
 		try {
 			return await this.onSearchComplete(startInput, resultsModel);
 		} finally {
-			progress.stop();
+			this.searchProgressDeadlines.delete(operation);
 		}
 	}
 
@@ -767,6 +770,15 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 
 		this.pauseSearching = false;
 
+		const operation = newInput.model.ongoingSearchOperation;
+		if (operation) {
+			const deadline = this.searchProgressDeadlines.get(operation);
+			if (deadline !== undefined) {
+				// The group resets progress on tab changes. The running search still handles its own results.
+				this.progressService.showWhile(operation, Math.max(0, deadline - Date.now()));
+				return;
+			}
+		}
 		this.onSearchComplete(newInput, resultsModel).catch(onUnexpectedError);
 	}
 

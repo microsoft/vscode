@@ -55,9 +55,10 @@ export class SearchEditorModel {
 		return this.modelReference.resolve();
 	}
 
-	startSearch(search: (token: CancellationToken) => Promise<SearchEditorResults>): void {
+	startSearch(search: (token: CancellationToken) => Promise<SearchEditorResults>): CancelablePromise<SearchEditorResults> {
 		this.cancelSearch();
 		this.ongoingSearchOperation = createCancelablePromise(search);
+		return this.ongoingSearchOperation;
 	}
 
 	cancelSearch(): void {

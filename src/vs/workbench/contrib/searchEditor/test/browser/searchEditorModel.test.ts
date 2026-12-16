@@ -46,7 +46,9 @@ suite('SearchEditorModel', () => {
 		services.stub(IUserInteractionService, new MockUserInteractionService());
 		services.stub(IMenuService, disposables.add(services.createInstance(MenuService)));
 		services.stub(IReplaceService, new class extends mock<IReplaceService>() { }());
-		services.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() { }());
+		services.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override async showWhile(promise: Promise<unknown>) { await promise; }
+		}());
 		services.stub(INotebookEditorService, new class extends mock<INotebookEditorService>() {
 			override onDidAddNotebookEditor = Event.None;
 			override retrieveExistingWidgetFromURI() { return undefined; }
