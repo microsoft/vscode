@@ -5938,17 +5938,18 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				// protocol call already reached a terminal state the server
 				// drove it, so suppress the dispatch.
 				confirmationDispatched = true;
-				const status = part$.read(undefined).toolCall.status;
-				if (status === ToolCallStatus.Cancelled || status === ToolCallStatus.Completed) {
+				const toolCall = part$.read(undefined).toolCall;
+				if (toolCall.status === ToolCallStatus.Cancelled || toolCall.status === ToolCallStatus.Completed) {
 					return;
 				}
+				const decisionSource = confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken);
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, {
 					type: ActionType.ChatToolCallConfirmed,
 					turnId: opts.turnId,
 					toolCallId,
 					approved: false,
 					reason: ToolCallCancellationReason.Denied,
-					_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken) }),
+					_meta: toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, toolCall, decisionSource) }),
 				});
 			}
 		}));

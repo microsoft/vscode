@@ -2564,20 +2564,32 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
-		test('reports a denied tool search confirmation without running the search', async () => {
-			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
-			await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+		test('reports a denied tool search confirmation with its feedback without running the search', async () => {
+			const denials: ConfirmedReason[] = [
+				{ type: ToolConfirmKind.UserAction, selectedButton: 'skip', selectedButtonKind: ConfirmationOptionKind.Deny },
+				{ type: ToolConfirmKind.Skipped, source: 'user' },
+			];
+			const results = [];
+			for (const denial of denials) {
+				const local = disposables.add(new DisposableStore());
+				const { handler, connection, toolsService } = createHandlerWithMocks(local, [testToolSearchTool]);
+				await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+				const invocation = toolsService.begunToolCalls[0];
 
-			IChatToolInvocation.confirmWith(toolsService.begunToolCalls[0], { type: ToolConfirmKind.UserAction, selectedButton: 'skip', selectedButtonKind: ConfirmationOptionKind.Deny });
-			await timeout(0);
+				invocation.confirmationFeedback = 'Not needed';
+				IChatToolInvocation.confirmWith(invocation, denial);
+				await timeout(0);
+				results.push({
+					invocations: toolsService.invokedToolCalls.length,
+					actions: getToolSearchConfirmationAndCompletionActions(connection),
+				});
+			}
 
-			assert.deepStrictEqual({
-				invocations: toolsService.invokedToolCalls.length,
-				actions: getToolSearchConfirmationAndCompletionActions(connection),
-			}, {
+			const expected = {
 				invocations: 0,
-				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'human_response' }],
-			});
+				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'human_response', userFeedback: 'Not needed' }],
+			};
+			assert.deepStrictEqual(results, [expected, expected]);
 		});
 
 		test('rejects a tool search confirmation no chat claims', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
