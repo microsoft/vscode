@@ -655,7 +655,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	/**
 	 * Runs while this window holds the lock of this provider.
 	 *
-	 * @param lockToken Is cancelled when this window no longer holds the lock.
+	 * @param lockToken Is cancelled when this window loses the lock, or when its extension host shuts down.
 	 * @returns Whether a session could not be refreshed because the server does not know the client id.
 	 * @throws A {@link CancellationError} when this window lost the lock before all sessions were refreshed.
 	 */
@@ -696,7 +696,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 				this._logger.error(`Failed to refresh token: ${err}`);
 			}
 		}
-		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first
+		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first.
+		// The tokens are also stored when this window lost the lock during the last request. The refresh
+		// token is used up by then, so the new tokens are the only ones that work.
 		await this._tokenStore.update({ added: newTokens, removed: removedTokens });
 		if (isLockLost) {
 			throw new CancellationError();
@@ -1200,8 +1202,8 @@ export class TokenStore implements Disposable {
 		try {
 			await this._persistence.set(currentTokens);
 		} catch (error) {
-			// A refresh token that was exchanged cannot be used again, so the new tokens
-			// are kept: they still work in this window.
+			// A refresh token that was exchanged cannot be used again, so this window keeps
+			// the new tokens. It has them until it reads the stored tokens again.
 			this._logger.error(`Failed to store tokens: ${error}`);
 		}
 		this._tokensObservable.set(currentTokens, undefined);

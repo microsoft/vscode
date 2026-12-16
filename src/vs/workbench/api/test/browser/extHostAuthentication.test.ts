@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import type { ProgressOptions } from 'vscode';
-import { timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
@@ -27,7 +27,7 @@ import { IExtHostProgress } from '../../common/extHostProgress.js';
 import { IExtHostUrlsService } from '../../common/extHostUrls.js';
 import { IExtHostWindow } from '../../common/extHostWindow.js';
 import { Proxied } from '../../../services/extensions/common/proxyIdentifier.js';
-import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
+import { createRemoteTestExtensionLocks, createTestExtensionLocks } from '../common/testExtensionLocks.js';
 import { IExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
 
 /** Builds a structurally-valid JWT carrying the given claims. */
@@ -542,6 +542,53 @@ suite('DynamicAuthProvider', () => {
 			});
 		});
 
+		// The refresh token is used up when the answer comes, so the new tokens are the only ones that
+		// work. They are stored, also when another window removed the session in the meantime.
+		for (const other of ['refreshes', 'removes the session'] as const) {
+			test(`a window that loses the lock during a refresh request still stores the tokens it gets, also when another window ${other}`, async () => {
+				const application = createApplication([expiredToken]);
+				const server = new RotatingServer();
+				const used = new DeferredPromise<void>();
+				const answer = new DeferredPromise<void>();
+				// The server uses the refresh token at once, and answers the first request late
+				let isFirst = true;
+				const slowFirst: typeof fetch = async (input, init) => {
+					const response = await server.fetcher(input, init);
+					if (isFirst) {
+						isFirst = false;
+						used.complete();
+						await answer.p;
+					}
+					return response;
+				};
+				const remote = createRemoteTestExtensionLocks(application.lockQueue);
+				const first = createProvider({ ...servers.nonMicrosoft, resource, application, extensionLocks: remote.extensionLocks, fetcher: slowFirst });
+				const second = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+				const [session] = await second.getSessions(undefined, {});
+
+				const refreshed = first.getSessions(['read'], silent);
+				await used.p;
+				remote.loseConnection();
+				if (other === 'refreshes') {
+					await second.getSessions(['read'], silent); // fails, because the refresh token is used up
+				} else {
+					await second.removeSession(session.id);
+				}
+				const storedMeanwhile = application.tokens.map(token => token.refresh_token);
+				answer.complete();
+
+				assert.deepStrictEqual({
+					storedMeanwhile,
+					accessTokensOfFirst: (await refreshed).map(session => session.accessToken),
+					storedAtEnd: application.tokens.map(token => token.refresh_token),
+				}, {
+					storedMeanwhile: [],
+					accessTokensOfFirst: [accessToken(1)],
+					storedAtEnd: ['refresh-1'],
+				});
+			});
+		}
+
 		test('a window that loses the lock before it uses a refresh token does not use it', async () => {
 			const application = createApplication([expiredToken]);
 			const server = new RotatingServer();
@@ -588,20 +635,23 @@ suite('DynamicAuthProvider', () => {
 			});
 		}));
 
-		test('a window keeps the tokens it got for a refresh token when it cannot store them', async () => {
-			const application = createApplication([expiredToken]);
+		test('a window that cannot store the tokens it got for a refresh token has them until it reads the stored tokens again', async () => {
+			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
 			application.failsToStore = true;
 			const server = new RotatingServer();
 			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+			const [, write] = await window.getSessions(undefined, {});
 
-			const sessions = await window.getSessions(['read'], silent);
+			const accessTokens = (await window.getSessions(['read'], silent)).map(session => session.accessToken);
+			application.failsToStore = false;
+			await window.removeSession(write.id); // every change reads the stored tokens again
+			const accessTokensLater = (await window.getSessions(['read'], silent)).map(session => session.accessToken);
 
-			assert.deepStrictEqual({
-				accessTokens: sessions.map(session => session.accessToken),
-				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
-			}, {
+			assert.deepStrictEqual({ accessTokens, accessTokensLater, refreshTokensUsed: server.refreshTokensUsed }, {
 				accessTokens: [accessToken(1)],
-				storedRefreshTokens: ['refresh-0'],
+				// The stored token has the refresh token that is used up. The refresh fails, and the session is removed.
+				accessTokensLater: [],
+				refreshTokensUsed: ['refresh-0', 'refresh-0'],
 			});
 		});
 	});

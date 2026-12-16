@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event } from '../../../../base/common/event.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
@@ -16,18 +16,36 @@ import { ExtensionLock, IExtHostExtensionLocks } from '../../common/extHostExten
  * other, like the extension hosts of the windows of one application do.
  */
 export function createTestExtensionLocks(queue: ExtensionLockQueue): IExtHostExtensionLocks {
+	return createRemoteTestExtensionLocks(queue).extensionLocks;
+}
+
+/**
+ * Like {@link createTestExtensionLocks}, for an extension host that can lose its connection to
+ * the main thread.
+ */
+export function createRemoteTestExtensionLocks(queue: ExtensionLockQueue): {
+	readonly extensionLocks: IExtHostExtensionLocks;
+	/**
+	 * The main thread takes back the locks of this extension host, and the extension host learns of it.
+	 */
+	loseConnection(): void;
+} {
+	const onDidLoseConnection = new Emitter<void>();
+	const granted = new Set<string>();
 	const mainThread = new class extends mock<MainThreadExtensionServiceShape>() {
-		override $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
-			return queue.acquire(callId, extensionId);
+		override async $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
+			await queue.acquire(callId, extensionId);
+			granted.add(callId);
 		}
 		override async $releaseExtensionLock(callId: string): Promise<void> {
+			granted.delete(callId);
 			queue.release(callId);
 		}
 	}();
 	const locks: ExtensionLock[] = [];
-	return new class extends mock<IExtHostExtensionLocks>() {
+	const extensionLocks = new class extends mock<IExtHostExtensionLocks>() {
 		override createLock(extensionId: ExtensionIdentifier): ExtensionLock {
-			const lock = new ExtensionLock(extensionId, mainThread, Event.None);
+			const lock = new ExtensionLock(extensionId, mainThread, onDidLoseConnection.event);
 			locks.push(lock);
 			return lock;
 		}
@@ -35,4 +53,14 @@ export function createTestExtensionLocks(queue: ExtensionLockQueue): IExtHostExt
 			await Promise.all(locks.map(lock => lock.close()));
 		}
 	}();
+	return {
+		extensionLocks,
+		loseConnection() {
+			for (const callId of [...granted]) {
+				granted.delete(callId);
+				queue.release(callId);
+			}
+			onDidLoseConnection.fire();
+		}
+	};
 }
