@@ -74,3 +74,25 @@
 .monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon > .codicon {
 	font-size: var(--vscode-codiconFontSize-compact);
 }
+
+/* An arrow to a bar: the bar stands for the window edge that the boundary moves to. */
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge {
+	position: relative;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	bottom: 2px;
+	width: var(--vscode-strokeThickness);
+	background-color: currentColor;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge.left::after {
+	left: 1px;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs .sessions-layout-edge-tab-icon.to-edge.right::after {
+	right: 1px;
+}
