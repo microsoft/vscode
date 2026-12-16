@@ -5,8 +5,8 @@
 
 import * as vscode from 'vscode';
 import type { NotebookSerializerWorkerResponse } from './common';
-import { SerializationWorkerRequests } from './helper';
 import { NotebookSerializerBase } from './notebookSerializer';
+import { SerializationWorkerRequests } from './serializationWorkerRequests';
 
 export class NotebookSerializer extends NotebookSerializerBase {
 	constructor(context: vscode.ExtensionContext, private readonly workerCtor?: typeof import('node:worker_threads').Worker) {

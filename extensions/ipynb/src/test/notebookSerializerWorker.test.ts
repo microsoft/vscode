@@ -6,8 +6,8 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { CellOutputMimeTypes } from '../constants';
-import { SerializationWorkerRequests } from '../helper';
 import { NotebookSerializer } from '../notebookSerializer.node';
+import { SerializationWorkerRequests } from '../serializationWorkerRequests';
 import { serializeNotebookToString } from '../serializers';
 
 type NodeWorker = import('node:worker_threads').Worker;

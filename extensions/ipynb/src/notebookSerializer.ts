@@ -10,7 +10,7 @@ import { getPreferredLanguage, jupyterNotebookModelToNotebookData } from './dese
 import * as fnv from '@enonic/fnv-plus';
 import { serializeNotebookToString } from './serializers';
 import { InvalidErrorOutput } from './common';
-import { invalidOutputError, SerializationWorkerRequests, workerFailure } from './helper';
+import { invalidOutputError, SerializationWorkerRequests, workerFailure } from './serializationWorkerRequests';
 
 export abstract class NotebookSerializerBase extends vscode.Disposable implements vscode.NotebookSerializer {
 	private disposed = false;
