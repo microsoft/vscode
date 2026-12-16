@@ -613,12 +613,12 @@ configurationRegistry.registerConfiguration({
 			default: 10000
 		},
 		'debug.console.filters': {
-			type: 'array',
-			items: {
+			type: 'object',
+			additionalProperties: {
 				type: 'string'
 			},
-			description: nls.localize('debug.console.filters', "Defines filter presets available from the Debug Console filter menu. Use the same syntax as the filter box, for example `!example`, `foo-bar`, or `anything-else`."),
-			default: []
+			description: nls.localize('debug.console.filters', "Defines named filter presets available from the Debug Console filter menu. Each property name appears in the menu, and its value uses the same syntax as the filter box."),
+			default: {}
 		},
 		'launch': {
 			type: 'object',

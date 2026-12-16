@@ -275,15 +275,15 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 
 	private updateFilterMenu(): void {
 		this.filterPresetsDisposable.clear();
-		const filters = this.configurationService.getValue<string[]>(FILTERS_SETTING) ?? [];
-		filters.forEach((filter, index) => {
+		const filters = this.configurationService.getValue<Record<string, string>>(FILTERS_SETTING) ?? {};
+		Object.entries(filters).forEach(([name, filter], index) => {
 			const commandId = `${REPL_VIEW_ID}.filterPreset.${index}`;
 			this.filterPresetsDisposable.add(CommandsRegistry.registerCommand(commandId, () => {
 				this.filterWidget.setFilterText(filter);
 				this.focusFilter();
 			}));
 			this.filterPresetsDisposable.add(MenuRegistry.appendMenuItem(viewFilterSubmenu, {
-				command: { id: commandId, title: filter },
+				command: { id: commandId, title: name },
 				group: '1_filter',
 				order: index,
 				when: ContextKeyExpr.equals('view', REPL_VIEW_ID)
