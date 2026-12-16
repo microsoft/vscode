@@ -14,7 +14,6 @@ const DIRECTIVES = ['# Query:', '# Flags:', '# Including:', '# Excluding:', '# C
 const FLAGS = ['RegExp', 'CaseSensitive', 'IgnoreExcludeSettings', 'WordMatch'];
 
 let cachedLastParse: { version: number; parse: ParsedSearchResults; uri: vscode.Uri } | undefined;
-let documentChangeListener: vscode.Disposable | undefined;
 
 
 export function activate(context: vscode.ExtensionContext) {
@@ -111,18 +110,24 @@ export function activate(context: vscode.ExtensionContext) {
 				// Conservative because things like the URI might remain constant even if the contents change, and re-parsing even large files is relatively fast.
 				cachedLastParse = undefined;
 
-				documentChangeListener?.dispose();
-				documentChangeListener = vscode.workspace.onDidChangeTextDocument(doc => {
-					if (doc.document.uri === editor.document.uri) {
-						decorate(editor);
-					}
-				});
-
 				decorate(editor);
 			}
 		}),
 
-		{ dispose() { cachedLastParse = undefined; documentChangeListener?.dispose(); } }
+		// Restyle on every change, including the results of the first search in an editor
+		// that was already active when the extension was activated.
+		vscode.workspace.onDidChangeTextDocument(({ document }) => {
+			if (document.languageId !== 'search-result') {
+				return;
+			}
+			for (const editor of vscode.window.visibleTextEditors) {
+				if (editor.document === document) {
+					decorate(editor);
+				}
+			}
+		}),
+
+		{ dispose() { cachedLastParse = undefined; } }
 	);
 }
 
