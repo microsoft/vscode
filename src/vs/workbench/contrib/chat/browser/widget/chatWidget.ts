@@ -596,7 +596,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private _instructionFilesExist: boolean | undefined;
 
 	private _isRenderingWelcome = false;
-	private _isLoading = false;
+	private readonly _isLoading = observableValue(this, false);
 
 	/**
 	 * The session whose model was just bound, cleared by the first
@@ -1978,10 +1978,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (!this.viewModel) {
 			return false;
 		}
-		if (this._isLoading) {
-			return false;
-		}
-		return shouldShowChatTip(this.viewModel.getItems().length, this.transcriptProgressActive || this.transcriptContextValue !== undefined, this._isLoading);
+		return shouldShowChatTip(this.viewModel.getItems().length, this.transcriptProgressActive || this.transcriptContextValue !== undefined, this._isLoading.get());
 	}
 
 	private clearGettingStartedTip(): void {
@@ -3237,6 +3234,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			defaultMode: this.viewOptions.defaultMode,
 			sessionTypePickerDelegate: this.viewOptions.sessionTypePickerDelegate,
 			isSessionsWindow: this.viewOptions.isSessionsWindow,
+			isSessionLoading: this.viewOptions.isSessionsWindow ? this._isLoading : undefined,
 			sessionWorkingSet: this.viewOptions.sessionWorkingSet,
 			inputPartHorizontalPadding: this.viewOptions.inputPartHorizontalPadding,
 			hostModelSelection: this.viewOptions.hostModelSelection,
@@ -3786,7 +3784,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	setLoading(isLoading: boolean): void {
-		this._isLoading = isLoading;
+		this._isLoading.set(isLoading, undefined);
 		this.renderGettingStartedTipIfNeeded();
 	}
 

@@ -181,21 +181,24 @@ suite('AgentHostConfigurationSync', () => {
 		});
 	}
 
-	test('with AI features disabled, the host makes no next action predictions, and the switch comes back when they are enabled', () => {
+	test('with AI features disabled, the host makes no next action predictions, even when an experiment turns them on, and the switch comes back when they are enabled', () => {
 		const entry = { settingId: 'chat.nextActionPrediction.enabled', sync: { key: AgentHostNextActionPredictionEnabledConfigKey } };
-		const settings = {
-			[entry.settingId]: { userValue: true },
-			[ChatAIDisabledSettingId]: { userValue: true },
-		};
-		const configuration = createConfigurationService(settings);
-		const disabled = resolveAgentHostConfigurationSyncValue(configuration, entry);
-		settings[ChatAIDisabledSettingId].userValue = false;
+		const layers: IConfigurationValue<boolean>[] = [
+			{ userValue: true },
+			// An experiment treatment changes the default.
+			{ defaultValue: true },
+			{ defaultValue: true, userValue: false },
+		];
+		const aiDisabled = { userValue: true };
+		const resolve = () => layers.map(value => resolveAgentHostConfigurationSyncValue(createConfigurationService({ [entry.settingId]: value, [ChatAIDisabledSettingId]: aiDisabled }), entry));
+		const disabled = resolve();
+		aiDisabled.userValue = false;
 		const change = (setting: string) => ({ affectsConfiguration: (key: string) => key === setting }) as IConfigurationChangeEvent;
 		assert.deepStrictEqual({
 			disabled,
-			enabled: resolveAgentHostConfigurationSyncValue(configuration, entry),
+			enabled: resolve(),
 			resynced: affectsAgentHostConfigurationSyncValue(change(ChatAIDisabledSettingId), entry),
-		}, { disabled: false, enabled: true, resynced: true });
+		}, { disabled: [false, false, false], enabled: [true, true, false], resynced: true });
 	});
 
 	test('never leaks workspace PR check exclusions into host-global configuration', () => {

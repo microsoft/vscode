@@ -771,14 +771,11 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(closed, [true]);
 	});
 
-	test('an experiment can turn each kind of suggestion on or off on its own, but only the user turns on Work IQ or autopilot', () => {
+	test('an experiment can turn each Next Action Prediction setting on or off on its own', () => {
 		const properties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
-		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.suggest\./.test(id));
+		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\./.test(id));
 		assert.deepStrictEqual(ids.map(id => [id, properties[id].experiment?.mode, properties[id].experiment && getConfigurationExperimentName(id, properties[id].experiment)]), ids.map(id => [id, 'auto', `config.${id}`]));
-		assert.strictEqual(ids.length, 6);
-		const userOnly = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.(workiq|harness)\./.test(id));
-		assert.deepStrictEqual(userOnly.map(id => [id, properties[id].experiment]), userOnly.map(id => [id, undefined]));
-		assert.strictEqual(userOnly.length, 3);
+		assert.strictEqual(ids.length, 11);
 	});
 
 	test('each kind of automatic suggestion mirrors to its agent host key, on unless the user turns it off', () => {

@@ -38,7 +38,7 @@ const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
-/** Next Action Prediction runs only in the windows that ship its setting: VS Code and the Agents window, not the phone's. */
+/** Next Action Prediction runs only in the windows that ship its setting. */
 export function shipsAgentHostNextActionPrediction(): boolean {
 	return !!Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[NextActionPredictionEnabledSettingId];
 }

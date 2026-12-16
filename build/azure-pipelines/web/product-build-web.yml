@@ -48,12 +48,22 @@ jobs:
             sbomPackageVersion: $(Build.SourceVersion)
     steps:
       - template: ../common/checkout.yml@self
+        parameters:
+          persistCredentials: ${{ and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')) }}
 
       - template: ../common/setup-node.yml@self
         parameters:
           os: linux
 
       - template: ../distro/download-distro.yml@self
+        parameters:
+          captureBranchHead: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+
+      - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+        - template: ../common/check-distro-commit.yml@self
+          parameters:
+            condition: "and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))"
+            clearCheckoutCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - task: AzureKeyVault@2
         displayName: "Azure Key Vault: Get Secrets"

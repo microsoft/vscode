@@ -3044,6 +3044,27 @@ suite('mapSessionEvents — history replay', () => {
 		}]);
 	});
 
+	test('restores gateway errors across split model selections without carrying attribution across a Copilot resume', async () => {
+		const providerId = 'modelsource~example';
+		const events: ISessionEvent[] = [
+			{ type: 'session.start', data: { providerId, selectedModel: 'org/model' } },
+			{ type: 'user.message', id: 'one', data: { content: 'First' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Rejected' } },
+			{ type: 'session.model_change', data: { providerId, newModel: 'org/other' } },
+			{ type: 'user.message', id: 'two', data: { content: 'Second' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 403, message: 'Denied' } },
+			{ type: 'session.resume', data: { providerId: 'github_copilot', selectedModel: 'gpt-5' } },
+			{ type: 'user.message', id: 'three', data: { content: 'Third' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Copilot' } },
+		];
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+		assert.deepStrictEqual(turns.map(turn => getTurnError(turn)?._meta?.chatError), [
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 401 } },
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 403 } },
+			{ fetchError: { type: 'agent_unauthorized', reason: 'Copilot', requestId: '', capiError: { code: undefined, message: 'Copilot' } } },
+		]);
+	});
+
 	test('restores a request error as terminal turn state', async () => {
 		const events: ISessionEvent[] = [
 			{
