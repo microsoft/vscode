@@ -39,42 +39,19 @@ export function captureUnwrappedLayout(layout: IWorkbenchLayoutService, groups: 
 			}
 		}));
 
-		if (part.count > 1 && !part.hasMaximizedGroup()) {
+		let restoreSplit = part.count > 1 && !part.hasMaximizedGroup();
+		if (restoreSplit) {
 			part.toggleMaximizeGroup(group);
-			let owned = true;
-			store.add(part.onDidChangeGroupMaximized(() => owned = false));
-			store.add(toDisposable(() => {
-				if (owned && part.hasMaximizedGroup()) {
-					part.toggleMaximizeGroup();
-				}
-			}));
+			store.add(part.onDidChangeGroupMaximized(() => restoreSplit = false));
 		}
-		if (part !== groups.mainPart) {
-			return;
-		}
-
-		const parts: SINGLE_WINDOW_PARTS[] = [Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART, Parts.PANEL_PART];
-		if (layout.hasChatPart()) {
-			parts.push(Parts.CHAT_PART);
-		}
-		const hidden = new Set<Parts>(parts.filter(id => layout.isVisible(id)));
-		for (const id of hidden) {
-			layout.setPartHidden(true, id);
-		}
-		// A part the user has brought back belongs to them again, even if they hide it a second time.
-		store.add(layout.onDidChangePartVisibility(event => {
-			if (event.visible) {
-				hidden.delete(event.partId as Parts);
-			}
-		}));
-		store.add(layout.onDidChangeChatPartVisibility(visible => {
-			if (visible) {
-				hidden.delete(Parts.CHAT_PART);
-			}
-		}));
+		const hidden = part === groups.mainPart ? hideVisibleParts(layout, store) : new Set<Parts>();
 		store.add(toDisposable(() => {
 			for (const id of hidden) {
 				layout.setPartHidden(false, id);
+			}
+			// The grid restores cached pixel widths, so give it its original bounds before restoring splits.
+			if (restoreSplit && part.hasMaximizedGroup()) {
+				part.toggleMaximizeGroup();
 			}
 			if (maximized && hidden.has(maximized)) {
 				if (maximized === Parts.AUXILIARYBAR_PART) {
@@ -87,4 +64,27 @@ export function captureUnwrappedLayout(layout: IWorkbenchLayoutService, groups: 
 			}
 		}));
 	};
+}
+
+function hideVisibleParts(layout: IWorkbenchLayoutService, store: DisposableStore): Set<Parts> {
+	const parts: SINGLE_WINDOW_PARTS[] = [Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART, Parts.PANEL_PART];
+	if (layout.hasChatPart()) {
+		parts.push(Parts.CHAT_PART);
+	}
+	const hidden = new Set<Parts>(parts.filter(id => layout.isVisible(id)));
+	for (const id of hidden) {
+		layout.setPartHidden(true, id);
+	}
+	// A part the user has brought back belongs to them again, even if they hide it a second time.
+	store.add(layout.onDidChangePartVisibility(event => {
+		if (event.visible) {
+			hidden.delete(event.partId as Parts);
+		}
+	}));
+	store.add(layout.onDidChangeChatPartVisibility(visible => {
+		if (visible) {
+			hidden.delete(Parts.CHAT_PART);
+		}
+	}));
+	return hidden;
 }

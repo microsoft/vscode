@@ -113,16 +113,22 @@ suite('VS Code Unwrapped opening', () => {
 		const services = store.add(new TestInstantiationService());
 		const input = store.add(UnwrappedEditorInput.instance);
 		const group = upcastPartial<IEditorGroup>({ activeEditor: input, onDidActiveEditorChange: Event.None, onWillDispose: Event.None });
+		const visible = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
+		let visibleAtSplitRestore: Set<Parts> | undefined;
 		let maximized = false;
 		const part = upcastPartial<IEditorPart>({
 			count: 2, hasMaximizedGroup: () => maximized, onDidChangeGroupMaximized: Event.None,
-			toggleMaximizeGroup: () => maximized = !maximized,
+			toggleMaximizeGroup: () => {
+				maximized = !maximized;
+				if (!maximized) {
+					visibleAtSplitRestore = new Set(visible);
+				}
+			},
 		});
 		services.stub(IEditorGroupsService, { mainPart: part, getPart: () => part });
 		const editor = Object.assign(sinon.createStubInstance(UnwrappedEditor), { group });
 		services.stub(IEditorService, { openEditor: sinon.stub().resolves(editor) });
 		const visibility = store.add(new Emitter<IPartVisibilityChangeEvent>());
-		const visible = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
 		services.stub(IWorkbenchLayoutService, {
 			isVisible: id => visible.has(id),
 			setPartHidden: (hide, id) => hide ? visible.delete(id) : visible.add(id),
@@ -134,8 +140,9 @@ suite('VS Code Unwrapped opening', () => {
 		visibility.fire({ partId: Parts.PANEL_PART, visible: true });
 		visibility.fire({ partId: Parts.PANEL_PART, visible: false });
 		input.dispose();
-		assert.deepStrictEqual({ during, maximized, visible }, {
-			during: { maximized: true, visible: [] }, maximized: false, visible: new Set([Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]),
+		const restored = new Set([Parts.CHAT_PART, Parts.AUXILIARYBAR_PART]);
+		assert.deepStrictEqual({ during, maximized, visible, visibleAtSplitRestore }, {
+			during: { maximized: true, visible: [] }, maximized: false, visible: restored, visibleAtSplitRestore: restored,
 		});
 	});
 
