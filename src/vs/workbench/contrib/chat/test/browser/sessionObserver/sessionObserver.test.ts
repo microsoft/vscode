@@ -260,16 +260,6 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([kept, focused()], [1, undefined]);
 	});
 
-	test('answer surfaces: an answer submitted as the suggestion\'s, taking nothing of it, is credited as exactly its words', () => {
-		const session = URI.parse('agent-host-copilot:/plan-followed');
-		const { service, submissions } = suggestionHarness(session);
-		for (const asSuggested of [true, false]) {
-			service.setSuggestion(session, { id: 'p1', answer: { reviewId: 'r1', decision: 'approve' } });
-			store.add(service.claimAnswerSurface(session, 'planDecision', 'r1')).submit(['Implement with Autopilot'], '', undefined, asSuggested);
-		}
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'p1', identical: true }, undefined]);
-	});
-
 	test('answer surfaces: a plan review\'s feedback box has focus as its review\'s one question', () => {
 		const session = URI.parse('agent-host-copilot:/plan-focus');
 		const { service } = suggestionHarness(session);
@@ -382,7 +372,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['yes', 'false', undefined, 'value']);
 	});
 
-	test('answer surfaces: a carousel answer goes with the suggestion while any question starts from the words taken in it', async () => {
+	test('answer surfaces: a carousel answer goes with the suggestion whose words any question took, whatever they became', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s12');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'm1', answer: { questionId: 'c1', questions: [{ freeform: 'Weekly on Mondays' }, { freeform: 'Personal' }] } });
@@ -395,7 +385,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['m1']);
 	});
 
-	test('answer surfaces: a take is forgotten for good once its answer box no longer starts from the words taken', async () => {
+	test('answer surfaces: a take stays through edits and an emptied answer box, whatever the answer becomes', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s13');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'q', answer: { questionId: 'q', freeform: 'I prefer staging' } });
@@ -407,12 +397,7 @@ suite('chatSessionObserver', () => {
 			box.setValue(text);
 		}
 		claim.submit([], 'I need more time', [{ selected: [], words: 'I need more time' }]);
-		service.setSuggestion(session, { id: 'p', answer: { reviewId: 'p', freeform: 'I prefer staging' } });
-		const review = store.add(service.claimAnswerSurface(session, 'planDecision', 'p'));
-		review.reportInteraction('accepted', 'I prefer staging');
-		['I prefer staging', '', 'I need more time'].forEach(text => review.noteWords(text));
-		review.submit([], 'I need more time');
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, undefined]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['q']);
 	});
 
 	test('answer surfaces: choosing the Reject a verdict-only suggestion stars goes with it, whatever feedback comes along', () => {
@@ -425,7 +410,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['v']);
 	});
 
-	test('answer surfaces: untaken words go with the suggestion only when they are exactly its words, and then as identical', () => {
+	test('answer surfaces: untaken words never go with the suggestion, even exactly its words', () => {
 		const session = URI.parse('agent-host-copilotcli:/s15');
 		const { service, submissions } = suggestionHarness(session);
 		const answer = (id: string, words: string) => {
@@ -435,30 +420,27 @@ suite('chatSessionObserver', () => {
 		answer('exact', ' Use the staging\ndatabase ');
 		answer('longer', 'Use the staging database first');
 		answer('case', 'use the staging database');
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'exact', identical: true }, undefined, undefined]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [undefined, undefined, undefined]);
 	});
 
-	test('answer surfaces: an answer goes with the suggestion whose words were taken only while it starts from them', async () => {
+	test('answer surfaces: an answer goes with the suggestion the user took, at face value, whatever its words', async () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
-		const review = (id: string, feedback: string, took?: string, decision: 'approve' | 'reject' = 'reject') => {
+		const review = (id: string, feedback: string, decision: 'approve' | 'reject' = 'reject') => {
 			service.setSuggestion(session, { id, answer: { reviewId: id, decision, freeform: 'Split step 3 into two PRs' } });
 			const claim = store.add(service.claimAnswerSurface(session, 'planDecision', id));
-			claim.reportInteraction('accepted', took);
+			claim.reportInteraction('accepted');
 			claim.submit([decision === 'approve' ? 'Approve' : 'Reject'], feedback);
 		};
-		review('kept', 'Split step 3 into two PRs, with a test each', 'Split step 3 into two PRs');
-		review('rewritten', 'Keep one PR, but add a migration test', 'Split step 3 into two PRs');
-		// Rejected or approved as suggested, with the user's own feedback beside the decision.
 		review('own', 'Keep one PR');
 		review('decision', '');
-		review('approved', 'Keep one PR', undefined, 'approve');
+		review('approved', 'Keep one PR', 'approve');
 		service.setSuggestion(session, { id: 'box', answer: { questionId: 'q1', freeform: 'with coverage' } });
 		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
 		const item = (await provide(answerBox(claim)))!;
 		provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		claim.submit([], 'no coverage yet', [{ selected: [], words: 'no coverage yet' }]);
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['kept', undefined, undefined, 'decision', 'approved', undefined]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['own', 'decision', 'approved', 'box']);
 	});
 
 	test('a targeted answer belongs only to its request, even when reused suggestion ids and stale editor callbacks overlap', async () => {
@@ -597,7 +579,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([indented, unindented, loose, (await provide())?.insertText], ['if ready:\n    deploy()\n    notify()', 'if ready:\n    deploy()\n    notify()', 'If  ready:\n    deploy()\n    notify()', 'if ready:\r\n    deploy()\n    notify()']);
 	});
 
-	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names it only as exactly its words', async () => {
+	test('input suggestions: a send after Tab took the suggestion names it whatever the composer became, also once it is withdrawn, and one without a take never does', async () => {
 		const session = URI.parse('copilotcli:/s8');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-8' })));
 		const widget = {
@@ -624,7 +606,6 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(session, { id: 'r1', text: 'Run the tests.' });
 		model.setValue('Run the tests.');
 		send();
-		// Withdrawn after the take; the edits keep its start.
 		await take('r2', 'Run the tests.');
 		service.setSuggestion(session, undefined);
 		model.setValue('Run the');
@@ -638,10 +619,10 @@ suite('chatSessionObserver', () => {
 		model.setValue('');
 		model.setValue('Commit it.');
 		send();
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r1', identical: true }, { id: 'r2' }, { id: 'r3', identical: true }, { id: 'r4', identical: true }]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [undefined, { id: 'r2' }, { id: 'r3' }, { id: 'r4' }]);
 	});
 
-	test('input suggestions: a steer taken to edit stops counting as sent once the composer no longer starts from its words, with no dismissal', () => {
+	test('input suggestions: a steer taken to edit stays taken whatever the composer becomes', () => {
 		const session = URI.parse('agent-host-copilot:/steer-edit');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-steer' })));
 		const widget = {
@@ -660,17 +641,17 @@ suite('chatSessionObserver', () => {
 			model.setValue(text);
 			editing.push(drafts.editingSuggestedRequest(session)?.id);
 		}
-		assert.deepStrictEqual({ editing, resolved }, { editing: ['s1', 's1', 's1', undefined], resolved: ['expired cleared'] });
+		assert.deepStrictEqual({ editing, resolved }, { editing: ['s1', 's1', 's1', 's1'], resolved: [] });
 	});
 
-	test('input suggestions: an untaken send goes with the reply only when it is exactly its words, and then as identical', () => {
+	test('input suggestions: an untaken send never goes with the reply, even exactly its words', () => {
 		const session = URI.parse('agent-host-copilotcli:/s16');
 		const { service, accepted, submissions } = suggestionHarness(session);
 		for (const text of ['Run the  tests,\nthen commit.', 'run the tests, then commit.']) {
 			service.setSuggestion(session, { id: 'r', text: 'Run the tests, then commit.' });
 			accepted.fire({ chatSessionResource: session, text, isNewSession: false, fromInput: true });
 		}
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r', identical: true }, undefined]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [undefined, undefined]);
 	});
 
 	test('input suggestions: switching sessions or sending drops the ghost text the input still holds', async () => {

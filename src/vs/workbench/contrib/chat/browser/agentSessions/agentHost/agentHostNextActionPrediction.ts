@@ -219,18 +219,15 @@ export class AgentHostNextActionPrediction extends Disposable {
 				// One the runtime withdrew after its surface showed it is no longer here: its surface matched it to the request.
 				const answers = reply?.answers;
 				if (fromSuggestion !== undefined && s.requestId !== undefined && (!reply || (answers?.requestId === s.requestId && (answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')))) {
-					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two. Exactly the
-					// suggestion's words, untaken, only apply it.
-					if (!s.fromSuggestion?.identical) {
-						this._report(entry, { suggestionId: fromSuggestion, action: 'accepted' });
-					}
+					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two.
+					this._report(entry, { suggestionId: fromSuggestion, action: 'accepted' });
 					this._report(entry, { suggestionId: fromSuggestion, action: 'applied', requestId: s.requestId }, true);
 				}
 				return;
 			}
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id, ...(s.fromSuggestion?.identical ? { identical: true } : {}) }, at: Date.now() });
+				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
 			}
 		}));
 		this._register(this._drafts.onDidChangeSuggestedRequestState(({ draft, state }) => {
@@ -742,14 +739,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 			return this._submissions.splice(recorded, 1)[0].take;
 		}
 		const taken = this._suggestions.getTakenSuggestion(resource);
-		if (taken !== undefined) {
-			const id = entry.suggestionId(taken);
-			return id !== undefined ? { id } : undefined;
-		}
-		// A queued or steering message is attributed before its send is accepted, so before its exact words are recorded.
-		const identical = this._suggestions.getIdenticalSuggestion(resource, text);
-		const id = identical !== undefined ? entry.suggestionId(identical) : undefined;
-		return id !== undefined && !entry.suggestions.find(s => s.id === id)?.answers ? { id, identical: true } : undefined;
+		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
+		return id !== undefined ? { id } : undefined;
 	}
 
 	/** Tells each chat's host what the window shows of it, on the chat's channel, when that changed. */

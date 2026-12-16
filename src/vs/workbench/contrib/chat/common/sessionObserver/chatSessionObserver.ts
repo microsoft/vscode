@@ -89,27 +89,18 @@ export interface IChatRequestSubmission {
 	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
-	/** The suggestion the request uses: `identical` when it is exactly the suggestion's words, which the user didn't take. */
-	readonly fromSuggestion?: { readonly id: string; readonly identical?: true };
+	/** The suggestion the user took for the request. */
+	readonly fromSuggestion?: { readonly id: string };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
-	/** With the suggestion's `words` the user took into their answer, when they took words. */
-	reportInteraction(state: 'shown' | 'accepted', words?: string): void;
-	/**
-	 * With each question's own answer, in order, when there are several. With `asSuggested`, an answer that takes nothing of
-	 * the suggestion still answers as it does, as exactly its words would.
-	 */
-	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[], asSuggested?: boolean): void;
+	reportInteraction(state: 'shown' | 'accepted'): void;
+	/** With each question's own answer, in order, when there are several. */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
-	/**
-	 * Tells what an answer box that isn't a carousel question's now holds, or with `index` the words question `index` saved,
-	 * so a take of the suggestion's words they no longer start from is forgotten.
-	 */
-	noteWords(words: string, index?: number): void;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
 	focusAnswer(index: number, focused?: boolean): void;
 }
@@ -122,8 +113,6 @@ export interface IChatInputSuggestionService {
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	/** The id of the composer reply the user took with Tab and still holds. */
 	getTakenSuggestion(session: URI): string | undefined;
-	/** The id of the composer reply, not dismissed, whose words `text` exactly is. */
-	getIdenticalSuggestion(session: URI, text: string): string | undefined;
 	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
 	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;

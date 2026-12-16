@@ -114,7 +114,6 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
-			getIdenticalSuggestion(session: URI, text: string) { const s = this.current.get(session); return s?.text === text ? s.id : undefined; }
 			readonly requestedShows: string[] = [];
 			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
@@ -390,21 +389,6 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
-		test('a queued or steering message of exactly a reply\'s words is attributed to it before its send is accepted', () => {
-			const { resource, feeder, push } = setup();
-			push([suggestion('r')]);
-			assert.deepStrictEqual([feeder.attributionFor(resource, 'text r'), feeder.attributionFor(resource, 'text r please')], [{ id: 'r', identical: true }, undefined]);
-		});
-
-		test('exactly the suggestion\'s words, untaken, are reported applied only: an answer at once, a message through its take', () => {
-			const { resource, feeder, reports, suggestions, push } = setup();
-			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'Blue' }] } })]);
-			suggestions.submit.fire({ session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
-			push([suggestion('r')]);
-			suggestions.submit.fire({ session: resource, text: 'text r', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
-			assert.deepStrictEqual({ reports, take: feeder.attributionFor(resource, 'text r') }, { reports: [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }], take: { id: 'r', identical: true } });
-		});
-
 		test('an answer from a suggestion the runtime withdrew after its surface showed it is still reported accepted, then applied', () => {
 			const { resource, reports, suggestions, push } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
@@ -418,7 +402,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests'), { id: 'r', identical: true });
+			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined, 'exactly its words, untaken, are the user\'s own');
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });

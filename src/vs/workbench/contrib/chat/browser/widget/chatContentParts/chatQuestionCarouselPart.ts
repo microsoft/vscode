@@ -1614,10 +1614,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const updateSelection = (newIndex: number, byUser = true) => {
 			if (byUser) {
 				this._touched.add(question.id);
-				if (newIndex >= 0) {
-					// A pick replaces the custom answer: the words saved for the question are none.
-					this._answerClaim.value?.noteWords('', this.carousel.questions.indexOf(question));
-				}
 			}
 			paintSelection(newIndex);
 			// Update tracked state

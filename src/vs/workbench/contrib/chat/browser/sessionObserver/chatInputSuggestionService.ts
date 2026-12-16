@@ -51,18 +51,10 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	},
 });
 
-/** Words of a suggestion the user took into an answer, and the question of the carousel they answer. */
-interface ITakenWords {
-	readonly words: string;
-	readonly question?: number;
-}
-
 interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
 	accepted?: true;
-	/** By question of the carousel, or `undefined` for a single answer, the suggestion's words the user took into it: `undefined` once forgotten. */
-	readonly takes: Map<number | undefined, { readonly words: string; held?: boolean } | undefined>;
 	dismissed?: boolean;
 }
 
@@ -70,7 +62,6 @@ interface ISuggestionItem extends InlineCompletion {
 	readonly entry: IEntry;
 	readonly session: URI;
 	readonly answerRequestId?: string;
-	readonly answerWords?: ITakenWords;
 }
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
@@ -106,33 +97,14 @@ function completion(current: string, text: string): string {
 	return text;
 }
 
-/** Whether the composer still starts from the suggestion the user took: a prefix of it, or its first word. */
-function startsFrom(text: string, suggestion: string): boolean {
-	const [typed, suggested] = [norm(text), norm(suggestion)];
-	return !!typed.trim() && (suggested.startsWith(typed) || typed.split(' ')[0] === suggested.split(' ')[0]);
-}
-
-/** Whether a sent text is exactly a suggestion's, as the runtime compares them: case and all, with whitespace collapsed. */
-function sameText(text: string, suggestion: string): boolean {
-	const collapse = (s: string) => s.trim().replace(/\s+/g, ' ');
-	return collapse(text) === collapse(suggestion);
-}
-
-/** How an answer uses the suggestion: through what the user took or picked, or as exactly its words, untaken. */
-function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): 'accepted' | 'identical' | undefined {
-	type Uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options?: readonly IChatSuggestedOption[]) => boolean;
-	const picks: Uses = (q, picked, _typed, options = picked.map(label => ({ label }))) => suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l));
-	const sameWords: Uses = (q, _picked, typed) => !!q?.freeform?.trim() && sameText(typed, q.freeform);
+/** Whether an answer uses the suggestion: through what the user took, at face value, or a pick of the option it stars. */
+function answerUsesSuggestion(e: IEntry, selected: readonly string[], questions?: readonly { readonly selected: readonly string[]; readonly options?: readonly IChatSuggestedOption[] }[]): boolean {
+	const picks = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], options: readonly IChatSuggestedOption[] = picked.map(label => ({ label }))) => suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l));
 	const suggested = e.suggestion.answer;
-	// Taken words count only while an answer starts from them, as a send does from a reply taken in the composer, and a
-	// rejection with words taken as suggested only without feedback of the user's own.
-	const answered = (question: number | undefined) => question !== undefined && questions ? questions[question]?.words ?? '' : words;
-	const kept = !!e.accepted && (e.takes.size ? [...e.takes].some(([question, taken]) => !!taken && startsFrom(answered(question), taken.words)) : !(suggested?.decision === 'reject' && suggested.freeform?.trim() && words.trim()));
-	// Several questions are compared one by one: a pick or words one suggestion gives another question aren't its.
-	const any = (uses: Uses) => suggested?.questions && questions
-		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words, questions[i].options))
-		: [suggested, ...suggested?.questions ?? []].some(q => uses(q, selected, words, questions?.length === 1 ? questions[0].options : undefined));
-	return (kept || any(picks)) ? 'accepted' : any(sameWords) ? 'identical' : undefined;
+	// Several questions are compared one by one: a pick one suggestion gives another question isn't its.
+	return !!e.accepted || (suggested?.questions && questions
+		? suggested.questions.some((q, i) => !!questions[i] && picks(q, questions[i].selected, questions[i].options))
+		: [suggested, ...suggested?.questions ?? []].some(q => picks(q, selected, questions?.length === 1 ? questions[0].options : undefined)));
 }
 
 type AnswerKind = 'answer' | 'planDecision';
@@ -189,19 +161,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			store.add(w.inputEditor.onDidFocusEditorText(() => this.showIn(w)));
 			store.add(w.onDidShow(() => this.showIn(w)));
 			store.add(w.onDidChangeViewModel(() => this.syncWidget(w)));
-			store.add(w.inputEditor.onDidChangeModelContent(() => {
-				const session = w.input.boundSessionResource;
-				const text = w.inputEditor.getModel()?.getValue() ?? '';
-				const taken = session && this.taken.get(session);
-				if (session && taken && !startsFrom(text, taken.text)) {
-					this.taken.delete(session);
-				}
-				// A steer taken to edit, too, stops counting as sent once the input no longer starts from its words: no dismissal.
-				const steer = session && suggestedRequests.editingSuggestedRequest(session, w.input.inputUri);
-				if (steer && !startsFrom(text, steer.text)) {
-					suggestedRequests.resolveSuggestedRequest(steer.id, 'expired', { reason: 'cleared' });
-				}
-			}));
 			// Focus in any other editor stops every other editor's ghost text; bring it back here.
 			const controller = InlineCompletionsController.get(w.inputEditor);
 			if (controller) {
@@ -229,10 +188,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const entry = this.composerEntry(session);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			const taken = this.taken.get(session);
-			// A reply the user didn't take goes with the message only when the message is exactly its words.
-			const identical = this.getIdenticalSuggestion(session, text);
-			const fromSuggestion: IChatRequestSubmission['fromSuggestion'] = taken && this.taken.delete(session) ? { id: taken.id }
-				: identical !== undefined ? { id: identical, identical: true } : undefined;
+			const fromSuggestion: IChatRequestSubmission['fromSuggestion'] = taken !== undefined && this.taken.delete(session) ? { id: taken } : undefined;
 			this._onDidSubmitRequest.fire({ session, text, kind, ...(fromSuggestion ? { fromSuggestion } : {}) });
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
@@ -256,7 +212,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	private readonly widgetListeners = this._register(new DisposableMap<IChatWidget>());
 	/** The composer reply each session's user took with Tab: a send from the composer is credited to it, also after it is withdrawn. */
-	private readonly taken = new ResourceMap<{ readonly id: string; readonly text: string }>();
+	private readonly taken = new ResourceMap<string>();
 
 	private composerEntry(session: URI): IEntry | undefined {
 		const entry = this.entries.get(session);
@@ -320,7 +276,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		if (suggestion) {
-			this.entries.set(session, { suggestion, shown: false, takes: new Map(), ...(suggestion.taken ? { accepted: true } : {}) });
+			this.entries.set(session, { suggestion, shown: false, ...(suggestion.taken ? { accepted: true } : {}) });
 		} else {
 			this.entries.delete(session);
 		}
@@ -338,12 +294,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	getTakenSuggestion(session: URI): string | undefined {
-		return this.taken.get(session)?.id;
-	}
-
-	getIdenticalSuggestion(session: URI, text: string): string | undefined {
-		const entry = this.composerEntry(session);
-		return entry && !entry.dismissed && sameText(text, suggestionText(entry.suggestion)) ? entry.suggestion.id : undefined;
+		return this.taken.get(session);
 	}
 
 	showRequested(session: URI, id: string): boolean {
@@ -442,26 +393,23 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return {
 			get answer() { return entryForSurface()?.suggestion.answer; },
 			onDidChangeAnswer,
-			reportInteraction: (state, words) => {
+			reportInteraction: state => {
 				const entry = entryForSurface();
 				if (entry) {
 					target.shown = entry;
-					if (words !== undefined) {
-						entry.takes.set(undefined, { words });
-					}
 					this.reportInteraction(session, entry, state);
 				}
 			},
-			submit: (selected, words, questions, asSuggested) => {
+			submit: (selected, words, questions) => {
 				if (!active.has(target)) {
 					return;
 				}
 				const entry = entryForSurface();
-				const used = entry && (answerUsesSuggestion(entry, selected, words, questions) ?? (asSuggested ? 'identical' : undefined));
+				const used = entry && answerUsesSuggestion(entry, selected, questions);
 				dispose();
 				this._onDidSubmitRequest.fire({
 					session, requestId, text: [selected.join(', '), words].filter(Boolean).join(' — '), kind,
-					...(entry && used ? { fromSuggestion: { id: entry.suggestion.id, ...(used === 'identical' ? { identical: true } : {}) } } : {}),
+					...(entry && used ? { fromSuggestion: { id: entry.suggestion.id } } : {}),
 				});
 				if (entry && this.entries.get(session) === entry) {
 					this.entries.delete(session);
@@ -474,15 +422,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				}
 				const box = { session, requestId, index, count };
 				this.answerBoxes.set(model, box);
-				const listener = model.onDidChangeContent(() => this.holdTake(entryForSurface(), index, model.getValue()));
 				return toDisposable(() => {
-					listener.dispose();
 					if (this.answerBoxes.get(model) === box) {
 						this.answerBoxes.delete(model);
 					}
 				});
 			},
-			noteWords: (words, index) => this.holdTake(entryForSurface(), index, words),
 			focusAnswer: (index, focused = true) => {
 				if (requestId !== undefined && active.has(target) && (focused || this.focusedAnswers.get(session)?.question === index)) {
 					this.setFocusedAnswer(session, requestId, focused ? index : undefined);
@@ -490,16 +435,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			},
 			dispose,
 		};
-	}
-
-	/** Keeps a take while its answer starts from its words, as the composer keeps a taken reply, and forgets it for good once it doesn't. */
-	private holdTake(entry: IEntry | undefined, question: number | undefined, text: string): void {
-		const take = entry?.takes.get(question);
-		if (take && startsFrom(text, take.words)) {
-			take.held = true;
-		} else if (take?.held) {
-			entry?.takes.set(question, undefined);
-		}
 	}
 
 	/** A suggestion is reported shown once, and accepted each time the user takes it. */
@@ -553,7 +488,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			range: new Range(1, 1, end.lineNumber, end.column),
 			entry,
 			session,
-			...(question ? { answerRequestId: question.requestId, answerWords: { words: text, question: question.index } } : {}),
+			...(question ? { answerRequestId: question.requestId } : {}),
 		};
 		return { items: [item], enableForwardStability: true };
 	}
@@ -588,9 +523,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const e = this.currentEntry(item);
 		if (e) {
 			if (!item.answerRequestId) {
-				this.taken.set(item.session, { id: e.suggestion.id, text: suggestionText(e.suggestion) });
-			} else if (item.answerWords) {
-				e.takes.set(item.answerWords.question, { words: item.answerWords.words });
+				this.taken.set(item.session, e.suggestion.id);
 			}
 			this.reportInteraction(item.session, e, 'accepted');
 		}
