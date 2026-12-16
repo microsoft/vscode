@@ -97,9 +97,17 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 					promiseSource.resolve(ignoreSet.has(path) ? GitIgnoreDecorationProvider.Decoration : undefined);
 				}
 			}, err => {
-				if (err.gitErrorCode !== GitErrorCodes.IsInSubmodule) {
-					console.error(err);
+				if (err.gitErrorCode === GitErrorCodes.IsInSubmodule) {
+					// Git refuses the whole batch when a path is inside a submodule (the
+					// parent repository may not know its submodules yet): leave the
+					// paths undecorated instead of failing the decoration request
+					for (const [, promiseSource] of item.queue.entries()) {
+						promiseSource.resolve(undefined);
+					}
+					return;
 				}
+
+				console.error(err);
 
 				for (const [, promiseSource] of item.queue.entries()) {
 					promiseSource.reject(err);

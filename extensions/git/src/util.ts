@@ -510,6 +510,9 @@ export class PromiseSource<T> {
 	reject(err: any): void {
 		if (!this._promise) {
 			this._promise = Promise.reject(err);
+			// Callers that already wait receive the error through the event, so
+			// the stored promise must not be reported as an unhandled rejection
+			this._promise.catch(() => { });
 			this._onDidComplete.fire({ success: false, err });
 		}
 	}
