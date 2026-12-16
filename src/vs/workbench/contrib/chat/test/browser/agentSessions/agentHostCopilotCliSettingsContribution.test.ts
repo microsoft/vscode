@@ -14,7 +14,7 @@ import { IAgentHostEnablementService } from '../../../../../../platform/agentHos
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostDefaultUrlAllowRulesConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, TERMINAL_AUTO_APPROVE_SETTING_ID, TERMINAL_IGNORE_DEFAULT_AUTO_APPROVE_RULES_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotLocalIndexEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheVariantSettingId, CopilotCompactionAtRunEndEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotIndexedSearchEnabledSettingId, CopilotLocalIndexEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { ClientAnnotationsAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { ConfigPropertySchema, RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -113,7 +113,8 @@ function makeRootStateWithSchema(properties: Record<string, ConfigPropertySchema
 const fullSchema: Record<string, ConfigPropertySchema> = {
 	[CopilotCliConfigKey.CopilotSdkLogLevel]: { type: 'string', title: 'Copilot SDK Log Level' },
 	[CopilotCliConfigKey.Opus48Prompt]: { type: 'boolean', title: 'Opus 4.8 Agent Prompt' },
-	[CopilotCliConfigKey.AdaptivePromptCache]: { type: 'boolean', title: 'Adaptive Prompt Cache' },
+	[CopilotCliConfigKey.AdaptivePromptCacheVariant]: { type: 'string', title: 'Adaptive Prompt Cache Variant' },
+	[CopilotCliConfigKey.CompactionAtRunEnd]: { type: 'boolean', title: 'Compaction at Run End' },
 	[CopilotCliConfigKey.ContextManagementVariant]: { type: 'string', title: 'Context Management Variant' },
 	[CopilotCliConfigKey.HydraFusionHistoryScoring]: { type: 'boolean', title: 'HydraFusion History Scoring' },
 	[CopilotCliConfigKey.SecurityReviewSecretDetection]: { type: 'boolean', title: 'Security Review Secret Detection' },
@@ -121,6 +122,7 @@ const fullSchema: Record<string, ConfigPropertySchema> = {
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: { type: 'boolean', title: 'Progress Updates Prompt' },
 	[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: { type: 'boolean', title: 'Progress Updates Prompt Default Control' },
 	[CopilotCliConfigKey.ClaudeAdvisor]: { type: 'boolean', title: 'Claude Advisor Tool' },
+	[CopilotCliConfigKey.IndexedSearch]: { type: 'boolean', title: 'Indexed Search' },
 	[CopilotCliConfigKey.SearchSubagent]: { type: 'boolean', title: 'Search Subagent' },
 	[CopilotCliConfigKey.SearchSubagentGrepNudge]: { type: 'boolean', title: 'Search Subagent Grep Nudge' },
 	[CopilotCliConfigKey.SearchSubagentModel]: { type: 'string', title: 'Search Subagent Model' },
@@ -438,13 +440,15 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		const { agentHostService } = setup(disposables, {
 			[AgentHostCopilotSdkLogLevelSettingId]: 'trace',
 			[AgentHostOpus48PromptEnabledSettingId]: true,
-			[CopilotAdaptivePromptCacheEnabledSettingId]: true,
+			[CopilotAdaptivePromptCacheVariantSettingId]: ' ttl_select_refresh ',
+			[CopilotCompactionAtRunEndEnabledSettingId]: true,
 			[CopilotContextManagementVariantSettingId]: ' 300k ',
 			[CopilotHydraFusionHistoryScoringEnabledSettingId]: true,
 			[CopilotSecurityReviewSecretDetectionEnabledSettingId]: true,
 			[CopilotCodeReviewAgentEnabledSettingId]: true,
 			[AgentHostCopilotProgressUpdatesPromptSettingId]: true,
 			[CopilotClaudeAdvisorEnabledSettingId]: true,
+			[CopilotIndexedSearchEnabledSettingId]: false,
 			[CopilotSearchSubagentEnabledSettingId]: true,
 			[CopilotSearchSubagentGrepNudgeSettingId]: true,
 			[CopilotSearchSubagentModelSettingId]: 'gpt-5',
@@ -463,12 +467,13 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 
 		// The shared forwarder dispatches one RootConfigChanged per key; merge them
 		// and assert the full forwarded set (order-independent).
-		assert.strictEqual(agentHostService.dispatchedActions.length, 25);
+		assert.strictEqual(agentHostService.dispatchedActions.length, 27);
 		const merged = Object.assign({}, ...agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config));
 		assert.deepStrictEqual(merged, {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
 			[CopilotCliConfigKey.Opus48Prompt]: true,
-			[CopilotCliConfigKey.AdaptivePromptCache]: true,
+			[CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select_refresh',
+			[CopilotCliConfigKey.CompactionAtRunEnd]: true,
 			[CopilotCliConfigKey.ContextManagementVariant]: '300k',
 			[CopilotCliConfigKey.HydraFusionHistoryScoring]: true,
 			[CopilotCliConfigKey.SecurityReviewSecretDetection]: true,
@@ -476,6 +481,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.ProgressUpdatesPrompt]: true,
 			[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: false,
 			[CopilotCliConfigKey.ClaudeAdvisor]: true,
+			[CopilotCliConfigKey.IndexedSearch]: false,
 			[CopilotCliConfigKey.SearchSubagent]: true,
 			[CopilotCliConfigKey.SearchSubagentGrepNudge]: true,
 			[CopilotCliConfigKey.SearchSubagentModel]: 'gpt-5',
@@ -667,6 +673,31 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		]);
 	});
 
+	test('forwards the indexed search default and subsequent setting changes', async () => {
+		const { agentHostService, configurationService } = setup(disposables, {});
+		agentHostService.setRootState(makeRootStateWithSchema({
+			[CopilotCliConfigKey.IndexedSearch]: fullSchema[CopilotCliConfigKey.IndexedSearch],
+		}));
+		await flush();
+
+		for (const value of [false, true]) {
+			await configurationService.setUserConfiguration(CopilotIndexedSearchEnabledSettingId, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([CopilotIndexedSearchEnabledSettingId]),
+				change: { keys: [CopilotIndexedSearchEnabledSettingId], overrides: [] },
+				affectsConfiguration: key => key === CopilotIndexedSearchEnabledSettingId,
+			});
+			await flush();
+		}
+
+		assert.deepStrictEqual(agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config), [
+			{ [CopilotCliConfigKey.IndexedSearch]: true },
+			{ [CopilotCliConfigKey.IndexedSearch]: false },
+			{ [CopilotCliConfigKey.IndexedSearch]: true },
+		]);
+	});
+
 	test('forwards search and Explore defaults and subsequent setting changes independently', async () => {
 		const { agentHostService, configurationService } = setup(disposables, {});
 		agentHostService.setRootState(makeRootStateWithSchema({
@@ -843,7 +874,8 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		agentHostService.setRootState(makeRootStateWithSchema(fullSchema, {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
 			[CopilotCliConfigKey.Opus48Prompt]: true,
-			[CopilotCliConfigKey.AdaptivePromptCache]: false,
+			[CopilotCliConfigKey.AdaptivePromptCacheVariant]: '',
+			[CopilotCliConfigKey.CompactionAtRunEnd]: false,
 			[CopilotCliConfigKey.ContextManagementVariant]: '',
 			[CopilotCliConfigKey.HydraFusionHistoryScoring]: false,
 			[CopilotCliConfigKey.SecurityReviewSecretDetection]: false,
@@ -851,6 +883,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.ProgressUpdatesPrompt]: false,
 			[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: true,
 			[CopilotCliConfigKey.ClaudeAdvisor]: false,
+			[CopilotCliConfigKey.IndexedSearch]: true,
 			[CopilotCliConfigKey.SearchSubagent]: false,
 			[CopilotCliConfigKey.SearchSubagentGrepNudge]: false,
 			[CopilotCliConfigKey.SearchSubagentModel]: '',

@@ -29,7 +29,7 @@ import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from '
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
-import type { IAgentHostCustomChannelProvider, IAgentHostCustomChannelSubscription } from './agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelProvider, IAgentHostConnectionChannelSubscription } from './agentHostConnectionChannel.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.js';
@@ -42,14 +42,15 @@ import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSa
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { AutomationCapabilities, InitializeResult } from './state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from './state/protocol/channels-changeset/commands.js';
+import type { CreateSearchParams, CreateSearchResult } from './state/protocol/channels-search/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from './state/protocol/channels-automation/commands.js';
+import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, ProtocolActionEnvelope, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
+import type { ContentEncoding, CreateModelResponseParams, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult } from './state/sessionProtocol.js';
+import { ComponentToState, StateComponents, type ModelResponseCompletedLifecycleState, type ModelResponseState, type RootState, type Snapshot } from './state/sessionState.js';
 import type { AutomationEntry } from './state/protocol/channels-automation/state.js';
-import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
-import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
-import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
 import type { ModelSourceRegistration } from './state/protocol/state.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
-import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
+import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions, type AgentModelResponseOutputAction } from './agent.js';
 
 // ---- Provider-model re-exports (compatibility) ------------------------------
 // New provider code imports these from agent.ts.
@@ -202,6 +203,9 @@ export const AgentHostAgentOrchestrationLimitsSettingId = 'chat.agentHost.agentO
 
 /** Configuration key controlling whether agents can choose a model's reasoning effort and context size when they create a session, and how they find the models. */
 export const AgentHostSessionModelOptionsSettingId = 'chat.agentHost.sessionModelOptions';
+
+/** Configuration key controlling user-confirmed custom-agent handoffs. */
+export const AgentHostHandoffsEnabledSettingId = 'chat.agentHost.handoffs.enabled';
 
 /** Configuration key gating the artifact tools and their agent instruction. */
 export const ArtifactToolsSettingId = 'chat.artifactTools.enabled';
@@ -1207,8 +1211,8 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	/** Serves custom channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`. */
-	readonly customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
+	/** Serves connection channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`: each one to a single client connection, outside the replicated state. */
+	readonly connectionChannels?: ReadonlyMap<string, IAgentHostConnectionChannelProvider>;
 	/**
 	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
 	 * one of `workspaceFiles` (host URI space), persists that and publishes it to every client. The sessions keep their
@@ -1224,6 +1228,14 @@ export interface IAgentService {
 	 * supports decisions.
 	 */
 	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
+	/**
+	 * Checks a `createModelResponse` call against its provider and model, and returns how to run it once its client
+	 * subscribes. Synchronous, so the protocol server reserves the channel before it handles any later message. Called
+	 * in the host process only.
+	 *
+	 * @throws {@link ProtocolError} with `ProviderNotFound`, `InvalidParams` or `PermissionDenied` when the call is refused.
+	 */
+	createModelResponse?(params: CreateModelResponseParams): IAgentModelResponseRun;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
 	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
 	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
@@ -1416,10 +1428,10 @@ export interface IAgentService {
 	 * request cancelled during asynchronous resolution cannot pin the resource.
 	 * Callers must distinguish lost subscription ownership from a missing resource.
 	 */
-	subscribe(resource: URI, clientId: string, isActive?: () => boolean, credentials?: IAgentHostCredentialSource, telemetryContext?: IAgentHostSessionSubscribeTelemetryContext): Promise<IStateSnapshot>;
+	subscribe(resource: URI, clientId: string, isActive?: () => boolean, credentials?: IAgentHostCredentialSource, telemetryContext?: IAgentHostSessionSubscribeTelemetryContext): Promise<Snapshot>;
 
 	/** Reads current resident state without restoring it or changing subscription ownership. */
-	getSnapshot(resource: string): IStateSnapshot | undefined;
+	getSnapshot(resource: string): Snapshot | undefined;
 
 	/**
 	 * Counterpart to {@link subscribe}. Drops `clientId` from the refcount
@@ -1442,7 +1454,7 @@ export interface IAgentService {
 	 * Clients use this alongside {@link subscribe} to keep their local
 	 * state in sync.
 	 */
-	readonly onDidAction: Event<ActionEnvelope>;
+	readonly onDidAction: Event<ProtocolActionEnvelope>;
 
 	/**
 	 * Fires when the server broadcasts an ephemeral notification
@@ -1526,6 +1538,12 @@ export interface IAgentService {
 	createResourceWatch(params: CreateResourceWatchParams): Promise<CreateResourceWatchResult>;
 
 	/**
+	 * Starts a search on the `ahp-search:` channel of `params`, which only `clientId` can then open by subscribing
+	 * to it. Throws a `ProtocolError` when the query is not valid or the channel is in use.
+	 */
+	createSearch(params: CreateSearchParams, clientId: string): void;
+
+	/**
 	 * Notify the agent service that a client subscribed to the given
 	 * `ahp-resource-watch:` channel so the per-watch refcount is bumped
 	 * (and the underlying {@link IFileService} watcher attached on the
@@ -1553,6 +1571,18 @@ export type AutomationOperationPrecondition = (automation: AutomationEntry, dele
 /** Options for {@link IAgentService.importSession}. Whether to reload a loaded chat is the host's decision. */
 export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver'>;
 
+/** A `createModelResponse` request; the connection chooses its channel. */
+export type IAgentModelResponseParams = Omit<CreateModelResponseParams, 'channel'>;
+
+/** A validated model response (see {@link IAgentService.createModelResponse}). */
+export interface IAgentModelResponseRun {
+	/**
+	 * Runs the model call, streaming its output through `onAction`, and resolves with the completed lifecycle.
+	 * Rejects with the failure the host reports in the failed lifecycle. Cancelling `token` stops the call.
+	 */
+	run(onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState>;
+}
+
 /**
  * Consumer-facing connection to an agent host. Session handlers, terminal
  * contributions, and other features program against this interface.
@@ -1566,14 +1596,29 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;
-	/** Subscribes to a channel the host serves with a scheme of its own, listed in `InitializeResult._meta['vscode.customChannels']`. */
-	subscribeCustomChannel?(channel: string): IAgentHostCustomChannelSubscription;
+	/**
+	 * Subscribes to a connection channel: one the host serves to this connection alone, such as an `ahp-search:`
+	 * channel, or an implementation-defined `x-` scheme listed in `InitializeResult._meta['vscode.customChannels']`.
+	 */
+	subscribeConnectionChannel?(channel: string): IAgentHostConnectionChannelSubscription;
+	/**
+	 * Starts a search on the host's `channel` (an `ahp-search:` URI), which the caller then serves through
+	 * {@link subscribeConnectionChannel}. Only call it when `InitializeResult.search` lists the query's target kinds.
+	 */
+	createSearch?(params: CreateSearchParams): Promise<CreateSearchResult>;
 
 	/** Optional provider-owned management APIs; unsupported hosts remain read-only. */
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	/** Opens a private, non-resumable stream in the connected host's network. */
 	openTcpConnection?(target: { host: string; port: number }): Promise<IAgentHostTcpConnection>;
+	/**
+	 * Runs one model call outside any chat (AHP `createModelResponse`) and resolves with the response's final state.
+	 * Only name a model whose `modelResponses` the host advertises. `onDidChange` receives each state as the response
+	 * streams. Cancelling `token` unsubscribes, which cancels the call. Rejects when the host refuses the call, or when
+	 * the connection is lost before the response finishes: a model response never survives its connection.
+	 */
+	createModelResponse?(params: IAgentModelResponseParams, token: CancellationToken, onDidChange?: (state: ModelResponseState) => void): Promise<ModelResponseState>;
 
 	readonly connectionAvailable?: IObservable<boolean>;
 	readonly artifactIntegrationTransport?: IArtifactIntegrationTransport;

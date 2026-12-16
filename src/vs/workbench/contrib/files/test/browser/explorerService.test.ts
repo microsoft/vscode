@@ -12,12 +12,13 @@ import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/com
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { dirname, extUriIgnorePathCase, joinPath } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { IBulkEditService, ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { FileChangesEvent, FileChangeType, FileOperation, FileOperationEvent } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileChangeType, FileOperation, FileOperationEvent, IResolveFileOptions } from '../../../../../platform/files/common/files.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { Progress } from '../../../../../platform/progress/common/progress.js';
@@ -30,8 +31,8 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { createFileStat, NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
 import { IExplorerView } from '../../browser/files.js';
-import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
-import { SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../../common/files.js';
+import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { SESSIONS_FILES_VIEW_ID, SortOrder, VIEW_ID } from '../../common/files.js';
 import { BulkFileEdits } from '../../../bulkEdit/browser/bulkFileEdits.js';
 
 suite('Files - ExplorerService', () => {
@@ -45,6 +46,7 @@ suite('Files - ExplorerService', () => {
 	let calls: string[];
 	let visibilityChecks: string[];
 	let focusDuringRender: boolean;
+	let failToStartEditing: boolean;
 
 	const editableData: IEditableData = {
 		validationMessage: () => null,
@@ -56,6 +58,7 @@ suite('Files - ExplorerService', () => {
 		contextItems = [];
 		visibilityChecks = [];
 		focusDuringRender = false;
+		failToStartEditing = false;
 		focusChanged = store.add(new Emitter<boolean>());
 		fileService = store.add(new TestFileService());
 		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
@@ -69,6 +72,9 @@ suite('Files - ExplorerService', () => {
 		explorerService.registerView(new class extends mock<IExplorerView>() {
 			override async setEditable(_stat: ExplorerItem, isEditing: boolean): Promise<void> {
 				calls.push(isEditing ? 'start editing' : 'finish editing');
+				if (isEditing && failToStartEditing) {
+					throw new Error('Data tree node not found');
+				}
 				if (isEditing && focusDuringRender) {
 					focusChanged.fire(true);
 				}
@@ -726,8 +732,66 @@ suite('Files - ExplorerService', () => {
 		});
 	});
 
-	test('excludes new item placeholders from the context of commands', () => {
-		contextItems = [item, file];
+	test('cancels the edit session when the view fails to start editing', async () => {
+		const root = explorerService.roots[0];
+		const finished: { value: string; success: boolean }[] = [];
+		failToStartEditing = true;
+		await explorerService.setEditable(item, {
+			validationMessage: () => null,
+			onFinish: async (value, success) => {
+				finished.push({ value, success });
+				root.removeChild(item);
+				await explorerService.setEditable(item, null);
+			},
+		});
+
+		assert.deepStrictEqual({ finished, calls, editing: explorerService.isEditable(undefined), children: [...root.children.keys()] }, {
+			finished: [{ value: '', success: false }],
+			calls: ['start editing', 'finish editing'],
+			editing: false,
+			children: [],
+		});
+	});
+
+	test('reveals files below an explicitly expanded large folder without bypassing limits on its children', async () => {
+		const root = explorerService.roots[0];
+		const config = new TestConfigurationService({ explorer: { fileNesting: { enabled: false } } });
+		const large = new ExplorerItem(joinPath(root.resource, 'large'), fileService, config, NullFilesConfigurationService, root, true);
+		root.addChild(large);
+		const nested = joinPath(large.resource, 'nested');
+		const oversized = joinPath(large.resource, 'oversized');
+		const target = joinPath(nested, 'file.txt');
+		fileService.resolve = async (resource: URI, options?: IResolveFileOptions) => {
+			if (extUriIgnorePathCase.isEqual(resource, nested)) {
+				return createFileStat(resource, false, false, true, false, [{ resource: target }]);
+			}
+			if (options?.maxChildren !== undefined) {
+				return { ...createFileStat(resource, false, false, true), childrenLimitExceeded: true };
+			}
+			return createFileStat(resource, false, false, true, false, [nested, oversized].map(resource => ({ resource, isFile: false, isDirectory: true })));
+		};
+		const selected: URI[] = [];
+		explorerService.registerView(new class extends mock<IExplorerView>() {
+			override async refresh(): Promise<void> { }
+			override async selectResource(resource: URI | undefined): Promise<void> {
+				if (resource) {
+					selected.push(resource);
+				}
+			}
+		});
+
+		await large.fetchChildren(SortOrder.Default);
+		assert.ok(large.allowLargeFolder());
+		await large.fetchChildren(SortOrder.Default);
+		await explorerService.select(target, true);
+		await explorerService.select(joinPath(oversized, 'hidden.txt'), 'force');
+
+		assert.deepStrictEqual({ selected, guarded: large.getChild('oversized')?.childrenLimitExceeded }, { selected: [target], guarded: true });
+	});
+
+	test('excludes new item and large folder placeholders from the context of commands', () => {
+		const warning = new LargeFolderExplorerItem(fileService, new TestConfigurationService(), NullFilesConfigurationService, explorerService.roots[0]);
+		contextItems = [item, file, warning];
 		// A nesting pattern such as `"file.txt": "*"` also nests the placeholder, which has an empty name
 		file.nestedChildren = [item];
 

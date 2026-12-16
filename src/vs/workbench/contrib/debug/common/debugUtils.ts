@@ -50,8 +50,13 @@ export function filterExceptionsFromTelemetry<T extends { [key: string]: unknown
 }
 
 
+/**
+ * Whether stopping the session should default to disconnecting rather than
+ * terminating. Sessions in a `stopAll` compound stop the whole compound, so
+ * they default to stop.
+ */
 export function isSessionAttach(session: IDebugSession): boolean {
-	return session.configuration.request === 'attach' && !getExtensionHostDebugSession(session) && (!session.parentSession || isSessionAttach(session.parentSession));
+	return session.configuration.request === 'attach' && !session.compoundRoot && !getExtensionHostDebugSession(session) && (!session.parentSession || isSessionAttach(session.parentSession));
 }
 
 /**

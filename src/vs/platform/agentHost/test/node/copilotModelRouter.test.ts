@@ -606,6 +606,23 @@ suite('CopilotModelRouter', () => {
 		});
 	});
 
+	test('keeps the model without asking for a follow-up that only tells the agent to carry on', async () => {
+		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
+		const asks = async (text: string) => {
+			const before = picker.requests.length;
+			await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('switching: auto\n'), text, models, previousTurns: [routedTurn({ router: 'daily', chosenModel: 'haiku' })], picker });
+			return picker.requests.length > before;
+		};
+		const messages = ['ok', 'Try now.', 'try again', 'confirm', 'keep going', 'ok, keep going', 'cool do it', 'yes please', 'OK try again please!', 'try now with the new token', 'confirm the fix works', 'ok so what is next?', 'please'];
+		const asked: string[] = [];
+		for (const message of messages) {
+			if (await asks(message)) {
+				asked.push(message);
+			}
+		}
+		assert.deepStrictEqual(asked, ['try now with the new token', 'confirm the fix works', 'ok so what is next?', 'please']);
+	});
+
 	test('picks a named route by name, even when two run on the same model, and keeps it for the chat', async () => {
 		const content = 'version: 1\ndescription: Test.\neffort: off\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: Fixing.\n';
 		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };

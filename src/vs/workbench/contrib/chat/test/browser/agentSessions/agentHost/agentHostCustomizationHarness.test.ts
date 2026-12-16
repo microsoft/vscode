@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -266,6 +267,110 @@ suite('AgentHostCustomizationHarness', () => {
 			beforeConnected: [undefined, undefined, undefined],
 			afterConnected: { marketplaces: true, catalogSearch: false, mcpInstallTargets: 0 },
 			calls: [['docs', null, 'repository'], ['docs', false, 'global']],
+		});
+	});
+
+	test('shows the requested plugin enablement until the host has applied it to the chat', async () => {
+		const onDidChange = disposables.add(new Emitter<void>());
+		const applied = new DeferredPromise<void>();
+		let installations: IAgentPluginInstallation[] = [inheritedPlugin];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = onDidChange.event;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installations;
+			}
+			override async setPluginInstallationEnabled(_sessionResource: URI, _installation: IAgentPluginUninstallRequest, enabled: boolean | null) {
+				// The host saves the change and reports it before the chat's plugins reload.
+				installations = [{ ...inheritedPlugin, enabled: enabled ?? undefined }];
+				onDidChange.fire();
+				await applied.p;
+				installations = [{ ...inheritedPlugin, enabled: enabled ?? undefined, effectiveEnabled: enabled ?? undefined }];
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
+		const enablement = () => plugins.plugins.get().items.map(plugin => plugin.enablement);
+
+		const change = plugins.setEnabled('docs@awesome', 'global', false);
+		// Lets the inventory reload that the host's change report started complete.
+		await timeout(0);
+		const whileApplying = enablement();
+		applied.complete();
+		await change;
+		const afterApplied = enablement();
+		reference.dispose();
+
+		assert.deepStrictEqual({ whileApplying, afterApplied }, {
+			whileApplying: [{ effective: false, global: false, workspace: null }],
+			afterApplied: [{ effective: false, global: false, workspace: null }],
+		});
+	});
+
+	test('keeps overlapping enablement changes of a plugin until the host has completed all of them, and shows what the host applied when a change fails', async () => {
+		const requests = [new DeferredPromise<void>(), new DeferredPromise<void>()];
+		let installations: IAgentPluginInstallation[] = [{ ...inheritedPlugin, repositoryEnabled: true }];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installations;
+			}
+			override setPluginInstallationEnabled() {
+				return requests.shift()!.p;
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
+		const enablement = () => plugins.plugins.get().items.map(plugin => plugin.enablement);
+		const [removeOverride, disable] = requests;
+
+		// Removes the workspace override, then disables the plugin globally before the host has applied the first change.
+		const removingOverride = plugins.setEnabled('docs@awesome', 'workspace', null);
+		const disabling = plugins.setEnabled('docs@awesome', 'global', false);
+		const whileApplying = enablement();
+		// The host completes the global change first, while the chat still has the workspace override.
+		installations = [{ ...inheritedPlugin, enabled: false, repositoryEnabled: true }];
+		disable.complete();
+		await disabling;
+		const afterGlobalChange = enablement();
+		// The chat applied the workspace change, but reloading another chat failed.
+		installations = [{ ...inheritedPlugin, enabled: false, effectiveEnabled: false, repositoryEnabled: null }];
+		removeOverride.error(new Error('Could not reload plugins in all active chats'));
+		await assert.rejects(removingOverride);
+		const afterFailure = enablement();
+		reference.dispose();
+
+		assert.deepStrictEqual({ whileApplying, afterGlobalChange, afterFailure }, {
+			whileApplying: [{ effective: false, global: false, workspace: null }],
+			afterGlobalChange: [{ effective: false, global: false, workspace: null }],
+			afterFailure: [{ effective: false, global: false, workspace: null }],
 		});
 	});
 

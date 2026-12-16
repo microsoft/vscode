@@ -43,13 +43,13 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/6eae698ca25739514cb95bb71c4f6973e938a83a5f4e3dee7153c4c3a646c54b)
 
 #### chat/widget/chatWidget/PendingMessages/Queued/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/a04677bc38f81c7a945a090c758a9fc87d2c0e06c601c9eb50b275534f294614)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/b380a8087857c140480ed4b355c681518ed712c0442dc4d2632a3d9a68422c4d)
 
 #### chat/widget/chatWidget/PendingMessages/Steering/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/03b0a2b0bbb0f4c8bb71b03e9e89f40ec638856278b4cfbc9b3b0ecd5bbd0f7e)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/2477ccbf853f6f47f8cf18135888586307337656054d3ca8c6e53a551234e390)
 
 #### chat/widget/chatWidget/PendingMessages/SystemNotification/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/851c4fa26ce8a35c59be03597c623c839722086a951721c065e7d159a791dce4)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/6c1ec48ed48b6536aaf5992197724fd926e1d2726f507aa36e0d71bf7b696941)
 
 #### comments/commentTree/CommentTreeMetadataZoomed/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/6d5495edd4ecfab4d2f0e0ee8788176703ca726388ac1b9e683514c99de21d7a)
@@ -208,10 +208,10 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/26bd37fd1cb0136ebdac12510bfb1d865014fcb786a6ecc4210eb104fa70b04d)
 
 #### sessions/sessionsList/SessionsList_LightweightNewButton/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/d495dbe3e4b8500c79b2e452da0f9eede791c2e8f017173287852a512782f6dd)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/9f67b697cded317ba1f7d6de99ed05cfc069e0db86cdbad30f8ec1e802bd5559)
 
 #### sessions/sessionsList/SessionsList_LightweightNewButtonWithKeybindingBackground/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/f5d96de51bda242517b39c4ccbe0463f90781977880ad6fe1349551ca940572f)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/9372b64fda0c8263cac61c24cd56c5ed8591f5db3287683dc48292a738f9e513)
 
 #### sessions/sessionsList/SessionsList_NarrowHoverToolbar/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c48b6d52df48347f297b2d285bd522546f6c6c184e237d3d5342ff946fa31169)

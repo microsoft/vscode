@@ -220,7 +220,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 			kind: 'counts',
 			heading: '8 nested sessions',
 			rows: [
-				{ status: SessionStatus.NeedsInput, isRead: true, label: '2 inputs needed' },
+				{ status: SessionStatus.NeedsInput, isRead: true, label: '2 needs input' },
 				{ status: SessionStatus.Error, isRead: true, label: '1 failed' },
 				{ status: SessionStatus.Completed, isRead: false, label: '3 ready to review' },
 				{ status: SessionStatus.InProgress, isRead: true, label: '2 working' },

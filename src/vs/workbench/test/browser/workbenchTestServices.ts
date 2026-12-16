@@ -409,7 +409,7 @@ export function workbenchInstantiationService(
 	instantiationService.stub(IChatThinkingTitleService, { getCachedTitle: () => undefined, generateTitle: async () => undefined });
 	instantiationService.stub(IChatSessionAttentionService, { onDidChangeAttention: Event.None, getAttention: () => undefined });
 	instantiationService.stub(IChatSuggestedRequestService, disposables.add(new ChatSuggestedRequestService()));
-	instantiationService.stub(IChatInputSuggestionService, { claimAnswerSurface: () => ({ answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }), getFocusedAnswer: () => undefined, onDidChangeFocusedAnswer: Event.None });
+	instantiationService.stub(IChatInputSuggestionService, { claimAnswerSurface: () => ({ answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, noteWords: () => { }, focusAnswer: () => { }, dispose: () => { } }), getFocusedAnswer: () => undefined, onDidChangeFocusedAnswer: Event.None });
 	instantiationService.stub(IChatRequestOriginService, disposables.add(new ChatRequestOriginService()));
 	instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResourceIdentity: () => undefined, connections: [], onDidChangeConnections: Event.None, getConnectionByAddress: () => undefined });
 	instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
@@ -948,6 +948,7 @@ export class TestEditorGroupsService implements IEditorGroupsService {
 	readonly onDidChangeGroupIndex: Event<IEditorGroup> = Event.None;
 	readonly onDidChangeGroupLabel: Event<IEditorGroup> = Event.None;
 	readonly onDidChangeGroupLocked: Event<IEditorGroup> = Event.None;
+	readonly onWillChangeGroupMaximized: Event<boolean> = Event.None;
 	readonly onDidChangeGroupMaximized: Event<boolean> = Event.None;
 	readonly onDidFocus: Event<void> = Event.None;
 	readonly onDidLayout: Event<IDimension> = Event.None;

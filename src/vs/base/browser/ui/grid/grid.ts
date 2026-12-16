@@ -291,6 +291,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 	private didLayout = false;
 
+	readonly onWillChangeViewMaximized: Event<boolean>;
 	readonly onDidChangeViewMaximized: Event<boolean>;
 	/**
 	 * Create a new {@link Grid}. A grid must *always* have a view
@@ -317,6 +318,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 		this.onDidChange = this.gridview.onDidChange;
 		this.onDidScroll = this.gridview.onDidScroll;
+		this.onWillChangeViewMaximized = this.gridview.onWillChangeViewMaximized;
 		this.onDidChangeViewMaximized = this.gridview.onDidChangeViewMaximized;
 	}
 
