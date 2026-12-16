@@ -20,6 +20,8 @@ const nullViewModel: IViewModel = {
 	getSelectedExpression(): undefined { return undefined; },
 	setSelectedExpression(): void { },
 	updateViews(): void { },
+	valueFormat: undefined,
+	toggleHexValueFormat(): void { },
 	isMultiSessionView(): boolean { return false; },
 	onDidFocusSession: Event.None,
 	onDidFocusThread: Event.None,

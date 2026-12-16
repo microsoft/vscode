@@ -710,7 +710,11 @@ export class DebugSession implements IDebugSession {
 		}
 
 		const token = threadId ? this.getNewCancellationToken(threadId) : undefined;
-		return this.raw.variables({ variablesReference, filter, start, count }, token);
+		return this.raw.variables({ variablesReference, filter, start, count, format: this.valueFormat }, token);
+	}
+
+	private get valueFormat(): DebugProtocol.ValueFormat | undefined {
+		return this.capabilities.supportsValueFormattingOptions ? this.debugService.getViewModel().valueFormat : undefined;
 	}
 
 	evaluate(expression: string, frameId: number, context?: string, location?: { line: number; column: number; source: DebugProtocol.Source }): Promise<DebugProtocol.EvaluateResponse | undefined> {
@@ -718,7 +722,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'evaluate'));
 		}
 
-		return this.raw.evaluate({ expression, frameId, context, line: location?.line, column: location?.column, source: location?.source });
+		return this.raw.evaluate({ expression, frameId, context, line: location?.line, column: location?.column, source: location?.source, format: this.valueFormat });
 	}
 
 	async restartFrame(frameId: number, threadId: number): Promise<void> {
