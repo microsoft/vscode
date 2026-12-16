@@ -3577,6 +3577,24 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('persists session.usage_info as per-chat context usage, preserving unrelated metadata and ignoring subagent events', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables, { initialSessionMeta: { unrelated: true } });
+			const chatUri = session.chatUri.toString();
+			mockSession.fire('session.usage_info', { currentTokens: 120, tokenLimit: 1000, messagesLength: 3, conversationTokens: 100, systemTokens: 10, toolDefinitionsTokens: 10 });
+			mockSession.fire('session.usage_info', { currentTokens: 999, tokenLimit: 1000, messagesLength: 9 }, { agentId: 'subagent-1' });
+			await timeout(0);
+
+			assert.deepStrictEqual(signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.SessionMetaChanged ? [{
+				resource: signal.resource.toString(),
+				meta: signal.action._meta,
+				usage: readCopilotChatContextUsage({ _meta: signal.action._meta }, chatUri),
+			}] : []), [{
+				resource: session.launchOwner.toString(),
+				meta: withCopilotChatUsageInfo({ unrelated: true }, chatUri, { currentTokens: 120, tokenLimit: 1000, messagesLength: 3, conversationTokens: 100, systemTokens: 10, toolDefinitionsTokens: 10 }),
+				usage: { currentTokens: 120, tokenLimit: 1000, messagesLength: 3, conversationTokens: 100, systemTokens: 10, toolDefinitionsTokens: 10 },
+			}]);
+		});
+
 		test('clears the previous owner\'s per-chat context usage when the chat moves while idle', async () => {
 			const first = AgentSession.uri('copilot', 'owner-first');
 			const second = AgentSession.uri('copilot', 'owner-second');
