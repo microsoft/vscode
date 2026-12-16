@@ -46,31 +46,53 @@ export class SessionsListStateStorage {
 		return readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY)[sectionId];
 	}
 
-	readSectionCollapseState(): Record<string, boolean> {
-		return readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
-	}
-
-	writeSectionCollapseState(state: Record<string, boolean>): void {
-		writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
+	loadSectionCollapseState(): Map<string, boolean> {
+		return new Map(Object.entries(readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY)));
 	}
 
 	saveSectionCollapseState(sectionId: string, collapsed: boolean): void {
-		const state = this.readSectionCollapseState();
+		const state = readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
 		state[sectionId] = collapsed;
 		// The section's own state replaces one under a former key, such as from before its workspace file was renamed
 		for (const alias of this.getHeaderStateAliases(sectionId)) {
 			delete state[alias];
 		}
-		this.writeSectionCollapseState(state);
+		writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
 	}
 
 	saveBulkCollapseState(sectionIds: Iterable<string>, collapsed: boolean): void {
 		// Merge so that sections and groups the tree does not currently render keep their state.
-		const state = this.readSectionCollapseState();
+		const state = readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
 		for (const sectionId of sectionIds) {
 			state[sectionId] = collapsed;
 		}
-		this.writeSectionCollapseState(state);
+		writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
+	}
+
+	migrateSectionCollapseStateKeys(migrations: readonly { readonly from: string; readonly to: string; readonly collapsed: boolean }[]): void {
+		if (migrations.length === 0) {
+			return;
+		}
+		const state = readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
+		for (const migration of migrations) {
+			delete state[migration.from];
+			state[migration.to] = migration.collapsed;
+		}
+		writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
+	}
+
+	deleteSectionCollapseStates(predicate: (sectionId: string) => boolean): void {
+		const state = readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
+		let changed = false;
+		for (const sectionId of Object.keys(state)) {
+			if (predicate(sectionId)) {
+				delete state[sectionId];
+				changed = true;
+			}
+		}
+		if (changed) {
+			writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
+		}
 	}
 
 	// -- Session collapse persistence --

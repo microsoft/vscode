@@ -16,28 +16,38 @@ const SESSION_GROUP_EXPANSION_STATE_KEY = 'sessionsListControl.sessionGroupExpan
 suite('SessionsListStateStorage', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('reads saved collapse state, clears aliases on save, merges bulk saves, and removes empty storage', () => {
+	test('loads, saves, merges, migrates, and deletes section collapse state while removing empty storage', () => {
 		const storageService = store.add(new InMemoryStorageService());
-		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ modern: true, aliasA: true, untouched: false, bad: 'value' }), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ legacy: true, aliasA: true, untouched: false, bad: 'value' }), StorageScope.PROFILE, StorageTarget.USER);
 		const stateStorage = new SessionsListStateStorage(storageService, sectionId => sectionId === 'current' ? ['aliasA'] : []);
 
-		const saved = stateStorage.getSavedCollapseState('modern');
+		const initial = Object.fromEntries(stateStorage.loadSectionCollapseState());
+		const savedLegacy = stateStorage.getSavedCollapseState('legacy');
 		const savedBad = stateStorage.getSavedCollapseState('bad');
 
+		stateStorage.migrateSectionCollapseStateKeys([{ from: 'legacy', to: 'modern', collapsed: true }]);
+		const afterMigration = Object.fromEntries(stateStorage.loadSectionCollapseState());
+
 		stateStorage.saveSectionCollapseState('current', false);
-		const afterAliasCleanup = stateStorage.readSectionCollapseState();
+		const afterAliasCleanup = Object.fromEntries(stateStorage.loadSectionCollapseState());
 
 		stateStorage.saveBulkCollapseState(['modern', 'newSection'], true);
-		const afterBulkSave = stateStorage.readSectionCollapseState();
+		const afterBulkSave = Object.fromEntries(stateStorage.loadSectionCollapseState());
 
-		stateStorage.writeSectionCollapseState({});
+		stateStorage.deleteSectionCollapseStates(id => id !== 'untouched');
+		const afterPartialDelete = Object.fromEntries(stateStorage.loadSectionCollapseState());
+
+		stateStorage.deleteSectionCollapseStates(() => true);
 		const afterClear = storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
 
-		assert.deepStrictEqual({ saved, savedBad, afterAliasCleanup, afterBulkSave, afterClear }, {
-			saved: true,
+		assert.deepStrictEqual({ initial, savedLegacy, savedBad, afterMigration, afterAliasCleanup, afterBulkSave, afterPartialDelete, afterClear }, {
+			initial: { legacy: true, aliasA: true, untouched: false },
+			savedLegacy: true,
 			savedBad: undefined,
+			afterMigration: { aliasA: true, untouched: false, modern: true },
 			afterAliasCleanup: { untouched: false, modern: true, current: false },
 			afterBulkSave: { untouched: false, modern: true, current: false, newSection: true },
+			afterPartialDelete: { untouched: false },
 			afterClear: undefined,
 		});
 	});
@@ -49,7 +59,7 @@ suite('SessionsListStateStorage', () => {
 		storageService.store(SESSION_GROUP_EXPANSION_STATE_KEY, JSON.stringify({ 'group:a': true, bad: 'value' }), StorageScope.PROFILE, StorageTarget.USER);
 
 		const stateStorage = new SessionsListStateStorage(storageService, () => []);
-		const corruptSectionState = stateStorage.readSectionCollapseState();
+		const corruptSectionState = Object.fromEntries(stateStorage.loadSectionCollapseState());
 		const initialSessions = [...stateStorage.collapsedSessionResources];
 		const initialExpansion = Object.fromEntries(stateStorage.loadSessionGroupExpansion());
 

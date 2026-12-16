@@ -2497,7 +2497,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			highPrioritySessionIds: this._inboxHighPriorityIds.get(),
-			savedSectionCollapseState: new Map(Object.entries(this.stateStorage.readSectionCollapseState()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')),
+			savedSectionCollapseState: this.stateStorage.loadSectionCollapseState(),
 			collapsedSessionResources: this.stateStorage.collapsedSessionResources,
 			sessionGroupExpansion: this.stateStorage.loadSessionGroupExpansion(),
 			hasFindPattern: this.hasFindPattern,
@@ -2543,12 +2543,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.logFilteredSessions(result.filterTrace.unfiltered, result.filterTrace.filtered);
 		}
 		if (result.migratedCollapseStateKeys.length > 0) {
-			const state = this.stateStorage.readSectionCollapseState();
-			for (const migration of result.migratedCollapseStateKeys) {
-				delete state[migration.from];
-				state[migration.to] = migration.collapsed;
-			}
-			this.stateStorage.writeSectionCollapseState(state);
+			this.stateStorage.migrateSectionCollapseStateKeys(result.migratedCollapseStateKeys);
 		}
 		if (result.triggers.showArchivedByDefault) {
 			logSettingExperimentTrigger(this.telemetryService, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING);
@@ -5844,13 +5839,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// their tree identity across a grouping change, so the tree preserves their
 		// collapse state. Dropping it from storage would make them silently reopen
 		// on the next restart.
-		const state = this.stateStorage.readSectionCollapseState();
-		for (const sectionId of Object.keys(state)) {
-			if (isGroupingSpecificCollapseStateId(sectionId)) {
-				delete state[sectionId];
-			}
-		}
-		this.stateStorage.writeSectionCollapseState(state);
+		this.stateStorage.deleteSectionCollapseStates(isGroupingSpecificCollapseStateId);
 	}
 
 	// -- Pinning --
