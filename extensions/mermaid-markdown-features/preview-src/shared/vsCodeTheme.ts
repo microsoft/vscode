@@ -27,6 +27,8 @@ function isDarkVsCodeTheme(): boolean {
 function resolveCssColor(cssValue: string): string | undefined {
 	const probe = document.createElement('span');
 	probe.style.display = 'none';
+	// Forced colors, such as a Windows contrast theme, would otherwise replace every color with the system's text color.
+	probe.style.forcedColorAdjust = 'none';
 	probe.style.color = cssValue;
 	document.body.appendChild(probe);
 	try {
