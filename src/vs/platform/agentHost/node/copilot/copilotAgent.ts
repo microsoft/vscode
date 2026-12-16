@@ -70,7 +70,7 @@ import { IAgentHostAuthenticationService } from '../agentHostAuthenticationServi
 import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
-import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { toCopilotRuntimeOpenSslErrorInfo } from './copilotRuntimeOpenSsl.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
@@ -148,9 +148,10 @@ import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
 import { readCopilotUserMessages } from './copilotUserMessages.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
-import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
+import { readCopilotCompletionReferences } from './copilotCompletionReferenceHistory.js';
+import { readCopilotSessionEventPages, readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotSessionSync } from './copilotSessionSync.js';
-import { mapSessionEvents } from './mapSessionEvents.js';
+import { findCopilotFirstTurnPrompt, getCopilotUserMessageText, mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
 import { COMPUTER_USE_PLUGIN_NAME, COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
@@ -2228,7 +2229,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** The credentials a session launched for a chat signs in with: the Microsoft account when one is selected and the chat has no scoped GitHub credential. */
-	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext'> {
+	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext' | 'internalAccount'> {
 		const scoped = chat && this._scopedClients.get(chat.toString());
 		if (scoped?.credentials.usesScopedCredential) {
 			return { githubCredentials: scoped.credentials };
@@ -2244,6 +2245,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
 				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
 				: credentials,
+			internalAccount: () => this._resolveInternalAccount(credentials.token),
 		};
 	}
 
@@ -5096,6 +5098,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 			});
 		} catch (err) {
 			this._logService.debug(`[Copilot] Restricted telemetry resolution failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	/**
+	 * Whether `/copilot_internal/user` reports the account of `githubToken` as internal. Joins the lookup in flight, so a
+	 * session launched before it answers waits for it, as long as managed settings may take. False if it fails or times out.
+	 */
+	private async _resolveInternalAccount(githubToken: string | undefined): Promise<boolean> {
+		if (!githubToken) {
+			return false;
+		}
+		try {
+			return (await raceTimeout(this._copilotApiService.resolveRestrictedTelemetryContext(githubToken), COPILOT_MANAGED_SETTINGS_TIMEOUT_MS))?.isInternal === true;
+		} catch (error) {
+			this._logService.debug(`[Copilot] Internal account lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
 		}
 	}
 
@@ -8004,6 +8022,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return this._changeAgent(chatUri, agent, context);
 		},
 		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => this._getChatMessages(chat, context),
+		getFirstTurnText: (chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined> => this._getFirstTurnText(chat, context, providerData),
 	};
 
 	getTurnDiagnosticSnapshot(chat: URI, turnId: string): IAgentTurnDiagnosticSnapshot {
@@ -10054,7 +10073,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			cause: refreshReason,
 			firstTurn: !entry.hasCompletedTurn,
 			phase: isIdleRefreshOperation(operation) ? 'idle' : 'turnPrepare',
-		}, entry.completedTurnHistory);
+		}, () => entry.getCompletedTurnHistory());
 		const canvasHandoff = entry.takeCanvasProjection() ?? this._canvasHandoffs.get(entry.chatChannelUri);
 		if (canvasHandoff) {
 			this._canvasHandoffs.set(entry.chatChannelUri, canvasHandoff);
@@ -10759,9 +10778,73 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return entry.getMessages();
 	}
 
+	private async _getFirstTurnText(chat: URI, operationContext: AgentChatOperationContext, providerData: string | undefined): Promise<string | undefined> {
+		if (this._isShuttingDown) {
+			return undefined;
+		}
+		if (resolveSubagentChatParent(operationContext)) {
+			return (await this._getChatMessages(chat, operationContext))[0]?.message.text;
+		}
+		const context = this._resolveChatContext(chat, operationContext);
+		const sdkSessionId = context.sdkSessionId ?? (providerData === undefined ? context.sessionBackedId : decodeProviderData(providerData)?.sdkSessionId);
+		if (!sdkSessionId) {
+			if (providerData !== undefined) {
+				this._logService.warn(`[Copilot] Cannot read first turn: invalid providerData for ${context.chatKey}`);
+			}
+			return undefined;
+		}
+		if (this._provisionalSessions.get(context.provisionalKey)?.sdkSessionId === sdkSessionId) {
+			return undefined;
+		}
+		if (context.target) {
+			const turns = await context.target.getMessages();
+			return this._isShuttingDown ? undefined : turns[0]?.message.text;
+		}
+		const cached = this._persistedChatHistory.get(context.chatKey);
+		if (cached?.identity === this._persistedChatHistoryIdentity(context, sdkSessionId)) {
+			const { turns } = await cached.result;
+			return this._isShuttingDown ? undefined : turns[0]?.message.text;
+		}
+
+		const lease = await this._getOrCreateSessionLifetime(context.lifetimeId)?.acquire();
+		if (!lease) {
+			throw new CancellationError();
+		}
+		try {
+			// The persisted-events RPC reads historical originals, not the runtime's replay head.
+			const event = await this._withChatStorageClient(context.chatKey, client => findCopilotFirstTurnPrompt(readCopilotSessionEventPages(cursor =>
+				client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 50, direction: 'forward' }), CancellationToken.None)), true);
+			if (event === undefined || this._isShuttingDown) {
+				return undefined;
+			}
+			if (event !== 'reconstruct') {
+				const reference = await this._sessionDataService.tryOpenDatabase(context.resource);
+				try {
+					const saved = event.id ? await readCopilotCompletionReferences(reference?.object, event.id) : undefined;
+					return this._isShuttingDown ? undefined : getCopilotUserMessageText(event, saved?.get(event.id)?.text);
+				} finally {
+					reference?.dispose();
+				}
+			}
+		} catch (error) {
+			this._logService.info(`[Copilot:${context.ownerSessionId}] Could not read the first turn from the persisted journal; reconstructing the chat instead: ${getErrorMessage(error)}`);
+		} finally {
+			lease.dispose();
+		}
+		if (this._isShuttingDown) {
+			return undefined;
+		}
+		const { turns } = await this._readPersistedChatHistory(context, sdkSessionId);
+		return this._isShuttingDown ? undefined : turns[0]?.message.text;
+	}
+
+	private _persistedChatHistoryIdentity(context: IResolvedCopilotChatContext, sdkSessionId: string): string {
+		return JSON.stringify([sdkSessionId, context.ownerSession.toString(), context.resource.toString(), context.ownerRef.getSubagentChatUriFormat()]);
+	}
+
 	/** Reads an isolated chat's journal without acquiring execution credentials or starting its extensions. */
 	private _readPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
-		const identity = JSON.stringify([sdkSessionId, context.ownerSession.toString(), context.resource.toString(), context.ownerRef.getSubagentChatUriFormat()]);
+		const identity = this._persistedChatHistoryIdentity(context, sdkSessionId);
 		const existing = this._persistedChatHistory.get(context.chatKey);
 		if (existing?.identity === identity) {
 			return existing.result;

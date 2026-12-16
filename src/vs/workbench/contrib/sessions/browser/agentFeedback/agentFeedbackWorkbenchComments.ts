@@ -48,7 +48,7 @@ import { acceptIcon, deleteIcon, editIcon, hideIcon } from './agentFeedbackEdito
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { getSessionEditorComments, ISessionEditorComment, SessionEditorCommentSource, toSessionEditorCommentId } from './sessionEditorComments.js';
 
-const AGENT_FEEDBACK_COMMENT_CONTROLLER_ID = 'vscode.agentFeedback';
+export const AGENT_FEEDBACK_COMMENT_CONTROLLER_ID = 'vscode.agentFeedback';
 
 function getThreadKey(sessionResource: URI, commentId: string, resource: URI): string {
 	return `${getComparisonKey(sessionResource)}\n${commentId}\n${getComparisonKey(resource)}`;

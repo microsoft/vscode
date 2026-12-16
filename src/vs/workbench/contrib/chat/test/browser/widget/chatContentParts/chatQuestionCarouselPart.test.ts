@@ -2962,8 +2962,8 @@ suite('ChatQuestionCarouselPart', () => {
 				reported: [{ kind: 'answer', selected: ['Vitest', 'Reminders'], text: 'a weekly review\nPersonal' }],
 				questions: [[
 					{ selected: [], words: '', options: undefined },
-					{ selected: ['Vitest'], words: '', options: ['Mocha', 'Vitest'] },
-					{ selected: ['Reminders'], words: 'a weekly review', options: ['Subtasks', 'Reminders'] },
+					{ selected: ['Vitest'], words: '', options: [{ id: 'a', label: 'Mocha', value: 'mocha' }, { id: 'b', label: 'Vitest', value: 'vitest' }] },
+					{ selected: ['Reminders'], words: 'a weekly review', options: [{ id: 'a', label: 'Subtasks', value: 'subtasks' }, { id: 'b', label: 'Reminders', value: 'reminders' }] },
 					{ selected: [], words: 'Personal', options: undefined },
 				]],
 			});
@@ -2986,6 +2986,18 @@ suite('ChatQuestionCarouselPart', () => {
 				options: [{ id: 'a', label: 'Yes - but only locally', value: 'local' }, { id: 'b', label: 'Yes', value: 'yes' }],
 			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
 			assert.deepStrictEqual(items().map(i => [i.classList.contains('chat-question-list-item-suggested'), i.getAttribute('aria-selected')]), [[false, 'false'], [true, 'true']]);
+		});
+
+		test('stars and selects the option a pick names by its id or value, and a yes-or-no question\'s by yes or no in any case', () => {
+			const s = stubSuggestions({ questions: [{ selectedOptions: ['No'] }, { selectedOptions: ['go'] }] });
+			createWidget(createPendingCarousel([
+				{ id: 'q1', type: 'singleSelect', title: 'Deploy now?', options: [{ id: 'true', label: 'True', value: 'true' }, { id: 'false', label: 'False', value: 'false' }] },
+				{ id: 'q2', type: 'singleSelect', title: 'Which language?', options: [{ id: 'py', label: 'Python', value: 'py' }, { id: 'go', label: 'Go', value: 'go' }] },
+			]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const starred = items().map(i => i.classList.contains('chat-question-list-item-suggested'));
+			widget.navigateToNextQuestion();
+			submit();
+			assert.deepStrictEqual({ starred, selected: s.reported.map(r => r.selected) }, { starred: [false, true], selected: [['False', 'Go']] });
 		});
 
 		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {

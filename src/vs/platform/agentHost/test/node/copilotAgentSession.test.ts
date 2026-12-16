@@ -83,7 +83,7 @@ import { chatReducer, sessionReducer } from '../../common/state/sessionReducers.
 import { BackgroundWorkKind, TerminalClaimKind, type BackgroundWork, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { canStopBackgroundWork, toStoppableBackgroundWorkMeta } from '../../common/meta/agentHostBackgroundWorkStopMeta.js';
 import { readCopilotShellAttachment, toCopilotBackgroundShellMeta } from '../../common/meta/copilotBackgroundWorkMeta.js';
-import { toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
+import { toAttachmentSourceUriMeta, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../common/streamingToolCallDisplay.js';
 import { CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, type Customization, type CustomizationEnablement, type McpServerCustomization } from '../../common/state/protocol/channels-session/state.js';
 import { MCP_SKILLS_METADATA_KEY, type ICachedMcpSkill } from '../../node/shared/mcpSkillCache.js';
@@ -1497,6 +1497,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	rootValues?: Record<string, unknown>;
 	fileContents?: Record<string, string>;
 	fileReadErrors?: readonly string[];
+	fileDeleteErrors?: readonly string[];
 	fileWriteError?: Error;
 	shellInitWriteFailures?: number;
 	fileAtomicWrite?: boolean;
@@ -1799,6 +1800,9 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			return { resource } as Awaited<ReturnType<IFileService['writeFile']>>;
 		},
 		del: async (resource: URI, delOptions?: { recursive?: boolean }) => {
+			if (options?.fileDeleteErrors?.includes(resource.toString()) || options?.fileDeleteErrors?.includes(resource.fsPath)) {
+				throw new Error('delete failed');
+			}
 			if (resource.path.includes('/agentHost/shellInit/')) {
 				mockSession.operationLog.push('file.delete:shellInit');
 			}
@@ -1866,9 +1870,11 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		resolveConfigurationOwner: session => session,
 		getSessionSandboxPolicy: () => options?.sandboxPolicy,
 		getSessionSandboxPaths: () => sessionSandboxPaths,
-		setSessionSandboxPaths: (session, paths) => {
+		setSessionSandboxPaths: (session, paths, excludeChat) => {
 			sessionSandboxPaths = paths;
-			sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			if (excludeChat !== chatChannelUri.toString()) {
+				sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			}
 		},
 		getSessionSandboxEnabled: () => sandboxEnabled,
 		setSessionSandboxPolicy: () => { },
@@ -19440,6 +19446,268 @@ suite('CopilotAgentSession', () => {
 				});
 			});
 
+			test(`sandbox blocks host snapshots backed by unreadable disk images and dirty saved files under managed readonlyPaths on ${platform} (#353150)`, async () => {
+				const desktopImage = URI.file('/home/u/Desktop/shot.png');
+				const desktopDirtyFile = URI.file('/home/u/Desktop/notes.txt');
+				const desktopDirtySelection = URI.file('/home/u/Desktop/selected.txt');
+				const allowedImage = URI.file('/allowed/ok.png');
+				const workspaceImage = URI.file('/workspace/in-repo.png');
+
+				const desktopImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/shot.png');
+				const desktopDirtySnap = URI.file('/session-data/test-session-1/attachments/id-2/notes.txt');
+				const desktopDirtySelSnap = URI.file('/session-data/test-session-1/attachments/id-3/selected.txt');
+				const allowedImageSnap = URI.file('/session-data/test-session-1/attachments/id-4/ok.png');
+				const workspaceImageSnap = URI.file('/session-data/test-session-1/attachments/id-5/in-repo.png');
+				const pastedImageSnap = URI.file('/session-data/test-session-1/attachments/id-6/Pasted Image.png');
+				const untitledSnap = URI.file('/session-data/test-session-1/attachments/id-7/Untitled-1.txt');
+
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession, storedFileContents } = await createAgentSession(disposables, {
+					platform,
+					workingDirectory: URI.file('/workspace'),
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: ['/allowed'] },
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { readonlyPaths: ['/allowed'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[desktopImageSnap.toString()]: 'secret-png',
+						[desktopDirtySnap.toString()]: 'secret-dirty-text',
+						[desktopDirtySelSnap.toString()]: 'secret-selected-text',
+						[allowedImageSnap.toString()]: 'allowed-png',
+						[workspaceImageSnap.toString()]: 'workspace-png',
+						[pastedImageSnap.toString()]: 'pasted-png',
+						[untitledSnap.toString()]: 'untitled-draft',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: desktopImageSnap.toString(), label: 'shot.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(desktopImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: desktopDirtySnap.toString(), label: 'notes.txt', displayKind: 'document', _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(desktopDirtyFile) } },
+					{ type: MessageAttachmentKind.Resource, uri: desktopDirtySelSnap.toString(), label: 'selected.txt', displayKind: 'selection', selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } } }, _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(desktopDirtySelection) } },
+					{ type: MessageAttachmentKind.Resource, uri: allowedImageSnap.toString(), label: 'ok.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(allowedImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: workspaceImageSnap.toString(), label: 'in-repo.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(workspaceImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: pastedImageSnap.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: untitledSnap.toString(), label: 'Untitled-1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedImage: additionalContext.includes(`- ${nativePath(desktopImage)}`),
+					mentionsBlockedDirtyFile: additionalContext.includes(`- ${nativePath(desktopDirtyFile)}`),
+					mentionsBlockedDirtySelection: additionalContext.includes(`- ${nativePath(desktopDirtySelection)}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+					deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					deletedBlockedSnapshots: [
+						!storedFileContents.has(desktopImageSnap.toString()),
+						!storedFileContents.has(desktopDirtySnap.toString()),
+						!storedFileContents.has(desktopDirtySelSnap.toString()),
+					],
+					keptAllowedSnapshots: [
+						storedFileContents.has(allowedImageSnap.toString()),
+						storedFileContents.has(pastedImageSnap.toString()),
+					],
+				}, {
+					attachments: [
+						{ type: 'file', path: desktopImage.fsPath, displayName: 'shot.png' },
+						{ type: 'file', path: desktopDirtyFile.fsPath, displayName: 'notes.txt' },
+						{ type: 'file', path: desktopDirtySelection.fsPath, displayName: 'selected.txt' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('allowed-png')), mimeType: 'image/png', displayName: 'ok.png' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('workspace-png')), mimeType: 'image/png', displayName: 'in-repo.png' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted-png')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('untitled-draft')), mimeType: 'text/plain', displayName: 'Untitled-1' },
+					],
+					mentionsBlockedImage: true,
+					mentionsBlockedDirtyFile: true,
+					mentionsBlockedDirtySelection: true,
+					mentionsSnapshotReadonlyNote: false,
+					deniedPaths: [nativePath(desktopImageSnap), nativePath(desktopDirtySnap), nativePath(desktopDirtySelSnap)],
+					deletedBlockedSnapshots: [true, true, true],
+					keptAllowedSnapshots: [true, true],
+				});
+			});
+
+			test(`sandbox blocks snapshots backed by deniedPaths and denies the snapshot copy when attachments folder is readable on ${platform} (#353150)`, async () => {
+				const deniedImage = URI.file('/confidential/diagram.png');
+				const deniedDirtyFile = URI.file('/confidential/secrets.txt');
+				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');
+				const deniedDirtySnap = URI.file('/session-data/test-session-1/attachments/id-2/secrets.txt');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: path => Promise.resolve(path),
+					fileContents: {
+						[deniedImageSnap.toString()]: 'secret-png',
+						[deniedDirtySnap.toString()]: 'secret-dirty',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) } },
+					{ type: MessageAttachmentKind.Resource, uri: deniedDirtySnap.toString(), label: 'secrets.txt', displayKind: 'document', _meta: { ...toHostSnapshotAttachmentMeta('text/plain'), ...toAttachmentSourceUriMeta(deniedDirtyFile) } },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					mentionsDeniedImage: additionalContext.includes(`- ${nativePath(deniedImage)}`),
+					mentionsDeniedDirty: additionalContext.includes(`- ${nativePath(deniedDirtyFile)}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+				}, {
+					attachments: [
+						{ type: 'file', path: deniedImage.fsPath, displayName: 'diagram.png' },
+						{ type: 'file', path: deniedDirtyFile.fsPath, displayName: 'secrets.txt' },
+					],
+					deniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap), nativePath(deniedDirtySnap)],
+					mentionsDeniedImage: true,
+					mentionsDeniedDirty: true,
+					mentionsSnapshotReadonlyNote: false,
+				});
+			});
+
+			test(`sandbox persists denied snapshot paths across host restart and session resume on ${platform} (#353150)`, async () => {
+				const deniedImage = URI.file('/confidential/diagram.png');
+				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+				const persistedMetadata = new Map<string, string>();
+				const sharedStateStore = new class extends mock<IAgentHostSessionStateStore>() {
+					override async readWithoutImport(): Promise<ReadonlyMap<string, string>> { return new Map(persistedMetadata); }
+					override async update(_session: URI, key: string, updater: (previous: string | undefined) => string | null): Promise<number> {
+						const value = updater(persistedMetadata.get(key));
+						if (value === null) {
+							persistedMetadata.delete(key);
+						} else {
+							persistedMetadata.set(key, value);
+						}
+						return 1;
+					}
+				}();
+				const sharedOptions = {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPathStateStore: sharedStateStore,
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: (path: string) => Promise.resolve(path),
+					fileContents: {
+						[deniedImageSnap.toString()]: 'secret-png',
+					},
+				};
+
+				const firstRun = await createAgentSession(disposables, sharedOptions);
+				await firstRun.session.send('inspect this', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) } },
+				], 'turn-1');
+
+				const resumedRun = await createAgentSession(disposables, { ...sharedOptions, resume: true });
+				await resumedRun.session.send('re-attached copy without source meta', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{
+						type: MessageAttachmentKind.Resource,
+						uri: deniedImageSnap.toString(),
+						label: 'diagram.png',
+						displayKind: 'selection',
+						selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } } },
+						_meta: toHostSnapshotAttachmentMeta('text/plain'),
+					},
+				], 'turn-2');
+
+				assert.deepStrictEqual({
+					deletedOnFirstRun: !firstRun.storedFileContents.has(deniedImageSnap.toString()),
+					resumedLaunchDeniedPaths: (resumedRun.mockSession.sandboxConfigUpdates[0] as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					reattachedCopyAttachments: (resumedRun.mockSession.sendRequests[0] as MessageOptions).attachments,
+				}, {
+					deletedOnFirstRun: true,
+					resumedLaunchDeniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap)],
+					reattachedCopyAttachments: [
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+					],
+				});
+			});
+
+			test(`sandbox blocks snapshots whose backing sourceUri is a symlink escaping the workspace on ${platform} (#353150)`, async () => {
+				const workspaceLink = URI.file('/workspace/sneaky.png');
+				const outsideTarget = URI.file('/outside/secret.png');
+				const snapUri = URI.file('/session-data/test-session-1/attachments/id-1/sneaky.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					workingDirectory: URI.file('/workspace'),
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					realpath: path => Promise.resolve(path === workspaceLink.fsPath ? outsideTarget.fsPath : path),
+					fileContents: { [snapUri.toString()]: 'secret-png' },
+				});
+
+				await session.send('describe', [
+					{ type: MessageAttachmentKind.Resource, uri: snapUri.toString(), label: 'sneaky.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(workspaceLink) } },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedLink: additionalContext.includes(`- ${nativePath(workspaceLink)}`),
+					mentionsOutsideTarget: additionalContext.includes(nativePath(outsideTarget)),
+				}, {
+					attachments: [{ type: 'file', path: workspaceLink.fsPath, displayName: 'sneaky.png' }],
+					mentionsBlockedLink: true,
+					mentionsOutsideTarget: false,
+				});
+			});
+
+			test(`sandbox blocks raw EmbeddedResource carrying a blocked sourceUri fallback on ${platform} (#353150)`, async () => {
+				const desktopImage = URI.file('/home/u/Desktop/shot.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					realpath: path => Promise.resolve(path),
+				});
+
+				await session.send('describe', [{
+					type: MessageAttachmentKind.EmbeddedResource,
+					label: 'shot.png',
+					displayKind: 'image',
+					data: encodeBase64(VSBuffer.fromString('png-bytes')),
+					contentType: 'image/png',
+					_meta: toAttachmentSourceUriMeta(desktopImage),
+				}], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedImage: additionalContext.includes(`- ${nativePath(desktopImage)}`),
+				}, {
+					attachments: [{ type: 'file', path: desktopImage.fsPath, displayName: 'shot.png' }],
+					mentionsBlockedImage: true,
+				});
+			});
+
 			test(`per-request sandbox: sends managed outbound denial and keeps local bypass false on ${platform}`, async () => {
 				const sandboxPolicy = { enabled: true, allowBypass: true, allowOutbound: false };
 				const { session, mockSession } = await createAgentSession(disposables, {
@@ -20036,6 +20304,98 @@ suite('CopilotAgentSession', () => {
 			}]);
 		});
 
+		test('blocks a disk-backed image snapshot in a steering message and denies its snapshot copy before sending (#353150)', async () => {
+			const deniedImage = URI.file('/confidential/shot.png');
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/shot.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				platform: 'linux',
+				sessionDataService: createFileSessionDataService(),
+				rootValues: {
+					[AgentHostSandboxConfigKey.Sandbox]: {
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+					},
+				},
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'secret-png' },
+			});
+
+			await session.sendSteering({
+				id: 'steer-blocked-image',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'shot.png',
+						displayKind: 'image',
+						_meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) },
+					}],
+				},
+			});
+
+			const sent = mockSession.sendRequests[0] as MessageOptions;
+			assert.deepStrictEqual({
+				attachments: sent.attachments,
+				mentionsBlockedSource: sent.prompt.includes('- /confidential/shot.png'),
+				mentionsSnapshotPath: sent.prompt.includes(snapshotUri.fsPath),
+				deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+			}, {
+				attachments: [{ type: 'file', path: deniedImage.fsPath, displayName: 'shot.png' }],
+				mentionsBlockedSource: true,
+				mentionsSnapshotPath: false,
+				deniedPaths: ['/confidential', '/session-data/test-session-1/attachments/id/shot.png'],
+			});
+		});
+
+		test('aborts active turn and skips steering send when blocked snapshot deletion and sandbox denial update both fail (#353150)', async () => {
+			const deniedImage = URI.file('/confidential/shot.png');
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/shot.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				platform: 'linux',
+				sessionDataService: createFileSessionDataService(),
+				rootValues: {
+					[AgentHostSandboxConfigKey.Sandbox]: {
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+					},
+				},
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'secret-png' },
+				fileDeleteErrors: [snapshotUri.toString()],
+			});
+
+			await session.send('running turn', undefined, 'turn-1');
+			mockSession.sendRequests.length = 0;
+			let abortCalls = 0;
+			mockSession.abort = async () => { abortCalls++; };
+			mockSession.rpc.options.update = async () => { throw new Error('sandbox update failed'); };
+
+			await session.sendSteering({
+				id: 'steer-blocked-fail-closed',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'shot.png',
+						displayKind: 'image',
+						_meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) },
+					}],
+				},
+			});
+
+			assert.deepStrictEqual({
+				steeringSent: mockSession.sendRequests.length,
+				abortCalls,
+			}, {
+				steeringSent: 0,
+				abortCalls: 1,
+			});
+		});
+
 		test('promotes steering to its own turn when the SDK echoes the user message', async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
 			session.resetTurnState('turn-original');
@@ -20584,6 +20944,19 @@ Use the attached image as context.
 			await waitForSignal(signal => isAction(signal, ActionType.ChatResponsePart) && ((signal as IAgentActionSignal).action as ChatResponsePartAction).part.kind === ResponsePartKind.SystemNotification);
 			const labels = getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
 			assert.deepStrictEqual(labels, ['Answered by your assistant: stdout']);
+		});
+
+		test('an answer whose record is marked predicted is labeled once: by its record when its call shows no tool events, as in a staged Fusion pass, else by its completion', async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			const record = (toolCallId: string, answer: string) => mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
+			record('staged', 'stdout');
+			mockSession.fire('tool.execution_start', { toolCallId: 'kept', toolName: 'ask_user', arguments: { question: 'stdout or stderr?' } } as SessionEventPayload<'tool.execution_start'>['data']);
+			record('kept', 'stderr');
+			mockSession.fire('tool.execution_complete', { toolCallId: 'kept', success: true, result: { content: 'User responded: stderr' }, toolTelemetry: { properties: { predicted: 'true' } } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const labels = () => getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
+			await waitForSignal(() => labels().length === 2);
+			assert.deepStrictEqual(labels(), ['Answered by your assistant: stdout', 'Answered by your assistant: stderr']);
 		});
 
 		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
@@ -38344,7 +38717,8 @@ Use the attached image as context.
 				type: 'session.mcp_server_status_changed', id: `status-${status}`, timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
 				data: { serverName: 'private-server', status },
 			});
-			const { session } = await createAgentSession(disposables, {
+			const reported = Event.toPromise(Event.filter(telemetryService.onDidLog, () => runtimeRestartEvents(telemetryService).length > 0), disposables);
+			const { mockSession } = await createAgentSession(disposables, {
 				telemetryService,
 				resume: true,
 				configureMockSession: mock => {
@@ -38360,23 +38734,30 @@ Use the attached image as context.
 					}
 				},
 			});
-			assert.strictEqual(await session.completedTurnHistory, true);
-			await timeout(0);
+			await reported;
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				historyReads: mockSession.eventLogReadRequests.length,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { historyReads: 1, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
-		test('reports MCP restarts after a completed turn as later-turn restarts', async () => {
+		test('reports MCP restarts after a live turn completes without rereading persisted history', async () => {
 			const telemetryService = new CapturingTelemetryService();
-			const { session, mockSession } = await createAgentSession(disposables, { telemetryService });
+			const { session, mockSession } = await createAgentSession(disposables, { telemetryService, resume: true });
+			await session.getMessages();
 			session.resetTurnState('completed-turn');
 			mockSession.fire('assistant.turn_start', { turnId: 'sdk-completed-turn' });
 			mockSession.fire('session.idle', {});
+			const historyReadsBeforeRestart = mockSession.eventLogReadRequests.length;
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'connected' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'not_configured' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'pending' });
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				additionalHistoryReads: mockSession.eventLogReadRequests.length - historyReadsBeforeRestart,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { additionalHistoryReads: 0, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
 		for (const pending of [false, true]) {

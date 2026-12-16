@@ -67,6 +67,7 @@ import { WorkbenchMode } from '../../../platform/workspace/common/workspace.js';
 import { SaveReason } from '../../common/editor.js';
 import { IRevealOptions, ITreeItem, IViewBadge } from '../../common/views.js';
 import { CallHierarchyItem } from '../../contrib/callHierarchy/common/callHierarchy.js';
+import { ICommentThreadsViewSnapshot } from '../../contrib/comments/common/commentThreadsView.js';
 import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 import { IChatAgentMetadata, IChatAgentRequest, IChatAgentResult, UserSelectedTools } from '../../contrib/chat/common/participants/chatAgents.js';
 import { ICodeMapperRequest, ICodeMapperResult } from '../../contrib/chat/common/editing/chatCodeMapperService.js';
@@ -2287,23 +2288,16 @@ export interface MainThreadQuickDiffShape extends IDisposable {
 	$disposeSourceControlDiffInformation(handle: number): Promise<void>;
 }
 
-export interface IAgentEditorCommentDto {
-	id: string;
-	range: IRange;
-	body: string;
-	author?: string;
+export interface MainThreadCommentThreadsViewShape extends IDisposable {
+	$createCommentThreadsView(handle: number, uri: UriComponents): Promise<void>;
+	$createCommentThread(handle: number, range: IRange, text: string): Promise<void>;
+	$runCommentThreadAction(handle: number, actionId: string, text: string | undefined): Promise<void>;
+	$disposeCommentThreadsView(handle: number): Promise<void>;
 }
 
-export interface MainThreadAgentEditorCommentsShape extends IDisposable {
-	$createAgentEditorComments(handle: number, uri: UriComponents): Promise<void>;
-	$addComment(handle: number, range: IRange, body: string): Promise<void>;
-	$deleteComment(handle: number, id: string): Promise<void>;
-	$disposeAgentEditorComments(handle: number): Promise<void>;
-}
-
-export interface ExtHostAgentEditorCommentsShape {
-	$acceptAgentEditorComments(handle: number, comments: IAgentEditorCommentDto[], acceptsComments: boolean): void;
-	$revealAgentEditorComment(handle: number, id: string): void;
+export interface ExtHostCommentThreadsViewShape {
+	$acceptCommentThreads(handle: number, snapshot: ICommentThreadsViewSnapshot): void;
+	$revealCommentThread(handle: number, threadId: string): void;
 }
 
 export interface IDocumentDiffLineChangeDto {
@@ -4284,7 +4278,7 @@ export const MainContext = {
 	MainThreadOutputService: createProxyIdentifier<MainThreadOutputServiceShape>('MainThreadOutputService'),
 	MainThreadProgress: createProxyIdentifier<MainThreadProgressShape>('MainThreadProgress'),
 	MainThreadQuickDiff: createProxyIdentifier<MainThreadQuickDiffShape>('MainThreadQuickDiff'),
-	MainThreadAgentEditorComments: createProxyIdentifier<MainThreadAgentEditorCommentsShape>('MainThreadAgentEditorComments'),
+	MainThreadCommentThreadsView: createProxyIdentifier<MainThreadCommentThreadsViewShape>('MainThreadCommentThreadsView'),
 	MainThreadDocumentDiff: createProxyIdentifier<MainThreadDocumentDiffShape>('MainThreadDocumentDiff'),
 	MainThreadQuickOpen: createProxyIdentifier<MainThreadQuickOpenShape>('MainThreadQuickOpen'),
 	MainThreadStatusBar: createProxyIdentifier<MainThreadStatusBarShape>('MainThreadStatusBar'),
@@ -4364,7 +4358,7 @@ export const ExtHostContext = {
 	ExtHostLanguageFeatures: createProxyIdentifier<ExtHostLanguageFeaturesShape>('ExtHostLanguageFeatures'),
 	ExtHostQuickOpen: createProxyIdentifier<ExtHostQuickOpenShape>('ExtHostQuickOpen'),
 	ExtHostQuickDiff: createProxyIdentifier<ExtHostQuickDiffShape>('ExtHostQuickDiff'),
-	ExtHostAgentEditorComments: createProxyIdentifier<ExtHostAgentEditorCommentsShape>('ExtHostAgentEditorComments'),
+	ExtHostCommentThreadsView: createProxyIdentifier<ExtHostCommentThreadsViewShape>('ExtHostCommentThreadsView'),
 	ExtHostStatusBar: createProxyIdentifier<ExtHostStatusBarShape>('ExtHostStatusBar'),
 	ExtHostShare: createProxyIdentifier<ExtHostShareShape>('ExtHostShare'),
 	ExtHostExtensionService: createProxyIdentifier<ExtHostExtensionServiceShape>('ExtHostExtensionService'),

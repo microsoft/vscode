@@ -91,7 +91,7 @@ import { ExtHostProfileContentHandlers } from './extHostProfileContentHandler.js
 import { IExtHostProgress } from './extHostProgress.js';
 import { ExtHostQuickDiff } from './extHostQuickDiff.js';
 import { ExtHostRemoteAgentHosts } from './extHostRemoteAgentHosts.js';
-import { ExtHostAgentEditorComments } from './extHostAgentEditorComments.js';
+import { ExtHostCommentThreadsView } from './extHostCommentThreadsView.js';
 import { createExtHostQuickOpen } from './extHostQuickOpen.js';
 import { IExtHostRpcService } from './extHostRpcService.js';
 import { ExtHostSCM } from './extHostSCM.js';
@@ -237,7 +237,7 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 	const extHostQuickOpen = rpcProtocol.set(ExtHostContext.ExtHostQuickOpen, createExtHostQuickOpen(rpcProtocol, extHostWorkspace, extHostCommands));
 	const extHostSCM = rpcProtocol.set(ExtHostContext.ExtHostSCM, new ExtHostSCM(rpcProtocol, extHostCommands, extHostDocuments, extHostLogService));
 	const extHostQuickDiff = rpcProtocol.set(ExtHostContext.ExtHostQuickDiff, new ExtHostQuickDiff(rpcProtocol, extHostDocuments, uriTransformer));
-	const extHostAgentEditorComments = rpcProtocol.set(ExtHostContext.ExtHostAgentEditorComments, new ExtHostAgentEditorComments(rpcProtocol));
+	const extHostCommentThreadsView = rpcProtocol.set(ExtHostContext.ExtHostCommentThreadsView, new ExtHostCommentThreadsView(rpcProtocol));
 	const extHostShare = rpcProtocol.set(ExtHostContext.ExtHostShare, new ExtHostShare(rpcProtocol, uriTransformer));
 	const extHostComment = rpcProtocol.set(ExtHostContext.ExtHostComments, createExtHostComments(rpcProtocol, extHostCommands, extHostDocuments));
 	const extHostLabelService = rpcProtocol.set(ExtHostContext.ExtHostLabelService, new ExtHostLabelService(rpcProtocol));
@@ -1092,10 +1092,6 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 				checkProposedApiEnabled(extension, 'linkPresentation');
 				return extHostDataChannels.registerLinkPresentationProvider(extension, id, provider);
 			},
-			createAgentEditorComments(uri: vscode.Uri): vscode.AgentEditorCommentsProvider {
-				checkProposedApiEnabled(extension, 'agentEditorComments');
-				return extHostAgentEditorComments.createAgentEditorComments(uri);
-			},
 			get tabGroups(): vscode.TabGroups {
 				return extHostEditorTabs.tabGroups;
 			},
@@ -1569,7 +1565,11 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 		const comments: typeof vscode.comments = {
 			createCommentController(id: string, label: string) {
 				return extHostComment.createCommentController(extension, id, label);
-			}
+			},
+			createCommentThreadsView(uri: vscode.Uri): vscode.CommentThreadsView {
+				checkProposedApiEnabled(extension, 'commentThreadsView');
+				return extHostCommentThreadsView.createCommentThreadsView(uri);
+			},
 		};
 
 		// namespace: debug

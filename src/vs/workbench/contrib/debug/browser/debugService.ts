@@ -979,9 +979,9 @@ export class DebugService implements IDebugService {
 		});
 	}
 
-	async stopSession(session: IDebugSession | undefined, disconnect = false, suspend = false): Promise<any> {
+	async stopSession(session: IDebugSession | undefined, disconnect = false, suspend = false, stopCompound = true): Promise<any> {
 		if (session) {
-			return disconnect ? session.disconnect(undefined, suspend) : session.terminate();
+			return disconnect ? session.disconnect(undefined, suspend, stopCompound) : session.terminate();
 		}
 
 		const sessions = this.model.getSessions();

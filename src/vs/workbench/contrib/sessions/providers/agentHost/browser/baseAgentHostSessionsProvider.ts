@@ -27,6 +27,7 @@ import { getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { isAgentHostScheduledChatOrigin } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
 import { isNativeAgentHost } from '../../../../../../platform/agentHost/common/meta/agentHostSessionUrisMeta.js';
+import { branchCreationSourcesRequestMeta } from '../../../../../../platform/agentHost/common/meta/branchCreationSources.js';
 import { getSessionAnnotationsResource } from '../../../../../../platform/agentHost/common/agentHostProtocolTransition.js';
 import { localize } from '../../../../../../nls.js';
 import { AgentSession, type AgentProvider, AuthenticateParams, AuthenticateResult, CODEX_AGENT_PROVIDER_ID, type IAgentCreateChatWorkspace, type IAgentPluginInstallation, type IAgentSessionChatMetadata, IAgentSessionMetadata, protectedResourcesRequireGitHubCopilotSignIn, type IAgentCreateChatRequestOptions } from '../../../../../../platform/agentHost/common/agent.js';
@@ -42,7 +43,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
-import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateChatWorkspace, supportsAgentHostPullRequestCheckout } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
+import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateBranch, supportsAgentHostCreateChatWorkspace, supportsAgentHostPullRequestCheckout } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { supportsAgentHostSessionImport } from '../../../../../../platform/agentHost/common/meta/agentHostSessionImportMeta.js';
 import { supportsAgentHostSessionMove } from '../../../../../../platform/agentHost/common/meta/agentHostSessionMoveMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeDiskUsageMeta.js';
@@ -4485,13 +4486,14 @@ class NewSession extends Disposable {
 		}
 	}
 
-	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri) {
+	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri, _meta?: Record<string, unknown>) {
 		return connection.sessionConfigCompletions({
 			provider: this.agentProvider,
 			workingDirectory,
 			config: this.getConfigValues(),
 			property,
 			query,
+			...(_meta ? { _meta } : {}),
 		});
 	}
 
@@ -4503,18 +4505,14 @@ class NewSession extends Disposable {
 		if (!this._branchLoad) {
 			const load = this.getConfigCompletions(connection, branch.key, undefined).then(result => result.items);
 			this._branchLoad = load;
-			// The host reports a timed-out or failed git query as an empty list, which is
-			// likely right after startup, so only keep a non-empty result for later picker opens.
+			// Share concurrent requests, but refresh on the next picker open so
+			// branch creation and external Git changes are reflected.
 			const forget = () => {
 				if (this._branchLoad === load) {
 					this._branchLoad = undefined;
 				}
 			};
-			load.then(items => {
-				if (items.length === 0) {
-					forget();
-				}
-			}, forget);
+			load.then(forget, forget);
 		}
 		return this._branchLoad;
 	}
@@ -6726,18 +6724,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (sourceWorkspace && findDevContainerSample(sourceWorkspace)) {
 			return;
 		}
-		if (newSession.workspaceUri) {
-			void newSession.waitForConfigResolution().then(() => {
-				if (this._getNewSession(newSession.sessionId) === newSession) {
-					return newSession.loadBranches(connection);
-				}
-				return undefined;
-			}).catch(error => {
-				if (this._getNewSession(newSession.sessionId) === newSession) {
-					this._logService.warn(`[${this.id}] Failed to load branches for ${newSession.sessionId}: ${error}`);
-				}
-			});
-		}
 
 		// Defense-in-depth: never eagerly spawn an agent backend in an
 		// untrusted folder. The interactive trust prompt lives at folder-pick
@@ -7998,6 +7984,24 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return result.items;
 	}
 
+	async getBranchCreationSources(sessionId: string): Promise<readonly SessionConfigValueItem[]> {
+		const newSession = this._getNewSession(sessionId);
+		const connection = this.connection;
+		if (!newSession || !connection) {
+			return [];
+		}
+		const config = await this.whenSessionConfigResolved(sessionId, CancellationToken.None);
+		const branch = config && getSessionWorkspaceProperties(config.schema).baseBranch;
+		if (!branch) {
+			throw new Error('Branch configuration is not advertised.');
+		}
+		return (await newSession.getConfigCompletions(connection, branch.key, undefined, undefined, branchCreationSourcesRequestMeta())).items;
+	}
+
+	getDraftWorkspaceUri(sessionId: string): URI | undefined {
+		return this._getNewSession(sessionId)?.session.workspace.get()?.uri;
+	}
+
 	getWorktreeFolderBranch(sessionId: string, folder: URI): string | undefined {
 		const branches = this._getNewSession(sessionId)?.getConfig()?.values[SessionConfigKey.WorktreeFolderBranches];
 		const branch = isObject(branches) ? (branches as Record<string, unknown>)[this.mapWorkingDirectoryToHost(folder).toString()] : undefined;
@@ -9156,6 +9160,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	get supportsPullRequestCheckout(): boolean {
 		return supportsAgentHostPullRequestCheckout(this.connection?.initializeResult.get());
+	}
+
+	get supportsCreateBranch(): boolean {
+		return supportsAgentHostCreateBranch(this.connection?.initializeResult.get());
 	}
 
 	async prepareSessionWorktreeCleanup(sessionId: string): Promise<void> {

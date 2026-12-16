@@ -243,8 +243,8 @@ registerAction2(class extends Action2 {
 		}
 
 		if (launch) {
-			const { editor } = await launch.openConfigFile({ preserveFocus: false });
-			if (editor && opts?.addNew) {
+			const { editor, created } = await launch.openConfigFile({ preserveFocus: false });
+			if (editor && opts?.addNew && !created) {
 				const codeEditor = <ICodeEditor>editor.getControl();
 				if (codeEditor) {
 					await codeEditor.getContribution<IDebugEditorContribution>(EDITOR_CONTRIBUTION_ID)?.addLaunchConfiguration();

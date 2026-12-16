@@ -242,13 +242,21 @@
 	}
 }
 
-/* A custom color's dot, on its swatch and on the color button, ringed so that any color shows */
-.session-workspace-editor-custom-dot {
+/* A color's dot, on the color button and on its swatch: a ring for the default color, a filled dot for a theme color, and a ringed dot for a custom color so that any color shows */
+.session-workspace-editor-color-dot {
 	box-sizing: border-box;
+	flex-shrink: 0;
 	width: 8px;
 	height: 8px;
-	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
-	border-radius: var(--vscode-cornerRadius-circle);
+	border-radius: var(--vscode-cornerRadius-circle, 9999px);
+
+	&.default {
+		border: calc(1.5 * var(--vscode-strokeThickness, 1px)) solid var(--vscode-icon-foreground, currentColor);
+	}
+
+	&.custom {
+		border: var(--vscode-strokeThickness, 1px) solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
+	}
 }
 
 /* The custom color, a split button: one box around its dot, a swatch, and the palette, with a line between them */

@@ -1740,6 +1740,9 @@ export interface IAgentChats {
 	/** Reconstruct the turns for `chat` (used on restore). */
 	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly Turn[]>;
 
+	/** Read the same text as the first reconstructed turn, without requiring full reconstruction. */
+	getFirstTurnText?(chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined>;
+
 }
 
 /** Provider-native metadata events, before protocol translation. */
@@ -1775,6 +1778,7 @@ export class AgentModelSourceUnavailableError extends Error {
 export interface IAgentChatConfigCompletionsParams extends IAgentResolveChatConfigParams {
 	readonly property: string;
 	readonly query?: string;
+	readonly _meta?: Record<string, unknown>;
 }
 
 export type IAgentResolveSessionConfigParams = IAgentResolveChatConfigParams;
