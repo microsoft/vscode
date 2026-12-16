@@ -60,6 +60,7 @@ export const STEP_OUT_ID = 'workbench.action.debug.stepOut';
 export const PAUSE_ID = 'workbench.action.debug.pause';
 export const DISCONNECT_ID = 'workbench.action.debug.disconnect';
 export const DISCONNECT_AND_SUSPEND_ID = 'workbench.action.debug.disconnectAndSuspend';
+export const DISCONNECT_SINGLE_SESSION_ID = 'workbench.action.debug.disconnectSingleSession';
 export const STOP_ID = 'workbench.action.debug.stop';
 export const RESTART_FRAME_ID = 'workbench.action.debug.restartFrame';
 export const CONTINUE_ID = 'workbench.action.debug.continue';
@@ -101,6 +102,7 @@ export const STEP_OUT_LABEL = nls.localize2('stepOutDebug', "Step Out");
 export const PAUSE_LABEL = nls.localize2('pauseDebug', "Pause");
 export const DISCONNECT_LABEL = nls.localize2('disconnect', "Disconnect");
 export const DISCONNECT_AND_SUSPEND_LABEL = nls.localize2('disconnectSuspend', "Disconnect and Suspend");
+export const DISCONNECT_SINGLE_SESSION_LABEL = nls.localize2('disconnectSingleSession', "Disconnect Single Session");
 export const STOP_LABEL = nls.localize2('stop', "Stop");
 export const CONTINUE_LABEL = nls.localize2('continueDebug', "Continue");
 export const FOCUS_SESSION_LABEL = nls.localize2('focusSession', "Focus Session");
@@ -626,7 +628,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
-async function stopHandler(accessor: ServicesAccessor, _: unknown, context: CallStackContext | unknown, disconnect: boolean, suspend?: boolean): Promise<void> {
+async function stopHandler(accessor: ServicesAccessor, _: unknown, context: CallStackContext | unknown, disconnect: boolean, suspend?: boolean, stopCompound?: boolean): Promise<void> {
 	const debugService = accessor.get(IDebugService);
 	let session: IDebugSession | undefined;
 	if (isSessionContext(context)) {
@@ -642,7 +644,7 @@ async function stopHandler(accessor: ServicesAccessor, _: unknown, context: Call
 		session = session.parentSession;
 	}
 
-	await debugService.stopSession(session, disconnect, suspend);
+	await debugService.stopSession(session, disconnect, suspend, stopCompound);
 }
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({
@@ -656,6 +658,11 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 CommandsRegistry.registerCommand({
 	id: DISCONNECT_AND_SUSPEND_ID,
 	handler: (accessor, _, context) => stopHandler(accessor, _, context, true, true)
+});
+
+CommandsRegistry.registerCommand({
+	id: DISCONNECT_SINGLE_SESSION_ID,
+	handler: (accessor, _, context) => stopHandler(accessor, _, context, true, false, false)
 });
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({
