@@ -36,10 +36,11 @@ const mockWorkspaceContextService = upcastDeepPartial<IWorkspaceContextService>(
 	}
 });
 
-export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions): DebugSession {
+export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat): DebugSession {
 	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, {
 		getViewModel(): any {
 			return {
+				valueFormat,
 				updateViews(): void {
 					// noop
 				}

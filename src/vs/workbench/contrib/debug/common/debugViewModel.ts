@@ -22,7 +22,7 @@ export class ViewModel extends Disposable implements IViewModel {
 	private readonly _onDidFocusStackFrame = this._register(new Emitter<{ stackFrame: IStackFrame | undefined; explicit: boolean; session: IDebugSession | undefined }>());
 	private readonly _onDidSelectExpression = this._register(new Emitter<{ expression: IExpression; settingWatch: boolean } | undefined>());
 	private readonly _onDidEvaluateLazyExpression = this._register(new Emitter<IExpressionContainer>());
-	private readonly _onWillUpdateViews = this._register(new Emitter<void>());
+	private readonly _onWillUpdateViews = this._register(new Emitter<boolean>());
 	private readonly _onDidChangeVisualization = this._register(new Emitter<{ original: IExpression; replacement: IExpression }>());
 	private readonly visualized = new WeakMap<IExpression, IExpression>();
 	private readonly preferredVisualizers = new Map</** cache key */ string, /* tree ID */ string>();
@@ -173,8 +173,8 @@ export class ViewModel extends Disposable implements IViewModel {
 		return this._onDidEvaluateLazyExpression.event;
 	}
 
-	updateViews(): void {
-		this._onWillUpdateViews.fire();
+	updateViews(invalidateAllScopes = false): void {
+		this._onWillUpdateViews.fire(invalidateAllScopes);
 	}
 
 	get valueFormat(): DebugProtocol.ValueFormat | undefined {
@@ -183,10 +183,10 @@ export class ViewModel extends Disposable implements IViewModel {
 
 	toggleHexValueFormat(): void {
 		this.valueFormatHex.set(!this.valueFormatHex.get());
-		this.updateViews();
+		this.updateViews(true);
 	}
 
-	get onWillUpdateViews(): Event<void> {
+	get onWillUpdateViews(): Event<boolean> {
 		return this._onWillUpdateViews.event;
 	}
 

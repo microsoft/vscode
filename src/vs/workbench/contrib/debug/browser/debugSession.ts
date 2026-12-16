@@ -820,7 +820,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'setVariable'));
 		}
 
-		return this.raw.setVariable({ variablesReference, name, value });
+		return this.raw.setVariable({ variablesReference, name, value, format: this.valueFormat });
 	}
 
 	setExpression(frameId: number, expression: string, value: string): Promise<DebugProtocol.SetExpressionResponse | undefined> {
@@ -828,7 +828,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'setExpression'));
 		}
 
-		return this.raw.setExpression({ expression, value, frameId });
+		return this.raw.setExpression({ expression, value, frameId, format: this.valueFormat });
 	}
 
 	gotoTargets(source: DebugProtocol.Source, line: number, column?: number): Promise<DebugProtocol.GotoTargetsResponse | undefined> {

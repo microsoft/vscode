@@ -57,7 +57,11 @@ suite('Debug - View Model', () => {
 
 	test('toggling hex value format refreshes views', () => {
 		let updates = 0;
-		disposables.add(model.onWillUpdateViews(() => updates++));
+		const invalidatedScopes: boolean[] = [];
+		disposables.add(model.onWillUpdateViews(invalidateAllScopes => {
+			updates++;
+			invalidatedScopes.push(invalidateAllScopes);
+		}));
 		const states = [];
 		for (let i = 0; i < 2; i++) {
 			model.toggleHexValueFormat();
@@ -68,6 +72,7 @@ suite('Debug - View Model', () => {
 			{ format: { hex: true }, contextKey: true, updates: 1 },
 			{ format: undefined, contextKey: false, updates: 2 },
 		]);
+		assert.deepStrictEqual(invalidatedScopes, [true, true]);
 	});
 
 	test('focused thread stack depth refreshes without changing focus', () => {

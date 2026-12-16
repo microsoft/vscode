@@ -162,9 +162,17 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const timeout = sf.explicit ? 0 : undefined;
 			this.updateTreeScheduler.schedule(timeout);
 		}));
-		this._register(this.debugService.getViewModel().onWillUpdateViews(() => {
+		this._register(this.debugService.getViewModel().onWillUpdateViews(invalidateAllScopes => {
 			const stackFrame = this.debugService.getViewModel().focusedStackFrame;
-			if (stackFrame && forgetScopes) {
+			if (invalidateAllScopes) {
+				for (const session of this.debugService.getModel().getSessions(true)) {
+					for (const thread of session.getAllThreads()) {
+						for (const frame of thread.getCallStack()) {
+							frame.forgetScopes();
+						}
+					}
+				}
+			} else if (stackFrame && forgetScopes) {
 				stackFrame.forgetScopes();
 			}
 			forgetScopes = true;

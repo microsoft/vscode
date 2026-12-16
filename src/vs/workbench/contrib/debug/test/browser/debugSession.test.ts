@@ -211,6 +211,43 @@ suite('DebugSession - continued events', () => {
 	});
 });
 
+suite('DebugSession - value format', () => {
+	let session: DebugSession | undefined;
+
+	teardown(async () => {
+		await session?.disconnect();
+		session = undefined;
+	});
+
+	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('preserves hexadecimal format when editing values', async () => {
+		const model = createMockDebugModel(ds);
+		session = ds.add(createTestSession(model, 'mockSession', undefined, { hex: true }));
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			readonly requests: DebugProtocol.Request[] = [];
+
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				if (message.type === 'request') {
+					this.requests.push(message as DebugProtocol.Request);
+				}
+				super.sendMessage(message);
+			}
+		});
+		const raw = ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!));
+		raw.capabilities.supportsValueFormattingOptions = true;
+		session.initializeForTest(raw);
+
+		await session.setVariable(1, 'value', '2');
+		await session.setExpression(0, 'value', '2');
+
+		assert.deepStrictEqual(adapter.requests.map(({ command, arguments: args }) => ({ command, args })), [
+			{ command: 'setVariable', args: { variablesReference: 1, name: 'value', value: '2', format: { hex: true } } },
+			{ command: 'setExpression', args: { expression: 'value', value: '2', frameId: 0, format: { hex: true } } },
+		]);
+	});
+});
+
 suite('DebugSession - exception breakpoints', () => {
 	let session: DebugSession | undefined;
 

@@ -745,7 +745,7 @@ export interface IViewModel extends ITreeElement {
 	getVisualizedExpression(expression: IExpression): IExpression | string | undefined;
 	getSelectedExpression(): { expression: IExpression; settingWatch: boolean } | undefined;
 	setSelectedExpression(expression: IExpression | undefined, settingWatch: boolean): void;
-	updateViews(): void;
+	updateViews(invalidateAllScopes?: boolean): void;
 
 	/** Returns the format in which debug adapters should render values, if any. */
 	readonly valueFormat: DebugProtocol.ValueFormat | undefined;
@@ -763,7 +763,7 @@ export interface IViewModel extends ITreeElement {
 	 * rendered as `original` to the `replacement`.
 	 */
 	readonly onDidChangeVisualization: Event<{ original: IExpression; replacement: IExpression }>;
-	readonly onWillUpdateViews: Event<void>;
+	readonly onWillUpdateViews: Event<boolean>;
 
 	evaluateLazyExpression(expression: IExpressionContainer): void;
 }
