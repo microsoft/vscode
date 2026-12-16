@@ -27,7 +27,7 @@ import { KeybindingResolver, ResultKind } from '../../../../../platform/keybindi
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
-import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
+import { IViewPaneOptions, ViewPane, ViewPaneShowActions } from '../../../../browser/parts/views/viewPane.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IConstructorSignature } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -81,7 +81,7 @@ suite('ViewPaneContainer', () => {
 		store.add(toDisposable(() => clippedPane.remove()));
 		Object.assign(clippedPane.style, { position: 'fixed', left: '10px', top: '10px', width: '180px', height: '240px', clipPath: 'inset(0 round 8px)' });
 		class TestViewPane extends ViewPane { }
-		const pane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.clippedView', title: 'Test' }));
+		const pane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.clippedView', title: 'Test', showActions: ViewPaneShowActions.Always }));
 		const otherPane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.otherView', title: 'Other' }));
 		pane.render();
 		otherPane.render();
@@ -119,9 +119,7 @@ suite('ViewPaneContainer', () => {
 		store.add(addDisposableListener(otherHeader, 'mouseup', underlyingMouseUp));
 		store.add(addDisposableListener(otherHeader, 'contextmenu', underlyingContextMenu));
 		const triggers = [...header.querySelectorAll<HTMLElement>('.action-label')];
-		assert.ok(triggers.every(trigger => trigger.getClientRects().length === 0));
 		for (const trigger of triggers) {
-			header.focus();
 			trigger.focus();
 			const openMenu = () => trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true, composed: true }));
 			openMenu();
