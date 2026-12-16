@@ -111,7 +111,7 @@ suite('MCP Language Features', () => {
 		const agentHostSession = URI.parse('agent-host-copilotcli:/session-1');
 		const server = (id: string, sourceUri: URI): AgentHostMcpServer => ({
 			id, name: 'local', sourceUri, enabled: true, status: McpServerStatus.Ready, state: { kind: McpServerStatus.Ready },
-			setEnabled() { }, start: async () => { }, stop: async () => { },
+			async setEnabled() { }, start: async () => { }, stop: async () => { },
 		});
 		const collection = { id: 'copilot.null', discoverySource: ExternalDiscoverySource.Copilot, presentation: { origin: configUri } } as Partial<McpCollectionDefinition> as McpCollectionDefinition;
 		const pluginServer = server('plugin/local', URI.file('/plugins/p/.mcp.json'));

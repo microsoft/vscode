@@ -208,10 +208,6 @@
 	gap: 6px;
 }
 
-.ai-customization-toolbar .customization-link-counts.hidden {
-	display: none;
-}
-
 .ai-customization-toolbar .source-count-badge {
 	display: flex;
 	align-items: center;

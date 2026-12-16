@@ -647,7 +647,7 @@ class AbstractResponse implements IResponse {
 				if (part.content.value.length > 0) {
 					break;
 				}
-			} else if (part.kind === 'inlineReference') {
+			} else if (part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				break;
 			}
 			i--;
@@ -661,7 +661,7 @@ class AbstractResponse implements IResponse {
 		const end = i;
 		while (i >= 0) {
 			const part = parts[i];
-			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference') {
+			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				i--;
 			} else {
 				break;
@@ -675,7 +675,7 @@ class AbstractResponse implements IResponse {
 			const part = parts[j];
 			if (part.kind === 'inlineReference') {
 				segments.push(this.inlineRefToRepr(part));
-			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln') {
+			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || standsInForResponseText(part)) {
 				if (part.content.value.length > 0) {
 					segments.push(part.content.value);
 				}
@@ -937,6 +937,14 @@ class ResponseView extends AbstractResponse {
 }
 
 type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
+
+/**
+ * Whether a part is drawn in place of the text of its response, which its content is. A model router's
+ * decision drawn as a card is, so its response still has a final response to copy.
+ */
+function standsInForResponseText(part: IChatProgressResponseContent): part is IChatSystemNotificationPart {
+	return part.kind === 'systemNotification' && part.presentation === 'modelRouterDecision';
+}
 
 function isChatResponseConfirmationPart(part: IChatProgressResponseContent): part is ChatResponseConfirmationPart {
 	return part.kind === 'toolInvocation'
@@ -1402,6 +1410,10 @@ export interface IChatResponseModelParameters {
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
 	/**
+	 * The response is rehydrated from serialized data, such as a restored or imported session.
+	 */
+	isStale?: boolean;
+	/**
 	 * undefined means it will be set later.
 	*/
 	codeBlockInfos: ICodeBlockInfo[] | undefined;
@@ -1670,8 +1682,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._shouldBeRemovedOnSend = params.shouldBeRemovedOnSend;
 		this._shouldBeBlocked.set(params.shouldBeBlocked ?? false, undefined);
 
-		// If we are creating a response with some existing content, consider it stale
-		this._isStale = Array.isArray(params.responseContent) && (params.responseContent.length !== 0 || isMarkdownString(params.responseContent) && params.responseContent.value.length !== 0);
+		this._isStale = params.isStale ?? false;
 
 		this._response = this._register(new Response(params.responseContent));
 		this._codeBlockInfos = params.codeBlockInfos ? [...params.codeBlockInfos] : undefined;
@@ -3492,6 +3503,8 @@ export class ChatModel extends Disposable implements IChatModel {
 
 			request.response = new ChatResponseModel({
 				responseContent: raw.response ?? [new MarkdownString(raw.response)],
+				// Deserialized content may come from an imported file, so it is always stale whatever its shape.
+				isStale: true,
 				session: this,
 				agent,
 				slashCommand: raw.slashCommand,

@@ -4,14 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mainWindow } from '../../../../base/browser/window.js';
-import { FileAccess } from '../../../../base/common/network.js';
-import { isNative } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 
-export function fixtureResourceUri(path: string): URI {
-	return isNative
-		? URI.joinPath(FileAccess.asFileUri(''), '..', path)
-		: URI.parse(new URL(`/${path}`, mainWindow.document.baseURI).href);
+/**
+ * Pass `new URL('<path relative to the calling module>', import.meta.url)` with a string literal path:
+ * bundlers then emit the file as an asset and rewrite the URL, so static builds of the component
+ * explorer ship the resource, even when served from a sub path.
+ */
+export function fixtureResourceUri(url: URL): URI {
+	return URI.parse(url.href);
 }
 
 export function readFixtureTextResource(resource: URI): Promise<string> {

@@ -152,6 +152,9 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	private readonly _onDidChangeGroupLocked = this._register(new Emitter<IEditorGroupView>());
 	readonly onDidChangeGroupLocked = this._onDidChangeGroupLocked.event;
 
+	private readonly _onWillChangeGroupMaximized = this._register(new Emitter<boolean>());
+	readonly onWillChangeGroupMaximized = this._onWillChangeGroupMaximized.event;
+
 	private readonly _onDidChangeGroupMaximized = this._register(new Emitter<boolean>());
 	readonly onDidChangeGroupMaximized = this._onDidChangeGroupMaximized.event;
 
@@ -850,6 +853,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		try {
 			if (this.hasMaximizedGroup() && !this.isGroupMaximized(group)) {
 				this.unmaximizeGroup();
+			}
+
+			if (!this._partOptions.autoExpandMinimizedGroups) {
+				return;
 			}
 
 			const viewSize = this.gridWidget.getViewSize(group);
@@ -1558,6 +1565,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		this._onDidChangeSizeConstraints.input = gridWidget.onDidChange;
 		this._onDidScroll.input = gridWidget.onDidScroll;
 		this.gridWidgetDisposables.clear();
+		this.gridWidgetDisposables.add(gridWidget.onWillChangeViewMaximized(maximized => this._onWillChangeGroupMaximized.fire(maximized)));
 		this.gridWidgetDisposables.add(gridWidget.onDidChangeViewMaximized(maximized => this._onDidChangeGroupMaximized.fire(maximized)));
 
 		this.onDidSetGridWidget.fire(undefined);
@@ -1728,8 +1736,9 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 
 	/**
 	 * Every editor that survived the closing pass is either opened again or, when the applied
-	 * state restored an equal editor for it, disposed. The disposed groups do not dispose their
-	 * editors, so a survivor that ends up in no group must not be forgotten.
+	 * state restored an equal editor for it that took over its document, disposed. The disposed
+	 * groups do not dispose their editors, so a survivor that ends up in no group must not be
+	 * forgotten.
 	 */
 	private async restoreSurvivors(survivors: readonly EditorInput[]): Promise<void> {
 		const editorsToOpen: EditorInput[] = [];
@@ -1741,11 +1750,18 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			const equal = this.findOpenedEqualEditor(survivor);
 			if (!equal) {
 				editorsToOpen.push(survivor);
-			} else if (await this.acquiresDocument(equal.editor)) {
+				continue;
+			}
+
+			const acquired = await this.acquiresDocument(equal.editor);
+			if (this.isOpened(survivor)) {
+				continue; // opened again while the equal editor resolved
+			}
+
+			// The equal editor can be closed while it resolves, then it does not hold the document
+			if (acquired && this.isOpened(equal.editor)) {
 				survivor.dispose();
-			} else {
-				// The survivor still holds the document, so it takes the place of the equal editor
-				await equal.group.closeEditor(equal.editor, { preserveFocus: true });
+			} else if (!(await this.replaceUnresolvedEditor(equal, survivor))) {
 				editorsToOpen.push(survivor);
 			}
 		}
@@ -1753,6 +1769,25 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		await this.activeGroup.openEditors(editorsToOpen.map(editor => ({
 			editor, options: { pinned: true, preserveFocus: true, inactive: true }
 		})));
+	}
+
+	/**
+	 * The survivor still holds the document, so it takes the place of the equal editor if that
+	 * is still opened. The equal editor never held the document, so closing it asks nothing.
+	 */
+	private async replaceUnresolvedEditor(equal: { readonly group: IEditorGroupView; readonly editor: EditorInput }, survivor: EditorInput): Promise<boolean> {
+		const index = equal.group.getIndexOfEditor(equal.editor);
+		if (index === -1) {
+			return false;
+		}
+
+		await equal.group.closeEditor(equal.editor, { preserveFocus: true }, { skipConfirmation: true });
+		if (!this.editorPartsView.groups.includes(equal.group)) {
+			return false; // the group closed when it became empty
+		}
+
+		await equal.group.openEditor(survivor, { pinned: true, preserveFocus: true, inactive: true, index });
+		return true;
 	}
 
 	private isOpened(editor: EditorInput): boolean {

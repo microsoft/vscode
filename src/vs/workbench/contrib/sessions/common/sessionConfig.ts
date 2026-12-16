@@ -32,6 +32,9 @@ export const SESSIONS_SPLIT_SIZING_SETTING = 'sessions.splitSizing';
 export const SESSIONS_DETAILS_POSITION_SETTING = 'sessions.experimental.detailsPosition';
 export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floatingDetails';
 
+/** Whether opening the side pane of the desktop Agents window hides the Sessions list until it closes, and widens the side pane. */
+export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.sidePane.autoHideSessionsList';
+
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
 
@@ -65,7 +68,7 @@ export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAuto
 
 export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
-/** Whether a decision model marks finished sessions whose last message likely needs the user, and raises them in Inbox. */
+/** Whether a decision model marks finished sessions whose last response ends in a question for the user, and raises them in Inbox. */
 export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
 
 /** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
@@ -98,6 +101,12 @@ export const enum AutomationSessionsListMode {
 
 /** Whether agents get tools to read and organize the Agents window Sessions list. */
 export const SESSIONS_LIST_AGENT_TOOLS_SETTING = 'sessions.list.agentTools.enabled';
+
+/**
+ * Whether the Agents window Sessions list shows each session's own status with a summary of its nested sessions' updates,
+ * and, in Compact View, the status of a collapsed session or section at the row's end.
+ */
+export const SESSIONS_LIST_NESTED_STATUS_SETTING = 'sessions.list.nestedStatus.enabled';
 
 export const SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING = 'sessions.list.externalApplicationBadge';
 

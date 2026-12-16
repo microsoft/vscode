@@ -16,6 +16,7 @@ import product from '../../product/common/product.js';
 import { IProductService } from '../../product/common/productService.js';
 import { Registry } from '../../registry/common/platform.js';
 import { ClassifiedEvent, IGDPRProperty, OmitMetadata, StrictPropertyCheck } from './gdprTypings.js';
+import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, readAssignmentContextTelemetry } from './assignmentContext.js';
 import { ITelemetryData, ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_CRASH_REPORTER_SETTING_ID, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SECTION_ID, TELEMETRY_SETTING_ID, ICommonProperties } from './telemetry.js';
 import { cleanData, getTelemetryLevel, ITelemetryAppender, TelemetryTrustedValue } from './telemetryUtils.js';
 
@@ -251,6 +252,12 @@ export class TelemetryService implements ITelemetryService {
 	private _doLog(eventName: string, eventLevel: TelemetryLevel, data?: ITelemetryData) {
 		// add experiment properties
 		data = mixin(data, this._experimentProperties);
+
+		// an event of a particular client or window gets its assignment context instead of the service's
+		const assignmentContext = readAssignmentContextTelemetry(data);
+		if (assignmentContext !== undefined) {
+			data = { ...data, [ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY]: new TelemetryTrustedValue(assignmentContext) };
+		}
 
 		// remove all PII from data
 		data = cleanData(data, this._cleanupPatterns, this._relativePathRootPatterns, this._userContentRootPatterns);

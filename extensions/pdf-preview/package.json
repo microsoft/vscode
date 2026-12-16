@@ -9,7 +9,8 @@
 		"vscode": "^1.70.0"
 	},
 	"enabledApiProposals": [
-		"contribAccessibilityHelpContent"
+		"contribAccessibilityHelpContent",
+		"customEditorOutline"
 	],
 	"activationEvents": [],
 	"main": "./out/extension",
@@ -47,14 +48,12 @@
 			{
 				"command": "pdfPreview.zoomIn",
 				"title": "%command.zoomIn%",
-				"category": "%command.category%",
-				"icon": "$(zoom-in)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.zoomOut",
 				"title": "%command.zoomOut%",
-				"category": "%command.category%",
-				"icon": "$(zoom-out)"
+				"category": "%command.category%"
 			},
 			{
 				"command": "pdfPreview.selectZoom",
@@ -125,16 +124,6 @@
 			],
 			"editor/title": [
 				{
-					"command": "pdfPreview.zoomOut",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@10"
-				},
-				{
-					"command": "pdfPreview.zoomIn",
-					"when": "activeCustomEditorId == 'vscode.pdfPreview'",
-					"group": "navigation@11"
-				},
-				{
 					"command": "pdfPreview.goToSection",
 					"when": "activeCustomEditorId == 'vscode.pdfPreview' && pdfPreview.hasOutline",
 					"group": "navigation@9"
@@ -163,12 +152,6 @@
 			{
 				"command": "pdfPreview.goToPage",
 				"key": "ctrl+g",
-				"when": "activeCustomEditorId == 'vscode.pdfPreview' && editorAreaFocus"
-			},
-			{
-				"command": "pdfPreview.goToSection",
-				"key": "ctrl+shift+o",
-				"mac": "cmd+shift+o",
 				"when": "activeCustomEditorId == 'vscode.pdfPreview' && editorAreaFocus"
 			}
 		]

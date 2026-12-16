@@ -64,10 +64,7 @@ import { sessionServerToolDefinitions, sessionToolRequiresConfirmation } from '.
 import { CODEX_COMMAND_OUTPUT_INLINE_CHAR_LIMIT } from '../../../node/codex/codexTerminalOutput.js';
 import { createTestGitHubEndpointService } from '../testGitHubEndpointService.js';
 import { CodexSessionConfigKey } from '../../../common/codexSessionConfigKeys.js';
-import type { SelectedCapabilityRoot } from '../../../node/codex/protocol/generated/v2/SelectedCapabilityRoot.js';
-import type { ConfigEdit } from '../../../node/codex/protocol/generated/v2/ConfigEdit.js';
-import type { TurnStartParams } from '../../../node/codex/protocol/generated/v2/TurnStartParams.js';
-import type { ThreadItem } from '../../../node/codex/protocol/generated/v2/ThreadItem.js';
+import type { ConfigEdit, SelectedCapabilityRoot, ThreadItem, TurnStartParams } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createSessionDataService, RecordingCheckpointService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
 import { createNoopCustomizationEnablementService } from '../testCustomizationEnablementService.js';
 import { createTestAgentHostProxyResolver } from '../agentServiceTestUtils.js';
@@ -292,6 +289,7 @@ async function createAgent(disposables: Pick<DisposableStore, 'add'>, options: I
 	disposables.add(fileService.registerProvider(Schemas.file, fileSystemProvider));
 	const stateManager = disposables.add(new AgentHostStateManager(logService));
 	const configurationService = disposables.add(new TestCodexConfigurationService(stateManager, logService, options.sessionConfig));
+	configurationService.updateRootConfig({ [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } });
 	instantiationService.stub(ISessionDataService, createSessionDataService(options.database));
 	instantiationService.stub(IAgentHostFileEditCoordinator, disposables.add(new AgentHostFileEditCoordinator()));
 	instantiationService.stub(IAgentPluginManager, {

@@ -389,6 +389,13 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		return this.isViewDescriptorVisible(viewDescriptorItem);
 	}
 
+	/**
+	 * Whether the view is visible once its `when` clause is satisfied, i.e. whether the user has not hidden it.
+	 */
+	isVisibleWhenActive(id: string): boolean {
+		return this.isViewDescriptorVisibleWhenActive(this.find(id).viewDescriptorItem);
+	}
+
 	setVisible(id: string, visible: boolean): void {
 		this.updateVisibility([{ id, visible }]);
 	}
@@ -549,6 +556,11 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			}
 		}
 		this.broadCastAddedVisibleViewDescriptors(addedVisibleDescriptors);
+
+		// Views added hidden on purpose, such as moved views the user hid, are not broadcast, so store their state here
+		if (!addedVisibleDescriptors.length && addedViewDescriptorStates.some(({ visible }) => visible === false)) {
+			this.updateState(`Added hidden views:${addedItems.map(({ viewDescriptor }) => viewDescriptor.id).join(',')} in ${this.viewContainer.id}`);
+		}
 	}
 
 	remove(viewDescriptors: IViewDescriptor[]): void {

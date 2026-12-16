@@ -26,11 +26,15 @@ import { DocumentPasteEditProvider } from '../../../../../../editor/common/langu
 import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -53,6 +57,7 @@ import { IChatAttachmentResolveService } from '../../../browser/attachments/chat
 import { IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService, IChatSubmitRequestResult } from '../../../browser/chatSubmitRequestHandlerService.js';
 import { IChatTipService } from '../../../browser/chatTipService.js';
+import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
 import { ChatUserInteraction, ChatUserInteractionTimingResult, IChatUserInteractionOptions } from '../../../browser/chatUserInteractionTelemetry.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicatorState, getImmediateSilentSlashCommandPart, IChatWidgetRequestAcceptedEvent, layoutChatWidgetForInputHeight, saveAllBeforeChatSend, shouldShowChatTip, shouldShowChatWelcome, shouldUnlockChatPetQueueOrSteeringMessage, shouldUnlockChatPetRequestRevision } from '../../../browser/widget/chatWidget.js';
@@ -63,7 +68,7 @@ import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../..
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
 import { CloudSandboxSessionTrace } from '../../../common/cloudSandboxSessionTrace.js';
-import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatQuestionCarousel, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
+import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../../../common/constants.js';
 import { IChatMode } from '../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
@@ -80,7 +85,7 @@ import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
-import { ToolAndToolSetEnablementMap, ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
+import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
 import { ChatContentMarkdownRenderer } from '../../../browser/widget/chatContentMarkdownRenderer.js';
 import { CHAT_READ_ONLY_BANNER_HEIGHT, ChatReadOnlyBanner, IChatReadOnlyBannerContent } from '../../../browser/widget/chatReadOnlyBanner.js';
@@ -289,6 +294,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
 			chatSessionsService: upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }),
@@ -324,6 +330,33 @@ suite('ChatWidget', () => {
 			widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
 		}
 		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (sandbox enabled)', 'Chat with Copilot', 'Chat with Copilot (sandbox enabled)']);
+	});
+
+	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		let key = 'Ctrl+\'';
+		let empty = true;
+		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
+		Object.assign(widget, {
+			_lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ', agentHostProviderId: 'copilotcli' },
+			configurationService,
+			keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => upcastPartial<ResolvedKeybinding>({ getLabel: () => key }) }),
+			_sessionIsEmptyContextKey: { get: () => empty },
+		});
+		// A new chat has no session to ask until its first send.
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		// What the first send, a rebinding or a settings change triggers.
+		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
+		empty = false;
+		reapply();
+		key = 'Ctrl+Alt+\'';
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, false);
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, true);
+		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
+		reapply();
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
@@ -1201,6 +1234,20 @@ suite('ChatWidget', () => {
 		assert.deepStrictEqual(input.requestModelByIdentifier.firstCall.args, [modelId, modelConfiguration]);
 	});
 
+	test('cannot start editing a steer applied by the assistant', () => {
+		const input = mockObject<ChatInputPart>()({});
+		const request = upcastPartial<IChatRequestViewModel>({
+			id: 'assistant-steer',
+			agentHostMetadata: withNextActionPredictionSteer(undefined),
+		});
+		const widget = createStartEditingWidget(input, request, new TestConfigurationService());
+
+		widget.startEditing(request.id);
+
+		assert.strictEqual(widget.viewModel?.editing, undefined);
+		assert.strictEqual(input.requestModelByIdentifier.called, false);
+	});
+
 	test('inline session references preserve their kind, title and metadata when edited and resent', async () => {
 		const text = 'Compare #session:Target';
 		const target = URI.parse('opaque-host-session:/target');
@@ -1250,6 +1297,7 @@ suite('ChatWidget', () => {
 		const { part } = createFakeInputPart('main', '');
 		const widget = Object.create(ChatWidget.prototype) as ChatWidget;
 		Object.defineProperties(widget, {
+			viewOptions: { value: {} },
 			instantiationService: { value: instantiationService },
 			requestParser: {
 				value: new ChatRequestParser(
@@ -1290,6 +1338,7 @@ suite('ChatWidget', () => {
 			selectedLanguageModel: observableValue(`${name}.model`, undefined),
 			height: observableValue(`${name}.height`, 0),
 			currentModeObs: observableValue(`${name}.mode`, upcastPartial<ReturnType<ChatInputPart['currentModeObs']['get']>>({ id: 'agent', name: constObservable('Agent'), isBuiltin: true })),
+			sandboxToggleChecked: observableValue(`${name}.sandbox`, false),
 			currentModeInfo: upcastPartial<ChatInputPart['currentModeInfo']>({}),
 			dnd: upcastPartial<ChatInputPart['dnd']>({ setDisabledOverlay: () => { } }),
 			onDidLoadInputState: Event.None,
@@ -1354,6 +1403,7 @@ suite('ChatWidget', () => {
 			location: { value: ChatAgentLocation.Chat },
 			viewContext: { value: {} },
 			viewOptions: { value: {} },
+			optimisticInputProgress: { value: constObservable(undefined) },
 			instantiationService: { value: instantiationService },
 			chatPasteTargetService: { value: { registerTarget: () => Disposable.None } },
 			chatAgentService: { value: { onDidChangeAgents: onDidChangeAgents.event } },
@@ -1828,11 +1878,14 @@ suite('ChatWidget', () => {
 		]);
 	});
 
-	test('host can lift the default chat width cap', () => {
+	test('chat width follows chat.maxContentWidth unless the host overrides it', () => {
 		const inputWidths: number[] = [];
 		const layoutWidths: number[] = [];
+		const maxContentWidth = observableValue('maxContentWidth', 950);
+		const container = mainWindow.document.createElement('div');
 		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
-			maximumWidth: 950,
+			chatLayoutService: { maxContentWidth },
+			container,
 			viewOptions: {},
 			_location: { location: ChatAgentLocation.Chat },
 			chatSuggestNextWidget: { height: 0 },
@@ -1845,14 +1898,58 @@ suite('ChatWidget', () => {
 			_layoutListForInputHeight: () => { },
 			_onDidLayout: { fire: ({ width }: { width: number }) => layoutWidths.push(width) },
 		});
+		const cssMaxWidths: string[] = [];
+		const layoutWithStyle = (width: number) => {
+			widget.layout(600, width);
+			cssMaxWidths.push(container.style.getPropertyValue('--chat-max-content-width'));
+		};
 
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		maxContentWidth.set(1200, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(Number.POSITIVE_INFINITY, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(950, undefined);
 		widget.setMaximumWidth(Number.POSITIVE_INFINITY);
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
 
-		assert.deepStrictEqual({ inputWidths, layoutWidths }, {
-			inputWidths: [950, 1400],
-			layoutWidths: [950, 1400],
+		assert.deepStrictEqual({ inputWidths, layoutWidths, cssMaxWidths }, {
+			inputWidths: [950, 1200, 1400, 1400, 950],
+			layoutWidths: [950, 1200, 1400, 1400, 950],
+			cssMaxWidths: ['', '1200px', 'none', 'none', '950px'],
+		});
+	});
+
+	test('a content-sized chat follows a chat.maxContentWidth change at the width it gets and fits its content', () => {
+		const layouts: Array<[number, number] | 'fitContent'> = [];
+		const container = mainWindow.document.createElement('div');
+		// The stylesheet now caps the container at the new width.
+		Object.defineProperty(container, 'offsetWidth', { value: 400 });
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			chatLayoutService: { maxContentWidth: observableValue('maxContentWidth', 400) },
+			container,
+			viewOptions: {},
+			_location: { location: ChatAgentLocation.Chat },
+			chatSuggestNextWidget: { height: 0 },
+			inputPartDisposable: { value: { setMaxHeight: () => { }, layout: () => { } } },
+			_layoutListForInputHeight: () => { },
+			_onDidLayout: { fire: ({ width, height }: { width: number; height: number }) => layouts.push([width, height]) },
+			// Like Quick Chat after its sash was dragged and reset.
+			_dynamicMessageLayoutData: { numOfMessages: 2, maxHeight: 800, enabled: true },
+			bodyDimension: new dom.Dimension(600, 300),
+			requestedLayoutDimension: new dom.Dimension(600, 700),
+			layoutDynamicChatTreeItemMode: () => layouts.push('fitContent'),
+		});
+
+		(Reflect.get(ChatWidget.prototype, 'relayoutForMaximumWidth') as (this: ChatWidget) => void).call(widget);
+
+		assert.deepStrictEqual({ layouts, cssMaxWidth: container.style.getPropertyValue('--chat-max-content-width') }, {
+			layouts: [[400, 300], 'fitContent'],
+			cssMaxWidth: '400px',
 		});
 	});
 
@@ -2906,6 +3003,8 @@ suite('ChatWidget - acceptInput submission', () => {
 		editor.getContribution.returns(pasteController);
 		const input = mockObject<ChatInputPart>()({
 			inputEditor: upcastPartial<ChatInputPart['inputEditor']>({ getValue: () => parsedInput.text, getContribution: editor.getContribution }),
+			inputUri: URI.parse('vscode-chat-input:composer'),
+			boundSessionResource: original.model.sessionResource,
 			getPromptText: () => parsedInput.text,
 			inlineAttachments: undefined,
 			currentModeKind: ChatModeKind.Ask,
@@ -3057,6 +3156,38 @@ suite('ChatWidget - acceptInput submission', () => {
 		} finally {
 			await paste.complete(true);
 		}
+	});
+
+	test('an optimistic submission is acknowledged once sent, while a queued one keeps its draft until it settles', async () => {
+		// A queued submission may run where it reports no outcome, such as in an agent host.
+		const events: string[] = [];
+		const run = async (name: string, queuedOutcome?: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
+			const fixture = createSubmissionWidget(undefined, '/fork prompt');
+			const queued = new DeferredPromise<ChatSendResult>();
+			fixture.chatService.sendRequest.resolves(queuedOutcome ? { kind: 'queued', deferred: queued.p } : fixture.sent);
+			Object.defineProperties(fixture.widget, {
+				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
+				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
+			});
+			const sending = fixture.widget.acceptInput();
+			if (queuedOutcome) {
+				await timeout(0);
+				events.push(`${name}: dispatched`);
+				await queued.complete(queuedOutcome(fixture));
+			}
+			await sending;
+			await timeout(0);
+		};
+
+		await run('sent');
+		await run('queued, then dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
+		await run('queued, then sent', fixture => fixture.sent);
+
+		assert.deepStrictEqual(events, [
+			'sent: acknowledge', 'sent: release draft', 'sent: end progress',
+			'queued, then dropped: dispatched', 'queued, then dropped: release draft',
+			'queued, then sent: dispatched', 'queued, then sent: release draft',
+		]);
 	});
 
 	for (const phase of ['save', 'attachments'] as const) {
@@ -3541,6 +3672,107 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual(fixture.acceptedRequests, []);
 	});
 
+	test('a suggested row cannot overwrite the composer and its provenance is confined to the accepted request', async () => {
+		const fixture = createSubmissionWidget(undefined, 'My unsent message');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		const resolved: string[] = [];
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.draft.id}:${r.outcome}`)));
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
+		const options = { suggestedRequestId: draft.id, queue: ChatRequestQueueKind.Queued, preserveInput: true };
+		fixture.original.isInputBlocked.set(true, undefined);
+		await fixture.widget.acceptInput(draft.text, options);
+		fixture.original.isInputBlocked.set(false, undefined);
+		fixture.chatService.sendRequest.onFirstCall().resolves({ kind: 'rejected', reason: 'Busy' });
+		await fixture.widget.acceptInput(draft.text, options);
+		await fixture.widget.acceptInput('Unrelated', { preserveInput: true });
+		await fixture.widget.acceptInput(draft.text, options);
+		assert.deepStrictEqual({
+			edits: fixture.input.setValue.callCount,
+			pending: drafts.getSuggestedRequest(draft.id)?.id,
+			resolved,
+			requests: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, send] }) => [text, send.metadata]),
+			acceptedInputs: fixture.input.acceptInput.getCalls().map(call => call.args),
+		}, {
+			edits: 0,
+			// The rejected send keeps the draft; the accepted one resolves it as what it was sent as.
+			pending: undefined,
+			resolved: [`${draft.id}:queued`],
+			requests: [[draft.text, draft.requestMetadata], ['Unrelated', undefined], [draft.text, draft.requestMetadata]],
+			acceptedInputs: [[false, undefined, true], [false, undefined, true]],
+		});
+	});
+
+	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
+		const fixture = createSubmissionWidget(undefined, '');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		Object.defineProperties(fixture.widget, {
+			suggestedRequests: { value: drafts },
+			refreshParsedInput: { value: () => { } },
+			focusInput: { value: () => { } },
+		});
+		fixture.input.setValue.callsFake((text: string) => { fixture.parsedInput.text = text; });
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
+		fixture.parsedInput.text += ' now';
+		await fixture.widget.acceptInput('Background', { preserveInput: true });
+		fixture.chatService.sendRequest.onSecondCall().resolves({ kind: 'rejected', reason: 'Busy' });
+		await fixture.widget.acceptInput();
+		const retained = drafts.editingSuggestedRequest(draft.session);
+		fixture.widget.setInput('Something else');
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual({
+			retained, editing: drafts.editingSuggestedRequest(draft.session),
+			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata, options.fromInput]),
+		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', undefined, true]] });
+	});
+
+	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {
+		const fixture = createSubmissionWidget(undefined, '');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		Object.defineProperties(fixture.widget, {
+			suggestedRequests: { value: drafts },
+			refreshParsedInput: { value: () => { } },
+			focusInput: { value: () => { } },
+		});
+		const offer = (id: string) => {
+			const draft = { id, session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { id } };
+			drafts.setSuggestedRequest(draft);
+			return { suggestedRequestId: id, queue: ChatRequestQueueKind.Steering, preserveInput: true };
+		};
+		// The first send waits for the editors to save, as a slow save would.
+		const save = (saved: DeferredPromise<void>) => fixture.editorService.saveAll.onCall(fixture.editorService.saveAll.callCount).callsFake(() => saved.p.then(() => ({ success: true, editors: [] })));
+		const twice = offer('twice');
+		const saving = new DeferredPromise<void>();
+		save(saving);
+		const first = fixture.widget.acceptInput('Run tests', twice);
+		await timeout(0);
+		await fixture.widget.acceptInput('Run tests', twice);
+		await saving.complete();
+		await first;
+		const discarded = offer('discarded');
+		const discarding = new DeferredPromise<void>();
+		save(discarding);
+		const sending = fixture.widget.acceptInput('Run tests', discarded);
+		await timeout(0);
+		drafts.resolveSuggestedRequest('discarded', 'discarded', { reason: 'escape' });
+		await discarding.complete();
+		await sending;
+		const taken = offer('taken');
+		const sent = new DeferredPromise<ChatSendResult>();
+		fixture.chatService.sendRequest.onCall(fixture.chatService.sendRequest.callCount).returns(sent.p);
+		const steering = fixture.widget.acceptInput('Run tests', taken);
+		await timeout(0);
+		fixture.widget.takeSuggestedRequestIntoInput('taken');
+		const editing = drafts.editingSuggestedRequest(fixture.original.model.sessionResource)?.id;
+		await sent.complete(fixture.sent);
+		await steering;
+		assert.deepStrictEqual({ sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, , send] }) => send.metadata), editing }, { sends: [{ id: 'twice' }, { id: 'taken' }], editing: undefined });
+	});
+
 	test('a failed send does not report an accepted request', async () => {
 		const fixture = createSubmissionWidget();
 		fixture.chatService.sendRequest.rejects(new Error('Send failed'));
@@ -3580,20 +3812,15 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
-	for (const { name, questionAnswered, source, cancels } of [
-		{ name: 'is queued behind an unanswered question', questionAnswered: false, source: undefined, cancels: false },
-		{ name: 'cancels the request after its question was answered', questionAnswered: true, source: undefined, cancels: true },
-		{ name: 'cancels the request behind an unanswered MCP form', questionAnswered: false, source: { type: 'mcp', label: 'Server', serverLabel: undefined, instructions: undefined, collectionId: 'collection', definitionId: 'definition' } satisfies ToolDataSource, cancels: true },
+	for (const { name, queue, cancels } of [
+		{ name: 'cancels the request by default', queue: undefined, cancels: true },
+		{ name: 'keeps the request open when explicitly queued', queue: ChatRequestQueueKind.Queued, cancels: false },
 	]) {
 		test(`a message sent while the request needs input ${name}`, async () => {
 			const fixture = createSubmissionWidget();
 			fixture.original.hasActiveRequest.set(true, undefined);
 			fixture.original.requestNeedsInput.set({ title: 'Chat', detail: 'Answer questions to continue...' }, undefined);
-			const question: IChatQuestionCarousel = { kind: 'questionCarousel', questions: [{ id: 'name', type: 'text', title: 'Name?' }], allowSkip: true, isUsed: questionAnswered, source };
-			Object.defineProperty(fixture.original.model, 'lastRequest', {
-				value: upcastPartial<IChatRequestModel>({ response: upcastPartial<IChatResponseModel>({ response: upcastPartial<IChatResponseModel['response']>({ value: [question] }) }) }),
-			});
-			await fixture.widget.acceptInput('Also run the tests');
+			await fixture.widget.acceptInput('Also run the tests', queue !== undefined ? { queue } : undefined);
 			assert.deepStrictEqual({
 				cancellations: fixture.chatService.cancelCurrentRequestForSession.callCount,
 				queue: fixture.chatService.sendRequest.lastCall.args[2]?.queue,

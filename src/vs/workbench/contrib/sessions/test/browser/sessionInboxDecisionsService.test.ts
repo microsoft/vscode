@@ -3,14 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import type { InitializeResult } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Emitter } from '../../../../../base/common/event.js';
-import { constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { hash } from '../../../../../base/common/hash.js';
+import { autorun, constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
@@ -20,9 +21,10 @@ import { IAgentHostService } from '../../../../../platform/agentHost/common/agen
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
-import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { IFocusedSessionHostService, ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
@@ -33,8 +35,10 @@ import { ISessionsListModelService } from '../../browser/sessionsListModelServic
 import { compareInboxRows, IInboxRowOrder } from '../../browser/views/sessionsListHelpers.js';
 import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
 import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
+import { getSessionInboxActivity } from '../../common/sessionInbox.js';
 import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 
 suite('SessionInboxDecisionsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -85,7 +89,48 @@ suite('SessionInboxDecisionsService', () => {
 		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; active?: ISession } = { needsYou: true, priorities: true }) {
+	/** Application-shared answers and claims propagate to each window after the requested delay. */
+	function createWindowStorage(shared: InMemoryStorageService, delayMs = 0) {
+		class WindowStorageService extends InMemoryStorageService {
+			override readApplicationSharedValue(key: string): Promise<string | undefined> {
+				return shared.readApplicationSharedValue(key);
+			}
+
+			override compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				return shared.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new WindowStorageService());
+		const listeners = store.add(new DisposableStore());
+		const later = (callback: () => void) => delayMs ? listeners.add(disposableTimeout(callback, delayMs)) : callback();
+		storage.storeAll(shared.keys(StorageScope.APPLICATION_SHARED).map(key => ({
+			key, value: shared.get(key, StorageScope.APPLICATION_SHARED), scope: StorageScope.APPLICATION_SHARED, target: StorageTarget.MACHINE,
+		})), true);
+		storage.storeAll(shared.keys(StorageScope.PROFILE, StorageTarget.MACHINE).map(key => ({
+			key, value: shared.get(key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
+		})), true);
+		listeners.add(shared.onDidChangeValue(StorageScope.APPLICATION_SHARED, undefined, listeners)(event => later(() => {
+			storage.storeAll([{
+				key: event.key, value: shared.get(event.key, StorageScope.APPLICATION_SHARED), scope: StorageScope.APPLICATION_SHARED, target: StorageTarget.MACHINE,
+			}], true);
+		})));
+		listeners.add(shared.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => later(() => {
+			storage.storeAll([{
+				key: event.key, value: shared.get(event.key, StorageScope.PROFILE), scope: StorageScope.PROFILE, target: StorageTarget.MACHINE,
+			}], true);
+		})));
+		listeners.add(storage.onDidChangeValue(StorageScope.PROFILE, undefined, listeners)(event => {
+			if (!event.external) {
+				const value = storage.get(event.key, StorageScope.PROFILE);
+				later(() => {
+					shared.store(event.key, value, StorageScope.PROFILE, StorageTarget.MACHINE);
+				});
+			}
+		}));
+		return { storage };
+	}
+
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean; entitlement?: ChatEntitlement; storage?: IStorageService; profileId?: string; profileService?: IUserDataProfileService; active?: ISession } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -110,8 +155,10 @@ suite('SessionInboxDecisionsService', () => {
 		const fileChanged = store.add(new Emitter<FileChangesEvent>());
 		const requests = observableValue<readonly IAgentDecisionsRequest[]>('requests', []);
 		const ready = observableValue('ready', settings.ready ?? true);
+		const entitlement = observableValue('entitlement', settings.entitlement ?? ChatEntitlement.Free);
 		const active = observableValue<ISession | undefined>('activeSession', settings.active);
 		const attentionLeases = observableValue('attentionLeases', 0);
+		const profileService = settings.profileService ?? upcastPartial<IUserDataProfileService>({ currentProfile: upcastPartial<IUserDataProfile>({ id: settings.profileId ?? 'default' }), onDidChangeCurrentProfile: Event.None });
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({
 				askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); },
@@ -155,20 +202,537 @@ suite('SessionInboxDecisionsService', () => {
 				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanged.event, dispose: () => { } }),
 			}),
 			upcastPartial<ICopilotHomeService>({ home: URI.file('/home/.copilot') }),
-			store.add(new InMemoryStorageService()),
+			settings.storage ?? store.add(new InMemoryStorageService()),
+			profileService,
 			new NullLogService(),
 			telemetry,
-			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}) }),
+			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}), entitlementObs: entitlement }),
 			configuration,
 		));
 		return {
-			service, requests, sessionsChanged, telemetry, ready, active, attentionLeases, configuration,
+			service, requests, sessionsChanged, telemetry, ready, entitlement, active, attentionLeases, configuration,
 			setInboxFile(text: string | undefined) {
 				file.text = text;
 				fileChanged.fire(upcastPartial<FileChangesEvent>({ affects: () => true }));
 			},
 		};
 	}
+
+	test('coordinates history loads and asks across windows, then shares the answer', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const answer = new DeferredPromise<IAgentDecisionsResult>();
+		const first = createFixture([session], '## Keyboard navigation', () => answer.p,
+			{ needsYou: true, priorities: true, storage: createWindowStorage(shared).storage });
+		await timeout(10);
+		const second = createFixture([createSession('a', 'Which option?')], '## Keyboard navigation', () => answer.p,
+			{ needsYou: true, priorities: true, storage: createWindowStorage(shared).storage });
+		await timeout(10);
+		const loading = [first.requests.get().length, second.requests.get().length];
+		session.lastMessage = 'Which option?';
+		session.load.complete();
+		await waitForState(first.requests, requests => requests.length === 1);
+		await timeout(10);
+		const deciding = [first.requests.get().length, second.requests.get().length];
+		answer.complete({
+			model: 'm',
+			answers: [
+				{ kind: 'boolean', name: 'needsYou', probability: 0.9 },
+				{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] },
+			],
+		});
+		await waitForState(second.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({
+			loading, deciding,
+			asked: [first.requests.get().length, second.requests.get().length],
+			decisions: [first.service.decisions.get().get('a'), second.service.decisions.get().get('a')],
+		}, {
+			loading: [0, 0], deciding: [1, 0], asked: [1, 0],
+			decisions: [{ needsYou: true, focusArea: 'Keyboard navigation' }, { needsYou: true, focusArea: 'Keyboard navigation' }],
+		});
+	}));
+
+	test('a crashed window claim expires so another window can ask', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		shared.store('sessions.inboxDecisions.claims.default', JSON.stringify([['a', { windowId: 'closed-window', expiresAt: Date.now() + 90_000 }]]), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+		const second = createFixture([createSession('a', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage: createWindowStorage(shared).storage });
+		await timeout(89_000);
+		const beforeExpiry = second.requests.get().length;
+		await waitForState(second.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ beforeExpiry, asked: second.requests.get().length, decision: second.service.decisions.get().get('a') }, {
+			beforeExpiry: 0, asked: 1, decision: { needsYou: true },
+		});
+	}));
+
+	test('backs off when atomic claim storage fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		class FailingClaimsStorageService extends InMemoryStorageService {
+			claimReads = 0;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key.startsWith('sessions.inboxDecisions.claims.')) {
+					this.claimReads++;
+					throw new Error('storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new FailingClaimsStorageService());
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage });
+		await timeout(1_000);
+
+		assert.deepStrictEqual({ claimReads: storage.claimReads, requests: fixture.requests.get().length }, { claimReads: 1, requests: 0 });
+	}));
+
+	test('windows with different top candidates serialize their asks', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const answer = new DeferredPromise<IAgentDecisionsResult>();
+		const ask = async (): Promise<IAgentDecisionsResult> => answer.p;
+		const windows = [
+			[createSession('a', 'Which option?'), createSession('b', 'Ship it?')],
+			[createSession('b', 'Ship it?'), createSession('a', 'Which option?')],
+		].map(sessions => createFixture(sessions, undefined, ask,
+			{ needsYou: true, priorities: false, storage: createWindowStorage(shared, 150).storage }));
+		const anyWindowAsked = derived(reader => windows.some(window => window.requests.read(reader).length === 1));
+		await waitForState(anyWindowAsked, asked => asked);
+		await timeout(200);
+		const requestedWhilePending = windows.flatMap(window => window.requests.get()).map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort();
+		answer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a') && decisions.has('b'))));
+		await timeout(200);
+		const asksByWindow = windows.map(window => window.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined).sort());
+		const asked = asksByWindow.flat().sort();
+
+		assert.deepStrictEqual({ requestedWhilePending, asksPerWindow: asksByWindow.map(requests => requests.length).sort(), asked }, {
+			requestedWhilePending: ['Which option?'],
+			asksPerWindow: [0, 2],
+			asked: ['Ship it?', 'Which option?'],
+		});
+	}));
+
+	test('does not publish an answer after switching profiles during its write', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const answerWriteStarted = new DeferredPromise<void>();
+		const releaseAnswerWrite = new DeferredPromise<void>();
+		class DelayedAnswerStorageService extends InMemoryStorageService {
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]') {
+					answerWriteStarted.complete();
+					await releaseAnswerWrite.p;
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new DelayedAnswerStorageService());
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await answerWriteStarted.p;
+
+		currentProfile = profileB;
+		profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		await timeout(10);
+		releaseAnswerWrite.complete();
+		await waitForState(fixture.requests, requests => requests.length === 2);
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks, reusedPreviousProfileAnswer }, { asks: 2, reusedPreviousProfileAnswer: false });
+	}));
+
+	test('retries a conflicted answer write in its original profile without publishing it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const switchToProfileB = () => {
+			currentProfile = profileB;
+			profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		};
+		class ConflictingAnswerStorageService extends InMemoryStorageService {
+			private conflicted = false;
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]' && !this.conflicted) {
+					this.conflicted = true;
+					const currentValue = await super.readApplicationSharedValue(key);
+					await super.compareAndSwapApplicationSharedValue(key, currentValue, JSON.stringify([['other', { activity: '3:100:0', askedNeedsYou: true, needsYou: false, areas: '' }]]));
+					switchToProfileB();
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new ConflictingAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.requests, requests => requests.length === 2);
+		const storedProfileAHasAnswer = JSON.parse(storage.get('sessions.inboxDecisions.answers.profile-a', StorageScope.APPLICATION_SHARED, '[]')).some((entry: unknown) => Array.isArray(entry) && entry[0] === 'a');
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks, storedProfileAHasAnswer, reusedPreviousProfileAnswer }, { asks: 2, storedProfileAHasAnswer: true, reusedPreviousProfileAnswer: false });
+	}));
+
+	test('stores an in-flight answer in the profile that started the ask', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		class FailingProfileBAnswerStorageService extends InMemoryStorageService {
+			profileBWriteFailures = 0;
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-b' && newValue !== '[]' && this.profileBWriteFailures === 0) {
+					this.profileBWriteFailures++;
+					throw new Error('profile B storage unavailable');
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new FailingProfileBAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const askedProfiles: string[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			askedProfiles.push(currentProfile.id);
+			return ++asks === 1 ? firstAnswer.p : secondAnswer.p;
+		},
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+
+		currentProfile = profileB;
+		profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.requests, requests => requests.length === 2);
+
+		const storedProfileAHasAnswer = JSON.parse(storage.get('sessions.inboxDecisions.answers.profile-a', StorageScope.APPLICATION_SHARED, '[]')).some((entry: unknown) => Array.isArray(entry) && entry[0] === 'a');
+		const profileBWriteFailures = storage.profileBWriteFailures;
+		assert.deepStrictEqual({ askedProfiles, storedProfileAHasAnswer, profileBWriteFailures }, { askedProfiles: ['profile-a', 'profile-b'], storedProfileAHasAnswer: true, profileBWriteFailures: 0 });
+
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+	}));
+
+	function createSwitchableProfiles() {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		return {
+			profileService,
+			get currentId() { return currentProfile.id; },
+			switchToB() {
+				currentProfile = profileB;
+				profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+			},
+		};
+	}
+
+	test('keeps answers when the current profile changes without changing its id', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profile = upcastPartial<IUserDataProfile>({ id: 'profile-a', name: 'A' });
+		const renamed = upcastPartial<IUserDataProfile>({ id: 'profile-a', name: 'Renamed' });
+		let currentProfile = profile;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, profileService });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+		const sizes: number[] = [];
+		store.add(autorun(reader => { sizes.push(fixture.service.decisions.read(reader).size); }));
+		currentProfile = renamed;
+		profileChanged.fire({ previous: profile, profile: renamed, join: () => { } });
+		await timeout(10);
+
+		assert.deepStrictEqual({ sizes, asks: fixture.requests.get().length }, { sizes: [1], asks: 1 });
+	}));
+
+	test('does not write shared answers for a profile that has none to migrate', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		createFixture([], undefined, async () => ({ model: 'm', answers: [] }), { needsYou: true, priorities: false, storage });
+		await timeout(10);
+
+		assert.deepStrictEqual(storage.keys(StorageScope.APPLICATION_SHARED).filter(key => key.startsWith('sessions.inboxDecisions.')), []);
+	}));
+
+	test('asks only while the claim outlasts the request', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const answersKey = 'sessions.inboxDecisions.answers.default';
+		const claimsKey = 'sessions.inboxDecisions.claims.default';
+		class SlowAnswersStorageService extends InMemoryStorageService {
+			slow = false;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === answersKey && this.slow) {
+					this.slow = false;
+					// Leaves time for the request, but not for storing its answer as well.
+					await timeout(20_000);
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new SlowAnswersStorageService());
+		const remainingAtAsk: number[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			const claim = new Map<string, { expiresAt: number }>(JSON.parse(storage.get(claimsKey, StorageScope.APPLICATION_SHARED, '[]'))).get('a');
+			remainingAtAsk.push((claim?.expiresAt ?? 0) - Date.now());
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, ready: false });
+		await timeout(10);
+		storage.slow = true;
+		fixture.ready.set(true, undefined);
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ asks: remainingAtAsk.length, outlastsRequest: remainingAtAsk.every(remaining => remaining > 75_000) }, { asks: 1, outlastsRequest: true });
+	}));
+
+	test('does not pause the new profile when claiming fails for the previous one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const readStarted = new DeferredPromise<void>();
+		const releaseRead = new DeferredPromise<void>();
+		class FailingClaimsStorageService extends InMemoryStorageService {
+			private failed = false;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === 'sessions.inboxDecisions.claims.profile-a' && !this.failed) {
+					this.failed = true;
+					readStarted.complete();
+					await releaseRead.p;
+					throw new Error('profile A storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new FailingClaimsStorageService());
+		const profiles = createSwitchableProfiles();
+		const askedProfiles: string[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			askedProfiles.push(profiles.currentId);
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, profileService: profiles.profileService });
+		await readStarted.p;
+		profiles.switchToB();
+		await timeout(10);
+		releaseRead.complete();
+		await timeout(10);
+
+		assert.deepStrictEqual({ askedProfiles, decided: fixture.service.decisions.get().has('a') }, { askedProfiles: ['profile-b'], decided: true });
+	}));
+
+	test('retries removing an expired claim after storage fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const claimsKey = 'sessions.inboxDecisions.claims.default';
+		const expiresAt = Date.now() + 1_000;
+		class FailingCleanupStorageService extends InMemoryStorageService {
+			cleanupFailures = 0;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === claimsKey && Date.now() >= expiresAt && this.cleanupFailures === 0) {
+					this.cleanupFailures++;
+					throw new Error('storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new FailingCleanupStorageService());
+		storage.store(claimsKey, JSON.stringify([['other', { windowId: 'other-window', expiresAt }]]), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage });
+		await timeout(5 * 60_000 + 2_000);
+
+		assert.deepStrictEqual({ cleanupFailures: storage.cleanupFailures, asks: fixture.requests.get().length }, { cleanupFailures: 1, asks: 1 });
+	}));
+
+	test('rechecks shared answers after claiming, before asking', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const answersKey = 'sessions.inboxDecisions.answers.default';
+		class LaggingCacheStorageService extends InMemoryStorageService {
+			// Written by another window, without the change having reached this window yet.
+			authoritativeAnswers: string | undefined;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				return key === answersKey && this.authoritativeAnswers !== undefined ? this.authoritativeAnswers : super.readApplicationSharedValue(key);
+			}
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key !== answersKey || this.authoritativeAnswers === undefined) {
+					return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+				}
+				if (expectedValue !== this.authoritativeAnswers) {
+					return { swapped: false, currentValue: this.authoritativeAnswers };
+				}
+				this.authoritativeAnswers = newValue;
+				return { swapped: true, currentValue: newValue };
+			}
+		}
+		const storage = store.add(new LaggingCacheStorageService());
+		const session = createSession('a', 'Which option?');
+		const fixture = createFixture([session], undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, storage, ready: false });
+		await timeout(10);
+		storage.authoritativeAnswers = JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYouQuestionVersion: 1, needsYou: true, areas: '' }]]);
+		fixture.ready.set(true, undefined);
+		await timeout(10);
+
+		assert.deepStrictEqual({ asks: fixture.requests.get().length, needsYou: fixture.service.decisions.get().get('a')?.needsYou }, { asks: 0, needsYou: true });
+	}));
+
+	test('does not migrate the previous profile\'s legacy answers after a profile switch', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const session = createSession('a', 'Which option?');
+		// Profile storage switches asynchronously, so it still holds the previous profile's answers.
+		storage.store('sessions.inboxDecisions.answers', JSON.stringify([['a', { activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYouQuestionVersion: 1, needsYou: false, areas: '' }]]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const profiles = createSwitchableProfiles();
+		const askedProfiles: string[] = [];
+		createFixture([session], undefined, async () => {
+			askedProfiles.push(profiles.currentId);
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, profileService: profiles.profileService });
+		await timeout(10);
+		const askedBeforeSwitch = [...askedProfiles];
+		profiles.switchToB();
+		await timeout(10);
+
+		assert.deepStrictEqual({ askedBeforeSwitch, askedProfiles }, { askedBeforeSwitch: [], askedProfiles: ['profile-b'] });
+	}));
+
+	test('does not publish the previous profile\'s claims after a profile switch', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const readStarted = new DeferredPromise<void>();
+		const releaseRead = new DeferredPromise<void>();
+		class DelayedClaimsStorageService extends InMemoryStorageService {
+			private delayed = false;
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (key === 'sessions.inboxDecisions.claims.profile-a' && !this.delayed) {
+					this.delayed = true;
+					readStarted.complete();
+					await releaseRead.p;
+					// Another window of profile A is asking.
+					return JSON.stringify([['other', { windowId: 'other-window', expiresAt: Date.now() + 90_000 }]]);
+				}
+				return super.readApplicationSharedValue(key);
+			}
+		}
+		const storage = store.add(new DelayedClaimsStorageService());
+		const profiles = createSwitchableProfiles();
+		const askedProfiles: string[] = [];
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => {
+			askedProfiles.push(profiles.currentId);
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		}, { needsYou: true, priorities: false, storage, profileService: profiles.profileService });
+		await readStarted.p;
+		profiles.switchToB();
+		releaseRead.complete();
+		await timeout(10);
+
+		assert.deepStrictEqual({ askedProfiles, decided: fixture.service.decisions.get().has('a') }, { askedProfiles: ['profile-b'], decided: true });
+	}));
+
+	test('does not pause the active profile when an old profile answer retry fails', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const profileChanged = store.add(new Emitter<DidChangeUserDataProfileEvent>());
+		const profileA = upcastPartial<IUserDataProfile>({ id: 'profile-a' });
+		const profileB = upcastPartial<IUserDataProfile>({ id: 'profile-b' });
+		let currentProfile = profileA;
+		const profileService = upcastPartial<IUserDataProfileService>({
+			get currentProfile() { return currentProfile; },
+			onDidChangeCurrentProfile: profileChanged.event,
+		});
+		const switchToProfileB = () => {
+			currentProfile = profileB;
+			profileChanged.fire({ previous: profileA, profile: profileB, join: () => { } });
+		};
+		class FailingOldProfileAnswerStorageService extends InMemoryStorageService {
+			private conflicted = false;
+			private failProfileAReads = false;
+			readonly profileAReadFailureStarted = new DeferredPromise<void>();
+			readonly releaseProfileAReadFailure = new DeferredPromise<void>();
+
+			override async readApplicationSharedValue(key: string): Promise<string | undefined> {
+				if (this.failProfileAReads && key === 'sessions.inboxDecisions.answers.profile-a') {
+					this.profileAReadFailureStarted.complete();
+					await this.releaseProfileAReadFailure.p;
+					throw new Error('profile A storage unavailable');
+				}
+				return super.readApplicationSharedValue(key);
+			}
+
+			override async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				if (key === 'sessions.inboxDecisions.answers.profile-a' && newValue !== '[]' && !this.conflicted) {
+					this.conflicted = true;
+					const currentValue = await super.readApplicationSharedValue(key);
+					await super.compareAndSwapApplicationSharedValue(key, currentValue, JSON.stringify([['other', { activity: '3:100:0', askedNeedsYou: true, needsYou: false, areas: '' }]]));
+					switchToProfileB();
+					this.failProfileAReads = true;
+				}
+				return super.compareAndSwapApplicationSharedValue(key, expectedValue, newValue);
+			}
+		}
+		const storage = store.add(new FailingOldProfileAnswerStorageService());
+		const firstAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		const secondAnswer = new DeferredPromise<IAgentDecisionsResult>();
+		let asks = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, async () => ++asks === 1 ? firstAnswer.p : secondAnswer.p,
+			{ needsYou: true, priorities: false, storage, profileService });
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		firstAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		await storage.profileAReadFailureStarted.p;
+		await timeout(10);
+		storage.releaseProfileAReadFailure.complete();
+		await timeout(10);
+		const asksAfterRetry = fixture.requests.get().length;
+		const reusedPreviousProfileAnswer = fixture.service.decisions.get().has('a');
+		secondAnswer.complete({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		if (asksAfterRetry === 2) {
+			await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+		}
+
+		assert.deepStrictEqual({ asksAfterRetry, reusedPreviousProfileAnswer }, { asksAfterRetry: 2, reusedPreviousProfileAnswer: false });
+	}));
+
+	test('coordinates claims within a profile, not across profiles', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const shared = store.add(new InMemoryStorageService());
+		const ask = async (): Promise<IAgentDecisionsResult> => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] });
+		const windows = ['profile-a', 'profile-b'].map(profileId => createFixture([createSession('a', 'Which option?')], undefined, ask,
+			{ needsYou: true, priorities: false, profileId, storage: createWindowStorage(shared, 150).storage }));
+		await Promise.all(windows.map(window => waitForState(window.service.decisions, decisions => decisions.has('a'))));
+
+		assert.deepStrictEqual(windows.map(window => window.requests.get().length), [1, 1]);
+	}));
 
 	test('asks once per finished session and activity, with inbox.md priorities, and raises confident answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const question = createSession('question', 'Should I also handle Home and End?');
@@ -195,7 +759,7 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ first, askedAfterActivity: fixture.requests.get().slice(3).map(request => request.questions.map(q => q.name)) }, {
 			first: {
 				// A session waiting for input already has a notification, so it is only asked about priorities.
-				asked: [['needsYou', 'focusArea'], ['needsYou', 'focusArea'], ['focusArea']],
+				asked: [['needsYou', 'focusArea'], ['focusArea'], ['focusArea']],
 				decisions: [
 					['question', { needsYou: true }],
 					['summary', { needsYou: false, focusArea: 'Keyboard navigation' }],
@@ -205,6 +769,22 @@ suite('SessionInboxDecisionsService', () => {
 			// Only whether it needs the user depends on activity; its title, and so its priority, is unchanged.
 			askedAfterActivity: [['needsYou']],
 		});
+	}));
+
+	test('retries an unauthenticated failure after a minute, as the token can still be on its way', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let failures = 1;
+		const fixture = createFixture([createSession('a', 'Ready for review?')], undefined, async () => {
+			if (failures-- > 0) {
+				throw new AgentDecisionsUnavailableError({ kind: 'unauthenticated' });
+			}
+			return { model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
+		});
+		await waitForState(fixture.requests, requests => requests.length === 1);
+		await timeout(59_000);
+		const whilePaused = fixture.requests.get().length;
+		await timeout(3_000);
+
+		assert.deepStrictEqual({ whilePaused, afterMinute: fixture.requests.get().length }, { whilePaused: 1, afterMinute: 2 });
 	}));
 
 	test('pauses after a rate limit for as long as the service asks', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -307,7 +887,7 @@ suite('SessionInboxDecisionsService', () => {
 					{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] },
 				],
 			}), { needsYou, priorities });
-			await timeout(1_000);
+			await timeout(2_000);
 			return {
 				asked: fixture.requests.get().map(request => request.questions.map(question => question.name)),
 				decision: fixture.service.decisions.get().get('a'),
@@ -457,6 +1037,22 @@ suite('SessionInboxDecisionsService', () => {
 		assert.deepStrictEqual({ beforeReady, after: fixture.requests.get().length }, { beforeReady: 0, after: 1 });
 	}));
 
+	test('waits for a signed-in entitlement without changing experiment triggers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([createSession('a', 'Which option?')], '## Keyboard navigation',
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: true, entitlement: ChatEntitlement.Unknown });
+		await timeout(5 * 60_000);
+		const signedOut = fixture.requests.get().length;
+		// Signed in, but the plan lookup hasn't resolved (or failed): the host authenticates with the token, so ask.
+		fixture.entitlement.set(ChatEntitlement.Unresolved, undefined);
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ signedOut, signedIn: fixture.requests.get().length, triggers: fixture.telemetry.triggers }, {
+			signedOut: 0, signedIn: 1,
+			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`, `config.${SESSIONS_LIST_INBOX_PRIORITIES_SETTING}`],
+		});
+	}));
+
 	test('asks about the latest chat of listed sessions whose history has settled', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const multiChat = createSession('multi', 'Done.');
 		addPeerChat(multiChat, 'Which branch should I use?');
@@ -478,6 +1074,44 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
+	for (const endsInQuestion of [false, true]) {
+		test(`reassesses old needs-you answers without discarding priority matches (ends in question: ${endsInQuestion})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const storage = store.add(new InMemoryStorageService());
+			const session = createSession('a', endsInQuestion ? 'Should I also update the tests?' : 'Implemented the fix. Tests passed.');
+			const areas = [{ name: 'Keyboard navigation', description: '' }];
+			storage.store('sessions.inboxDecisions.answers.default', JSON.stringify([['a', {
+				activity: getSessionInboxActivity(session.session), askedNeedsYou: true, needsYou: true,
+				areas: hash(JSON.stringify(areas)).toString(16), focusTitle: session.title.get(), focusArea: areas[0].name,
+			}]]), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+			const fixture = createFixture([session], '## Keyboard navigation',
+				async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.95 }] }),
+				{ needsYou: true, priorities: true, storage, ready: false });
+			await timeout(10);
+			const before = fixture.service.decisions.get().get('a');
+			fixture.ready.set(true, undefined);
+			await timeout(10);
+			const after = fixture.service.decisions.get().get('a');
+			fixture.service.dispose();
+
+			const reloaded = createFixture([session], '## Keyboard navigation',
+				async () => ({ model: 'm', answers: [] }), { needsYou: true, priorities: true, storage });
+			await timeout(10);
+
+			assert.deepStrictEqual({
+				before, after,
+				questions: fixture.requests.get().map(request => request.questions.map(question => question.name)),
+				reloaded: reloaded.service.decisions.get().get('a'),
+				repeated: reloaded.requests.get().length,
+			}, {
+				before: { needsYou: false, focusArea: 'Keyboard navigation' },
+				after: { needsYou: endsInQuestion, focusArea: 'Keyboard navigation' },
+				questions: endsInQuestion ? [['needsYou']] : [],
+				reloaded: { needsYou: endsInQuestion, focusArea: 'Keyboard navigation' },
+				repeated: 0,
+			});
+		}));
+	}
+
 	test('drops the priorities question when priorities are turned off while history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const session = createSession('a', undefined);
 		session.load = new DeferredPromise<void>();
@@ -490,6 +1124,48 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
 
 		assert.deepStrictEqual(fixture.requests.get().map(request => request.questions.map(question => question.name)), [['needsYou']]);
+	}));
+
+	test('does not ask or cache an answer for a session hidden while its history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const fixture = createFixture([session], '## Keyboard navigation',
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await timeout(10);
+		session.hidden = true;
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [session.session] });
+		session.lastMessage = 'Which option?';
+		session.load.complete();
+		await timeout(10);
+		const hidden = fixture.requests.get().length;
+		session.hidden = false;
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [session.session] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({ hidden, listed: fixture.requests.get().length, decision: fixture.service.decisions.get().get('a') }, {
+			hidden: 0, listed: 1, decision: { needsYou: true },
+		});
+	}));
+
+	test('drops needs-you but still asks priorities when a session starts working while history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const fixture = createFixture([session], '## Keyboard navigation', async () => ({
+			model: 'm',
+			answers: [{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] }],
+		}));
+		await timeout(10);
+		(session.session.status as ISettableObservable<SessionStatus>).set(SessionStatus.InProgress, undefined);
+		session.lastMessage = 'Working on keyboard navigation.';
+		session.load.complete();
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual({
+			asked: fixture.requests.get().map(request => request.questions.map(question => question.name)),
+			decision: fixture.service.decisions.get().get('a'),
+		}, {
+			asked: [['focusArea']], decision: { needsYou: false, focusArea: 'Keyboard navigation' },
+		});
 	}));
 
 	test('tracks notifications while it asks whether sessions need the user, also without Inbox', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

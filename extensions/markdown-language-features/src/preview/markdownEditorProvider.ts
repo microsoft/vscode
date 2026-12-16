@@ -16,6 +16,7 @@ import { encodeWebviewInitialState } from './webviewInitialState';
 import type { ILogger } from '../logging';
 import type { ResolvedDocumentLinkTarget } from '../client/protocol';
 import {
+	codeBlockEditorInsertActionsEqual,
 	codeBlockEditorPresentationEqual,
 	type MarkdownCodeBlockEditorProvider,
 	type MarkdownCodeBlockEditorSandbox,
@@ -320,12 +321,13 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		document: vscode.TextDocument,
 		webviewPanel: vscode.WebviewPanel,
 		token: vscode.CancellationToken,
+		openContext?: vscode.CustomTextEditorOpenContext,
 	): Promise<void> {
 		// Opening a new plain text file in the Markdown editor turns it into a Markdown scratchpad
 		if (document.uri.scheme === 'untitled' && document.languageId === 'plaintext') {
 			document = await vscode.languages.setTextDocumentLanguage(document, 'markdown');
 		}
-		await this.#resolveEditor(document, webviewPanel, token);
+		await this.#resolveEditor(document, webviewPanel, token, undefined, openContext?.initialMode);
 	}
 
 	public async resolveCustomTextEditorInlineDiff(
@@ -348,7 +350,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		return navigation;
 	}
 
-	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument): Promise<void> {
+	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): Promise<void> {
 		if (!vscode.workspace.isTrusted) {
 			const cancel = { title: vscode.l10n.t("Cancel"), isCloseAffordance: true };
 			const openAnyway = { title: vscode.l10n.t("Open Anyway") };
@@ -474,19 +476,23 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		const webview = new AuthenticatedWebview(webviewPanel.webview, this.#logger, connection => sync.connect(connection));
 		this.#webviewPanels.set(webviewPanel, webview);
 		const codeBlockEditorProviders = this.#loadCodeBlockEditorProviders(webviewPanel.webview);
-		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit);
+		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit, initialMode);
 	}
 
 	/**
 	 * New untitled and empty documents open in edit mode: there is nothing to read yet, so the
-	 * user wants to write. Other documents open in the last chosen mode.
+	 * user wants to write. Other documents open in the last chosen mode, unless the opener
+	 * requested a specific {@link initialMode}.
 	 */
-	#getInitialReadonly(document: vscode.TextDocument): boolean {
+	#getInitialReadonly(document: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): boolean {
+		if (initialMode !== undefined) {
+			return initialMode === vscode.CustomTextEditorInitialMode.Read;
+		}
 		if (document.uri.scheme === 'untitled' || document.getText().length === 0) {
 			return false;
 		}
-		const initialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
-		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, initialMode !== 'edit');
+		const configuredInitialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
+		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, configuredInitialMode !== 'edit');
 	}
 
 	#configureWebview(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, text: string, readonly: boolean, documentReadonly: boolean): void {
@@ -513,10 +519,11 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		editorWrites: vscode.Event<void>,
 		undoGrouper: MarkdownEditorUndoGrouper,
 		isApplyingEditorEdit: () => boolean,
+		initialMode?: vscode.CustomTextEditorInitialMode,
 	): void {
 		let webviewReady = false;
 		let documentReadonly = document.isReadonly;
-		let userReadonly = this.#getInitialReadonly(document);
+		let userReadonly = this.#getInitialReadonly(document, initialMode);
 		const isEffectiveReadonly = (): boolean => documentReadonly || userReadonly;
 		// Inline diff editors are not usage sessions of the Markdown editor itself
 		const telemetry = originalDocument ? undefined : this.#startTelemetrySession(document, webviewPanel, isEffectiveReadonly());
@@ -691,6 +698,10 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				richLinks.updateSubscriptions(message);
 			},
 
+			insertActionTelemetry: message => {
+				telemetry?.session.recordInsertAction(message);
+			},
+
 			editorFocusChanged: async message => {
 				if (message.focused) {
 					this.#focusedWebviewPanels.add(webviewPanel);
@@ -737,7 +748,9 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				signal.throwIfAborted();
 				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
 				signal.throwIfAborted();
-				if (!message.openToSide && message.href.includes('#')) {
+				const openInModal = Boolean(message.middleClick) && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('openLinksInModalOnMiddleClick', false);
+				const openToSide = !openInModal && Boolean(message.openToSide);
+				if (!openToSide && !openInModal && message.href.includes('#')) {
 					const range = getInDocumentLinkTargetRange(document, target, sync.text);
 					const version = sync.version;
 					if (range && version) {
@@ -745,8 +758,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						return;
 					}
 				}
-				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
-				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
+				const viewColumn = openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn, openInModal);
 			},
 			addComment: comments.addComment,
 			deleteComment: comments.deleteComment,
@@ -989,6 +1002,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					id: provider.id,
 					selector: provider.selector,
 					source: { kind: 'exportApi' },
+					insertActions: provider.insertActions,
 				});
 				continue;
 			}
@@ -1009,6 +1023,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 							sandbox: provider.sandbox,
 						},
 					},
+					insertActions: provider.insertActions,
 				});
 			} catch (error) {
 				this.#logger.trace('Markdown code block editor', `Failed to load ${provider.id} from ${provider.source.resource.toString()}`, error);
@@ -1400,6 +1415,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 
 const markdownEditorConfigurationSettings: readonly string[] = [
 	'markdown.editor.highlightActiveBlock',
+	'markdown.editor.insertActions.enabled',
 	'markdown.editor.renderWhitespace',
 	'markdown.editor.zoom',
 	'markdown.preview.fontFamily',
@@ -1415,6 +1431,7 @@ export function getMarkdownEditorConfiguration(document: vscode.TextDocument, do
 	const { fontFamily, fontSize, lineHeight } = MarkdownPreviewConfiguration.getForResource(document.uri);
 	return {
 		highlightActiveBlock: config.get<boolean>('highlightActiveBlock', true),
+		insertActionsEnabled: config.get<boolean>('insertActions.enabled', true),
 		renderWhitespace: config.get<boolean>('renderWhitespace', false),
 		lineBreak: vsCodeLineBreak(document),
 		zoomPercent: clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT) + zoomDelta),
@@ -1447,6 +1464,7 @@ function codeBlockEditorDefinitionsEqual(
 			&& editor.selector.language === other.selector.language
 			&& editor.selector.languagePrefix === other.selector.languagePrefix
 			&& editor.source.kind === other.source.kind
+			&& codeBlockEditorInsertActionsEqual(editor.insertActions, other.insertActions)
 			&& (editor.source.kind !== 'static'
 				|| (other.source.kind === 'static' && resolvedCodeBlockEditorsEqual(editor.source.descriptor, other.source.descriptor)));
 	});
