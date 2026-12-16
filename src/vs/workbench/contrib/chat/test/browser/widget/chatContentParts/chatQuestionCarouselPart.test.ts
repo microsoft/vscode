@@ -16,6 +16,8 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
+import { ContentHoverController } from '../../../../../../../editor/contrib/hover/browser/contentHoverController.js';
+import '../../../../../../../editor/contrib/hover/browser/hoverContribution.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../../../browser/widget/chatContentParts/chatQuestionCarouselPart.js';
 import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../../common/chatService/chatService.js';
@@ -863,6 +865,51 @@ suite('ChatQuestionCarouselPart', () => {
 			}, { shouldAutoFocus });
 		}
 
+		test('reveals offscreen handoff options selected with arrows and digits', async () => {
+			createLayoutWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				allowFreeformInput: false,
+				submitOnOptionSelection: false,
+				options: Array.from({ length: 5 }, (_, index) => ({
+					id: String(index),
+					label: `Option ${index + 1}`,
+					value: String(index),
+					description: 'Review the plan before continuing with the next step. '.repeat(12),
+				})),
+			}]), true, false);
+			await settleLayout();
+
+			const body = widget.domNode.querySelector('.chat-question-body-scrollable')!;
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const options = list.querySelectorAll('.chat-question-list-item');
+			const visible = (option: Element) => {
+				const viewport = body.getBoundingClientRect();
+				const row = option.getBoundingClientRect();
+				return row.top >= viewport.top - 1 && row.top < viewport.bottom;
+			};
+			const press = (key: string, keyCode: number) => list.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+
+			const initiallyVisible = visible(options[4]);
+			press('5', 53);
+			const digitRevealed = visible(options[4]);
+			press('ArrowUp', 38);
+			assert.deepStrictEqual({
+				initiallyVisible,
+				digitRevealed,
+				arrowRevealed: visible(options[3]),
+				activeOption: list.getAttribute('aria-activedescendant'),
+				submittedAnswers,
+			}, {
+				initiallyVisible: false,
+				digitRevealed: true,
+				arrowRevealed: true,
+				activeOption: options[3].id,
+				submittedAnswers: null,
+			});
+		});
+
 		test('aligns the title with header actions across resizing and acknowledgement', () => {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
@@ -1338,6 +1385,43 @@ suite('ChatQuestionCarouselPart', () => {
 				freeformBelow: true,
 				footer: ['Submit'],
 				submitted: { selectedValue: 'false', freeformValue: undefined },
+			});
+		});
+
+		test('keeps handoff option selection separate from explicit submission', () => {
+			createWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				submitOnOptionSelection: false,
+				allowFreeformInput: false,
+				options: [{
+					id: 'writer',
+					label: 'Write the Message',
+					value: 'writer',
+					description: 'Agent: Writer\nPrompt: Write the message.',
+				}],
+			}]));
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const option = list.querySelector<HTMLElement>('.chat-question-list-item')!;
+			option.click();
+			const afterClick = submittedAnswers?.get('handoff');
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			const afterKeyboardActivation = submittedAnswers?.get('handoff');
+			getFooterButtons()[0].click();
+
+			assert.deepStrictEqual({
+				afterClick,
+				afterKeyboardActivation,
+				submitted: submittedAnswers?.get('handoff'),
+				description: option.querySelector('.chat-question-list-label-desc')?.textContent,
+				ariaLabel: option.getAttribute('aria-label'),
+			}, {
+				afterClick: undefined,
+				afterKeyboardActivation: undefined,
+				submitted: { selectedValue: 'writer', freeformValue: undefined },
+				description: 'Agent: Writer\nPrompt: Write the message.',
+				ariaLabel: 'Option 1: Write the Message. Agent: Writer\nPrompt: Write the message.',
 			});
 		});
 
@@ -2449,8 +2533,10 @@ suite('ChatQuestionCarouselPart', () => {
 				id: 'q1',
 				type: 'singleSelect',
 				title: 'What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				detailedMessage: 'The plan is ready.',
+				showDetailedMessageInSummary: true,
 				options: [
-					{ id: 'fix', label: 'Fix a bug', value: 'fix' },
+					{ id: 'fix', label: 'Fix a bug', value: 'fix', description: 'Agent: Writer\nPrompt: Implement the plan.' },
 					{ id: 'feature', label: 'Implement a feature', value: 'feature' },
 				],
 			}], true, undefined, { q1: { selectedValue: 'fix' } }, true);
@@ -2465,6 +2551,7 @@ suite('ChatQuestionCarouselPart', () => {
 
 			assert.deepStrictEqual({
 				question: question.textContent,
+				questionDetail: widget.domNode.querySelector('.chat-question-summary-question-detail')?.textContent,
 				questionExpandable: question.hasAttribute('aria-expanded'),
 				answer: answerButton.textContent,
 				answerExpanded: answerButton.getAttribute('aria-expanded'),
@@ -2473,11 +2560,13 @@ suite('ChatQuestionCarouselPart', () => {
 				optionsTitle: widget.domNode.querySelector('.chat-question-summary-options-title')?.textContent,
 				options: Array.from(widget.domNode.querySelectorAll('.chat-question-summary-option')).map(option => ({
 					label: option.querySelector('.chat-question-summary-option-label')?.textContent,
+					description: option.querySelector('.chat-question-summary-option-description')?.textContent,
 					selected: option.classList.contains('selected'),
 					hasCompactCheck: !!option.querySelector('.chat-question-summary-option-selected .codicon-check-compact'),
 				})),
 			}, {
 				question: 'Question: What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				questionDetail: 'The plan is ready.',
 				answer: 'Answered: Fix a bug',
 				questionExpandable: false,
 				answerExpanded: 'true',
@@ -2485,8 +2574,8 @@ suite('ChatQuestionCarouselPart', () => {
 				hasChevron: true,
 				optionsTitle: 'Options',
 				options: [
-					{ label: 'Fix a bug', selected: true, hasCompactCheck: true },
-					{ label: 'Implement a feature', selected: false, hasCompactCheck: false },
+					{ label: 'Fix a bug', description: 'Agent: Writer\nPrompt: Implement the plan.', selected: true, hasCompactCheck: true },
+					{ label: 'Implement a feature', description: undefined, selected: false, hasCompactCheck: false },
 				],
 			});
 		});
@@ -2817,6 +2906,7 @@ suite('ChatQuestionCarouselPart', () => {
 							boxes.push(`bound ${index} of ${count}`);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
+						noteWords: (words, index) => boxes.push(`noted ${index}: '${words}'`),
 						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
 					};
 				},
@@ -2870,8 +2960,44 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual({ submitted: submittedAnswers?.get('q1'), reported: s.reported, questions: s.questions }, {
 				submitted: 'private-password',
 				reported: [{ kind: 'answer', selected: ['Vitest', 'Reminders'], text: 'a weekly review\nPersonal' }],
-				questions: [[{ selected: [], words: '' }, { selected: ['Vitest'], words: '' }, { selected: ['Reminders'], words: 'a weekly review' }, { selected: [], words: 'Personal' }]],
+				questions: [[
+					{ selected: [], words: '', options: undefined },
+					{ selected: ['Vitest'], words: '', options: [{ id: 'a', label: 'Mocha', value: 'mocha' }, { id: 'b', label: 'Vitest', value: 'vitest' }] },
+					{ selected: ['Reminders'], words: 'a weekly review', options: [{ id: 'a', label: 'Subtasks', value: 'subtasks' }, { id: 'b', label: 'Reminders', value: 'reminders' }] },
+					{ selected: [], words: 'Personal', options: undefined },
+				]],
 			});
+		});
+
+		test('reports a pick of a listed option whose value is empty', () => {
+			const s = stubSuggestions({ selectedOptions: ['None'] });
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'singleSelect', title: 'Which reviewer?',
+				options: [{ id: 'a', label: 'None', value: '' }, { id: 'b', label: 'Ana', value: 'ana' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			submit();
+			assert.deepStrictEqual(s.reported.map(r => r.selected), [['None']]);
+		});
+
+		test('stars and selects the option the suggestion names exactly, not an earlier one that adds a description to it', () => {
+			const s = stubSuggestions({ selectedOptions: ['Yes'] });
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'singleSelect', title: 'Deploy now?',
+				options: [{ id: 'a', label: 'Yes - but only locally', value: 'local' }, { id: 'b', label: 'Yes', value: 'yes' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			assert.deepStrictEqual(items().map(i => [i.classList.contains('chat-question-list-item-suggested'), i.getAttribute('aria-selected')]), [[false, 'false'], [true, 'true']]);
+		});
+
+		test('stars and selects the option a pick names by its id or value, and a yes-or-no question\'s by yes or no in any case', () => {
+			const s = stubSuggestions({ questions: [{ selectedOptions: ['No'] }, { selectedOptions: ['go'] }] });
+			createWidget(createPendingCarousel([
+				{ id: 'q1', type: 'singleSelect', title: 'Deploy now?', options: [{ id: 'true', label: 'True', value: 'true' }, { id: 'false', label: 'False', value: 'false' }] },
+				{ id: 'q2', type: 'singleSelect', title: 'Which language?', options: [{ id: 'py', label: 'Python', value: 'py' }, { id: 'go', label: 'Go', value: 'go' }] },
+			]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const starred = items().map(i => i.classList.contains('chat-question-list-item-suggested'));
+			widget.navigateToNextQuestion();
+			submit();
+			assert.deepStrictEqual({ starred, selected: s.reported.map(r => r.selected) }, { starred: [false, true], selected: [['False', 'Go']] });
 		});
 
 		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {
@@ -2909,6 +3035,14 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, false]);
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: [], freeformValue: 'a weekly review view' });
+		});
+
+		test('a user\'s pick of an option tells the answer surface the question saved no words, so a take of them is judged', () => {
+			const s = stubSuggestions({ freeform: 'jest' });
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const preselected = s.boxes.filter(b => b.startsWith('noted'));
+			items()[1].click();
+			assert.deepStrictEqual({ preselected, picked: s.boxes.filter(b => b.startsWith('noted')) }, { preselected: [], picked: ['noted 0: \'\''] });
 		});
 
 		test('a user\'s pick wins over a suggested answer in their own words', () => {
@@ -2971,6 +3105,13 @@ suite('ChatQuestionCarouselPart', () => {
 			submit();
 			assert.strictEqual(submittedAnswers?.get('q1'), 'greet.rs');
 			assert.deepStrictEqual(submittedAnswers?.get('q2'), { selectedValue: undefined, freeformValue: 'jest, as the other repos use' });
+		});
+
+		test('an answer box shows its suggested words\' toolbar, with Accept, in a hover, as the chat input does', () => {
+			const s = stubSuggestions({ freeform: 'greet.rs' });
+			createWidget(createPendingCarousel([{ id: 'q1', type: 'text', title: 'Script name' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const answerBox = codeEditorService.listCodeEditors().find(e => e.getModel()?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME);
+			assert.ok(answerBox && ContentHoverController.get(answerBox));
 		});
 
 		test('a text question sends what the user typed, not the suggested words', () => {

@@ -10,6 +10,7 @@
   "enabledApiProposals": [
     "commentThreadsView",
     "customEditorDiffs",
+    "customEditorInitialMode",
     "customTextEditorNavigation",
     "documentDiff",
     "documentSyntaxHighlighting",

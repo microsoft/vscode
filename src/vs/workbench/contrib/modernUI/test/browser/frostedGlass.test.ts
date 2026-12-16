@@ -657,7 +657,23 @@ suite('Frosted glass styles', () => {
 		const selection = overlays.menuContainer.querySelector<HTMLElement>('.action-item.focused > .action-menu-item')!;
 		const before = [sticky, editor, selection].map(element => readColor(element).rgba);
 		overlays.root.classList.add('modern-ui-frosted-glass');
-		assert.deepStrictEqual([sticky, editor, selection].map(element => readColor(element).rgba), before);
+		assert.deepStrictEqual({ selection: before[2], after: [sticky, editor, selection].map(element => readColor(element).rgba) }, {
+			selection: Color.fromHex('#456789').rgba,
+			after: before,
+		});
+	});
+
+	test('keeps translucent selections relative to the glass menu surface', () => {
+		const { root, menu, menuContainer } = createOverlays('#fafafd');
+		root.style.setProperty('--vscode-menu-selectionBackground', '#00000014');
+		root.classList.add('modern-ui-frosted-glass');
+		menu.focus(true);
+		const item = menuContainer.querySelector<HTMLElement>('.action-item.focused > .action-menu-item')!;
+		const targetWindow = getWindow(item);
+		assert.deepStrictEqual({
+			fill: readColor(item).rgba,
+			backing: targetWindow.getComputedStyle(item, '::before').content,
+		}, { fill: Color.fromHex('#00000014').rgba, backing: 'none' });
 	});
 
 	test('keeps inline comments and comment reply inputs solid', () => {

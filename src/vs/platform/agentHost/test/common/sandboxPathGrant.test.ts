@@ -7,7 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { readToolCallMeta, toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
-import { applySandboxPathGrant, applySessionSandboxPathGrant, parseSessionSandboxPaths, resolveSessionSandboxPaths } from '../../common/sandboxPathGrant.js';
+import { applySandboxPathGrant, applySessionSandboxPathDeny, applySessionSandboxPathGrant, parseSessionSandboxPaths, resolveSessionSandboxPaths } from '../../common/sandboxPathGrant.js';
 
 suite('Sandbox path grants', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -70,8 +70,32 @@ suite('Sandbox path grants', () => {
 		});
 	});
 
+	test('session denied snapshot paths escape dollars, survive grants, and compose into deniedPaths', () => {
+		let session = parseSessionSandboxPaths(undefined);
+		session = applySessionSandboxPathDeny(session, '/session/attachments/id/$secret.png');
+		session = applySessionSandboxPathDeny(session, '/session/attachments/id/$secret.png');
+		session = applySessionSandboxPathGrant(session, { path: '/read', access: 'read' });
+		const roundTripped = parseSessionSandboxPaths(JSON.stringify(session));
+		assert.deepStrictEqual({
+			roundTripped,
+			resolved: resolveSessionSandboxPaths({ deniedPaths: ['/confidential'] }, roundTripped, OperatingSystem.Linux),
+		}, {
+			roundTripped: {
+				readonlyPaths: ['/read'],
+				readwritePaths: [],
+				removedReadonlyPaths: [],
+				deniedPaths: ['/session/attachments/id/$$secret.png'],
+			},
+			resolved: {
+				readonlyPaths: ['/read'],
+				readwritePaths: [],
+				deniedPaths: ['/confidential', '/session/attachments/id/$$secret.png'],
+			},
+		});
+	});
+
 	test('invalid stored session paths fail explicitly', () => {
-		for (const raw of ['null', '{}', '{"readonlyPaths":[1],"readwritePaths":[],"removedReadonlyPaths":[]}']) {
+		for (const raw of ['null', '{}', '{"readonlyPaths":[1],"readwritePaths":[],"removedReadonlyPaths":[]}', '{"readonlyPaths":[],"readwritePaths":[],"removedReadonlyPaths":[],"deniedPaths":[1]}']) {
 			assert.throws(() => parseSessionSandboxPaths(raw), /Invalid persisted session sandbox paths/);
 		}
 	});

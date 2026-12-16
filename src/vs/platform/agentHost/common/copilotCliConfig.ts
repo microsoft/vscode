@@ -49,6 +49,11 @@ export const enum CopilotCliConfigKey {
 	RubberDuck = 'rubberDuck',
 	/** Enable the provider-native Claude Advisor tool. Off by default. */
 	ClaudeAdvisor = 'claudeAdvisor',
+	/**
+	 * Let the runtime use its size-gated indexed search (tgrep). On by default; `false` opts out.
+	 * Deliberately not the removed `tgrep` key, which older hosts read as a force-enable.
+	 */
+	IndexedSearch = 'indexedSearch',
 	/** Offer the runtime's `search_code_subagent` tool to Copilot SDK sessions. Off by default. */
 	SearchSubagent = 'searchSubagent',
 	SearchSubagentGrepNudge = 'searchSubagentGrepNudge',
@@ -77,6 +82,8 @@ export const enum CopilotCliConfigKey {
 	CompactionAtRunEnd = 'compactionAtRunEnd',
 	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
 	ContextManagementVariant = 'contextManagementVariant',
+	/** Runtime Next Action Prediction rollout for Copilot SDK sessions, `on` or `off`; empty uses the runtime default. */
+	NextActionPredictionRollout = 'nextActionPredictionRollout',
 	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
 	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
@@ -159,6 +166,8 @@ export function normalizeCopilotPolicyHelperConfig(value: unknown): ICopilotPoli
 
 export const CopilotClaudeAdvisorEnabledSettingId = 'chat.copilot.claudeAdvisor.enabled';
 
+export const CopilotIndexedSearchEnabledSettingId = 'chat.copilot.indexedSearch.enabled';
+
 export const CopilotSearchSubagentEnabledSettingId = 'chat.copilot.searchSubagent.enabled';
 export const CopilotSearchSubagentGrepNudgeSettingId = 'chat.copilot.searchSubagent.grepNudge.enabled';
 /** Selects the image model offered to Copilot agents, or turns image generation off. */
@@ -189,6 +198,8 @@ export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_sel
 export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+
+export const CopilotNextActionPredictionRolloutSettingId = 'chat.copilot.nextActionPrediction.rollout';
 
 export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
 
@@ -376,6 +387,12 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.claudeAdvisor.description', "When enabled, Copilot SDK sessions using supported Claude models expose the provider-native Advisor tool."),
 		default: false,
 	}),
+	[CopilotCliConfigKey.IndexedSearch]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.indexedSearch.title', "Indexed Search"),
+		description: localize('agentHost.config.indexedSearch.description', "When enabled, Copilot SDK sessions can use the runtime's indexed search (tgrep) for code search in large local Git repositories. When disabled, searches read files directly with ripgrep. Changing this value restarts the Copilot SDK client after active turns finish."),
+		default: true,
+	}),
 	[CopilotCliConfigKey.SearchSubagent]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.searchSubagent.title', "Search Subagent"),
@@ -466,6 +483,13 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.compactionAtRunEnd.title', "Compaction at Run End"),
 		description: localize('agentHost.config.compactionAtRunEnd.description', "When enabled, Copilot SDK sessions start a due conversation compaction when the agent finishes its reply, while the prompt cache is still warm."),
 		default: false,
+	}),
+	[CopilotCliConfigKey.NextActionPredictionRollout]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.nextActionPredictionRollout.title', "Next Action Prediction Rollout"),
+		description: localize('agentHost.config.nextActionPredictionRollout.description', "Turns the runtime's Next Action Prediction rollout on or off for Copilot SDK sessions. Empty uses the runtime default."),
+		enum: ['', 'on', 'off'],
+		default: '',
 	}),
 	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({
 		type: 'string',

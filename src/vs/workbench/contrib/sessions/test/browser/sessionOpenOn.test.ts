@@ -21,9 +21,12 @@ import { IMenuItem, isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '..
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyValue, IContext, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
@@ -102,8 +105,8 @@ suite('Continue on', () => {
 			chatIsEnabled: true,
 			'config.chat.agentHost.openOnWebAndMobile.enabled': true,
 			'config.chat.agentHost.githubEnvironments.enabled': true,
-			'config.chat.remoteAgentHostsEnabled': true,
 			githubEnvironmentsAvailable: true,
+			'config.chat.remoteAgentHostsEnabled': true,
 			remoteName: '',
 			sessionIsCreated: true,
 			activeEditor: 'workbench.editor.chatSession',
@@ -120,8 +123,8 @@ suite('Continue on', () => {
 		const continuable = (providerId: string, scheme: string) => ({ 'sessions.continuableRemoteProviderIds': [providerId], 'sessions.continuableRemoteSessionTypes': [scheme] });
 
 		// Whether the window is a web page is a constant of the platform. The web app already shows the session, and has no local sessions.
-		// The last response's toolbar shows them in its Share menu, after Copy.
-		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web 2_continueOn 1 globe'];
+		// The last response's toolbar shows them in its Share menu, right of Copy.
+		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web navigation 1 globe'];
 		const everywhere = [
 			'SessionItemContextMenu Continue on navigation 2',
 			'SessionsSessionHeaderContext Continue on secondary/4_pin 15',
@@ -129,7 +132,7 @@ suite('Continue on', () => {
 			'AgentSessionsContext Continue on navigation 4',
 			'EditorTitle Continue on 3_open 5',
 			...footerWeb,
-			'ChatMessageFooterShare Continue on Mobile 2_continueOn 2 device-mobile',
+			'ChatMessageFooterShare Continue on Mobile navigation 2 device-mobile',
 		];
 		const webOnly = isWeb ? [] : [
 			'SessionItemContextMenu Continue on Web navigation 2',
@@ -142,7 +145,8 @@ suite('Continue on', () => {
 		assert.deepStrictEqual({
 			cloud: cloud(),
 			local: session('local-agent-host', 'agent-host-copilotcli'),
-			localNotShareable: session('local-agent-host', 'agent-host-copilotcli', { githubEnvironmentsAvailable: false }),
+			localNotShareable: session('local-agent-host', 'agent-host-copilotcli', { 'config.chat.agentHost.githubEnvironments.enabled': false }),
+			localPolicyDenied: session('local-agent-host', 'agent-host-copilotcli', { githubEnvironmentsAvailable: false }),
 			environment: session('agenthost-cloudsandbox__env-1', 'remote-cloudsandbox__env-1-copilotcli'),
 			tunnel: tunnel(),
 			continuableTunnel: tunnel(continuable('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli')),
@@ -157,6 +161,7 @@ suite('Continue on', () => {
 			cloud: everywhere,
 			local: isWeb ? [] : everywhere,
 			localNotShareable: [],
+			localPolicyDenied: [],
 			environment: everywhere,
 			tunnel: webOnly,
 			continuableTunnel: everywhere,
@@ -196,6 +201,7 @@ suite('Continue on', () => {
 			shares,
 			shareable: constObservable(new Set(['my', 'other-host'])),
 		}));
+		instantiationService.stub(IProductService, {});
 		const contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
@@ -235,6 +241,7 @@ suite('Continue on', () => {
 			shares: constObservable(new Map<string, IRemoteGitHubEnvironmentShare>([['tunnel:tunnel-2', { state: 'enabled', environmentId: 'env-3' }]])),
 			shareable: constObservable(new Set<string>()),
 		}));
+		instantiationService.stub(IProductService, {});
 		const contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
@@ -248,6 +255,32 @@ suite('Continue on', () => {
 
 		const expected = { providerIds: ['agenthost-tunnel__tunnel-2'], sessionTypes: ['remote-tunnel__tunnel-2-copilotcli'] };
 		assert.deepStrictEqual({ noRemotes, gitHubEnvironment: continuable() }, { noRemotes: expected, gitHubEnvironment: expected });
+	});
+
+	test('does not create the GitHub environment sharing service in server-web, which lacks the GitHub authentication browser bundle', () => {
+		const createsSharingService = (embedderIdentifier: string | undefined) => {
+			let created = false;
+			class SharingService {
+				readonly shares = constObservable(new Map<string, IRemoteGitHubEnvironmentShare>());
+				readonly shareable = constObservable(new Set<string>());
+				constructor() {
+					created = true;
+				}
+			}
+			const instantiationService = disposables.add(new TestInstantiationService(new ServiceCollection([IRemoteGitHubEnvironmentSharingService, new SyncDescriptor(SharingService)])));
+			instantiationService.stub(IProductService, { embedderIdentifier });
+			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ connections: [], onDidChangeConnections: Event.None }));
+			instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getAllChatSessionContributions: () => [], onDidChangeAvailability: Event.None }));
+			instantiationService.stub(IContextKeyService, new MockContextKeyService());
+			disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
+			return created;
+		};
+
+		assert.deepStrictEqual({
+			regular: createsSharingService(undefined),
+			vscodeDev: createsSharingService('vscode.dev'),
+			serverWeb: createsSharingService('server-distro'),
+		}, { regular: true, vscodeDev: true, serverWeb: !isWeb });
 	});
 
 	test('targets the session that each menu passes, if it can be continued elsewhere', () => {

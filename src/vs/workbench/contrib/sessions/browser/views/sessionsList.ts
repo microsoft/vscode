@@ -29,10 +29,13 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { clamp } from '../../../../../base/common/numbers.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
-import { hasKey } from '../../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../../base/common/types.js';
+import { SessionSearchModel } from '../../common/sessionSearch.js';
+import type { ISessionSearchResult } from '../../common/sessionsProvider.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -132,6 +135,10 @@ const $ = DOM.$;
 
 const SESSION_SECTION_FOCUS_FROM_POINTER_CLASS = 'session-section-focus-from-pointer';
 
+const TREE_INDENT_SETTING = 'workbench.tree.indent';
+/** The default of `workbench.tree.indent`, at which the list's hierarchy steps keep their designed sizes. */
+const DEFAULT_TREE_INDENT = 8;
+
 /** The commands whose keybindings a group's context menu shows for its actions, see {@link NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID}. */
 const groupActionShortcuts: ReadonlyMap<string, string> = new Map([
 	[NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID],
@@ -210,13 +217,15 @@ function getSessionPullRequestSearchTexts(session: ISession): string[] {
 /**
  * Filters the Sessions list by its search. A session shows when its title, the titles of its chats, or its other text
  * (see {@link ISessionSearchDocument}) contain each word of the query, and its chats show when their title contains
- * one of them. Sections and groups show while they contain a session or chat that shows.
+ * one of them. Sections and groups show while they contain a session or chat that shows. A session whose own text does not
+ * match also shows when a host's search matched its title or messages ({@link setHostResults}).
  */
 class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 
 	private query = SessionsListSearchQuery.empty;
 	/** The match of each session and standalone chat that the current query has matched, or `null` for a mismatch. */
 	private readonly matches = new Map<ISession | ISessionChatItem | IPendingSessionItem, ISessionSearchMatch | null>();
+	private hostResults: ReadonlyMap<string, ISessionSearchResult> = new Map();
 
 	constructor(
 		private readonly getDocument: (session: ISession) => ISessionSearchDocument,
@@ -225,6 +234,27 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 	set pattern(pattern: string) {
 		this.query = new SessionsListSearchQuery(pattern);
 		this.matches.clear();
+	}
+
+	/** Sets the sessions that the hosts' searches matched for the current query. */
+	setHostResults(results: readonly ISessionSearchResult[] | undefined): void {
+		this.hostResults = new Map(results?.map(result => [result.session.sessionId, result]));
+	}
+
+	get hasHostResults(): boolean {
+		return this.hostResults.size > 0;
+	}
+
+	/** How a host's search matched a session, which the session's own text does not match. */
+	private getHostMatch(session: ISession): ISessionSearchMatch | undefined {
+		const result = this.hostResults.get(session.sessionId);
+		return result && {
+			words: this.query.words,
+			titleMatches: result.matchInTitle ? result.highlights : [],
+			matchesBeyondTitle: !result.matchInTitle,
+			fieldWords: [],
+			hint: result.matchInTitle ? undefined : { kind: 'message', text: result.match, matches: result.highlights },
+		};
 	}
 
 	get isSearching(): boolean {
@@ -250,7 +280,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 			match = matchSessionSearch(this.query, getDocument()) ?? null;
 			this.matches.set(session, match);
 		}
-		return match ?? undefined;
+		return match ?? this.getHostMatch(session);
 	}
 
 	/** How a session or a standalone chat matches the search, or `undefined` when it does not or there is none. */
@@ -277,7 +307,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 			match = matchSessionSearch(this.query, document) ?? null;
 			this.matches.set(element, match);
 		}
-		return match ?? undefined;
+		return match ?? (isSessionItem(element) ? this.getHostMatch(element) : undefined);
 	}
 
 	filter(element: SessionListItem): TreeFilterResult<FuzzyScore> {
@@ -727,6 +757,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly findOpen = observableValue(this, false);
 	private readonly searchFilter: SessionsListSearchFilter;
 	private readonly findController: SessionsListFindController<SessionListItem | null>;
+	/** The hosts' searches of the current Find query, while it has words and a host can search. */
+	private readonly hostSearch = this._register(new MutableDisposable<DisposableStore>());
+	private hostSearchModel: SessionSearchModel | undefined;
 	/**
 	 * While searching, the collapse state of the rows from before the search expanded them. A search expands the rows
 	 * that hold its results without persisting that, and restores this state once it ends.
@@ -1165,7 +1198,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (e.affectsConfiguration(SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING) || e.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
 				this.update();
 			}
-			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING)) {
+			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING) || e.affectsConfiguration(TREE_INDENT_SETTING)) {
 				this.updateIndentItems();
 			}
 			if (e.affectsConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING)) {
@@ -1750,6 +1783,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			// Showing no chats of a session that has some makes its row stand for the whole session.
 			didFilter: () => this.syncCollapsedSessionIds(),
 			getResults: () => this.getSearchResults(),
+			isSettled: () => !this.hostSearchModel || this.hostSearchModel.complete.get(),
 			renderInlineMessage: message => {
 				const inline = isPhone();
 				const text = inline ? message : '';
@@ -1768,6 +1802,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveDownContext = SessionChatItemCanMoveDownContext.bindTo(listContextKeyService);
 		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: false });
+		// Row CSS owns the hierarchy indent, including `workbench.tree.indent`. Keep the tree from also padding twisties away from their titles.
+		treeDisposables.add(this.tree.onDidUpdateOptions(options => {
+			if (options.indent !== 0) {
+				this.tree.updateOptions({ indent: 0 });
+			}
+		}));
 		this.stickyShowMoreContainer = DOM.append(this.listContainer, $('.sessions-list-sticky-show-more'));
 		this.stickyShowMoreContainer.hidden = true;
 		this.stickyShowMoreButton = this._register(new Button(this.stickyShowMoreContainer, getButtonStyles({
@@ -2052,6 +2092,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
 		this._register(this.findController.onDidChangeOpenState(open => {
 			searchOpenContext.set(open);
+			if (!open) {
+				this.updateHostSearch('');
+			}
 			this.findOpen.set(open, undefined);
 			this._onDidChangeFindOpenState.fire(open);
 		}));
@@ -2062,6 +2105,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// reorder the list. Clearing its pattern restores the capped layout.
 		this._register(this.findController.onDidChangePattern(pattern => {
 			this.searchFilter.pattern = pattern;
+			this.updateHostSearch(pattern);
 			const wasSearching = this.hasFindPattern;
 			updateFindPatternState(!new SessionsListSearchQuery(pattern).isEmpty);
 			if (wasSearching === this.hasFindPattern && (this.isInboxLayout()
@@ -3446,6 +3490,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.listContainer.style.height = `${height}px`;
 		this.layoutInboxTabs();
 		this.tree.layout(Math.max(0, height - this.inboxTabsContainer.offsetHeight), width);
+		// The find widget lives outside the tree, which has its own find widget disabled.
+		this.findController.layout();
 		this.updateStickyShowMore();
 	}
 
@@ -3470,6 +3516,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private updateIndentItems(): void {
 		this.listContainer.classList.toggle('indent-items', this.configurationService.getValue<boolean>(SESSIONS_LIST_INDENT_ITEMS_SETTING) === true);
+		// Each hierarchy step grows or shrinks with `workbench.tree.indent`, as tree levels do, relative to its default.
+		const treeIndent = this.configurationService.getValue<unknown>(TREE_INDENT_SETTING);
+		const delta = typeof treeIndent === 'number' && Number.isFinite(treeIndent) ? clamp(treeIndent, 4, 40) - DEFAULT_TREE_INDENT : 0;
+		for (const container of [this.listContainer, this.options.navigationContainer]) {
+			container?.style.setProperty('--session-tree-indent-delta', `${delta}px`);
+		}
 	}
 
 	focus(): void {
@@ -6564,13 +6616,49 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	/**
+	 * Also searches the sessions' hosts, such as their messages, while the Find query has words: the sessions they match
+	 * pass the filter too. Without a host that can search, the list searches only its own text.
+	 */
+	private updateHostSearch(pattern: string): void {
+		if (new SessionsListSearchQuery(pattern).isEmpty) {
+			if (this.hostSearchModel) {
+				this.hostSearch.clear();
+				this.hostSearchModel = undefined;
+				this.searchFilter.setHostResults(undefined);
+			}
+			return;
+		}
+		let model = this.hostSearchModel;
+		if (!model) {
+			const searches = this._sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
+			if (!searches.length) {
+				return;
+			}
+			const store = this.hostSearch.value = new DisposableStore();
+			const searchModel = model = this.hostSearchModel = store.add(new SessionSearchModel(searches));
+			store.add(autorun(reader => {
+				const results = searchModel.results.read(reader);
+				const complete = searchModel.complete.read(reader);
+				if (!results && !this.searchFilter.hasHostResults) {
+					return;
+				}
+				this.searchFilter.setHostResults(results);
+				// The list includes the sessions that match a search, so it updates before it filters again.
+				this.update();
+				this.withProgrammaticCollapseChange(() => this.findController.refilter(complete));
+			}));
+		}
+		model.setQuery(pattern);
+	}
+
+	/**
 	 * While searching, the field that explains why a session or a standalone chat matched when a word of the query is in
 	 * neither its title, its chat titles, `shownTexts` (what its row shows besides them), nor the headers of the sections
 	 * and groups above it.
 	 */
 	private getSearchHint(element: ISession | ISessionChatItem, shownTexts: readonly string[]): ISessionSearchHint | undefined {
 		const match = this.searchFilter.getMatch(element);
-		if (!match?.fieldWords.length) {
+		if (!match?.fieldWords.length && !match?.hint) {
 			return undefined;
 		}
 		const headerLabels: string[] = [];
