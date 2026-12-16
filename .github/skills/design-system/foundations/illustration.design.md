@@ -54,7 +54,7 @@ Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#
 
 | Property | Rule |
 | --- | --- |
-| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, or faces. [TBD: whether [Blobby](brand-expression.design.md#blobby) can appear in explanatory illustrations.] |
+| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, or faces. |
 | **Fidelity** | Low to mid: recognizable product structure without pixel-perfect controls that could be mistaken for interactive UI. |
 | **Text** | Use real words only for labels the idea depends on, such as a window or project name. Show all other content, such as code and messages, as rounded bars. |
 | **Labels** | Short, localized, and in the workbench font. Leave room for longer translations. |

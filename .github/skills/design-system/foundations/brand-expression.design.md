@@ -28,7 +28,7 @@ Name what the person should understand or do next, then use the quietest intensi
 
 | Surface | The job | How expression helps | Intensity |
 | --- | --- | --- | --- |
-| **Website and campaigns** | Help people discover VS Code and decide what to do next | Show real product UI when explaining the product. Use artwork when it supports the story, and keep the main action visible. [TBD: website and campaign art direction.] | Bold |
+| **Website and campaigns** | Help people discover VS Code and decide what to do next | Show real product UI when explaining the product. Use artwork when it supports the story, and keep the main action visible. | Bold |
 | **Onboarding** | Get a new person from first launch to a first success | Show what a step does beside its instruction, then get out of the way, as in [walkthroughs](../../../../src/vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.ts). | Measured |
 | **Learning a concept** | Help people understand how something works, such as agents and sessions | Picture one idea so it is quicker to grasp than text, as in [Level Up with Copilot](../../../../src/vs/workbench/contrib/chat/browser/levelUp/levelUpEditor.ts). | Measured |
 | **Dedicated story** | Present a sequence of information, such as [release notes](../../../../src/vs/workbench/contrib/update/browser/releaseNotesEditor.ts) | Give the surface one moment's color and pattern. Open with the reader's question, make a few accurate points, and close with a takeaway or next step. | Measured to bold |
@@ -62,8 +62,7 @@ These elements carry VS Code identity across the editor, the Agents window, and 
 
 Blobby is the VS Code character in the editor and the Agents window. Reuse its existing [design and colors](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); never draw a new version. Follow [chat pet sprite creation](../../chat-pet-sprite-creation/SKILL.md) to change its art.
 
-- **Where it appears:** Companion moments and small celebrations. [TBD: whether Blobby appears in loading, empty, or error states, and in teaching moments that explain a concept or guide the next step.]
-- **Outside the client:** [TBD: how Blobby appears on the website, in campaigns, and in other marketing material.]
+- **Where it appears:** Companion moments and small celebrations.
 
 ### Modular pattern
 
@@ -87,22 +86,19 @@ A **mode glow** edges an active surface to show that a mode, such as Voice Mode,
 
 Spot illustrations share one identity in and outside the client; purpose and intensity change with the surface. In the client, follow [Illustration](illustration.design.md) to explain a concept, such as where a session appears after someone starts it.
 
-- **Outside the client:** [TBD: style, color, and subject rules for website, campaign, and editorial illustrations.]
-- **Shared traits:** [TBD: what every VS Code illustration has in common, in and outside the client.]
-
 ## Build on the foundations
 
 Expression can change how a story is told, not what the product promises or how its controls work. Keep content accurate and preserve standard interaction and reading conventions.
 
 - **Access first:** Decide before building how the task, state, and next action work without art, hover, color, or motion. Hide decorative art from assistive technology, give meaningful visuals a text equivalent, and plan the [reduced-motion](motion.design.md#offer-reduced-motion) result before animating. See [Accessibility](accessibility.design.md).
 - **Control:** People can skip, dismiss, or turn off optional expression, and time-limited treatments end on their own. See [Delight earns its keep](principles.design.md#7-delight-earns-its-keep).
-- **Typography:** Start with the host surface's heading, body, and label roles. In the client, use [UI type roles](typography.design.md#ui-type-roles). Use monospace for code-like content, not for the surrounding copy. [TBD: whether dedicated client surfaces get a display role.]
+- **Typography:** Start with the host surface's heading, body, and label roles. In the client, use [UI type roles](typography.design.md#ui-type-roles). Use monospace for code-like content, not for the surrounding copy.
 - **Color:** Text keeps its theme foreground and background pair, including over a wash, and stays a solid color. [Accent](colors.design.md#reserve-accent-for-the-leading-action) marks the leading action; expressive color belongs in the artwork. Use semantic colors only for their meaning.
 - **Controls:** Use standard buttons, links, toggles, and [Codicons](iconography.design.md) with default styles.
 - **Spacing, shape, and layout:** Use the [spacing ramp](spacing.design.md#spacing-ramp) and [corner roles](shape.design.md#round-by-surface-role). Let artwork fill its region or bleed to the edge instead of adding decorative cards. Content and the next action lead; keep reading areas clear and follow [Layout](layout.design.md) as space narrows.
 - **Brand marks:** Identity comes from the whole experience; a logo is never required. When you use the VS Code name or logo, follow the [brand guidelines](https://code.visualstudio.com/brand). Adapt campaign ideas for the client rather than placing campaign assets in it.
 
-For the website, start with the type and layout of an existing page with the same job. Don't apply workbench sizes to a website display heading. [TBD: website and campaign display roles.]
+For the website, start with the type and layout of an existing page with the same job. Don't apply workbench sizes to a website display heading.
 
 ## Build and review
 

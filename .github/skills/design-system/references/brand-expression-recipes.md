@@ -33,8 +33,8 @@ These notes support the [modular pattern](../foundations/brand-expression.design
 The [image generation reveal](../../../../src/vs/workbench/contrib/chat/browser/attachments/chatImageGlyphSurface.ts) and its [textures](../../../../src/vs/workbench/contrib/chat/browser/attachments/chatImageTextures.ts) are the most complete reference. The values below are starting points taken from it; tune them in the real surface.
 
 - **Subject:** Start with a silhouette on a fixed grid. Vary the density of the marks to describe its shape, and leave cells empty where the background should show through. Check that the subject still reads at the smallest intended size.
-- **Units:** Use one or two unit types per piece: binary 0s and 1s, shade blocks, small squares, or terminal-style lines and dots. A glyph ramp from light to heavy, such as `· : = + * #`, carries tone through shape as well as opacity. [TBD: the approved set, including any shapes derived from the logo.]
-- **Grid and scale:** Place units on an even grid in the editor font, with cells close to the surrounding text size. Change scale between stages rather than within one: a coarse grid while waiting, then a grid at half size as the subject resolves. [TBD: unit size and spacing for each surface.]
+- **Units:** Use one or two unit types per piece: binary 0s and 1s, shade blocks, small squares, or terminal-style lines and dots. A glyph ramp from light to heavy, such as `· : = + * #`, carries tone through shape as well as opacity.
+- **Grid and scale:** Choose a fixed grid and unit size suited to the surface, with enough variation in scale or density to give the subject a readable focal area. Change grid scale between stages only when it clarifies a transition.
 - **Tone ramp:** Rest most units at low opacity, around 10–40% of a muted foreground, in several steps. Shape the subject with mid tones, around 35–80%, mixed toward the accent. Keep near-full foreground for a few focal units. An ordered (Bayer) dither or glyph weight fills the steps between, so the subject keeps soft edges without blur.
 - **Depth and variation:** Block in the focal shape and its mid tones before adding texture. Vary density and glyph weight across regions, not just opacity cell by cell. Add a dim offset layer or sparse twinkle only if it reinforces the subject.
 - **Calm areas:** Leave most of the surface near empty. Fade the pattern before it reaches text or controls. If the still looks like an even field at the intended size, remove marks and widen the tone differences before adding motion.
@@ -68,9 +68,6 @@ These notes support [gradients and glows](../foundations/brand-expression.design
 
 - **Corner accent wash (draft):** Use one theme accent for the moment. Fade two soft radial washes from opposing corners into the base surface, one quieter than the other, for example about 24% and 15% of the accent fading out by two-thirds of the way across. In a multi-step story, the wash can shift to each step's accent over several hundred milliseconds. The [year-in-review proposal](https://github.com/microsoft/vscode/pull/352694) pairs it with one statistic per page and a related shape built from dithered glyphs; it is for that story, not a background for active work.
 - **Ambient glow (draft):** Add depth behind a wash with one or two large, heavily blurred accent shapes at low opacity, around 10–16%, partly off the edge. If they move, drift them slowly over tens of seconds. Remove them with reduced motion's animation and in high contrast.
-- **Values:** [TBD: which of the example values above become approved defaults.]
-- **Where each fits:** [TBD: which treatments suit the client and which are limited to the website and campaigns.]
-
 Check a mode glow at its quietest point in light and dark themes. If the mode is easy to miss, make the label or control clearer before making the glow brighter. In high contrast, verify that the mode boundary remains distinct from keyboard focus.
 
 ## Brief the work
@@ -83,7 +80,6 @@ Intensity: <bold | measured | quiet | plain>, and what expression adds
 Start from: <matching recipe, or a form that explains the task better>
 Real materials: <components, type roles, theme tokens, Codicons, existing assets>
 States: <light, dark, high contrast; reduced motion; how it ends or is dismissed>
-Open decisions: <any [TBD] the work depends on; raise it with a designer rather than settling it in the work>
 ```
 
 A useful brief names an outcome, not a mood. Instead of "Make onboarding more exciting", write:
