@@ -974,7 +974,7 @@ suite('RemotesWidget', () => {
 		const connected = snapshot();
 		const expected = [
 			{ name: 'devContainer', metadata: ['Linux', 'Dev Containers'] },
-			{ name: 'environment', metadata: ['Linux', 'GitHub Environment (Preview)'] },
+			{ name: 'environment', metadata: ['Linux', 'GitHub Environment'] },
 			{ name: 'extension', metadata: ['Linux', 'Extensions'] },
 			{ name: 'ssh', metadata: ['Linux', 'SSH'] },
 			{ name: 'tunnel', metadata: ['Linux', 'Dev Tunnel'] },

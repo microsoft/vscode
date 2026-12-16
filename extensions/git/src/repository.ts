@@ -3284,14 +3284,17 @@ export class Repository implements Disposable {
 			return;
 		}
 
-		// A change to the repository root or to its git folder (e.g. the worktree being
-		// removed) must still run git status, so that a deleted repository gets disposed
-		if (this.isRepositoryHuge && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
+		// A checkout or re-clone can replace the index after a transient status hit the limit.
+		// Root and git folder changes still need to dispose removed worktrees.
+		const isIndexChange = uri.path.endsWith('/index') && pathEquals(path.dirname(uri.fsPath), this.dotGit.path);
+		if (this.isRepositoryHuge && !isIndexChange && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because repository is huge.');
 			return;
 		}
 
-		if (!this.operations.isIdle()) {
+		// Status and Refresh can have read the old index. Queue a follow-up once they finish.
+		const refreshAfterStatus = isIndexChange && (this.operations.isRunning(OperationKind.Status) || this.operations.isRunning(OperationKind.Refresh));
+		if (!refreshAfterStatus && !this.operations.isIdle()) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because an operation is running.');
 			return;
 		}

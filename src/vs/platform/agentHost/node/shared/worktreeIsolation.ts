@@ -1118,11 +1118,12 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				? request.config![SessionConfigKey.Isolation] as 'folder' | 'worktree'
 				: isolationDefault;
 
+		// Writable before the session is created, so that a draft can pick a pull request after it was created.
 		const pullRequestUrlProperty = schemaProperty<string>({
 			type: 'string',
 			title: localize('agentHost.sessionConfig.pullRequestUrl', "Pull Request"),
 			description: localize('agentHost.sessionConfig.pullRequestUrlDescription', "URL of the pull request to check out into an isolated worktree."),
-			readOnly: true,
+			readOnly: !gitInfo,
 			sessionMutable: false,
 		});
 
@@ -2615,7 +2616,7 @@ const SCP_REMOTE_PATTERN = /^(?:[^@\s]+@)?(?<host>[^:/\s]+):(?<owner>[^/\s]+)\/(
 const URL_REMOTE_PATH_PATTERN = /^\/(?<owner>[^/\s]+)\/(?<repo>[^/\s]+?)(?:\.git)?\/?$/;
 
 /** Finds the fetch remote of `host/owner/repo`, preferring `origin` when several match. */
-function findRemoteForRepository(remotes: readonly IGitRemote[], webHost: string, owner: string, repo: string): IGitRemote | undefined {
+export function findRemoteForRepository(remotes: readonly IGitRemote[], webHost: string, owner: string, repo: string): IGitRemote | undefined {
 	const matches = remotes.filter(remote => {
 		const repository = parseRemoteRepository(remote.url);
 		return repository?.host === webHost.toLowerCase()
@@ -2644,7 +2645,7 @@ function normalizeRemoteHost(host: string): string {
 	return normalized === 'www.github.com' || normalized === 'ssh.github.com' ? 'github.com' : normalized;
 }
 
-function toRemoteBranch(remote: string, branchName: string): IRemoteBranch {
+export function toRemoteBranch(remote: string, branchName: string): IRemoteBranch {
 	return { kind: GitRefType.RemoteHead, remote, name: `${remote}/${branchName}`, ref: `refs/remotes/${remote}/${branchName}` };
 }
 

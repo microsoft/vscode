@@ -1221,6 +1221,24 @@
 	outline-offset: 2px;
 }
 
+/* The close action sits in the banner's top right corner and shows while the banner is hovered or has focus, like the close action of the walkthrough tiles. */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-agents-window-graphic="banner"] > .agents-banner > .agents-banner-close {
+	position: absolute;
+	top: var(--vscode-spacing-size40);
+	right: var(--vscode-spacing-size40);
+	visibility: hidden;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-agents-window-graphic="banner"] > .agents-banner:is(:hover, :focus-within) > .agents-banner-close {
+	visibility: visible;
+}
+
+/* The page colors its links, so the close action restores the icon color. */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-agents-window-graphic="banner"] > .agents-banner > .agents-banner-close .action-label {
+	margin: 0;
+	color: var(--vscode-icon-foreground);
+}
+
 /* A sign-in card (`chat.welcomePage.signIn.style`) replaces the sign-in button at the bottom of the page: the GitHub mark, what signing in brings, and the button on the walkthrough tiles' surface, so that the button is its only accent. The card is as wide as its content, up to 720px, so the button stays next to the text. A size container can't take its content's width, so the footer, which spans the page, is the container that decides when the card stacks. */
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer.welcome-sign-in-card-shown > .footer {
 	container: welcome-sign-in-card / inline-size;
@@ -1483,6 +1501,13 @@
 
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .new-badge {
 	background-color: var(--vscode-activityBarBadge-background);
+}
+
+/* "Updated" only says that a walkthrough's steps changed since it was last opened, so it is a grey pill in the secondary button colors and leaves the accent to "New". Dark themes make the secondary button's background transparent, so the pill is tinted with its foreground instead. */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .new-badge.updated {
+	color: var(--vscode-button-secondaryForeground);
+	background-color: color-mix(in srgb, var(--vscode-button-secondaryForeground) 15%, transparent);
+	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-contrastBorder, transparent);
 }
 
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox {

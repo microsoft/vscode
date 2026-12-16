@@ -21,12 +21,17 @@ const noPolicy: ICopilotComputerUseManagedSettings = { failClosed: false };
 /** The shared runtime as the Copilot agent exposes it, recording what it was asked to do. */
 class TestComputerUseRuntime implements ICopilotComputerUseRuntime {
 	offered = true;
+	local = true;
 	plugins: readonly ICopilotRuntimePlugin[] | Error | undefined = [computerUsePlugin(false)];
 	managedSettings: ICopilotComputerUseManagedSettings | undefined | Error = noPolicy;
 	readonly calls: string[] = [];
 
 	isOffered(): boolean {
 		return this.offered;
+	}
+
+	canOffer(): boolean {
+		return this.local;
 	}
 
 	async listPlugins(): Promise<readonly ICopilotRuntimePlugin[] | undefined> {
@@ -127,12 +132,38 @@ suite('CopilotComputerUseAvailability', () => {
 				// Plugins can't be listed
 				undefined,
 				'on',
-				// Not offered
-				undefined,
+				// Not offered: its setting can offer it
+				'disabled',
 				'on',
 				// Disposed
 				undefined,
 			],
+		});
+	});
+
+	test('while its setting doesn\'t offer Computer Use, publishes whether the organization allows enabling it, only from the local host', async () => {
+		const published = async (change: (runtime: TestComputerUseRuntime) => void) => {
+			const runtime = new TestComputerUseRuntime();
+			runtime.offered = false;
+			change(runtime);
+			const { configuration, availability } = create(runtime);
+			await availability.refresh();
+			return configuration.availability.at(-1);
+		};
+
+		assert.deepStrictEqual({
+			allowed: await published(() => { }),
+			turnedOff: await published(runtime => runtime.managedSettings = turnedOff),
+			// Without a known policy, nothing says that enabling it is allowed
+			failingClosed: await published(runtime => runtime.managedSettings = { failClosed: true }),
+			policyUnknown: await published(runtime => runtime.managedSettings = undefined),
+			notLocal: await published(runtime => runtime.local = false),
+		}, {
+			allowed: 'disabled',
+			turnedOff: 'blocked',
+			failingClosed: undefined,
+			policyUnknown: undefined,
+			notLocal: undefined,
 		});
 	});
 

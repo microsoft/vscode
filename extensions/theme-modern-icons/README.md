@@ -75,3 +75,5 @@ Add each asset to `iconDefinitions` in both theme files, keeping definition IDs 
 Mappings are case-insensitive. Extension keys do not include a leading period, and filename keys do not include path segments.
 
 Language associations cover HLSL, ShaderLab, Visual Basic and Raku, along with Astro, MDX, Gleam, Mojo, WGSL and Typst. These use related existing glyphs for shaders, HTML, Markdown, Elixir, Python, Perl, TeX and project files; no new icon artwork or definitions are required.
+
+Both themes leave `showLanguageModeIcons` unset so language icons contributed by extensions remain available for language IDs without a theme mapping.

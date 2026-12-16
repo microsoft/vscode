@@ -675,6 +675,11 @@ configurationRegistry.registerConfiguration({
 			default: true,
 			description: nls.localize('debug.disassemblyView.showSourceCode', "Show Source Code in Disassembly View.")
 		},
+		'debug.disassemblyView.closeOnEnd': {
+			type: 'boolean',
+			default: true,
+			description: nls.localize('debug.disassemblyView.closeOnEnd', "Controls whether the Disassembly View is automatically closed when its debug session ends.")
+		},
 		'debug.autoExpandLazyVariables': {
 			type: 'string',
 			enum: ['auto', 'on', 'off'],

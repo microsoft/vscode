@@ -22,6 +22,20 @@ suite('Chat Accessibility Help', () => {
 		assert.ok(help.includes('not sent until you send it'));
 	});
 
+	test('names the Suggest Next Message key and what it suggests', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
+		assert.deepStrictEqual({
+			key: help.includes('Suggest Next Message<keybinding:chat.nextActionPrediction.suggest>'),
+			setting: help.includes('chat.nextActionPrediction.enabled'),
+			abstain: help.includes('you hear No suggestion right now'),
+		}, { key: true, setting: true, abstain: true });
+	});
+
+	test('leaves out Suggest Next Message while suggestions on request are off', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false);
+		assert.ok(!help.includes('Suggest Next Message'));
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({
@@ -326,13 +340,14 @@ suite('Chat Accessibility Help', () => {
 	});
 
 	for (const isSessionsWindow of [false, true]) {
-		test(`documents the remote BYOK warning only in the editor (isSessionsWindow: ${isSessionsWindow})`, () => {
+		test(`documents the remote BYOK warning and its reasons (isSessionsWindow: ${isSessionsWindow})`, () => {
 			const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), false, isSessionsWindow);
 			assert.deepStrictEqual({
-				keyboard: help.includes('Use Tab to reach Dismiss notification or Don\'t Show Again, then Enter or Space to activate it.'),
+				keyboard: help.includes('Use Tab to reach Show Reasons, Dismiss notification or Don\'t Show Again, then Enter or Space to activate it.'),
+				reasons: help.includes('Show Reasons, when present, opens the Language Models editor, where each model that is not available says why.'),
 				oncePerWindow: help.includes('The warning does not repeat in other chats in the same window.'),
 				persistence: help.includes('Don\'t Show Again permanently hides this warning for your profile, including when new models are added.'),
-			}, { keyboard: !isSessionsWindow, oncePerWindow: !isSessionsWindow, persistence: !isSessionsWindow });
+			}, { keyboard: true, reasons: true, oncePerWindow: true, persistence: true });
 		});
 	}
 

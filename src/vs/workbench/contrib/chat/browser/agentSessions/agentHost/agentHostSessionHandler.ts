@@ -20,7 +20,7 @@ import { LRUCache, ResourceMap, ResourceSet } from '../../../../../../base/commo
 import { Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { autorun, autorunPerKeyedItem, constObservable, derived, derivedOpts, IObservable, IReader, ISettableObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
-import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { extUriBiasedIgnorePathCase, isEqual, isEqualAuthority } from '../../../../../../base/common/resources.js';
 import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
@@ -54,6 +54,7 @@ import { isCopilotAgentHostProvider, isCopilotAgentHostSessionType } from '../..
 import { isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { findDeepestContainingWorkingDirectory } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
+import { toAttachmentSourceUriMeta } from '../../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
 import {
@@ -85,6 +86,7 @@ import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getC
 import { resolveAgentHostSessionTrustFolders } from '../../../../../../platform/agentHost/common/agentHostWorkspaceTrust.js';
 import { CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
+import { isChatInputRequestWithPlanReview } from '../../../../../../platform/agentHost/common/agentHostPlanReview.js';
 import { readAgentPlanReview, type IAgentPlanReview } from '../../../../../../platform/agentHost/common/meta/agentPlanReview.js';
 import { readShellAuthentication, type IShellAuthenticationPrompt } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import type { IComputerUseActivationCard } from '../../../../../../platform/agentHost/common/computerUse.js';
@@ -204,7 +206,6 @@ import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
-import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -1468,6 +1469,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
 	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
 	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
+	/** By session, what sends the input the user just typed now instead of after its debounce. */
+	private readonly _inputFlushes = new ResourceMap<Set<() => unknown>>();
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -1678,8 +1681,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
-		// Only the Copilot runtime predicts, on the host's custom channels.
-		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel && shipsAgentHostNextActionPrediction()
+		// Only the Copilot runtime predicts, on the host's connection channels.
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeConnectionChannel && shipsAgentHostNextActionPrediction()
 			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
 			: undefined;
 
@@ -1806,6 +1809,28 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private _isAutoModelFusion(sessionResource: URI): boolean {
 		const autoModelId = this._toLanguageModelId(sessionResource, AUTO_RAW_MODEL_ID);
 		return !!autoModelId && !!this._languageModelsService.lookupLanguageModel(autoModelId)?.autoModelFusion;
+	}
+
+	async requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined> {
+		if (!this._nextActionPrediction) {
+			return undefined;
+		}
+		// The runtime suggests from the input the host holds: what the user just typed goes there first.
+		await Promise.all([...this._inputFlushes.get(sessionResource) ?? []].map(flush => flush()));
+		const outcome = await this._nextActionPrediction.suggest(sessionResource);
+		return outcome?.suggestionId !== undefined && this._nextActionPrediction.showRequested(sessionResource, outcome.suggestionId);
+	}
+
+	private _flushOnRequest(sessionResource: URI, flush: () => unknown): IDisposable {
+		const flushes = this._inputFlushes.get(sessionResource) ?? new Set();
+		this._inputFlushes.set(sessionResource, flushes);
+		flushes.add(flush);
+		return toDisposable(() => {
+			flushes.delete(flush);
+			if (!flushes.size && this._inputFlushes.get(sessionResource) === flushes) {
+				this._inputFlushes.delete(sessionResource);
+			}
+		});
 	}
 
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {
@@ -3068,6 +3093,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	private async _ensureActiveClient(sessionResource: URI, backendSession: URI, cancellationToken: CancellationToken): Promise<void> {
+		if (this._isInvocationAbandoned(cancellationToken)) {
+			throw new CancellationError();
+		}
+		// The host snapshots client tools when a turn starts, so a turn started
+		// right after the window opens must not claim the active client before
+		// tools registered after restore (e.g. `create_dev_container`) exist.
+		await this._activeClientService.whenStartupToolsRegistered(cancellationToken);
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
@@ -5869,10 +5901,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/**
-	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
-	 * Prediction. Returns the ids of the questions whose draft the host holds.
+	 * Shares the answers the user types in a carousel or a plan review's feedback box with the host as drafts, while the host
+	 * serves the chat's Next Action Prediction. Returns the ids of the questions whose draft the host holds.
 	 */
-	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
+	private _syncAnswerDrafts(listen: (onText: ((questionId: string, text: string) => void) | undefined) => void, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
 		const requestId = part$.get().request.id;
 		const sent = new Map<string, string>();
 		const pending = new Map<string, string>();
@@ -5891,13 +5923,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			pending.clear();
 		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
-		carousel.onDidChangeAnswerText = (questionId, text) => {
+		store.add(this._flushOnRequest(opts.sessionResource, () => scheduler.flush()));
+		listen((questionId, text) => {
 			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
 				pending.set(questionId, text);
 				scheduler.schedule();
 			}
-		};
-		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
+		});
+		store.add(toDisposable(() => listen(undefined)));
 		return () => [...sent].filter(([, text]) => !!text).map(([questionId]) => questionId);
 	}
 
@@ -5941,7 +5974,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
-		const draftedQuestions = this._syncAnswerDrafts(carousel, part$, store, opts);
+		const draftedQuestions = this._syncAnswerDrafts(onText => carousel.onDidChangeAnswerText = onText, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;
@@ -6085,6 +6118,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	): void {
 		const inputReq = part$.get().request;
 		const review = createInputRequestPlanReview(inputReq, planReview.review, this._config.connection.resourceUris, this._config.connectionAuthority);
+		const feedbackQuestionId = isChatInputRequestWithPlanReview(inputReq) ? inputReq.planReview?.answerQuestionId : undefined;
+		if (feedbackQuestionId !== undefined) {
+			this._syncAnswerDrafts(onText => review.onDidChangeDraftFeedback = onText && (text => onText(feedbackQuestionId, text)), part$, store, opts);
+		}
 		opts.sink([review]);
 
 		let inputCompleted = false;
@@ -7948,6 +7985,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const delay = this._nextActionPrediction?.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
+		store.add(this._flushOnRequest(sessionResource, () => delayer.isTriggered() ? delayer.trigger(() => syncDraft(inputModel.state.get()), 0) : undefined));
 		store.add(chatSubscription.onDidChange(() => {
 			const remoteDraft = readRemoteDraft();
 			if (remoteDraft === lastRemoteDraft) {
@@ -7967,15 +8005,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins). An agent
-				// selected elsewhere (another client, or the host) still applies unless this composer
-				// changed its agent too, so the local edit is published with the new agent.
-				const syncedAgent = draftState.synced?.agent?.uri;
-				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
-					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
-					draftState.applyRemote(remoteDraft);
-					if (mode) {
-						inputModel.setState({ mode });
+				// Publish the pending local edit with incoming selections, unless this composer changed them too.
+				if (remoteDraft) {
+					const syncedAgent = draftState.synced?.agent?.uri;
+					const takeAgent = remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent;
+					const takeModel = !modelChanged && remoteDraft.model !== undefined && !equals(remoteDraft.model, draftState.synced?.model);
+					if (takeAgent || takeModel) {
+						const remote = this._draftToInputState(sessionResource, remoteDraft);
+						const mode = takeAgent ? remote?.mode : undefined;
+						const model = takeModel ? remote?.selectedModel : undefined;
+						if (mode || model) {
+							const selection = {
+								...(mode ? { mode } : {}),
+								...(model ? {
+									selectedModel: { identifier: model.identifier, metadata: model.metadata },
+									modelConfiguration: model.modelConfiguration,
+									modelConfigurationIsTransient: false,
+								} : {}),
+							};
+							draftState.applyRemote(remoteDraft);
+							if (syncedInputState) {
+								syncedInputState = { ...syncedInputState, ...selection };
+							}
+							inputModel.setState(selection);
+						}
 					}
 				}
 				return;
@@ -8822,6 +8875,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return undefined;
 		}
 		const selection = this._entrySelection(v);
+		const sourceUri = this._toHostSourceFileUri(uri);
+		const meta = sourceUri ? { ...v._meta, ...toAttachmentSourceUriMeta(sourceUri) } : v._meta;
 		const attachment: MessageEmbeddedResourceAttachment = {
 			type: MessageAttachmentKind.EmbeddedResource,
 			label: v.name,
@@ -8835,8 +8890,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (range) {
 			attachment.range = range;
 		}
-		if (v._meta) {
-			attachment._meta = v._meta;
+		if (meta) {
+			attachment._meta = meta;
 		}
 		return attachment;
 	}
@@ -9306,11 +9361,34 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return attachment;
 	}
 
+	/**
+	 * Maps a client-space URI to the host-space `file:` URI it represents when the resource lives
+	 * on the Agent Host's own filesystem, or `undefined` for client-only, virtual, or other-host
+	 * resources. Maps the original URI directly (without worktree rebasing) because embedded bytes
+	 * come from that original file, and allows UNC `file:` authorities on local hosts while keeping
+	 * authority matching strict for remote mappings (#353150).
+	 */
+	private _toHostSourceFileUri(uri: URI): URI | undefined {
+		const hostFileRoot = this._config.connection.resourceUris.fromAgentHost(URI.file('/'));
+		if (uri.scheme !== hostFileRoot.scheme) {
+			return undefined;
+		}
+		const isLocalFileMapping = hostFileRoot.scheme === Schemas.file && !hostFileRoot.authority;
+		if (!isLocalFileMapping && !isEqualAuthority(uri.authority, hostFileRoot.authority)) {
+			return undefined;
+		}
+		const hostUri = this._config.connection.resourceUris.toAgentHost(uri);
+		return hostUri.scheme === Schemas.file && hostUri.path.length > 1 ? hostUri : undefined;
+	}
+
 	private _toImageAttachment(v: IImageVariableEntry, sessionResource: URI, range?: MessageAttachment['range']): MessageAttachment | undefined {
 		const buffer = coerceImageBuffer(v.value);
 		if (buffer) {
 			// The bytes are authoritative: attached images often omit `mimeType`, and unresized ones keep their original encoding.
 			const contentType = detectImageMimeType(buffer) ?? v.mimeType ?? 'image/png';
+			const refUri = !v.isPasted ? v.references?.find(r => URI.isUri(r.reference))?.reference : undefined;
+			const sourceUri = URI.isUri(refUri) ? this._toHostSourceFileUri(refUri) : undefined;
+			const meta = sourceUri ? { ...v._meta, ...toAttachmentSourceUriMeta(sourceUri) } : v._meta;
 			const attachment: MessageAttachment = {
 				type: MessageAttachmentKind.EmbeddedResource,
 				label: v.name,
@@ -9321,8 +9399,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (range) {
 				attachment.range = range;
 			}
-			if (v._meta) {
-				attachment._meta = v._meta;
+			if (meta) {
+				attachment._meta = meta;
 			}
 			return attachment;
 		}

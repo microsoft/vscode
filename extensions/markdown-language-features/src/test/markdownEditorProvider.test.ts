@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { MarkdownContributions } from '../markdownExtensions';
 import { MarkdownPreviewLineDiffProvider } from '../preview/lineDiff';
 import { getInDocumentLinkTargetRange, getMarkdownCodeBlockEditorApiV1, getMarkdownCodeBlockEditorApiV2, getMarkdownEditorConfiguration, isSupportedMarkdownCodeBlockEditorApiVersion, lineRangesToGutterMarkers } from '../preview/markdownEditorProvider';
-import { clampMarkdownEditorZoomPercent, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta } from '../preview/markdownEditorProtocol';
+import { clampMarkdownEditorZoomPercent, collectExtraBlockInsertActions, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition } from '../preview/markdownEditorProtocol';
 import { encodeWebviewInitialState } from '../preview/webviewInitialState';
 
 suite('Markdown editor links', () => {
@@ -373,6 +373,31 @@ suite('Markdown code block editor API versioning', () => {
 			),
 			false,
 		);
+	});
+
+	test('collectExtraBlockInsertActions only exposes providers with explicit insertActions', () => {
+		const provider = (id: string, language: string, insertActions?: CodeBlockEditorProviderDefinition['insertActions']): CodeBlockEditorProviderDefinition => ({
+			id,
+			selector: { language },
+			source: { kind: 'exportApi' },
+			insertActions,
+		});
+
+		const actions = collectExtraBlockInsertActions([
+			provider('internal.a', 'internal-widget'),
+			provider('internal.b', 'empty-widget', []),
+			provider('builtin.mermaid', 'mermaid', [{ label: 'Custom Mermaid', content: 'graph TD' }]),
+			provider('drawio.unregistered', 'drawio'),
+			provider('drawio.registered', 'drawio', [{ label: 'Draw.io', content: '<mxfile/>' }]),
+			provider('drawio.duplicate', 'drawio', [{ label: 'Duplicate Draw.io', content: '<mxfile/>' }]),
+			provider('custom.multi', 'custom', [{ label: 'Starter', content: 'hello' }, { label: 'Empty' }]),
+		]);
+
+		assert.deepStrictEqual(actions, [
+			{ id: 'drawio', label: 'Draw.io', text: '```drawio\n<mxfile/>\n```\n', cursorOffset: '```drawio\n<mxfile/>\n```\n'.length },
+			{ id: 'contributed', label: 'Starter', text: '```custom\nhello\n```\n', cursorOffset: '```custom\nhello\n```\n'.length },
+			{ id: 'contributed', label: 'Empty', text: '```custom\n\n```\n', cursorOffset: '```custom\n\n```\n'.length },
+		]);
 	});
 });
 

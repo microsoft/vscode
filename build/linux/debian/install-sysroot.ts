@@ -118,10 +118,6 @@ export async function getVSCodeSysroot(arch: DebianArchString, isMusl: boolean =
 				triple = 'aarch64-linux-gnu';
 			}
 			break;
-		case 'armhf':
-			expectedName = `arm-rpi-linux-gnueabihf${prefix}.tar.gz`;
-			triple = 'arm-rpi-linux-gnueabihf';
-			break;
 	}
 	console.log(`Fetching ${expectedName} for ${triple}`);
 	const checksumSha256 = getVSCodeSysrootChecksum(expectedName);

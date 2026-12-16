@@ -457,7 +457,7 @@ suite('Automations Contribution', () => {
 		}
 
 		test('dismisses the notification after exactly ten seconds', async () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			store.add(toDisposable(() => clock.restore()));
 			const { state, run } = setup();
 			await run();
@@ -468,7 +468,7 @@ suite('Automations Contribution', () => {
 		});
 
 		test('closing the notification cancels its dismissal timer', async () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			store.add(toDisposable(() => clock.restore()));
 			const { state, notification, run } = setup();
 			await run();
