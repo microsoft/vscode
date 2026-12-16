@@ -5436,7 +5436,7 @@ export class CopilotAgentSession extends Disposable {
 			invocationMessage: getInvocationMessage(tracked.toolName, tracked.displayName, tracked.parameters, path => this._resolveDisplayFilePath(path), this._resolveAgentName, this._resolveSubagentChat),
 			toolInput: getToolInputString(tracked.toolName, tracked.parameters, tracked.parameters ? tryStringify(tracked.parameters) : undefined),
 			confirmed: ToolCallConfirmationReason.NotNeeded,
-			_meta: toToolCallMeta({ ...(tracked.meta ?? {}), toolSearchCandidates: candidates }),
+			_meta: toToolCallMeta({ ...tracked.meta, toolSearchCandidates: candidates }),
 		}, tracked.parentToolCallId);
 	}
 
@@ -9574,7 +9574,7 @@ export class CopilotAgentSession extends Disposable {
 		this._retiring = true;
 		// A trust reconciliation already in flight finishes against this runtime before it disconnects, so it can't reach a
 		// runtime that resumes the same SDK session afterwards; it issues nothing new once retiring.
-		await Promise.allSettled([...this._projectExtensionTrustReconciliations]);
+		await Promise.allSettled(this._projectExtensionTrustReconciliations);
 		this._clearCanvasProjection();
 		try {
 			await this._editTracker.flushAttribution();
@@ -14169,7 +14169,7 @@ export class CopilotAgentSession extends Disposable {
 				...priorUsage,
 				model: e.data.chosenModel,
 				_meta: {
-					...(priorUsage?._meta ?? {}),
+					...priorUsage?._meta,
 					autoModeResolved: resolved,
 				},
 			};
@@ -14407,7 +14407,7 @@ export class CopilotAgentSession extends Disposable {
 			const enriched: UsageInfo = {
 				...usage,
 				_meta: {
-					...(usage._meta ?? {}),
+					...usage._meta,
 					...(copilotUsage ? { copilotUsage } : {}),
 					...(attribution ? { contextAttribution: attribution } : {}),
 				},
@@ -14490,7 +14490,7 @@ export class CopilotAgentSession extends Disposable {
 					...base,
 					model: base?.model ?? this._lastSeenModelId,
 					_meta: {
-						...(base?._meta ?? {}),
+						...base?._meta,
 						...(parentCopilotUsage ? { copilotUsage: parentCopilotUsage } : {}),
 						...(turnTokenTotals ? { turnTokenTotals } : {}),
 						...(directTurnTokenTotals ? { directTurnTokenTotals } : {}),
@@ -14509,7 +14509,7 @@ export class CopilotAgentSession extends Disposable {
 
 			if (parentToolCallId && directUsage) {
 				const priorUsage = this._lastSubagentUsageByToolCallId.get(parentToolCallId);
-				const metadata: UsageInfoMeta = { ...(priorUsage?._meta ?? {}) };
+				const metadata: UsageInfoMeta = { ...priorUsage?._meta };
 				// A compaction can be the first usage this subagent reports, so carry
 				// its routing across rather than describing it by a concrete model.
 				metadata.autoModeResolved ??= this._autoModeResolvedByToolCallId.get(parentToolCallId);
@@ -14519,8 +14519,8 @@ export class CopilotAgentSession extends Disposable {
 				if (directUsage.copilotNanoAiu !== undefined) {
 					metadata.directCopilotUsage = { totalNanoAiu: directUsage.copilotNanoAiu };
 					metadata.copilotUsage = {
-						...(metadata.copilotUsage ?? {}),
-						...(copilotUsage ?? {}),
+						...metadata.copilotUsage,
+						...copilotUsage,
 						totalNanoAiu: directUsage.copilotNanoAiu,
 					};
 				}
