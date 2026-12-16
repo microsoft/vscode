@@ -1054,10 +1054,19 @@ export class DebugSession implements IDebugSession {
 				this.model.rawUpdate({
 					sessionId: this.getId(),
 					threads: response.body.threads,
-					stoppedDetails
+					// Applying superseded stopped details would clear the call stack of the newer stop (#325972)
+					stoppedDetails: stoppedDetails && !this.isStopSuperseded(stoppedDetails) ? stoppedDetails : undefined
 				});
 			}
 		}
+	}
+
+	/**
+	 * Whether the thread(s) stopped by the event have since continued or stopped again.
+	 */
+	private isStopSuperseded(details: IRawStoppedDetails): boolean {
+		const index = this.stoppedDetails.indexOf(details);
+		return index === -1 || this.stoppedDetails.slice(index + 1).some(d => d.allThreadsStopped || (!details.allThreadsStopped && d.threadId === details.threadId));
 	}
 
 	initializeForTest(raw: RawDebugSession): void {

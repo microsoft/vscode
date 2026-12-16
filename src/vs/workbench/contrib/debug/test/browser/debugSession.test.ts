@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DebugSession, ThreadStatusScheduler } from '../../browser/debugSession.js';
 import { RawDebugSession } from '../../browser/rawDebugSession.js';
@@ -195,6 +195,46 @@ suite('DebugSession - continued events', () => {
 
 		assert.deepStrictEqual(session.getStoppedDetails(), { reason: 'breakpoint', threadId: 2, totalFrames: 0 });
 		assert.strictEqual(session.getThread(2)?.stopped, true);
+	});
+
+	test('a late threads response for a superseded stop keeps the newer call stack', async () => {
+		const model = createMockDebugModel(ds);
+		session = ds.add(createTestSession(model));
+		model.addSession(session);
+		const requests: DebugProtocol.Request[] = [];
+		const onRequest = ds.add(new Emitter<void>());
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				const request = message as DebugProtocol.Request;
+				if (request.command === 'threads' || request.command === 'stackTrace') {
+					requests.push(request);
+					onRequest.fire();
+				} else {
+					super.sendMessage(message);
+				}
+			}
+		});
+		session.initializeForTest(ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!)));
+		const nextRequest = async (command: string) => {
+			while (!requests.some(r => r.command === command)) {
+				await Event.toPromise(onRequest.event);
+			}
+			return requests.splice(requests.findIndex(r => r.command === command), 1)[0];
+		};
+		const threads = { threads: [{ id: 1, name: 'main' }] };
+
+		adapter.sendEventBody('stopped', { reason: 'step', threadId: 1, allThreadsStopped: true, preserveFocusHint: true });
+		const staleThreads = await nextRequest('threads');
+		adapter.sendEventBody('stopped', { reason: 'step', threadId: 1, allThreadsStopped: true, preserveFocusHint: true });
+		adapter.sendResponseBody(await nextRequest('threads'), threads);
+		const stackTrace = await nextRequest('stackTrace');
+		// the first stop's threads response arrives while the second stop is loading its call stack
+		adapter.sendResponseBody(staleThreads, threads);
+		const stopped = Event.toPromise(session.onDidChangeState);
+		adapter.sendResponseBody(stackTrace, { stackFrames: [{ id: 1, name: 'main', line: 42, column: 1 }], totalFrames: 1 });
+		await stopped;
+
+		assert.deepStrictEqual(session.getThread(1)?.getCallStack().map(frame => frame.range.startLineNumber), [42]);
 	});
 
 	test('clears a stop without a thread ID when all threads continue', async () => {
