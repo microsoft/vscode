@@ -16,20 +16,21 @@ const gray = [128, 128, 128] as const;
 const palette: ILakePalette = { fg: gray, muted: gray, brand: gray, blue: gray, gold: gray, purple: gray, green: gray, orange: gray, red: gray, water: gray, glint: gray, light: false, highContrast: false };
 
 function frame(pointer?: { x: number; y: number }): ILakeFrame {
-	return { grid, palette, t: 1e6, clock: 0, reduced: true, safeTop: 120, font: 'sans-serif', pointer: pointer && { ...pointer, c: Math.floor(pointer.x / grid.cellWidth), r: Math.floor(pointer.y / grid.cellHeight) } };
+	return { layer: 'main', grid, unit: grid.cellHeight, palette, t: 1e6, clock: 0, reduced: true, safeTop: 120, font: 'sans-serif', pointer: pointer && { ...pointer, c: Math.floor(pointer.x / grid.cellWidth), r: Math.floor(pointer.y / grid.cellHeight) } };
 }
 
 /** A lake that only keeps time and counts ripples, so the stone can be played without drawing anything. */
 function stoneGame() {
 	let now = 0;
 	const ripples: { x: number; y: number }[] = [];
-	const lake = { grid, busy: false, ripple: (x: number, y: number) => ripples.push({ x, y }) } as unknown as UnwrappedLake;
+	const lake = { grid, palette, busy: false, ripple: (x: number, y: number) => ripples.push({ x, y }) } as unknown as UnwrappedLake;
 	const results: ILakeStoneResult[] = [];
 	const stone = new LakeStone(lake, () => now, () => { }, result => results.push(result));
 	const advance = (ms: number) => {
 		const overlay = new LakeOverlay(grid.cols, grid.rows);
 		for (let t = 0; t < ms; t += 16) {
 			now += 16;
+			stone.tick();
 			stone.paint(overlay, frame());
 		}
 	};
@@ -62,13 +63,14 @@ suite('VS Code Reflections, immersive', () => {
 		assert.strictEqual(pages[1].chapter?.id, 'editor');
 	});
 
-	test('says when a hovered day is part of the longest streak, so it never depends on gold alone', () => {
+	test('says when a hovered week is part of the longest streak, so it never depends on gold alone', () => {
 		const daily = Array.from({ length: 365 }, (_, day) => day >= 100 && day < 110 ? 5 : day % 7 === 0 ? 2 : 0);
 		const scene = lakeYearScene({ daily, year: 2026, last: 300, describe: count => `${count} turns` });
-		const x = (day: number) => (day + 0.5) * grid.width / daily.length;
-		assert.match(scene.describe!(frame({ x: x(104), y: 300 }))!.text, /day 5 of your 10-day streak/);
+		const weeks = Math.ceil(daily.length / 7);
+		const x = (day: number) => (Math.floor(day / 7) + 0.5) * grid.width / weeks;
+		assert.match(scene.describe!(frame({ x: x(104), y: 300 }))!.text, /part of your 10-day streak/);
 		assert.doesNotMatch(scene.describe!(frame({ x: x(140), y: 300 }))!.text, /streak/);
-		assert.strictEqual(scene.describe!(frame({ x: x(320), y: 300 })), undefined, 'days still ahead have nothing to read');
+		assert.strictEqual(scene.describe!(frame({ x: x(320), y: 300 })), undefined, 'weeks still ahead have nothing to read');
 	});
 
 	test('a quick press is a click, a slow drag does nothing, and an upward flick throws a stone', () => {

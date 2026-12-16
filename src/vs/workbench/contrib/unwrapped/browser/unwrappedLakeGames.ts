@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ILakeFrame, ILakeGrid, LakeOverlay, LakeRgb, UnwrappedLake } from './unwrappedLake.js';
+import { ILakeFrame, ILakeGrid, LakeLayer, LakeOverlay, LakeRgb, UnwrappedLake } from './unwrappedLake.js';
 
 export interface ILakeStoneResult {
 	readonly skips: number;
@@ -29,12 +29,19 @@ interface IHop {
 interface ISplash {
 	x: number;
 	y: number;
+	/** How far away it is, so it is drawn on the layer for that distance. */
+	readonly depth: number;
 	vx: number;
 	vy: number;
 	readonly born: number;
 	readonly life: number;
 	readonly text?: string;
 	readonly color?: LakeRgb;
+}
+
+/** The layer for a distance: up close the stone is drawn in bold glyphs, far away in the finest. */
+function layerFor(depth: number): LakeLayer {
+	return depth < 2.6 ? 'near' : depth < 7 ? 'main' : 'far';
 }
 
 /** How far away the far shore is, where the stone vanishes into the horizon. */
@@ -162,42 +169,65 @@ export class LakeStone {
 		};
 	}
 
-	/** Moves the stone along and draws it, its splashes and the count of its skips. */
-	paint(overlay: LakeOverlay, frame: ILakeFrame): void {
-		const { grid, palette } = frame;
-		const now = this.now();
-		const cell = (x: number, y: number) => ({ c: Math.floor((x - grid.left) / grid.cellWidth), r: Math.floor((y - grid.top) / grid.cellHeight) });
-		if (this.pressed) {
-			const held = this.samples[this.samples.length - 1] ?? this.pressed;
-			const at = cell(held.x, held.y);
-			overlay.put(at.c, at.r, '@', palette.fg, 1);
+	/** Moves the stone along: it lands, skips and sinks on time, once per frame. */
+	tick(): void {
+		const grid = this.lake.grid;
+		const palette = this.lake.palette;
+		if (!grid || !palette) {
+			return;
 		}
+		const now = this.now();
 		if (this.flying) {
 			let hop = this.hops[this.hop];
 			while (hop && now - hop.start >= hop.duration) {
-				this.land(grid, frame, hop);
+				this.land(grid, palette.gold, hop);
 				hop = this.hops[++this.hop];
 				if (this.done) {
 					break;
 				}
 			}
-			if (hop && !this.done) {
-				const p = Math.max(0, (now - hop.start) / hop.duration);
-				const depth = hop.fromDepth + (hop.toDepth - hop.fromDepth) * p;
+		}
+		this.splashes = this.splashes.filter(splash => now - splash.born < splash.life);
+		if (!this.active) {
+			this.lake.busy = false;
+		}
+	}
+
+	/** Draws the stone, its splashes and the count of its skips on the layer for their distance. */
+	paint(overlay: LakeOverlay, frame: ILakeFrame): void {
+		const { grid, palette, layer } = frame;
+		const main = this.lake.grid;
+		if (!main) {
+			return;
+		}
+		const now = this.now();
+		const cell = (x: number, y: number) => ({ c: Math.floor((x - grid.left) / grid.cellWidth), r: Math.floor((y - grid.top) / grid.cellHeight) });
+		if (this.pressed && layer === 'near') {
+			const held = this.samples[this.samples.length - 1] ?? this.pressed;
+			const at = cell(held.x, held.y);
+			overlay.put(at.c, at.r, '@', palette.fg, 1);
+		}
+		const hop = this.flying ? this.hops[this.hop] : undefined;
+		if (hop) {
+			const p = Math.min(1, Math.max(0, (now - hop.start) / hop.duration));
+			const depth = hop.fromDepth + (hop.toDepth - hop.fromDepth) * p;
+			if (layerFor(depth) === layer) {
 				const lateral = hop.fromX + (hop.toX - hop.fromX) * p;
 				const lift = hop.lift * Math.sin(Math.PI * p);
-				const stone = this.project(grid, lateral, depth, lift);
-				const shadow = this.project(grid, lateral, depth);
+				const stone = this.project(main, lateral, depth, lift);
+				const shadow = this.project(main, lateral, depth);
 				const at = cell(stone.x, stone.y);
 				const below = cell(shadow.x, shadow.y);
 				if (below.r !== at.r) {
 					overlay.put(below.c, below.r, '.', palette.muted, 0.6);
 				}
-				overlay.put(at.c, at.r, depth < 2.4 ? '@' : depth < 6 ? 'o' : '.', palette.fg, 1);
+				overlay.put(at.c, at.r, depth < 4 ? '@' : 'o', palette.fg, 1);
 			}
 		}
-		this.splashes = this.splashes.filter(splash => now - splash.born < splash.life);
 		for (const splash of this.splashes) {
+			if ((splash.text ? 'main' : layerFor(splash.depth)) !== layer) {
+				continue;
+			}
 			const age = (now - splash.born) / 1000;
 			const x = splash.x + splash.vx * age;
 			const y = splash.y + splash.vy * age + (splash.text ? 0 : 420 * age * age);
@@ -209,12 +239,9 @@ export class LakeStone {
 				overlay.put(at.c, at.r, fade > 0.66 ? '*' : fade > 0.33 ? '\'' : '.', palette.glint, fade);
 			}
 		}
-		if (!this.active) {
-			this.lake.busy = false;
-		}
 	}
 
-	private land(grid: ILakeGrid, frame: ILakeFrame, hop: IHop): void {
+	private land(grid: ILakeGrid, gold: LakeRgb, hop: IHop): void {
 		const point = this.project(grid, hop.toX, hop.toDepth);
 		const now = this.now();
 		const crossed = hop.last && hop.toDepth >= farShore;
@@ -222,14 +249,14 @@ export class LakeStone {
 		if (!hop.last || crossed) {
 			this.skips++;
 			this.onSkip(this.skips);
-			this.splashes.push({ x: point.x, y: point.y - grid.cellHeight * 2, vx: 0, vy: -26, born: now, life: 650, text: String(this.skips), color: frame.palette.gold });
+			this.splashes.push({ x: point.x, y: point.y - grid.cellHeight * 2, depth: hop.toDepth, vx: 0, vy: -26, born: now, life: 650, text: String(this.skips), color: gold });
 		}
 		this.lake.ripple(point.x, point.y, crossed ? 0.5 : (hop.last ? 1.3 : 0.75) * Math.max(0.45, scale * 1.4));
 		const drops = crossed ? 2 : hop.last ? 9 : 5;
 		for (let i = 0; i < drops; i++) {
 			const angle = Math.PI * (0.15 + 0.7 * Math.random());
 			const speed = (70 + 110 * Math.random()) * scale;
-			this.splashes.push({ x: point.x, y: point.y, vx: Math.cos(angle) * speed * 1.4, vy: -Math.sin(angle) * speed * 1.6, born: now, life: 420 + 240 * Math.random() });
+			this.splashes.push({ x: point.x, y: point.y, depth: hop.toDepth, vx: Math.cos(angle) * speed * 1.4, vy: -Math.sin(angle) * speed * 1.6, born: now, life: 420 + 240 * Math.random() });
 		}
 		if (hop.last) {
 			this.done = true;

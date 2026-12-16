@@ -71,6 +71,20 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
+.unwrapped-immersive .unwrapped-lake-place {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	font-size: var(--vscode-fontSize-label1);
+	letter-spacing: 0.04em;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
+}
+
+.unwrapped-immersive.narrow .unwrapped-lake-place {
+	display: none;
+}
+
 .unwrapped-immersive .unwrapped-lake-brand img {
 	width: 18px;
 	height: 18px;
@@ -180,8 +194,24 @@
 	display: none;
 }
 
-.unwrapped-immersive .unwrapped-lake-portrait {
+.unwrapped-immersive .unwrapped-lake-avatar {
 	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	overflow: hidden;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-lake-avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }
 
 .unwrapped-immersive .unwrapped-lake-quote-body {

@@ -33,7 +33,7 @@ export class UnwrappedWater extends Disposable {
 		this.canvas.classList.add('unwrapped-water');
 		if (kind === 'banner') {
 			this.lake.setHorizon(0.56);
-			this.lake.setFontSize(7);
+			this.lake.setFontSizes({ far: 4, main: 5.5, near: 7 });
 		}
 		this.lake.setPalette(lakePalette(theme));
 		this.lake.setCalm(calm);

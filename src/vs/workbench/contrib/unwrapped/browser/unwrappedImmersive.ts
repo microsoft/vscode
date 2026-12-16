@@ -31,7 +31,7 @@ import { aggregateUnwrapped } from '../common/unwrapped.js';
 import { renderUnwrappedAbout } from './unwrappedAbout.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
-import { ILakeFrame, ILakeRect, LakeOverlay, LakeRgb, UnwrappedLake, lakePalette, lakeWipeSpeed } from './unwrappedLake.js';
+import { ILakeFrame, ILakeRect, UnwrappedLake, lakePalette, lakeWipeSpeed } from './unwrappedLake.js';
 import { ILakeStoneResult, LakeStone } from './unwrappedLakeGames.js';
 import { IUnwrappedLakePage, lakeLoadingScene, unwrappedLakePages } from './unwrappedLakeScenes.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters } from './unwrappedPresentation.js';
@@ -41,30 +41,12 @@ type UnwrappedTurn = 'init' | 'pointer' | 'keyboard' | 'button' | 'game';
 
 /** The share of the width, from the left, that goes back a page when clicked. */
 const backZone = 0.25;
-/** How wide the team member's portrait is, in cells. Its height follows, so it comes out square. */
-const portraitColumns = 18;
-/** How long the portrait takes to resolve out of the water, in milliseconds. */
-const portraitReveal = 900;
-
-interface IPortrait {
-	readonly quote: IUnwrappedQuote;
-	readonly initials: string;
-	readonly start: number;
-	/** The picture, one entry per cell: its color and brightness from 0 to 1. Undefined until it loads, or if it can't. */
-	cells: { readonly color: LakeRgb; readonly light: number }[] | undefined;
-}
-
 interface IPageView {
 	readonly page: IUnwrappedLakePage;
 	readonly element: HTMLElement;
 	readonly text: HTMLElement;
 	readonly heading: HTMLElement;
 	readonly caption: HTMLElement | undefined;
-}
-
-function hash(n: number): number {
-	const x = Math.sin(n * 91.3 + 17.1) * 43758.5453;
-	return x - Math.floor(x);
 }
 
 /**
@@ -82,15 +64,15 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly imageExport: UnwrappedImageExport;
 	private readonly segments: HTMLElement;
 	private readonly brand: HTMLElement;
+	private readonly place: HTMLElement;
 	private readonly logo: HTMLImageElement;
 	private readonly actionBar: ActionBar;
 	private readonly copyAction: Action;
 	private readonly saveAction: Action;
 	private readonly pageHost: HTMLElement;
 	private readonly quoteHost: HTMLElement;
-	private portraitHost: HTMLElement | undefined;
-	private portraitRect: ILakeRect | undefined;
-	private portrait: IPortrait | undefined;
+	/** The quote author's picture, kept so a shared image can include it. */
+	private avatar: HTMLImageElement | undefined;
 	private readonly hint: HTMLElement;
 	private readonly readout: HTMLElement;
 	private readonly toast: HTMLElement;
@@ -136,10 +118,8 @@ export class UnwrappedImmersive extends Disposable {
 		this.lake = this._register(new UnwrappedLake(lakeHost, () => this.isReduced()));
 		const targetWindow = DOM.getWindow(container);
 		this.stone = new LakeStone(this.lake, () => targetWindow.performance.now(), skips => this.onSkip(skips), result => this.onStoneDone(result));
-		this.lake.overlayPainter = (overlay, frame) => {
-			this.paintPortrait(overlay, frame);
-			this.stone.paint(overlay, frame);
-		};
+		this.lake.onWillDraw = () => this.stone.tick();
+		this.lake.overlayPainter = (overlay, frame) => this.stone.paint(overlay, frame);
 		this.lake.onDidDraw = frame => this.onDidDraw(frame);
 
 		const hud = DOM.append(root, DOM.$('header.unwrapped-lake-hud'));
@@ -149,6 +129,8 @@ export class UnwrappedImmersive extends Disposable {
 		this.logo = DOM.append(this.brand, DOM.$<HTMLImageElement>('img', { alt: '' }));
 		this.logo.src = FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
 		DOM.append(this.brand, DOM.$('span')).textContent = title;
+		// Where the page is set, like the caption on a postcard. The page's text says it too.
+		this.place = DOM.append(bar, DOM.$('.unwrapped-lake-place', { 'aria-hidden': 'true' }));
 		const actions = DOM.append(bar, DOM.$('.unwrapped-lake-actions'));
 		this.actionBar = this._register(new ActionBar(actions, { ariaLabel: localize('unwrapped.lake.actions', "Reflections") }));
 		this.copyAction = this._register(new Action('unwrapped.lake.copyImage', localize('unwrapped.lake.copyImage', "Copy Image"), ThemeIcon.asClassName(Codicon.copy), false, async () => this.copyImage()));
@@ -366,6 +348,7 @@ export class UnwrappedImmersive extends Disposable {
 			}
 		}
 		this.current = { page, element, text, heading, caption };
+		this.place.textContent = page.place ?? '';
 
 		const duration = this.lake.show(page.scene, how === 'init' ? undefined : from);
 		if (previous) {
@@ -425,30 +408,18 @@ export class UnwrappedImmersive extends Disposable {
 			const box = rect(text);
 			safeTop = box.y + box.height + grid.cellHeight;
 		}
-		if (this.portraitHost) {
-			this.portraitHost.style.width = `${portraitColumns * grid.cellWidth}px`;
-			this.portraitHost.style.height = `${this.portraitRows(grid.cellWidth, grid.cellHeight) * grid.cellHeight}px`;
-		}
-		// Small views leave the quote out, and then its portrait too.
-		const quoteShown = !this.quoteHost.hidden && this.quoteHost.getClientRects().length > 0;
-		this.portraitRect = undefined;
-		if (quoteShown) {
-			// The water around the portrait goes quiet too, so the face stands out from the reflection.
+		// Small views leave the quote out.
+		if (!this.quoteHost.hidden && this.quoteHost.getClientRects().length > 0) {
 			for (const child of this.quoteHost.children) {
 				rects.push(rect(child));
 			}
-			this.portraitRect = this.portraitHost ? rect(this.portraitHost) : undefined;
 		}
 		if (this.hint.textContent) {
 			rects.push(rect(this.hint));
 		}
-		rects.push(rect(this.brand), rect(this.actionBar.getContainer()));
+		rects.push(rect(this.brand), rect(this.place), rect(this.actionBar.getContainer()));
 		this.lake.setCalm(rects);
 		this.lake.setSafeTop(safeTop);
-	}
-
-	private portraitRows(cellWidth: number, cellHeight: number): number {
-		return Math.max(3, Math.round(portraitColumns * cellWidth / cellHeight));
 	}
 
 	private renderSegments(): void {
@@ -476,20 +447,33 @@ export class UnwrappedImmersive extends Disposable {
 					: localize('unwrapped.lake.hint', "Flick a stone across the water to turn the page, or just click.");
 	}
 
-	/** The page's note from the team, on the water beside the game, with its author's picture drawn in glyphs. */
+	/** The page's note from the team, on the water beside the game, with its author's picture. */
 	private renderQuote(): void {
 		const quote = this.pages.length ? this.quotes[this.index] : undefined;
 		const host = this.quoteHost;
 		DOM.clearNode(host);
-		this.portraitHost = undefined;
-		this.portraitRect = undefined;
-		this.portrait = undefined;
+		this.avatar = undefined;
 		host.hidden = !quote;
 		if (!quote) {
 			return;
 		}
 		host.setAttribute('aria-label', localize('unwrapped.quote.label', "From the VS Code team"));
-		this.portraitHost = DOM.append(host, DOM.$('.unwrapped-lake-portrait', { 'aria-hidden': 'true' }));
+		const avatar = DOM.append(host, DOM.$('.unwrapped-lake-avatar', { 'aria-hidden': 'true' }));
+		const initials = () => {
+			DOM.clearNode(avatar);
+			this.avatar = undefined;
+			avatar.textContent = quote.name.split(/\s+/).filter(Boolean).map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
+		};
+		if (quote.placeholder) {
+			initials();
+		} else {
+			const image = this.avatar = DOM.append(avatar, DOM.$<HTMLImageElement>('img', { alt: '' }));
+			// The avatar host allows any origin to read its images, so a shared image can include the picture.
+			image.crossOrigin = 'anonymous';
+			image.referrerPolicy = 'no-referrer';
+			this.pageStore.add(DOM.addDisposableListener(image, 'error', initials));
+			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?size=96`;
+		}
 		const body = DOM.append(host, DOM.$('.unwrapped-lake-quote-body'));
 		DOM.append(body, DOM.$('div.unwrapped-lake-quote-eyebrow', { 'aria-hidden': 'true' })).textContent = localize('unwrapped.quote.eyebrow', "From the VS Code team");
 		DOM.append(DOM.append(body, DOM.$('blockquote')), DOM.$('p')).textContent = quote.text;
@@ -497,81 +481,6 @@ export class UnwrappedImmersive extends Disposable {
 		caption.setAttribute('aria-label', unwrappedQuoteAttribution(quote));
 		DOM.append(caption, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
 		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
-		const targetWindow = DOM.getWindow(host);
-		const portrait: IPortrait = this.portrait = {
-			quote,
-			initials: quote.name.split(/\s+/).filter(Boolean).map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase(),
-			start: targetWindow.performance.now(),
-			cells: undefined,
-		};
-		if (!quote.placeholder) {
-			const image = new targetWindow.Image();
-			// The avatar host allows any origin to read its images, so drawing one keeps the canvas, and the lake, exportable.
-			image.crossOrigin = 'anonymous';
-			image.referrerPolicy = 'no-referrer';
-			this.pageStore.add(DOM.addDisposableListener(image, 'load', () => {
-				const grid = this.lake.grid;
-				if (this.portrait !== portrait || !grid) {
-					return;
-				}
-				try {
-					const cols = portraitColumns;
-					const rows = this.portraitRows(grid.cellWidth, grid.cellHeight);
-					const canvas = targetWindow.document.createElement('canvas');
-					canvas.width = cols;
-					canvas.height = rows;
-					const context = canvas.getContext('2d', { willReadFrequently: true })!;
-					context.drawImage(image, 0, 0, cols, rows);
-					const data = context.getImageData(0, 0, cols, rows).data;
-					const light: number[] = [];
-					for (let i = 0; i < cols * rows; i++) {
-						light.push((0.2126 * data[i * 4] + 0.7152 * data[i * 4 + 1] + 0.0722 * data[i * 4 + 2]) / 255);
-					}
-					const low = Math.min(...light);
-					const high = Math.max(...light);
-					portrait.cells = light.map((value, i) => ({ color: [data[i * 4], data[i * 4 + 1], data[i * 4 + 2]] as const, light: high > low ? (value - low) / (high - low) : 0.5 }));
-					this.lake.requestDraw();
-				} catch {
-					// A picture that can't be read stays as initials.
-				}
-			}));
-			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?size=96`;
-		}
-	}
-
-	/** The team member's picture, resolving out of the water as a round portrait of glyphs, or their initials. */
-	private paintPortrait(overlay: LakeOverlay, frame: ILakeFrame): void {
-		const portrait = this.portrait;
-		const rect = this.portraitRect;
-		if (!portrait || !rect) {
-			return;
-		}
-		const { grid, palette, reduced } = frame;
-		const cols = portraitColumns;
-		const rows = this.portraitRows(grid.cellWidth, grid.cellHeight);
-		const c0 = Math.round((rect.x - grid.left) / grid.cellWidth);
-		const r0 = Math.round((rect.y - grid.top) / grid.cellHeight);
-		const progress = reduced ? 1 : Math.min(1, (DOM.getWindow(this.root).performance.now() - portrait.start) / portraitReveal);
-		for (let j = 0; j < rows; j++) {
-			for (let i = 0; i < cols; i++) {
-				const dx = (i + 0.5) / cols * 2 - 1;
-				const dy = (j + 0.5) / rows * 2 - 1;
-				const d = dx * dx + dy * dy;
-				if (d > 1 || hash(j * cols + i) > progress * 1.15) {
-					continue;
-				}
-				const cell = portrait.cells?.[j * cols + i];
-				if (cell) {
-					const ink = palette.light ? 1 - cell.light : cell.light;
-					overlay.shade(c0 + i, r0 + j, palette.highContrast ? palette.fg : cell.color, 0.12 + 0.88 * Math.pow(ink, 0.9));
-				} else {
-					overlay.shade(c0 + i, r0 + j, palette.brand, 0.18 + 0.3 * (1 - d));
-				}
-			}
-		}
-		if (!portrait.cells) {
-			overlay.text(c0 + Math.floor((cols - portrait.initials.length) / 2), r0 + Math.floor(rows / 2), portrait.initials, palette.fg, progress);
-		}
 	}
 
 	private onDidDraw(frame: ILakeFrame): void {
@@ -796,7 +705,17 @@ export class UnwrappedImmersive extends Disposable {
 		if (logo.complete && logo.naturalWidth) {
 			ctx.drawImage(logo, (box.left - origin.left) * scale, (box.top - origin.top) * scale, box.width * scale, box.height * scale);
 		}
-		const roots = [this.brand, this.current?.text, this.quoteHost.hidden ? undefined : this.quoteHost].filter((root): root is HTMLElement => !!root);
+		const avatar = this.avatar;
+		if (avatar?.complete && avatar.naturalWidth && avatar.getClientRects().length) {
+			const at = avatar.getBoundingClientRect();
+			ctx.save();
+			ctx.beginPath();
+			ctx.arc((at.left + at.width / 2 - origin.left) * scale, (at.top + at.height / 2 - origin.top) * scale, at.width / 2 * scale, 0, Math.PI * 2);
+			ctx.clip();
+			ctx.drawImage(avatar, (at.left - origin.left) * scale, (at.top - origin.top) * scale, at.width * scale, at.height * scale);
+			ctx.restore();
+		}
+		const roots = [this.brand, this.place, this.current?.text, this.quoteHost.hidden ? undefined : this.quoteHost].filter((root): root is HTMLElement => !!root);
 		for (const root of roots) {
 			this.drawText(ctx, root, origin, scale, page);
 		}
