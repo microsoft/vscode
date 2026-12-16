@@ -26,8 +26,11 @@ interface IEmulatedMedia {
 export class BrowserViewEmulator extends Disposable {
 
 	private _device: IBrowserDeviceProfile | undefined;
-	private _windowColorScheme: BrowserViewColorScheme | undefined;
+	private _windowColorScheme: BrowserViewColorScheme = 'system';
+	private _isDarkColorTheme = false;
+	private _viewColorScheme: BrowserViewColorScheme | undefined;
 	private _colorSchemeOverride: BrowserViewColorScheme | undefined;
+	private _lastColorScheme: IBrowserViewColorScheme;
 	private _externalMedia: IEmulatedMedia = {};
 	private _hasEmulatedMedia = false;
 	private _elementSelectionActive = false;
@@ -59,8 +62,9 @@ export class BrowserViewEmulator extends Disposable {
 		}));
 		this._register(this._nativeColorScheme.onDidChange(() => {
 			this._refreshMedia();
-			this._onDidChangeColorScheme.fire(this.colorScheme);
+			this._fireColorSchemeChange();
 		}));
+		this._lastColorScheme = this.colorScheme;
 
 		// Intercept external CDP emulation commands and fold them into the device profile and color scheme so there is a single source of truth.
 		this._register(this.browser.debugger.registerCommandInterceptor((method, params, session) => this._intercept(method, params, session)));
@@ -71,25 +75,57 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	get colorScheme(): IBrowserViewColorScheme {
-		const defaultDark = this._windowColorScheme === undefined ? this._nativeColorScheme.shouldUseDarkColors : this._windowColorScheme === 'dark';
-		const dark = this._colorSchemeOverride === undefined ? defaultDark : this._colorSchemeOverride === 'dark';
+		const defaultDark = this._isDark(this._viewColorScheme ?? this._windowColorScheme);
+		const dark = this._colorSchemeOverride === undefined ? defaultDark : this._isDark(this._colorSchemeOverride);
 		return { override: this._colorSchemeOverride, dark, defaultDark };
 	}
 
-	setWindowColorScheme(scheme: BrowserViewColorScheme | undefined): void {
-		if (scheme !== this._windowColorScheme) {
-			this._windowColorScheme = scheme;
+	setWindowColorScheme(scheme: BrowserViewColorScheme, isDarkColorTheme: boolean): void {
+		this._windowColorScheme = scheme;
+		this._isDarkColorTheme = isDarkColorTheme;
+		if (this._fireColorSchemeChange()) {
 			this._refreshMedia();
-			this._onDidChangeColorScheme.fire(this.colorScheme);
 		}
 	}
 
-	async setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void> {
-		if (scheme !== this._colorSchemeOverride) {
-			this._colorSchemeOverride = scheme;
-			this._onDidChangeColorScheme.fire(this.colorScheme);
+	get defaultColorScheme(): BrowserViewColorScheme | undefined {
+		return this._viewColorScheme;
+	}
+
+	/** Sets this view's default color scheme, which replaces the window's and which {@link setColorScheme} overrides. */
+	setDefaultColorScheme(scheme: BrowserViewColorScheme | undefined): void {
+		this._viewColorScheme = scheme;
+		if (this._fireColorSchemeChange()) {
+			this._refreshMedia();
 		}
+	}
+
+	/** Overrides this view's default color scheme, or follows it again when `undefined`. */
+	async setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void> {
+		this._colorSchemeOverride = scheme;
+		this._fireColorSchemeChange();
 		await this._applyMedia();
+	}
+
+	private _isDark(scheme: BrowserViewColorScheme): boolean {
+		switch (scheme) {
+			case 'system': return this._nativeColorScheme.shouldUseDarkColors;
+			case 'theme': return this._isDarkColorTheme;
+			case 'dark': return true;
+			case 'light': return false;
+		}
+	}
+
+	/** Fires {@link onDidChangeColorScheme} if the state changed since it last fired, and returns whether it did. */
+	private _fireColorSchemeChange(): boolean {
+		const scheme = this.colorScheme;
+		const last = this._lastColorScheme;
+		if (scheme.override === last.override && scheme.dark === last.dark && scheme.defaultDark === last.defaultDark) {
+			return false;
+		}
+		this._lastColorScheme = scheme;
+		this._onDidChangeColorScheme.fire(scheme);
+		return true;
 	}
 
 	get emulatedScaleFactor(): number {

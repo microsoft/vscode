@@ -139,13 +139,13 @@ suite('BrowserViewWorkbenchService', () => {
 		};
 	}
 
-	test('publishes the window color scheme when the theme or setting changes', async () => {
+	test('publishes the window color scheme and whether the theme is dark', async () => {
 		const { windowConfigurations, configurationService, instantiationService } = createService();
 		const themeService = instantiationService.get(IThemeService);
 		assert.ok(themeService instanceof TestThemeService);
 		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_LIGHT));
 		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
-		for (const scheme of ['light', 'dark', 'system']) {
+		for (const scheme of ['theme', 'light', 'unknown']) {
 			await configurationService.setUserConfiguration(BrowserColorSchemeSettingId, scheme);
 			configurationService.onDidChangeConfigurationEmitter.fire({
 				source: ConfigurationTarget.USER,
@@ -155,7 +155,7 @@ suite('BrowserViewWorkbenchService', () => {
 			});
 		}
 
-		assert.deepStrictEqual(windowConfigurations.map(config => config.colorScheme), ['dark', 'light', 'dark', 'light', 'dark', undefined]);
+		assert.deepStrictEqual(windowConfigurations.map(config => `${config.colorScheme}:${config.isDarkColorTheme}`), ['system:true', 'system:false', 'system:true', 'theme:true', 'light:true', 'system:true']);
 	});
 
 	test('without a configured placement, opens in the active group of the window the open was requested from, not of the window that appears to have focus', async () => {

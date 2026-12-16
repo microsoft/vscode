@@ -374,7 +374,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const didThemeChange = !equals(oldConfig?.theme, config.theme);
 		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
 		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
-		const didColorSchemeChange = oldConfig?.colorScheme !== config.colorScheme;
+		const didColorSchemeChange = oldConfig?.colorScheme !== config.colorScheme || oldConfig?.isDarkColorTheme !== config.isDarkColorTheme;
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -388,7 +388,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					view.emulator.setBaseUserAgent(config.userAgent);
 				}
 				if (didColorSchemeChange) {
-					view.emulator.setWindowColorScheme(config.colorScheme);
+					view.emulator.setWindowColorScheme(config.colorScheme ?? 'system', !!config.isDarkColorTheme);
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -432,7 +432,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	/**
 	 * Create a browser view backed by the given {@link BrowserSession}.
 	 */
-	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
+	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, colorScheme?: BrowserViewColorScheme, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
 		if (this.browserViews.has(id)) {
 			throw new Error(`Browser view with id ${id} already exists`);
 		}
@@ -459,13 +459,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			owner,
 			associatedResource,
 			browserSession,
-			// Child views share their host, owner, and storage, but do not implicitly inherit agent access.
+			// Child views share their host, owner, storage, and color scheme, but do not implicitly inherit agent access.
 			(childOwner, url, electronOptions, editorOptions) => {
 				return this._createBrowserView(generateUuid(), {
 					host,
 					owner: childOwner,
 					session: browserSession.id,
 					presentation,
+					colorScheme: this.browserViews.get(id)?.emulator.defaultColorScheme,
 					// Chromium owns navigation for an existing popup; loading again replaces its initial document.
 					initialUrl: electronOptions?.webContents ? undefined : url || undefined
 				}, editorOptions, electronOptions);
@@ -481,7 +482,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.userAgent) {
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
-		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme);
+		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme ?? 'system', !!windowConfiguration?.isDarkColorTheme);
+		view.emulator.setDefaultColorScheme(colorScheme);
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);
@@ -505,7 +507,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (hasAgentAccess) {
 			this.validateAgentStorageScope(browserSession.storageScope);
 		}
-		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), electronOptions);
+		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), options.colorScheme, electronOptions);
 		if (options.initialAudiences) {
 			view.setAudiences(options.initialAudiences);
 		}

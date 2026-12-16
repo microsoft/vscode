@@ -1036,14 +1036,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[BrowserColorSchemeSettingId]: {
 			type: 'string',
-			enum: ['theme', 'system', 'light', 'dark'],
+			enum: ['system', 'theme', 'light', 'dark'],
 			enumDescriptions: [
-				localize('browser.colorScheme.theme', "Follow the active VS Code color theme."),
 				localize('browser.colorScheme.system', "Follow the system color scheme used by VS Code."),
+				localize('browser.colorScheme.theme', "Follow the active VS Code color theme."),
 				localize('browser.colorScheme.light', "Prefer a light color scheme."),
 				localize('browser.colorScheme.dark', "Prefer a dark color scheme."),
 			],
-			default: 'theme',
+			default: 'system',
 			markdownDescription: localize('browser.colorScheme', "Controls the default `prefers-color-scheme` preference reported to pages in the Integrated Browser. Individual tabs can override this preference. It does not force pages to change their appearance."),
 			scope: ConfigurationScope.WINDOW,
 		},

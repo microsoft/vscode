@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { BrowserViewChangeEvent, BrowserViewColorScheme, BrowserViewEventData, BrowserViewCommandId, BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, getBrowserViewRemoteFile, getBrowserViewSessionAffinity, getBrowserViewSessionNetwork, IBrowserViewEditorOpenOptions, IBrowserViewInfo, IBrowserViewNetwork, IBrowserViewOwner, IBrowserViewNetworkFileSystem, IBrowserViewRemoteNetwork, IBrowserViewService, IBrowserViewTheme, ipcBrowserViewChannelName, reviveBrowserViewInfo, IBrowserViewSessionOptions, toBrowserViewSessionOptions } from '../../../../platform/browserView/common/browserView.js';
+import { BrowserViewChangeEvent, BrowserViewColorScheme, isBrowserViewColorScheme, BrowserViewEventData, BrowserViewCommandId, BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, getBrowserViewRemoteFile, getBrowserViewSessionAffinity, getBrowserViewSessionNetwork, IBrowserViewEditorOpenOptions, IBrowserViewInfo, IBrowserViewNetwork, IBrowserViewOwner, IBrowserViewNetworkFileSystem, IBrowserViewRemoteNetwork, IBrowserViewService, IBrowserViewTheme, ipcBrowserViewChannelName, reviveBrowserViewInfo, IBrowserViewSessionOptions, toBrowserViewSessionOptions } from '../../../../platform/browserView/common/browserView.js';
 import { matchesBrowserViewSandboxSession } from '../../../../platform/browserView/common/browserViewGroup.js';
 import { BrowserRemoteProxyEnabledSettingId, BrowserViewEventEmitters, createBrowserViewEventEmitters, BrowserViewSharingState, getLocalFileBrowserViewSession, IBrowserViewWorkbenchService, IBrowserViewModel, BrowserViewModel, IBrowserViewContextualFilter, IBrowserViewFilterContext, IBrowserViewOpenHandler, IBrowserViewWorkbenchCreateOptions, IBrowserViewNetworkProxyProvider, IBrowserViewNetworkResolver, IBrowserViewNetworkStatus, IBrowserViewSessionRequest, normalizeBrowserViewUrl } from '../common/browserView.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
@@ -530,7 +530,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		return input;
 	}
 
-	async createExternalBrowserView(initialUrl: string, openSource?: IBrowserViewWorkbenchCreateOptions['openSource'], networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel> {
+	async createExternalBrowserView(initialUrl: string, openSource?: IBrowserViewWorkbenchCreateOptions['openSource'], networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void, colorScheme?: BrowserViewColorScheme): Promise<IBrowserViewModel> {
 		// Embedded pages have no network indicator, so they require their owner's network, resolved even while
 		// proxying is disabled, rather than silently load from the local network. It is resolved before any
 		// asynchronous work, so an owner that goes away meanwhile cannot leave the view on the local network.
@@ -558,6 +558,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 				session,
 				initialAudiences: [],
 				openSource,
+				colorScheme,
 			});
 			if (this._store.isDisposed) {
 				await this._browserViewService.destroyBrowserView(info.id);
@@ -607,7 +608,8 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 						initialAudiences: createOptions?.initialAudiences,
 						sandboxNetworkRestrictions: createOptions?.sandboxNetworkRestrictions,
 						initialUrl: createOptions ? createOptions.initialUrl : input.url && normalizeBrowserViewUrl(input.url),
-						openSource: createOptions?.openSource
+						openSource: createOptions?.openSource,
+						colorScheme: createOptions?.colorScheme,
 					});
 				} finally {
 					hold?.dispose();
@@ -974,6 +976,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			aiFeaturesDisabled: !this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled),
 			userAgent: this._getUserAgent(),
 			colorScheme: this._getColorScheme(),
+			isDarkColorTheme: isDark(this.themeService.getColorTheme().type),
 			maxHistoryEntries: this.configurationService.getValue<number>(BrowserMaxHistoryEntriesSettingId),
 			remoteNetworks: this._getRemoteNetworks(trustedRoots, trustAllFiles),
 			trustedLocalFileRoots: trustedRoots.filter(root => root.scheme === Schemas.file).map(root => root.fsPath),
@@ -987,17 +990,9 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		return userAgent && userAgent !== getDefaultBrowserUserAgent() ? userAgent : undefined;
 	}
 
-	private _getColorScheme(): BrowserViewColorScheme | undefined {
+	private _getColorScheme(): BrowserViewColorScheme {
 		const scheme = this.configurationService.getValue<string>(BrowserColorSchemeSettingId);
-		switch (scheme) {
-			case 'light':
-			case 'dark':
-				return scheme;
-			case 'system':
-				return undefined;
-			default:
-				return isDark(this.themeService.getColorTheme().type) ? 'dark' : 'light';
-		}
+		return isBrowserViewColorScheme(scheme) ? scheme : 'system';
 	}
 
 	/** The remote networks with a published proxy, each with the trusted folders on its file system. */

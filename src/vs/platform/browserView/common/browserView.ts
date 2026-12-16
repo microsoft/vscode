@@ -169,8 +169,10 @@ export interface IBrowserViewWindowConfiguration {
 	 * Electron user agent is used. Device emulation still takes precedence.
 	 */
 	readonly userAgent?: string;
-	/** Default color scheme for the window's browser views. Unset means follow Electron's native theme. */
+	/** Default color scheme for the window's browser views. Unset means `system`. */
 	readonly colorScheme?: BrowserViewColorScheme;
+	/** Whether the window's color theme is dark, which the `theme` color scheme follows. */
+	readonly isDarkColorTheme?: boolean;
 	/** Maximum number of entries to retain per browser session history. */
 	readonly maxHistoryEntries?: number;
 	/**
@@ -387,6 +389,8 @@ export interface IBrowserViewCreationContext {
 	readonly presentation?: BrowserViewPresentation;
 	/** Grants automation clients access before the view is announced to other processes. */
 	readonly initialAudiences?: readonly IBrowserViewAudience[];
+	/** Replaces the window's default color scheme for this view and its popups. */
+	readonly colorScheme?: BrowserViewColorScheme;
 }
 
 /** Complete main-process creation contract for a browser view. */
@@ -710,7 +714,15 @@ export interface IBrowserDeviceProfile {
 	readonly deviceScaleFactor?: number;
 }
 
-export type BrowserViewColorScheme = 'light' | 'dark';
+/**
+ * The `prefers-color-scheme` a view reports: `system` follows Electron's native theme,
+ * `theme` follows the window's VS Code color theme, and `light` and `dark` are fixed.
+ */
+export type BrowserViewColorScheme = 'system' | 'theme' | 'light' | 'dark';
+
+export function isBrowserViewColorScheme(value: unknown): value is BrowserViewColorScheme {
+	return value === 'system' || value === 'theme' || value === 'light' || value === 'dark';
+}
 
 export interface IBrowserViewColorScheme {
 	readonly override: BrowserViewColorScheme | undefined;

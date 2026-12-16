@@ -95,28 +95,31 @@ suite('BrowserViewEmulator', () => {
 		assert.deepStrictEqual(seen, [CUSTOM_UA, 'Mobile UA', CUSTOM_UA, DEFAULT_UA]);
 	});
 
-	test('a view override takes precedence over the window and native schemes', async () => {
+	test('an override takes precedence over the view default, then the window scheme', async () => {
 		const { emulator, setNativeDark, navigate, mediaCommands } = createEmulator();
 		const changes: IBrowserViewColorScheme[] = [];
 		disposables.add(emulator.onDidChangeColorScheme(scheme => changes.push(scheme)));
 
-		emulator.setWindowColorScheme('dark');
+		emulator.setWindowColorScheme('system', true);
+		emulator.setDefaultColorScheme('theme');
 		assert.deepStrictEqual(mediaCommands(), [], 'defer media emulation until the first navigation');
 		navigate();
 		await emulator.setColorScheme('light');
+		await emulator.setColorScheme('system');
 		await emulator.setColorScheme(undefined);
-		emulator.setWindowColorScheme(undefined);
+		emulator.setWindowColorScheme('system', false);
+		emulator.setDefaultColorScheme(undefined);
 		setNativeDark(true);
 
-		assert.deepStrictEqual({ changes, current: emulator.colorScheme, media: mediaCommands() }, {
+		assert.deepStrictEqual({ changes, media: mediaCommands() }, {
 			changes: [
 				{ override: undefined, dark: true, defaultDark: true },
 				{ override: 'light', dark: false, defaultDark: true },
+				{ override: 'system', dark: false, defaultDark: true },
 				{ override: undefined, dark: true, defaultDark: true },
 				{ override: undefined, dark: false, defaultDark: false },
 				{ override: undefined, dark: true, defaultDark: true },
 			],
-			current: { override: undefined, dark: true, defaultDark: true },
 			media: [
 				{ media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
 				{ media: '', features: [] },
@@ -129,10 +132,11 @@ suite('BrowserViewEmulator', () => {
 	test('keeps the debugger idle when the effective scheme matches the native theme', async () => {
 		const { emulator, commands, navigate, setNativeDark } = createEmulator();
 		navigate();
-		emulator.setWindowColorScheme('light');
+		emulator.setWindowColorScheme('light', true);
 		await emulator.setColorScheme('light');
-		emulator.setWindowColorScheme(undefined);
+		emulator.setWindowColorScheme('theme', false);
 		await emulator.setColorScheme(undefined);
+		emulator.setWindowColorScheme('system', false);
 		setNativeDark(true);
 		navigate();
 
@@ -149,7 +153,7 @@ suite('BrowserViewEmulator', () => {
 
 		await emulateMedia({ media: 'print', features: [dark, motion] });
 		const external = emulator.colorScheme;
-		emulator.setWindowColorScheme('light');
+		emulator.setWindowColorScheme('light', true);
 		await emulateMedia({ media: 'print', features: [motion] });
 		const cleared = emulator.colorScheme;
 		await emulateMedia({ features: [dark] });
@@ -161,7 +165,6 @@ suite('BrowserViewEmulator', () => {
 			final: { override: undefined, dark: false, defaultDark: false },
 			media: [
 				{ media: '', features: [pointer] },
-				{ media: 'print', features: [pointer, dark, motion] },
 				{ media: 'print', features: [pointer, dark, motion] },
 				{ media: 'print', features: [pointer, motion] },
 				{ media: '', features: [pointer, dark] },

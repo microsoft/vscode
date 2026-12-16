@@ -383,6 +383,8 @@ export interface IBrowserViewWorkbenchCreateOptions {
 	readonly initialUrl?: string;
 	readonly associatedResource?: URI;
 	readonly openSource?: IntegratedBrowserOpenSource;
+	/** Overrides the window's default color scheme for the new view. */
+	readonly colorScheme?: BrowserViewColorScheme;
 }
 
 /**
@@ -507,7 +509,7 @@ export interface IBrowserViewWorkbenchService {
 	 * fails rather than load from the local network when it cannot use that network.
 	 * `onCreated` attaches its host before navigation, so load-time dialogs can be presented.
 	 */
-	createExternalBrowserView(initialUrl: string, openSource?: IntegratedBrowserOpenSource, networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel>;
+	createExternalBrowserView(initialUrl: string, openSource?: IntegratedBrowserOpenSource, networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void, colorScheme?: BrowserViewColorScheme): Promise<IBrowserViewModel>;
 
 	/**
 	 * Get an existing browser view for the given ID, or create a new one if it doesn't exist.
