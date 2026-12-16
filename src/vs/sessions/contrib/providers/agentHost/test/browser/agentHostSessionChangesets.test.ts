@@ -1711,6 +1711,7 @@ suite('AgentHostSessionChangesets', () => {
 			return {
 				changeset,
 				setOperations: (operations: ChangesetState['operations']) => subscription.set({ ...changesetState, operations }),
+				setStatus: (status: ChangesetStatus) => subscription.set({ ...changesetState, status }),
 			};
 		}
 
@@ -1753,6 +1754,52 @@ suite('AgentHostSessionChangesets', () => {
 					{ channel, operationId: LIST_BASE_BRANCHES_OPERATION_ID },
 					{ channel, operationId: SET_BASE_BRANCH_OPERATION_ID, target: undefined, _meta: createSetBaseBranchMeta('refs/heads/main') },
 				],
+			});
+		});
+
+		test('reports its changes loading while it sets the base branch, before the host reports the computation', async () => {
+			const result = new DeferredPromise<InvokeChangesetOperationResult>();
+			const { changeset } = createBranchChangeset([toOperation(LIST_BASE_BRANCHES_OPERATION_ID), toOperation(SET_BASE_BRANCH_OPERATION_ID)], () => result.p);
+			const loading: boolean[] = [];
+			disposables.add(autorun(reader => {
+				loading.push(changeset.isLoadingChanges.read(reader));
+			}));
+			const selection = changeset.baseBranchSelection?.get();
+			assert.ok(selection);
+
+			const setting = selection.setBaseBranch('refs/heads/main');
+			const whileSetting = [...loading];
+			await result.complete({});
+			await setting;
+
+			// The changeset state stays `Ready` throughout.
+			assert.deepStrictEqual({ whileSetting, settled: loading }, { whileSetting: [false, true], settled: [false, true, false] });
+		});
+
+		test('hands its loading off to the host once the host computes against the new base, whose result shows while the operation still runs', async () => {
+			const result = new DeferredPromise<InvokeChangesetOperationResult>();
+			const { changeset, setOperations, setStatus } = createBranchChangeset([toOperation(LIST_BASE_BRANCHES_OPERATION_ID), toOperation(SET_BASE_BRANCH_OPERATION_ID)], () => result.p);
+			const loading: boolean[] = [];
+			disposables.add(autorun(reader => {
+				loading.push(changeset.isLoadingChanges.read(reader));
+			}));
+			const selection = changeset.baseBranchSelection?.get();
+			assert.ok(selection);
+
+			const setting = selection.setBaseBranch('refs/heads/main');
+			// The host reports the operation running before it computes against the new base.
+			setOperations([toOperation(LIST_BASE_BRANCHES_OPERATION_ID), toOperation(SET_BASE_BRANCH_OPERATION_ID, ChangesetOperationStatus.Running)]);
+			const beforeComputation = [...loading];
+			setStatus(ChangesetStatus.Computing);
+			setStatus(ChangesetStatus.Ready);
+			const whileOperationRuns = [...loading];
+			await result.complete({});
+			await setting;
+
+			assert.deepStrictEqual({ beforeComputation, whileOperationRuns, settled: loading }, {
+				beforeComputation: [false, true],
+				whileOperationRuns: [false, true, false],
+				settled: [false, true, false],
 			});
 		});
 	});

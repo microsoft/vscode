@@ -10,7 +10,7 @@ import { ITableContextMenuEvent, ITableRenderer, ITableVirtualDelegate } from '.
 import { binarySearch2 } from '../../../../base/common/arrays.js';
 import { Color } from '../../../../base/common/color.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { Constants } from '../../../../base/common/uint.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -43,6 +43,8 @@ import { InstructionBreakpoint } from '../common/debugModel.js';
 import { getUriFromSource } from '../common/debugSource.js';
 import { isUriString, sourcesEqual } from '../common/debugUtils.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { EditorsOrder } from '../../../common/editor.js';
+import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IMenu, IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
@@ -962,26 +964,26 @@ class AccessibilityProvider implements IListAccessibilityProvider<IDisassembledI
 	}
 }
 
-export class DisassemblyViewContribution implements IWorkbenchContribution {
+export class DisassemblyViewContribution extends Disposable implements IWorkbenchContribution {
 
-	private readonly _onDidActiveEditorChangeListener: IDisposable;
-	private _onDidChangeModelLanguage: IDisposable | undefined;
+	static readonly ID = 'workbench.contrib.disassemblyView';
+
+	private readonly _onDidChangeModelLanguage = this._register(new MutableDisposable<IDisposable>());
 	private _languageSupportsDisassembleRequest: IContextKey<boolean> | undefined;
 
 	constructor(
 		@IEditorService editorService: IEditorService,
 		@IDebugService debugService: IDebugService,
-		@IContextKeyService contextKeyService: IContextKeyService
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IConfigurationService configurationService: IConfigurationService
 	) {
+		super();
 		contextKeyService.bufferChangeEvents(() => {
 			this._languageSupportsDisassembleRequest = CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST.bindTo(contextKeyService);
 		});
 
 		const onDidActiveEditorChangeListener = () => {
-			if (this._onDidChangeModelLanguage) {
-				this._onDidChangeModelLanguage.dispose();
-				this._onDidChangeModelLanguage = undefined;
-			}
+			this._onDidChangeModelLanguage.clear();
 
 			const activeTextEditorControl = editorService.activeTextEditorControl;
 			if (isCodeEditor(activeTextEditorControl)) {
@@ -990,7 +992,7 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 				// support disassembly
 				this._languageSupportsDisassembleRequest?.set(!!language && debugService.getAdapterManager().someDebuggerInterestedInLanguage(language));
 
-				this._onDidChangeModelLanguage = activeTextEditorControl.onDidChangeModelLanguage(e => {
+				this._onDidChangeModelLanguage.value = activeTextEditorControl.onDidChangeModelLanguage(e => {
 					this._languageSupportsDisassembleRequest?.set(debugService.getAdapterManager().someDebuggerInterestedInLanguage(e.newLanguage));
 				});
 			} else {
@@ -999,12 +1001,22 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 		};
 
 		onDidActiveEditorChangeListener();
-		this._onDidActiveEditorChangeListener = editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener);
-	}
+		this._register(editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener));
 
-	dispose(): void {
-		this._onDidActiveEditorChangeListener.dispose();
-		this._onDidChangeModelLanguage?.dispose();
+		const viewModel = debugService.getViewModel();
+		let disassemblySession = viewModel.focusedSession;
+		this._register(viewModel.onDidFocusSession(session => {
+			if (session) {
+				disassemblySession = session;
+			}
+		}));
+		this._register(debugService.onDidEndSession(({ session, restart }) => {
+			if (!restart &&
+				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&
+				disassemblySession === session) {
+				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
+			}
+		}));
 	}
 }
 

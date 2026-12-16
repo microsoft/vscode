@@ -184,6 +184,7 @@ function storeCachedWSLDistros(storageService: IStorageService, distros: readonl
 class WSLConnectionFactory extends Disposable implements IRemoteAgentHostConnectionFactory {
 	readonly kind = RemoteAgentHostEntryType.WSL;
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	readonly knownEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
 	private readonly _stagedConfigurations = new Map<string, IWSLAgentHostConfig>();
 
@@ -200,6 +201,11 @@ class WSLConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 		private readonly _logService: ILogService,
 	) {
 		super();
+		this.knownEntries = observableFromEvent(
+			this,
+			this._storageService.onDidChangeValue(StorageScope.APPLICATION, CACHED_WSL_DISTROS_KEY, this._store),
+			() => this._getKnownEntries(),
+		);
 		this.entries = observableFromEvent(
 			this,
 			Event.any(
@@ -306,9 +312,8 @@ class WSLConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 		}
 	}
 
-	private _getEntries(): readonly IRemoteAgentHostEntry[] {
-		const disconnected = readDisconnectedRemoteAgentHostAddresses(this._storageService);
-		return readCachedWSLDistros(this._storageService).filter(({ distro }) => !disconnected.has(`${WSL_ADDRESS_PREFIX}${distro}`)).map(({ distro, name }) => ({
+	private _getKnownEntries(): readonly IRemoteAgentHostEntry[] {
+		return readCachedWSLDistros(this._storageService).map(({ distro, name }) => ({
 			name,
 			connection: {
 				type: RemoteAgentHostEntryType.WSL,
@@ -316,6 +321,11 @@ class WSLConnectionFactory extends Disposable implements IRemoteAgentHostConnect
 				distro,
 			},
 		}));
+	}
+
+	private _getEntries(): readonly IRemoteAgentHostEntry[] {
+		const disconnected = readDisconnectedRemoteAgentHostAddresses(this._storageService);
+		return this._getKnownEntries().filter(entry => !disconnected.has(getEntryAddress(entry)));
 	}
 
 	private _setupConnection(result: IWSLConnectResult, remoteAgentHostCommand: string | undefined): IRemoteAgentHostCreatedConnection {

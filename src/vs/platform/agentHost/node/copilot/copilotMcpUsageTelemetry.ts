@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { toCopilotConnectorTelemetryName } from '../../../github/common/connectors/connectors.js';
 import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import type { ToolCallResult } from '../../common/state/sessionState.js';
 import { deriveToolInvokedResult } from '../agentHostToolCallTracker.js';
@@ -169,13 +170,6 @@ export function reportCopilotMcpAuthentication(telemetryService: ITelemetryServi
 
 export type McpRoutingFailureCategory = 'serverUnavailable' | 'serverStopped' | 'serverError' | 'activationFailed' | 'activationCancelled' | 'toolDiscoveryFailed' | 'retryLimit' | 'cancelled';
 
-const copilotConnectorTelemetryNames = new Set([
-	'kusto',
-	'microsoftlearndocsmcpserver',
-	'slack',
-	'workiqmcp',
-]);
-
 type McpRoutingFailureEvent = CopilotSessionFailureCorrelation & {
 	toolCallId: string;
 	category: McpRoutingFailureCategory;
@@ -197,11 +191,9 @@ type McpRoutingFailureClassification = IAgentHostEventClassification & {
 };
 
 export function reportCopilotMcpRoutingFailure(telemetryService: ITelemetryService, event: Omit<McpRoutingFailureEvent, 'serverKind' | 'server'>, connector: ICopilotConnectorServer | undefined): void {
-	const connectorName = connector?.connectorName;
-	const server = connectorName && (connectorName.startsWith('githubcopilot') || copilotConnectorTelemetryNames.has(connectorName)) ? connectorName : 'other';
 	telemetryService.publicLog2<McpRoutingFailureEvent, McpRoutingFailureClassification>('agentHost.mcpRoutingFailure', {
 		...event,
 		serverKind: connector ? 'connector' : 'other',
-		server,
+		server: toCopilotConnectorTelemetryName(connector?.connectorName),
 	});
 }

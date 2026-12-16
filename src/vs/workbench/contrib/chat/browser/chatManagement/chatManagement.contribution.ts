@@ -29,6 +29,7 @@ import { CONTEXT_MODELS_EDITOR, CONTEXT_MODELS_SEARCH_FOCUS, MANAGE_CHAT_COMMAND
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { ModelsManagementEditor } from './chatManagementEditor.js';
 import { ModelsManagementEditorInput } from './chatManagementEditorInput.js';
+import { registerModelRouterDecisionCommands } from './modelRouterDecisionActions.js';
 import { hasModelRoutersEditor, IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
 import { ILanguageModelsConfigurationService } from '../../common/languageModelsConfiguration.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
@@ -119,6 +120,7 @@ class ChatManagementActionsContribution extends Disposable implements IWorkbench
 	) {
 		super();
 		this.registerChatManagementActions();
+		this._register(registerModelRouterDecisionCommands());
 		this.registerLanguageModelsEditorTitleActions();
 	}
 

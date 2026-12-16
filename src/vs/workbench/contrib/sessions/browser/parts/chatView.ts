@@ -181,6 +181,11 @@ export interface INewSessionTarget {
 	readonly placement?: 'worktree';
 	/** Whether {@link placement} is a remembered preference, which the composer drops silently where it cannot apply it. */
 	readonly placementIsPreference?: boolean;
+	/**
+	 * Whether it asks for a chat without a workspace, a quick chat, rather than for the window's folder, which an editor window's
+	 * composer otherwise works in without {@link folderUri}. Only where the composer's host offers quick chats.
+	 */
+	readonly noWorkspace?: boolean;
 }
 
 /** A background send of a composer ({@link INewSessionDraftHost.trackBackgroundSend}). */

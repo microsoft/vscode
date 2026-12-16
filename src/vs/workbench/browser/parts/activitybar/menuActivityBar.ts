@@ -16,7 +16,7 @@ import { autorun, IObservable, observableSignal, observableValue } from '../../.
 import { localize } from '../../../../nls.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { IMenuEntryActionViewItemOptions, MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
+import { HiddenItemStrategy, IMenuWorkbenchToolBarOptions, MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -59,6 +59,7 @@ export interface IMenuActivityBarOptions {
 	readonly getActionsContext?: () => unknown;
 	/** The activity whose badges the entries show. */
 	readonly activities?: IMenuActivityBarActivities;
+	readonly getSeparatorClassName?: IMenuWorkbenchToolBarOptions['getSeparatorClassName'];
 	/**
 	 * The view of an entry, for entries that need their own, such as a submenu that opens a flyout, created with
 	 * `instantiationService`, which has the bar's context keys. Entries it gives none for show as
@@ -138,6 +139,7 @@ export class MenuActivityBar extends Disposable {
 			menuOptions: { shouldForwardArgs: true },
 			// Every group shows in the bar, each set apart by a separator.
 			toolbarOptions: { primaryGroup: () => true, useSeparatorsInPrimaryActions: true },
+			getSeparatorClassName: options.getSeparatorClassName,
 			actionViewItemProvider: (action, itemOptions) => {
 				const item = options.actionViewItemProvider?.(action, itemOptions, scopedInstantiationService);
 				if (item) {

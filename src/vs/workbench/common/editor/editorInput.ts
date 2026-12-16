@@ -225,6 +225,11 @@ export abstract class EditorInput extends AbstractEditorInput {
 		return false;
 	}
 
+	/** Joins an actual save in progress, unlike `isSaving` which can also indicate a scheduled auto save. */
+	joinPendingSave(): Promise<void> | undefined {
+		return undefined;
+	}
+
 	/**
 	 * Returns a type of `IDisposable` that represents the resolved input.
 	 * Subclasses should override to provide a meaningful model or return

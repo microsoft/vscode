@@ -14,7 +14,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
+import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
 import { KeybindingParser } from '../../../../base/common/keybindingParser.js';
+import { Modifiers } from '../../../../base/common/keybindings.js';
 import * as marked from '../../../../base/common/marked/marked.js';
 import { escape } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -56,7 +58,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { encodeHex, VSBuffer } from '../../../../base/common/buffer.js';
-import { isWeb } from '../../../../base/common/platform.js';
+import { isWeb, OperatingSystem, OS } from '../../../../base/common/platform.js';
 
 interface IReleaseNotesCodeBlock {
 	readonly id: string;
@@ -402,6 +404,11 @@ export class ReleaseNotesManager extends Disposable {
 			};
 
 			const kbstyle = (match: string, kb: string) => {
+				const modifierLabel = getStandaloneModifierLabel(kb, OS);
+				if (modifierLabel) {
+					return modifierLabel;
+				}
+
 				const keybinding = KeybindingParser.parseKeybinding(kb);
 
 				if (!keybinding) {
@@ -550,6 +557,17 @@ export class ReleaseNotesManager extends Disposable {
 
 					.release-notes-tryout-setup:hover {
 						color: var(--vscode-textLink-activeForeground);
+					}
+
+					/* Keybindings: Electron on macOS rarely shows title tooltips over text (electron/electron#49843), so cover the text. */
+					code[title] {
+						position: relative;
+					}
+
+					code[title]::after {
+						content: '';
+						position: absolute;
+						inset: 0;
 					}
 
 					/* codesetting */
@@ -1059,6 +1077,25 @@ export class ReleaseNotesManager extends Disposable {
 			});
 		}
 	}
+}
+
+const standaloneModifiers: ReadonlyMap<string, keyof Modifiers> = new Map([
+	['ctrl', 'ctrlKey'],
+	['shift', 'shiftKey'],
+	['alt', 'altKey'],
+	['meta', 'metaKey'],
+	['win', 'metaKey'],
+	['cmd', 'metaKey'],
+]);
+
+/**
+ * Labels a modifier written on its own, such as `kbstyle(Cmd)`, like the modifiers of a keybinding on the given OS.
+ * {@link KeybindingParser} reads these names as modifiers only before a key. On their own, they resolve to the
+ * key's name, such as `Ctrl` instead of the macOS Control symbol, or to nothing for `cmd` and `win`.
+ */
+export function getStandaloneModifierLabel(binding: string, os: OperatingSystem): string | undefined {
+	const modifier = standaloneModifiers.get(binding.trim().toLowerCase());
+	return modifier && UILabelProvider.modifierLabels[os][modifier];
 }
 
 /**

@@ -85,7 +85,7 @@ Subclasses implement `_discoverPluginSources()` to determine *which* plugin URIs
 
 **MarketplaceAgentPluginDiscovery** — resolves entries from `IPluginMarketplaceService.installedPlugins`, publishes only targets that still exist as directories, and delegates exact-URI removal and source cleanup to `IPluginInstallService`.
 
-**CopilotCliAgentPluginDiscovery** — reads the Copilot CLI-managed `installedPlugins` records from `~/.copilot/config.json` and resolves their committed `cache_path` values. A correlated non-recursive watcher observes only the state file (or its nearest existing ancestor before first launch), and unchanged inventories are suppressed. CLI plugin entries do not create watchers inside their cache directories, so the CLI can atomically replace them on Windows. Uninstall delegates to the Copilot SDK so the runtime's cross-process lock and state writer own the complete transaction; direct installs carry the runtime-compatible opaque source ID needed to disambiguate same-name sources, and VS Code never deletes CLI-owned cache directories directly.
+**CopilotCliAgentPluginDiscovery** — lists the plugins that the Copilot runtime installed, using the local Agent Host's plugin inventory, and refreshes when the host starts or reports changed customizations. Their installed folders are read without watchers inside them, so the runtime can replace them atomically on Windows. Enablement and uninstall go through the runtime, which owns the complete transaction; direct installs carry the runtime-compatible opaque source ID needed to disambiguate same-name sources, and VS Code never deletes the runtime's cache directories directly. These plugins serve Local chat and are never forwarded to other harnesses' sessions; Copilot sessions discover them natively.
 
 ### Plugin Formats
 
@@ -165,7 +165,7 @@ Orchestrates install and update workflows:
 
 ### Plugin Source Strategies (IPluginSource)
 
-Each `PluginSourceKind` has a strategy that knows how to compute cache paths, provision files, update, and clean up:
+Supported `PluginSourceKind` values have a strategy that knows how to compute cache paths, provision files, update, and clean up. Archive entries are retained for discovery so that Local harness install and content-resolution attempts can report that installation requires the Copilot harness. They have no workbench install or update strategy, and the workbench does not download or extract archives. If a Git marketplace's only entry switches to an archive, Local can still load the existing installation from its on-disk plugin manifest.
 
 | Kind | Provisioning | Cache path |
 |------|-------------|------------|

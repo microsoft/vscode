@@ -12,7 +12,7 @@
     "watch": "npm-run-all2 -lp watch-automation watch-scenario"
   },
   "dependencies": {
-    "@vscode/sqlite3": "5.1.12-vscode",
+    "@vscode/sqlite3": "5.1.15-vscode",
     "minimist": "^1.2.8"
   },
   "devDependencies": {

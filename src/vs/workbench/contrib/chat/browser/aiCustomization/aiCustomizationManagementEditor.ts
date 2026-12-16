@@ -11,7 +11,7 @@ import { IManagedHover } from '../../../../../base/browser/ui/hover/hover.js';
 import { CustomizationMarketplaceIcon, CustomizationMarketplaceMediaType, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceCursor, ICustomizationMarketplacePage, ICustomizationMarketplaceResource, ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceConfiguration, CustomizationMarketplaceSources, getVisibleCustomizationMarketplaceSources } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { mcpAccessConfig, McpAccessValue, normalizeMcpGalleryUrl } from '../../../../../platform/mcp/common/mcpManagement.js';
-import { getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from './githubMcpRegistryIcons.js';
+import { getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from '../../common/githubMcpRegistryIcons.js';
 import { dirname as dirnamePath } from '../../../../../base/common/path.js';
 
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
@@ -59,7 +59,7 @@ import { AICustomizationListWidget } from './aiCustomizationListWidget.js';
 import { IAICustomizationListItem } from './aiCustomizationItemSource.js';
 import { IAICustomizationItemsModel, ITEMS_MODEL_SECTIONS } from './aiCustomizationItemsModel.js';
 import { renderCustomizationMarketplaceIcon } from './aiCustomizationPresentation.js';
-import { createInstalledPluginItem, McpListWidget } from './mcpListWidget.js';
+import { McpListWidget } from './mcpListWidget.js';
 import { PluginListWidget } from './pluginListWidget.js';
 import { PluginMarketplacesWidget } from './pluginMarketplacesWidget.js';
 import { ToolsListWidget } from './toolsListWidget.js';
@@ -122,8 +122,7 @@ import { IProgressService, ProgressLocation } from '../../../../../platform/prog
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
-import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';
+import { isHarnessPluginDetailInput, PluginDetailInput } from './customizationHarnessPlugins.js';
 import { createWorkbenchMcpServerDetailInput, EmbeddedMcpServerDetail, findMcpServerDetailMigrationEntry, IMcpServerDetailInput, isMcpServerDetailMigratable } from './embeddedMcpServerDetail.js';
 import { EmbeddedAgentPluginDetail, resolvePluginSkillUri } from './embeddedAgentPluginDetail.js';
 import { EmbeddedConnectorDetail } from './embeddedConnectorDetail.js';
@@ -384,7 +383,7 @@ type CustomizationDetailBaseOrigin =
 
 type CustomizationDetailOrigin =
 	| CustomizationDetailBaseOrigin
-	| { readonly kind: 'pluginDetail'; readonly item: IAgentPluginItem; readonly origin: CustomizationDetailBaseOrigin };
+	| { readonly kind: 'pluginDetail'; readonly item: PluginDetailInput; readonly origin: CustomizationDetailBaseOrigin };
 
 interface IMigrationDetailContext {
 	readonly item: ICustomizationMigrationDashboardItem;
@@ -535,7 +534,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 	private pluginDetailBackHover: IManagedHover | undefined;
 	private readonly pluginDetailDisposables = this._register(new DisposableStore());
 	private readonly pluginDetailScrollUpdate = this._register(new MutableDisposable());
-	private pluginDetailInput: IAgentPluginItem | undefined;
+	private pluginDetailInput: PluginDetailInput | undefined;
 	private pluginDetailOrigin: CustomizationDetailBaseOrigin | undefined;
 
 	// The form that configures an MCP server installation, shown over the current page
@@ -626,7 +625,6 @@ export class AICustomizationManagementEditor extends EditorPane {
 		@ICustomizationMarketplaceService private readonly marketplaceService: ICustomizationMarketplaceService,
 		@ICustomizationMarketplaceInstallService private readonly marketplaceInstallService: ICustomizationMarketplaceInstallService,
 		@ICopilotConnectorsService private readonly copilotConnectorsService: ICopilotConnectorsService,
-		@IAgentPluginService private readonly agentPluginService: IAgentPluginService,
 		@IEnvironmentService private readonly environmentService: IEnvironmentService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
@@ -1321,12 +1319,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 			this.selectSection(AICustomizationManagementSection.Skills, { showMarketplace: true });
 		}));
 		this.editorDisposables.add(this.listWidget.onDidRequestShowPlugin(({ plugin, name }) => {
-			if (plugin) {
-				this.showPluginDetail(createInstalledPluginItem(plugin));
-			} else {
-				this.selectSection(AICustomizationManagementSection.Plugins);
-				this.pluginListWidget?.setSearchQuery(name);
-			}
+			void this.showPluginDetail(plugin?.uri, name);
 		}));
 
 		// Container for Models content (only in sessions)
@@ -1372,8 +1365,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 
 			this.editorDisposables.add(this.mcpListWidget.onDidUpdateServerDetail(() => this.refreshEmbeddedMcpDetail()));
 
-			this.editorDisposables.add(this.mcpListWidget.onDidRequestShowPlugin(item => {
-				this.showPluginDetail(item);
+			this.editorDisposables.add(this.mcpListWidget.onDidRequestShowPlugin(({ uri, name }) => {
+				void this.showPluginDetail(uri, name);
 			}));
 
 			this.connectorDetailContainer = DOM.append(contentInner, $('.connector-detail-container'));
@@ -1425,8 +1418,8 @@ export class AICustomizationManagementEditor extends EditorPane {
 			this.editorDisposables.add(this.toolsListWidget.onDidSelectServer(server => {
 				this.showEmbeddedMcpDetail(server);
 			}));
-			this.editorDisposables.add(this.toolsListWidget.onDidRequestShowPlugin(item => {
-				this.showPluginDetail(item);
+			this.editorDisposables.add(this.toolsListWidget.onDidRequestShowPlugin(({ uri, name }) => {
+				void this.showPluginDetail(uri, name);
 			}));
 		}
 
@@ -3689,7 +3682,13 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 
 		if (origin.kind === 'pluginDetail') {
-			await this.showEmbeddedPluginDetail(origin.item, origin.origin, preserveFocus);
+			// The active session's harness may have changed while the plugin's customization was shown.
+			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : this.pluginListWidget?.resolveMarketplacePluginDetailInput(origin.item);
+			if (item) {
+				await this.showEmbeddedPluginDetail(item, origin.origin, preserveFocus);
+			} else {
+				await this.restoreDetailOrigin(origin.origin, preserveFocus);
+			}
 			return;
 		}
 
@@ -4689,7 +4688,11 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 	}
 
-	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string): Promise<CopilotConnectorDetailOpenResult> {
+	/**
+	 * Shows the detail of a connector.
+	 * @param connect Whether to start connecting it, as its Connect button does.
+	 */
+	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string, connect?: boolean): Promise<CopilotConnectorDetailOpenResult> {
 		const navigationGeneration = this.contentNavigationGeneration;
 		const input = this.input;
 		const connectors = await this.copilotConnectorsService.getConnectors(CancellationToken.None);
@@ -4703,6 +4706,9 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 		this.selectSectionById(AICustomizationManagementSection.McpServers);
 		this.showEmbeddedConnectorDetail(connector);
+		if (connect) {
+			this.embeddedConnectorDetail?.connect();
+		}
 		return CopilotConnectorDetailOpenResult.Opened;
 	}
 
@@ -4914,17 +4920,12 @@ export class AICustomizationManagementEditor extends EditorPane {
 
 	private async openCustomizationItem(item: IAICustomizationListItem, origin: CustomizationDetailOrigin = this.getCurrentDetailBaseOrigin()): Promise<void> {
 		if (origin.kind !== 'pluginDetail' && item.promptType === PromptsType.skill && item.pluginUri) {
-			const plugin = this.agentPluginService.plugins.get().find(plugin => isEqual(plugin.uri, item.pluginUri));
+			const plugin = this.pluginListWidget?.getInstalledPluginDetailInput(item.pluginUri);
 			if (plugin) {
-				await this.showEmbeddedPluginDetail({
-					kind: AgentPluginItemKind.Installed,
-					name: plugin.label,
-					description: plugin.fromMarketplace?.description ?? '',
-					marketplace: plugin.fromMarketplace?.marketplace,
-					plugin,
-				}, origin);
+				await this.showEmbeddedPluginDetail(plugin, origin);
+				return;
 			}
-			return;
+			// The harness doesn't report the skill's plugin, for example one VS Code provides to an Agent Host session.
 		}
 
 		const source = item.source;
@@ -5163,7 +5164,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 		const icon = this.editorItemMarketplaceIcon;
 		this.editorItemIconDisposables.clear();
-		this.editorItemIconElement.style.display = icon ? '' : 'none';
+		this.editorItemIconElement.style.display = icon ? 'flex' : 'none';
 		if (icon) {
 			renderCustomizationMarketplaceIcon(this.editorItemIconElement, skillIcon, icon, this.themeService.getColorTheme().type, this.editorItemIconDisposables);
 		}
@@ -6355,6 +6356,12 @@ export class AICustomizationManagementEditor extends EditorPane {
 		this.editorDisposables.add(this.embeddedPluginDetail.onDidUninstall(() => {
 			this.goBackFromPluginDetail();
 		}));
+		this.editorDisposables.add(this.embeddedPluginDetail.onDidBecomeUnavailable(() => {
+			if (this.viewMode === 'pluginDetail') {
+				// The user didn't navigate, for example they switched to another chat, so focus only moves if it was on the page.
+				this.goBackFromPluginDetail(!!this.embeddedPluginDetail && !DOM.isAncestorOfActiveElement(this.embeddedPluginDetail.element));
+			}
+		}));
 
 		// Back button rendered into the detail's leading slot
 		const backButton = DOM.append(this.embeddedPluginDetail.leadingSlot, $<HTMLButtonElement>('button.editor-back-button'));
@@ -6417,7 +6424,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}));
 	}
 
-	private async showEmbeddedPluginDetail(item: IAgentPluginItem, origin: CustomizationDetailBaseOrigin = this.getCurrentDetailBaseOrigin(), preserveFocus?: boolean): Promise<void> {
+	private async showEmbeddedPluginDetail(item: PluginDetailInput, origin: CustomizationDetailBaseOrigin = this.getCurrentDetailBaseOrigin(), preserveFocus?: boolean): Promise<void> {
 		if (!this.embeddedPluginDetail) {
 			return;
 		}
@@ -6429,7 +6436,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 		this.updateContentVisibility();
 
 		this.pluginDetailDisposables.clear();
-		this.embeddedPluginDetail.setInput(item, this.pluginListWidget);
+		this.embeddedPluginDetail.setInput(item);
 		this.pluginDetailScrollable?.scanDomNode();
 
 		if (this.dimension) {
@@ -6472,7 +6479,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 			if (!isCurrentPluginContributionNavigation(navigationGeneration, this.contentNavigationGeneration, section, this.selectedSection, this.viewMode === 'list')) {
 				return;
 			}
-			const pluginUri = pluginItem.kind === AgentPluginItemKind.Installed ? pluginItem.plugin.uri : undefined;
+			const pluginUri = isHarnessPluginDetailInput(pluginItem) ? pluginItem.plugin.contentUri : undefined;
 			const items = this.itemsModel.getItems(modelSection).get().filter(item => pluginUri && item.pluginUri && isEqual(item.pluginUri, pluginUri));
 			const resolvedUri = section === AICustomizationManagementSection.Skills
 				? resolvePluginSkillUri(uri, items)
@@ -6499,11 +6506,19 @@ export class AICustomizationManagementEditor extends EditorPane {
 	}
 
 	/**
-	 * Public method to show a plugin detail from any section (e.g. from "Show Plugin" context menu).
-	 * Saves the current section so the back button returns the user to it.
+	 * Public method to show the detail of the plugin the active harness reports installed at `pluginUri` from any
+	 * section (e.g. from "Show Plugin" context menu). Saves the current section so the back button returns the user to
+	 * it. When the harness reports no such plugin, such as a plugin VS Code provides to an Agent Host session, searches
+	 * the Plugins section for `name` instead.
 	 */
-	public async showPluginDetail(item: IAgentPluginItem): Promise<void> {
-		await this.showEmbeddedPluginDetail(item);
+	public async showPluginDetail(pluginUri: URI | undefined, name: string): Promise<void> {
+		const plugin = pluginUri && this.pluginListWidget?.getInstalledPluginDetailInput(pluginUri);
+		if (plugin) {
+			await this.showEmbeddedPluginDetail(plugin);
+			return;
+		}
+		this.selectSection(AICustomizationManagementSection.Plugins);
+		this.pluginListWidget?.setSearchQuery(name);
 	}
 
 	private goBackFromPluginDetail(preserveFocus?: boolean): void {

@@ -34,22 +34,23 @@ export class TS6StructuralDiffProvider implements vscode.StructuralDiffProvider,
 	) { }
 
 	async provideStructuralDiff(originalDocument: vscode.TextDocument, modifiedDocument: vscode.TextDocument, context: vscode.StructuralDiffContext, token: vscode.CancellationToken): Promise<vscode.StructuralDiff | undefined> {
-		const fileUri = StructuralDiffDocuments.getBackingFile(modifiedDocument);
-		if (fileUri === undefined) {
+		const fileName = StructuralDiffDocuments.getFileName(modifiedDocument);
+		if (fileName === undefined) {
 			return undefined;
 		}
 		const checkCancellation = StructuralDiffDocuments.createCancellationCheck(originalDocument, modifiedDocument, token);
 		checkCancellation();
 		const toOffsets = (document: vscode.TextDocument, range: vscode.Range): protocol.OffsetRange => ({ start: document.offsetAt(range.start), end: document.offsetAt(range.end) });
 		const response = await this.request({
-			fileName: fileUri.fsPath,
+			fileName,
+			scriptKind: StructuralDiffDocuments.isTypeScriptReact(modifiedDocument) ? protocol.StructuralDiffScriptKind.TSX : protocol.StructuralDiffScriptKind.TS,
 			originalText: originalDocument.getText(),
 			modifiedText: modifiedDocument.getText(),
 			changes: context.changes.map(change => ({
 				original: toOffsets(originalDocument, change.originalRange),
 				modified: toOffsets(modifiedDocument, change.modifiedRange),
 			})),
-		}, fileUri, checkCancellation, token);
+		}, StructuralDiffDocuments.getBackingFile(modifiedDocument), checkCancellation, token);
 		checkCancellation();
 		if (protocol.StructuralDiffResponse.isCancelled(response)) {
 			throw new CancellationError();
@@ -64,15 +65,19 @@ export class TS6StructuralDiffProvider implements vscode.StructuralDiffProvider,
 	 * tsserver loads the plugin, and with it the request handler, only when it creates a project for an open file, and
 	 * it does not open Git snapshots. So a staged diff can be requested before the handler exists. When a request fails,
 	 * the backing file is opened to create its project and the request is sent once more. It still analyzes only the
-	 * supplied texts.
+	 * supplied texts. Documents without a backing file, for example those of a pull request, cannot be opened that way,
+	 * but the TypeScript extension opens documents of most schemes in tsserver itself.
 	 */
-	private async request(args: protocol.StructuralDiffRequestArgs, fileUri: vscode.Uri, checkCancellation: () => void, token: vscode.CancellationToken): Promise<protocol.StructuralDiffResponse | undefined> {
+	private async request(args: protocol.StructuralDiffRequestArgs, backingFile: vscode.Uri | undefined, checkCancellation: () => void, token: vscode.CancellationToken): Promise<protocol.StructuralDiffResponse | undefined> {
 		try {
 			return await this.sendRequest(args, token);
 		} catch (error) {
 			checkCancellation();
+			if (backingFile === undefined) {
+				throw error;
+			}
 			try {
-				await this.openDocument(fileUri);
+				await this.openDocument(backingFile);
 			} catch {
 				throw error;
 			}

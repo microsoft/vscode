@@ -16,6 +16,7 @@ import { encodeWebviewInitialState } from './webviewInitialState';
 import type { ILogger } from '../logging';
 import type { ResolvedDocumentLinkTarget } from '../client/protocol';
 import {
+	codeBlockEditorInsertActionsEqual,
 	codeBlockEditorPresentationEqual,
 	type MarkdownCodeBlockEditorProvider,
 	type MarkdownCodeBlockEditorSandbox,
@@ -23,7 +24,7 @@ import {
 } from '../markdownExtensions';
 import { generateUuid } from '../util/uuid';
 import { MarkdownEditorRichLinkController } from './markdownEditorRichLinks';
-import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
+import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorComment, type MarkdownEditorCommentAction, type MarkdownEditorCommentReaction, type MarkdownEditorCommentThread, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from './markdownEditorRpc';
 import { MarkdownEditorRename, renameApi } from './markdownEditorRename';
 import { completionApi, MarkdownEditorLanguageFeatures } from './markdownEditorLanguageFeatures';
@@ -320,12 +321,13 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		document: vscode.TextDocument,
 		webviewPanel: vscode.WebviewPanel,
 		token: vscode.CancellationToken,
+		openContext?: vscode.CustomTextEditorOpenContext,
 	): Promise<void> {
 		// Opening a new plain text file in the Markdown editor turns it into a Markdown scratchpad
 		if (document.uri.scheme === 'untitled' && document.languageId === 'plaintext') {
 			document = await vscode.languages.setTextDocumentLanguage(document, 'markdown');
 		}
-		await this.#resolveEditor(document, webviewPanel, token);
+		await this.#resolveEditor(document, webviewPanel, token, undefined, openContext?.initialMode);
 	}
 
 	public async resolveCustomTextEditorInlineDiff(
@@ -348,7 +350,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		return navigation;
 	}
 
-	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument): Promise<void> {
+	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): Promise<void> {
 		if (!vscode.workspace.isTrusted) {
 			const cancel = { title: vscode.l10n.t("Cancel"), isCloseAffordance: true };
 			const openAnyway = { title: vscode.l10n.t("Open Anyway") };
@@ -474,19 +476,23 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		const webview = new AuthenticatedWebview(webviewPanel.webview, this.#logger, connection => sync.connect(connection));
 		this.#webviewPanels.set(webviewPanel, webview);
 		const codeBlockEditorProviders = this.#loadCodeBlockEditorProviders(webviewPanel.webview);
-		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit);
+		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit, initialMode);
 	}
 
 	/**
 	 * New untitled and empty documents open in edit mode: there is nothing to read yet, so the
-	 * user wants to write. Other documents open in the last chosen mode.
+	 * user wants to write. Other documents open in the last chosen mode, unless the opener
+	 * requested a specific {@link initialMode}.
 	 */
-	#getInitialReadonly(document: vscode.TextDocument): boolean {
+	#getInitialReadonly(document: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): boolean {
+		if (initialMode !== undefined) {
+			return initialMode === vscode.CustomTextEditorInitialMode.Read;
+		}
 		if (document.uri.scheme === 'untitled' || document.getText().length === 0) {
 			return false;
 		}
-		const initialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
-		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, initialMode !== 'edit');
+		const configuredInitialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
+		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, configuredInitialMode !== 'edit');
 	}
 
 	#configureWebview(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, text: string, readonly: boolean, documentReadonly: boolean): void {
@@ -513,10 +519,11 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		editorWrites: vscode.Event<void>,
 		undoGrouper: MarkdownEditorUndoGrouper,
 		isApplyingEditorEdit: () => boolean,
+		initialMode?: vscode.CustomTextEditorInitialMode,
 	): void {
 		let webviewReady = false;
 		let documentReadonly = document.isReadonly;
-		let userReadonly = this.#getInitialReadonly(document);
+		let userReadonly = this.#getInitialReadonly(document, initialMode);
 		const isEffectiveReadonly = (): boolean => documentReadonly || userReadonly;
 		// Inline diff editors are not usage sessions of the Markdown editor itself
 		const telemetry = originalDocument ? undefined : this.#startTelemetrySession(document, webviewPanel, isEffectiveReadonly());
@@ -691,6 +698,10 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				richLinks.updateSubscriptions(message);
 			},
 
+			insertActionTelemetry: message => {
+				telemetry?.session.recordInsertAction(message);
+			},
+
 			editorFocusChanged: async message => {
 				if (message.focused) {
 					this.#focusedWebviewPanels.add(webviewPanel);
@@ -737,7 +748,9 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				signal.throwIfAborted();
 				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
 				signal.throwIfAborted();
-				if (!message.openToSide && message.href.includes('#')) {
+				const openInModal = Boolean(message.middleClick) && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('openLinksInModalOnMiddleClick', false);
+				const openToSide = !openInModal && Boolean(message.openToSide);
+				if (!openToSide && !openInModal && message.href.includes('#')) {
 					const range = getInDocumentLinkTargetRange(document, target, sync.text);
 					const version = sync.version;
 					if (range && version) {
@@ -745,11 +758,11 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						return;
 					}
 				}
-				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
-				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
+				const viewColumn = openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn, openInModal);
 			},
 			addComment: comments.addComment,
-			deleteComment: comments.deleteComment,
+			runCommentAction: comments.runCommentAction,
 			highlight: async ({ source, languageId }) => vscode.languages.computeFullSyntaxHighlighting(source, languageId),
 		});
 
@@ -989,6 +1002,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					id: provider.id,
 					selector: provider.selector,
 					source: { kind: 'exportApi' },
+					insertActions: provider.insertActions,
 				});
 				continue;
 			}
@@ -1009,6 +1023,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 							sandbox: provider.sandbox,
 						},
 					},
+					insertActions: provider.insertActions,
 				});
 			} catch (error) {
 				this.#logger.trace('Markdown code block editor', `Failed to load ${provider.id} from ${provider.source.resource.toString()}`, error);
@@ -1267,16 +1282,59 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 	}
 
 	/**
-	 * Bridges the workbench's agent/session comments (the same store the code
-	 * editor renders its comments from) to the webview: existing comments are
-	 * forwarded for rendering, and comments the user adds in the Markdown editor
-	 * are written back to the shared store so they appear in the code editor too.
-	 * Comment ranges are converted between {@link vscode.Range} and offsets into
-	 * the editor text.
+	 * Bridges the comment threads of the document (those of all comment controllers, such as pull request reviews,
+	 * and agent feedback) to the webview, which renders them beside their ranges like the comment widget of the code
+	 * editor. Their actions run in the workbench, and comments the user adds in the Markdown editor start new threads
+	 * there. Ranges are converted between {@link vscode.Range} and offsets into the editor text.
 	 */
-	#wireComments(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, sync: TextDocumentSync): vscode.Disposable & Pick<InterfaceHandlers<typeof markdownEditorHost>, 'addComment' | 'deleteComment'> {
-		const commentsProvider = vscode.window.createAgentEditorComments(document.uri);
-		let revealedCommentId: string | undefined;
+	#wireComments(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, sync: TextDocumentSync): vscode.Disposable & Pick<InterfaceHandlers<typeof markdownEditorHost>, 'addComment' | 'runCommentAction'> {
+		const threadsView = vscode.comments.createCommentThreadsView(document.uri);
+		let revealedThreadId: string | undefined;
+
+		const toAction = (action: vscode.CommentThreadsViewAction): MarkdownEditorCommentAction => ({
+			id: action.id,
+			label: action.label,
+			icon: action.icon,
+			inline: action.inline,
+			enabled: action.enabled,
+		});
+		const toWebviewUri = (uri: vscode.Uri | undefined) => uri && (uri.scheme === 'https' || uri.scheme === 'data' ? uri.toString(true) : editorWebview.webview.asWebviewUri(uri).toString(true));
+		const toReaction = (reaction: vscode.CommentThreadsViewReaction): MarkdownEditorCommentReaction => ({
+			label: reaction.label,
+			icon: toWebviewUri(reaction.icon),
+			count: reaction.count,
+			hasReacted: reaction.hasReacted,
+			toggleActionId: reaction.toggleActionId,
+		});
+		const toComment = (comment: vscode.CommentThreadsViewComment): MarkdownEditorComment => ({
+			id: comment.id,
+			body: comment.body,
+			renderedBody: comment.renderedBody,
+			openLinkActionId: comment.openLinkActionId,
+			author: comment.author,
+			authorIcon: toWebviewUri(comment.authorIcon),
+			timestamp: comment.timestamp,
+			actions: comment.actions.map(toAction),
+			editActions: comment.editActions?.map(toAction),
+			reactions: comment.reactions.map(toReaction),
+			reactionPicker: comment.reactionPicker.map(toReaction),
+		});
+		const toThread = (thread: vscode.CommentThreadsViewThread): MarkdownEditorCommentThread => {
+			// Like the code editor, a thread about a position rather than a range is about its line, and one about the whole
+			// file is shown at its start. A thread can still be about a line past the end of a shortened document.
+			const range = !thread.range ? document.lineAt(0).range : thread.range.isEmpty ? document.lineAt(document.validatePosition(thread.range.start).line).range : thread.range;
+			return {
+				id: thread.id,
+				start: document.offsetAt(range.start),
+				endExclusive: document.offsetAt(range.end),
+				label: thread.label,
+				state: thread.state === undefined ? undefined : thread.state === vscode.CommentThreadState.Resolved ? 'resolved' : 'unresolved',
+				collapsed: thread.collapsed,
+				comments: thread.comments.map(toComment),
+				actions: thread.actions.map(toAction),
+				replyActions: thread.replyActions.map(toAction),
+			};
+		};
 
 		const postComments = async () => {
 			await sync.drain();
@@ -1284,25 +1342,18 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			if (!editorWebview.ready || !version) {
 				return;
 			}
-			const comments = commentsProvider.comments.map(comment => ({
-				id: comment.id,
-				start: document.offsetAt(comment.range.start),
-				endExclusive: document.offsetAt(comment.range.end),
-				body: comment.body,
-				author: comment.author,
-			}));
-			await editorWebview.renderer.comments({ version, comments, acceptsComments: commentsProvider.acceptsComments });
+			await editorWebview.renderer.comments({ version, threads: threadsView.threads.map(toThread), canCreateThread: threadsView.canCreateThread });
 		};
 		const publishComments = () => editorWebview.report('Publish comments', postComments());
 		const postReveal = () => {
-			if (editorWebview.ready && revealedCommentId) {
-				editorWebview.report('Reveal comment', editorWebview.renderer.revealComment({ id: revealedCommentId }));
+			if (editorWebview.ready && revealedThreadId) {
+				editorWebview.report('Reveal comment thread', editorWebview.renderer.revealCommentThread({ id: revealedThreadId }));
 			}
 		};
 
-		const onChange = commentsProvider.onDidChange(publishComments);
-		const onDidRevealComment = commentsProvider.onDidRevealComment(id => {
-			revealedCommentId = id;
+		const onChange = threadsView.onDidChange(publishComments);
+		const onDidRevealThread = threadsView.onDidRevealThread(id => {
+			revealedThreadId = id;
 			postReveal();
 		});
 		const onReady = editorWebview.onReady(() => {
@@ -1319,16 +1370,16 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						throw new Error(vscode.l10n.t('The document changed. Add the comment again.'));
 					}
 					await sync.drain();
-					commentsProvider.addComment(new vscode.Range(document.positionAt(start.offset), document.positionAt(end.offset)), message.text);
+					await threadsView.createThread(new vscode.Range(document.positionAt(start.offset), document.positionAt(end.offset)), message.text);
 				} finally {
 					start?.dispose();
 					end?.dispose();
 				}
 			},
-			deleteComment: message => {
-				commentsProvider.deleteComment(message.id);
+			runCommentAction: async message => {
+				await threadsView.runAction(message.actionId, message.text);
 			},
-			dispose: () => vscode.Disposable.from(commentsProvider, onChange, onDidRevealComment, onReady).dispose(),
+			dispose: () => vscode.Disposable.from(threadsView, onChange, onDidRevealThread, onReady).dispose(),
 		};
 	}
 
@@ -1400,6 +1451,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 
 const markdownEditorConfigurationSettings: readonly string[] = [
 	'markdown.editor.highlightActiveBlock',
+	'markdown.editor.insertActions.enabled',
 	'markdown.editor.renderWhitespace',
 	'markdown.editor.zoom',
 	'markdown.preview.fontFamily',
@@ -1415,6 +1467,7 @@ export function getMarkdownEditorConfiguration(document: vscode.TextDocument, do
 	const { fontFamily, fontSize, lineHeight } = MarkdownPreviewConfiguration.getForResource(document.uri);
 	return {
 		highlightActiveBlock: config.get<boolean>('highlightActiveBlock', true),
+		insertActionsEnabled: config.get<boolean>('insertActions.enabled', true),
 		renderWhitespace: config.get<boolean>('renderWhitespace', false),
 		lineBreak: vsCodeLineBreak(document),
 		zoomPercent: clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT) + zoomDelta),
@@ -1447,6 +1500,7 @@ function codeBlockEditorDefinitionsEqual(
 			&& editor.selector.language === other.selector.language
 			&& editor.selector.languagePrefix === other.selector.languagePrefix
 			&& editor.source.kind === other.source.kind
+			&& codeBlockEditorInsertActionsEqual(editor.insertActions, other.insertActions)
 			&& (editor.source.kind !== 'static'
 				|| (other.source.kind === 'static' && resolvedCodeBlockEditorsEqual(editor.source.descriptor, other.source.descriptor)));
 	});

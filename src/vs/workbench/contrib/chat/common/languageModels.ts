@@ -383,7 +383,7 @@ export interface ILanguageModelChatMetadata {
  * Uses the declared context window, falling back to input/output budgets for legacy providers.
  * A configured input limit can reduce the effective window, but never exceed the declared maximum.
  */
-export function getModelContextWindowTotal(metadata: ILanguageModelChatMetadata, inputTokenLimit?: number): number {
+export function getModelContextWindowTotal(metadata: Pick<ILanguageModelChatMetadata, 'maxInputTokens' | 'maxOutputTokens' | 'maxContextWindowTokens'>, inputTokenLimit?: number): number {
 	const tokenBudget = (inputTokenLimit ?? metadata.maxInputTokens ?? 0) + (metadata.maxOutputTokens ?? 0);
 	if (metadata.maxContextWindowTokens === undefined) {
 		return tokenBudget;
@@ -664,6 +664,12 @@ export interface ILanguageModelsService {
 	getLanguageModelIds(): string[];
 
 	getVendors(): ILanguageModelProviderDescriptor[];
+
+	/**
+	 * The descriptor an extension contributes for `vendor`, also while its `when` clause hides the vendor from
+	 * {@link getVendors}.
+	 */
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined;
 
 	lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined;
 
@@ -1452,6 +1458,10 @@ export class LanguageModelsService implements ILanguageModelsService {
 				}
 				return whenClause ? this._contextKeyService.contextMatchesRules(whenClause) : false;
 			});
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this._vendors.get(vendor);
 	}
 
 	getLanguageModelIds(): string[] {
