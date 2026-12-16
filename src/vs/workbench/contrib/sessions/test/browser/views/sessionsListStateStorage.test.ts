@@ -18,10 +18,11 @@ suite('SessionsListStateStorage', () => {
 
 	test('reads saved collapse state, clears aliases on save, merges bulk saves, and removes empty storage', () => {
 		const storageService = store.add(new InMemoryStorageService());
-		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ modern: true, aliasA: true, untouched: false }), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify({ modern: true, aliasA: true, untouched: false, bad: 'value' }), StorageScope.PROFILE, StorageTarget.USER);
 		const stateStorage = new SessionsListStateStorage(storageService, sectionId => sectionId === 'current' ? ['aliasA'] : []);
 
 		const saved = stateStorage.getSavedCollapseState('modern');
+		const savedBad = stateStorage.getSavedCollapseState('bad');
 
 		stateStorage.saveSectionCollapseState('current', false);
 		const afterAliasCleanup = stateStorage.readSectionCollapseState();
@@ -32,8 +33,9 @@ suite('SessionsListStateStorage', () => {
 		stateStorage.writeSectionCollapseState({});
 		const afterClear = storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
 
-		assert.deepStrictEqual({ saved, afterAliasCleanup, afterBulkSave, afterClear }, {
+		assert.deepStrictEqual({ saved, savedBad, afterAliasCleanup, afterBulkSave, afterClear }, {
 			saved: true,
+			savedBad: undefined,
 			afterAliasCleanup: { untouched: false, modern: true, current: false },
 			afterBulkSave: { untouched: false, modern: true, current: false, newSection: true },
 			afterClear: undefined,

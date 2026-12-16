@@ -43,41 +43,15 @@ export class SessionsListStateStorage {
 	// -- Section collapse persistence --
 
 	getSavedCollapseState(sectionId: string): boolean | undefined {
-		const raw = this.storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state: Record<string, boolean> = JSON.parse(raw);
-				if (typeof state[sectionId] === 'boolean') {
-					return state[sectionId];
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return undefined;
+		return readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY)[sectionId];
 	}
 
 	readSectionCollapseState(): Record<string, boolean> {
-		const raw = this.storageService.get(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const parsed = JSON.parse(raw);
-				if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-					return parsed;
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return {};
+		return readStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY);
 	}
 
 	writeSectionCollapseState(state: Record<string, boolean>): void {
-		if (Object.keys(state).length === 0) {
-			this.storageService.remove(SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-		}
+		writeStoredBooleans(this.storageService, SECTION_COLLAPSE_STATE_KEY, state);
 	}
 
 	saveSectionCollapseState(sectionId: string, collapsed: boolean): void {
@@ -137,18 +111,7 @@ export class SessionsListStateStorage {
 	// -- Session group show more/show less persistence --
 
 	loadSessionGroupExpansion(): Map<string, boolean> {
-		const raw = this.storageService.get(SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state = JSON.parse(raw);
-				if (typeof state === 'object' && state !== null && !Array.isArray(state)) {
-					return new Map(Object.entries(state).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-				}
-			} catch {
-				// Ignore corrupt persisted state.
-			}
-		}
-		return new Map();
+		return new Map(Object.entries(readStoredBooleans(this.storageService, SESSION_GROUP_EXPANSION_STATE_KEY)));
 	}
 
 	/** Records the choice by merging into the stored state, so choices saved by other windows are kept. */
@@ -159,11 +122,7 @@ export class SessionsListStateStorage {
 	}
 
 	storeSessionGroupExpansion(state: ReadonlyMap<string, boolean>): void {
-		if (state.size === 0) {
-			this.storageService.remove(SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SESSION_GROUP_EXPANSION_STATE_KEY, JSON.stringify(Object.fromEntries(state)), StorageScope.PROFILE, StorageTarget.USER);
-		}
+		writeStoredBooleans(this.storageService, SESSION_GROUP_EXPANSION_STATE_KEY, Object.fromEntries(state));
 	}
 }
 
@@ -216,7 +175,7 @@ export function migrateCloudSandboxRepositorySections(storageService: IStorageSe
 				}
 			}
 			if (changed) {
-				storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
+				writeStoredBooleans(storageService, key, state);
 			}
 		}
 
@@ -273,7 +232,7 @@ export function adoptSectionState(storageService: IStorageService, formerId: str
 		if (!keepFormer) {
 			delete state[formerId];
 		}
-		storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
+		writeStoredBooleans(storageService, key, state);
 	}
 }
 
@@ -288,6 +247,14 @@ function readStoredBooleans(storageService: IStorageService, key: string): Recor
 		// Ignore corrupt persisted state.
 	}
 	return {};
+}
+
+function writeStoredBooleans(storageService: IStorageService, key: string, state: Record<string, boolean>): void {
+	if (Object.keys(state).length === 0) {
+		storageService.remove(key, StorageScope.PROFILE);
+	} else {
+		storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
+	}
 }
 
 /** Migrates persisted sessions list state at startup, before the list restores it. */
