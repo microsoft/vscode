@@ -118,6 +118,23 @@ export function getExactExpressionStartAndEnd(lineContent: string, looseStart: n
 		}
 	}
 
+	// Include a parenthesized group right before a member access, e.g. `(a).length`. Calls such as
+	// `foo(a).length` or `(foo()).length` are not included, to avoid evaluating side effects on hover.
+	if (matchingExpression && /^\??\./.test(matchingExpression) && lineContent[startOffset - 2] === ')') {
+		let groupStart = startOffset - 2;
+		for (let depth = 0; groupStart >= 0; groupStart--) {
+			depth += lineContent[groupStart] === ')' ? 1 : lineContent[groupStart] === '(' ? -1 : 0;
+			if (depth === 0) {
+				break;
+			}
+		}
+		const group = lineContent.substring(groupStart, startOffset - 1);
+		if (groupStart >= 0 && !/[\w\p{L})\]]$/u.test(lineContent.substring(0, groupStart).trimEnd()) && !/[\w\p{L})\]]\s*\(/u.test(group)) {
+			matchingExpression = group + matchingExpression;
+			startOffset = groupStart + 1;
+		}
+	}
+
 	// If there are non-word characters after the cursor, we want to truncate the expression then.
 	// For example in expression 'a.b.c.d', if the focus was under 'b', 'a.b' would be evaluated.
 	if (matchingExpression) {
