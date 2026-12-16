@@ -681,6 +681,18 @@ function confirmedReasonToDecisionSource(reason: ConfirmedReason, cancellationTo
 	}
 }
 
+/**
+ * Takes the feedback typed with a confirmation answer. It goes only with a
+ * person's answer, and only to a host that offered to take it.
+ */
+function takeConfirmationFeedback(invocation: ChatToolInvocation, toolCall: ToolCallState, decisionSource: AgentPermissionDecisionSource | undefined): string | undefined {
+	const userFeedback = decisionSource === 'human_response' && readToolCallMeta(toolCall)['vscode.assistedApprovalFeedbackAccepted']
+		? invocation.confirmationFeedback?.trim() || undefined
+		: undefined;
+	invocation.confirmationFeedback = undefined;
+	return userFeedback;
+}
+
 function getClientToolPreApproval(toolCall: ToolCallState): ConfirmedReason | undefined {
 	if (readToolCallMeta(toolCall).autoApproveBySetting === true) {
 		return { type: ToolConfirmKind.Setting, id: SessionConfigKey.AutoApprove };
@@ -3544,6 +3556,24 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 					if (request.toolCall.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME
 						&& readToolCallMeta(request.toolCall).toolSearchCandidates === undefined) {
+						// The host attaches the candidates only when the search runs,
+						// which is after any permission it needs (such as a managed
+						// approval), so that permission is answered without running.
+						if (request.toolCall.status === ToolCallStatus.PendingConfirmation) {
+							if (claimant) {
+								startedRequest = request;
+								unobservedTimer.clear();
+								this._requestToolSearchConfirmation(key, request, backendSession);
+							} else if (!unobservedTimer.value) {
+								const requestGeneration = generation;
+								unobservedTimer.value = disposableTimeout(() => {
+									if (requestGeneration === generation && !startedRequest) {
+										startedRequest = request;
+										this._rejectToolSearchConfirmation(request);
+									}
+								}, UNOBSERVED_CLIENT_TOOL_GRACE_MS);
+							}
+						}
 						return;
 					}
 					const execute = (context: IRenderedRequestClaim | undefined) => {
@@ -3591,6 +3621,45 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}));
 			}
 		}));
+	}
+
+	/**
+	 * Asks the user to approve a tool search the host has not run yet. Its
+	 * candidates arrive only after approval, when the host's ready action makes
+	 * the watcher run the search. The turn observer reports the answer through
+	 * the shared invocation's confirmation gate, and settles the prompt when the
+	 * call is approved or cancelled elsewhere.
+	 */
+	private _requestToolSearchConfirmation(key: string, request: ClientToolExecutionRequest, backendSession: URI): void {
+		const invocation = this._clientToolInvocations.get(key);
+		if (!invocation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		invocation.requestConfirmation(toolCallStateToPreparedInvocation(request.toolCall, backendSession, this._config.connectionAuthority, undefined, undefined, this._config.connection.resourceUris));
+		if (invocation.state.get().type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		this._signalToolConfirmation();
+	}
+
+	/**
+	 * Rejects a tool search permission that cannot be shown to the user. The
+	 * call cannot be completed instead: a managed approval stays pending until
+	 * it is answered.
+	 */
+	private _rejectToolSearchConfirmation(request: ClientToolExecutionRequest): void {
+		const toolCall = request.toolCall;
+		this._logService.warn(`[AgentHost] Rejecting tool search permission (callId=${toolCall.toolCallId}): no chat can show its confirmation`);
+		this._resolveToolCall(request.chat.toString(), request.turnId, toolCall.toolCallId, {
+			type: ActionType.ChatToolCallConfirmed,
+			turnId: request.turnId,
+			toolCallId: toolCall.toolCallId,
+			approved: false,
+			reason: ToolCallCancellationReason.Denied,
+			_meta: toAgentPermissionResponseMeta({ decisionSource: 'unattended_fallback' }),
+		});
 	}
 
 	private _isOwnedClientToolRequest(request: ObservedSessionInputRequest): request is ClientToolExecutionRequest {
@@ -4410,11 +4479,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			const decisionSource = confirmedReasonToDecisionSource(reason, cancellationToken);
-			// Feedback goes only with a person's answer, and only to a host that offered to take it.
-			const userFeedback = decisionSource === 'human_response' && readToolCallMeta(pendingCall)['vscode.assistedApprovalFeedbackAccepted']
-				? invocation.confirmationFeedback?.trim() || undefined
-				: undefined;
-			invocation.confirmationFeedback = undefined;
+			const userFeedback = takeConfirmationFeedback(invocation, pendingCall, decisionSource);
 			const responseMeta = toAgentPermissionResponseMeta({ decisionSource, sandboxPathGrantSaved, userFeedback });
 			this._logService.info(`[AgentHost] Tool confirmation: toolCallId=${toolCallId}, approved=${approved}, selectedOptionId=${selectedOption?.id}`);
 			const target = this._requireChatURI(chatURI, ActionType.ChatToolCallConfirmed);
@@ -5237,13 +5302,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * outcomes, so each is tracked separately.
 	 */
 	private _resolveToolCall(chatURI: string, turnId: string, toolCallId: string, action: ClientChatAction): void {
-		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${action.type}`;
-		if (this._resolvedToolCalls.has(key)) {
+		if (!this._markToolCallResolved(chatURI, turnId, toolCallId, action.type)) {
 			this._logService.trace(`[AgentHost] Tool call outcome was already dispatched: ${toolCallId} (${action.type})`);
 			return;
 		}
-		this._resolvedToolCalls.add(key);
 		this._dispatchAction(URI.parse(chatURI), action, chatURI);
+	}
+
+	/** Records a tool-call outcome so no observer dispatches it again. Returns `false` when it was already recorded. */
+	private _markToolCallResolved(chatURI: string, turnId: string, toolCallId: string, actionType: ClientChatAction['type']): boolean {
+		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${actionType}`;
+		if (this._resolvedToolCalls.has(key)) {
+			return false;
+		}
+		this._resolvedToolCalls.add(key);
+		return true;
 	}
 
 	private _forgetResolvedToolCall(toolCallKey: string): void {
@@ -5847,6 +5920,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const selectedOptionId = state.confirmed.type === ToolConfirmKind.UserAction ? state.confirmed.selectedButton : undefined;
 				const approved = state.confirmed.type !== ToolConfirmKind.UserAction
 					|| state.confirmed.selectedButtonKind !== ConfirmationOptionKind.Deny;
+				const decisionSource = confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken);
+				const responseMeta = toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, part$.read(undefined).toolCall, decisionSource) });
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, approved
 					? {
 						type: ActionType.ChatToolCallConfirmed,
@@ -5854,7 +5929,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: true,
 						confirmed: confirmedReasonToProtocol(state.confirmed),
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					}
 					: {
@@ -5863,7 +5938,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: false,
 						reason: ToolCallCancellationReason.Denied,
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					});
 			} else if (state.type === IChatToolInvocation.StateKind.Cancelled) {
@@ -5871,23 +5946,32 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				// protocol call already reached a terminal state the server
 				// drove it, so suppress the dispatch.
 				confirmationDispatched = true;
-				const status = part$.read(undefined).toolCall.status;
-				if (status === ToolCallStatus.Cancelled || status === ToolCallStatus.Completed) {
+				const toolCall = part$.read(undefined).toolCall;
+				if (toolCall.status === ToolCallStatus.Cancelled || toolCall.status === ToolCallStatus.Completed) {
 					return;
 				}
+				const decisionSource = confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken);
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, {
 					type: ActionType.ChatToolCallConfirmed,
 					turnId: opts.turnId,
 					toolCallId,
 					approved: false,
 					reason: ToolCallCancellationReason.Denied,
-					_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken) }),
+					_meta: toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, toolCall, decisionSource) }),
 				});
 			}
 		}));
 
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
+			// A tool search this client asked to approve may be approved by another client first. Settle the
+			// prompt with that approval, without answering the permission again from any observer of the call.
+			const remoteApproval = tc.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME ? getClientToolPreApproval(tc) : undefined;
+			if (remoteApproval && invocation.state.read(undefined).type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+				confirmationDispatched = true;
+				this._markToolCallResolved(opts.chatURI, opts.turnId, toolCallId, ActionType.ChatToolCallConfirmed);
+				IChatToolInvocation.confirmWith(invocation, remoteApproval);
+			}
 			const cancellation = tc.status === ToolCallStatus.Cancelled
 				? {
 					reason: tc.reason === ToolCallCancellationReason.Skipped ? ToolConfirmKind.Skipped : ToolConfirmKind.Denied,
