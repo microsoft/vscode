@@ -2809,6 +2809,14 @@ export class CopilotAgentSession extends Disposable {
 			this._logService,
 		);
 		this._onDidSessionProgress = options.onDidSessionProgress;
+		this._register(this._owner.onDidChange(({ previous }) => {
+			const chatUri = this._chatChannelUri.toString();
+			const sourceState = this._stateManager.getSessionState(previous.toString());
+			const sourceNextMeta = withCopilotChatUsageInfo(sourceState?._meta, chatUri, undefined);
+			if (sourceNextMeta !== sourceState?._meta) {
+				this._onDidSessionProgress.fire({ kind: 'action', resource: previous, action: { type: ActionType.SessionMetaChanged, _meta: sourceNextMeta } });
+			}
+		}));
 		this._pendingCanvasHandoff = options.canvasHandoff;
 		for (const instanceId of options.canvasHandoff?.pendingCloseInstanceIds ?? []) {
 			this._deferredCanvasCloseInstanceIds.add(instanceId);
@@ -16347,18 +16355,11 @@ export class CopilotAgentSession extends Disposable {
 				...(typeof e.data.toolDefinitionsTokens === 'number' ? { toolDefinitionsTokens: e.data.toolDefinitionsTokens } : {}),
 			};
 			const currentOwner = this._owner.get();
-			// Per-chat usage follows the chat, not the launch session.
-			if (!isEqual(currentOwner, this.launchOwner)) {
-				const sourceState = this._stateManager.getSessionState(this.launchOwner.toString());
-				const sourceNextMeta = withCopilotChatUsageInfo(sourceState?._meta, chatUri, undefined);
-				if (sourceNextMeta !== sourceState?._meta) {
-					this._onDidSessionProgress.fire({ kind: 'action', resource: this.launchOwner, action: { type: ActionType.SessionMetaChanged, _meta: sourceNextMeta } });
-				}
-			}
-			const targetState = this._stateManager.getSessionState(currentOwner.toString());
-			const targetNextMeta = withCopilotChatUsageInfo(targetState?._meta, chatUri, usageInfo);
-			if (targetNextMeta !== targetState?._meta) {
-				this._onDidSessionProgress.fire({ kind: 'action', resource: currentOwner, action: { type: ActionType.SessionMetaChanged, _meta: targetNextMeta } });
+			const sessionUri = currentOwner.toString();
+			const state = this._stateManager.getSessionState(sessionUri);
+			const nextMeta = withCopilotChatUsageInfo(state?._meta, chatUri, usageInfo);
+			if (nextMeta !== state?._meta) {
+				this._onDidSessionProgress.fire({ kind: 'action', resource: currentOwner, action: { type: ActionType.SessionMetaChanged, _meta: nextMeta } });
 			}
 		}));
 
