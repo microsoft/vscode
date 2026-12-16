@@ -22,6 +22,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { AgentSession, type IAgentCreateChatRequestOptions, type IAgentCreateSessionConfig, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agent.js';
 import { IAgentHostConnectionsService, type IAgentHostSessionResolutionPolicy, type IAgentHostSessionSchemeAlias } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostConnectionsService } from '../../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
@@ -2959,12 +2960,20 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		);
 	});
 
-	function createEagerCopilotConnection(): MockAgentConnection {
+	/** With `holdCatalog`, created sessions stay out of the catalog until `announceHeldSessions()`. */
+	function createEagerCopilotConnection(holdCatalog = false): MockAgentConnection & { announceHeldSessions(): void } {
 		const host = disposables.add(new class extends MockAgentConnection {
+			private readonly _heldSessions: IAgentSessionMetadata[] = [];
+			announceHeldSessions(): void {
+				for (const meta of this._heldSessions.splice(0)) {
+					this.addSession(meta);
+					fireSessionAdded(this, AgentSession.id(meta.session), { session: meta.session, provider: 'copilot', title: meta.summary });
+				}
+			}
 			override async createSession(config?: IAgentCreateSessionConfig): Promise<URI> {
 				const resource = await super.createSession(config);
 				const meta = createSession(AgentSession.id(resource), { session: resource, provider: 'copilot', summary: AgentSession.id(resource) });
-				this.addSession(meta);
+				this._heldSessions.push(meta);
 				this.setChannelState(resource, {
 					provider: 'copilot', title: meta.summary!, status: ProtocolSessionStatus.Idle,
 					lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
@@ -2974,7 +2983,9 @@ suite('RemoteAgentHostSessionsProvider', () => {
 						children: [{ type: CustomizationType.Agent, id: 'reviewer', name: 'Reviewer', uri: 'file:///host/reviewer.agent.md' }],
 					}],
 				});
-				fireSessionAdded(this, AgentSession.id(resource), { session: resource, provider: 'copilot', title: meta.summary });
+				if (!holdCatalog) {
+					this.announceHeldSessions();
+				}
 				return resource;
 			}
 		}());
@@ -3197,6 +3208,43 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			});
 		}));
 	}
+
+	test('a draft used by a peer before the host lists it keeps its Agent Merge state for the saved session', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const host = createEagerCopilotConnection(true);
+		const provider = createProvider(disposables, host, { sessionSchemeAlias: { ui: 'copilot', backend: 'ahp-session' } });
+		provider.setAuthenticationPending(false);
+		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), 'copilot');
+		await waitForSessionConfig(provider, draft, config => config?.values.mode === 'plan');
+		await timeout(0);
+		const backend = host.createdSessionUris[0];
+		const draftAgentMerge = provider.getAgentMergeClientStateObservable(draft.sessionId);
+		const draftReader = autorun(reader => draftAgentMerge.read(reader));
+		const chat = URI.parse('host-chat:/conversation/primary');
+		const summary = { resource: chat.toString(), title: 'Peer conversation', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(2000).toISOString() };
+		const backendState: SessionState = {
+			provider: 'copilot', title: 'Peer conversation', status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready, activeClients: [], defaultChat: chat.toString(), chats: [summary],
+		};
+		host.setChannelState(chat, createChatState(summary));
+		host.setChannelState(backend, backendState);
+		host.setChannelState(chat, { ...createChatState(summary), activeTurn: createActiveTurn('peer-turn', { text: 'Hello', origin: { kind: MessageKind.User } }, new Date(2000).toISOString()) });
+
+		provider.deleteNewSession(draft.sessionId);
+		host.announceHeldSessions();
+		await timeout(0);
+		const savedAgentMerge = provider.getAgentMergeClientStateObservable(draft.sessionId);
+		disposables.add(autorun(reader => savedAgentMerge.read(reader)));
+		draftReader.dispose();
+		await timeout(31_000);
+		host.setChannelState(backend, { ...backendState, config: { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.AgentMerge]: { enabled: true } } } });
+
+		assert.deepStrictEqual({
+			listed: provider.getSessions().map(session => session.resource.toString()),
+			disposed: host.disposedSessions,
+			retained: savedAgentMerge === draftAgentMerge,
+			enabled: savedAgentMerge.get()?.enabled,
+		}, { listed: [draft.resource.toString()], disposed: [], retained: true, enabled: true });
+	}));
 
 	test('createNewSession does not eagerly create the backend session in an untrusted folder', async () => {
 		const provider = createProvider(disposables, connection, { workspaceTrusted: false });
