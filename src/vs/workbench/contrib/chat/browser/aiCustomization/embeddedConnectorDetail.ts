@@ -112,6 +112,7 @@ export class EmbeddedConnectorDetail extends Disposable {
 					this.narrowLayoutUpdate.value = DOM.scheduleAtNextAnimationFrame(targetWindow, () => {
 						this.narrowLayout = narrow;
 						this.root.classList.toggle('narrow-layout', narrow);
+						this._onDidChangeContent.fire();
 					});
 				}
 			},

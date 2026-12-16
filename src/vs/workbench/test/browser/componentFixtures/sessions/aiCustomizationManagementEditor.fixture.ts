@@ -5445,7 +5445,7 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 			copilotConnectorsEnabled: true,
 			mcpSearchQuery: 'workiq',
 			openFirstItem: true,
-			openItemLabel: 'workiq-mail-mcp',
+			openItemLabel: 'Work IQ Mail',
 			width: 550,
 			height: 500,
 		}),

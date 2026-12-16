@@ -145,7 +145,7 @@ container.appendChild(scrollable.getDomNode());
 scrollable.scanDomNode(); // call after layout and content changes
 ```
 
-Check the surface with content that actually overflows. Verify that only the VS Code scrollbar appears and that wheel or trackpad input, thumb dragging, and [keyboard scrolling](../accessibility/SKILL.md#scrollable-regions) still work.
+Check the surface with content that actually overflows. Verify that only the VS Code scrollbar appears and that wheel or trackpad input, thumb dragging, and [keyboard scrolling](../accessibility/SKILL.md#scrollable-regions) still work. Rescan after DOM scrolling caused by focusing an offscreen control, and after deferred layout changes that affect the scroll extent.
 
 Keep scroll handlers lightweight: batch layout reads before writes, coalesce duplicate measurements, and skip unchanged CSSOM writes. Cache numeric values rather than comparing rounded style strings. Validate both unchanged scrolling and resizing that changes appearance without changing the item count.
 

@@ -6279,14 +6279,16 @@ export class AICustomizationManagementEditor extends EditorPane {
 			return;
 		}
 		const detailBody = $('.connector-detail-editor-container');
-		this.connectorDetailScrollable = this.editorDisposables.add(new DomScrollableElement(detailBody, {
+		const scrollable = this.connectorDetailScrollable = this.editorDisposables.add(new DomScrollableElement(detailBody, {
 			horizontal: ScrollbarVisibility.Hidden,
 			vertical: ScrollbarVisibility.Visible,
 			useShadows: false,
 		}));
-		const scrollableNode = this.connectorDetailScrollable.getDomNode();
+		const scrollableNode = scrollable.getDomNode();
 		scrollableNode.classList.add('connector-detail-editor-scrollable');
 		this.connectorDetailContainer.appendChild(scrollableNode);
+		// Focusing an offscreen link can scroll the DOM without moving the custom thumb.
+		this.editorDisposables.add(DOM.addDisposableListener(detailBody, DOM.EventType.SCROLL, () => scrollable.scanDomNode()));
 		const resizeObserver = this.editorDisposables.add(new DOM.DisposableResizeObserver(
 			'AICustomizationManagementEditor.connectorDetailScrollable',
 			() => this.scheduleDetailScrollableScan(this.connectorDetailScrollable, this.connectorDetailScrollUpdate),
