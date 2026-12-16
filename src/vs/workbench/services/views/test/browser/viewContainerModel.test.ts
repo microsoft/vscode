@@ -1000,6 +1000,23 @@ suite('ViewContainerModel', () => {
 		});
 	});
 
+	test('a view per workspace whose state the workspace never stored, as the window had its own state of the views, gets its default visibility as the window shares the state again, rather than the one of its own state', () => {
+		// Another window of the profile stored the view, which is per workspace, only for the profile, and the window has its own state as it is registered
+		storageService.store(getViewsStateStorageId('test.state'), JSON.stringify([{ id: 'workspaceView', isHidden: false }]), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ test: { global: [], workspace: {} } }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		// eslint-disable-next-line local/code-no-any-casts
+		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const testObject = viewDescriptorService.getViewContainerModel(container);
+		ViewsRegistry.registerViews([{ id: 'workspaceView', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true, workspace: true }], container);
+		const shown = () => testObject.visibleViewDescriptors.map(({ id }) => id);
+		testObject.setVisible('workspaceView', false);
+		const hidden = shown();
+
+		storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+
+		assert.deepStrictEqual({ hidden, shared: shown() }, { hidden: [], shared: ['workspaceView'] });
+	});
+
 	test('the collapsed state that a view gets as the window\'s own state of the views applies stays, also when a view pane container restores another one for it as other views show, as for a view that it merged', () => {
 		// eslint-disable-next-line local/code-no-any-casts
 		container = ViewContainerRegistry.registerViewContainer({ id: 'test', title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);

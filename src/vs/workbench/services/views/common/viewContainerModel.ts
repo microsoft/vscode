@@ -895,9 +895,11 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			this.viewDescriptorsState.setOtherStates(states, id => this.viewDescriptorItems.some(({ viewDescriptor }) => viewDescriptor.id === id));
 			const getStoredState = (viewDescriptor: IViewDescriptor): IViewDescriptorState => states.get(viewDescriptor.id)
 				?? { active: false, visibleGlobal: !viewDescriptor.hideByDefault, visibleWorkspace: !viewDescriptor.hideByDefault, collapsed: !!viewDescriptor.collapsed };
-			const isStoredVisible = (viewDescriptor: IViewDescriptor) => {
+			// A view whose stored state does not have whether it is visible, as it has the state of the other scope only, such as a view per
+			// workspace that the workspace never stored, gets its default, as when it is registered
+			const isStoredVisible = (viewDescriptor: IViewDescriptor): boolean => {
 				const storedState = getStoredState(viewDescriptor);
-				return viewDescriptor.workspace ? storedState.visibleWorkspace : storedState.visibleGlobal;
+				return (viewDescriptor.workspace ? storedState.visibleWorkspace : storedState.visibleGlobal) ?? !viewDescriptor.hideByDefault;
 			};
 			const applyCollapsedAndSize = () => {
 				for (const { viewDescriptor, state } of this.viewDescriptorItems) {
