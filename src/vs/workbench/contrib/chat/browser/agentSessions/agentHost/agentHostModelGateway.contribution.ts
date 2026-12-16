@@ -7,8 +7,7 @@ import { localize, localize2 } from '../../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
-import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { AgentHostByokDirectEndpointsSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostByokModelsEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -22,7 +21,7 @@ import { ModelGatewaysSettingId } from '../../../common/modelGateway.js';
 import { CHAT_CATEGORY } from '../../actions/chatActions.js';
 import { AgentHostModelSourceRegistrar } from './agentHostModelSourceRegistrar.js';
 
-const enabled = ContextKeyExpr.and(ChatContextKeys.enabled, ChatEntitlementContextKeys.clientByokEnabled, AGENT_HOST_ENABLED_CONTEXT_KEY, ContextKeyExpr.has(`config.${AgentHostByokDirectEndpointsSettingId}`));
+const enabled = ContextKeyExpr.and(ChatContextKeys.enabled, ChatEntitlementContextKeys.clientByokEnabled, AGENT_HOST_ENABLED_CONTEXT_KEY, ContextKeyExpr.has(`config.${AgentHostByokModelsEnabledSettingId}`));
 
 registerAction2(class ManageModelGateways extends Action2 {
 	constructor() {
@@ -42,24 +41,28 @@ registerAction2(class ManageModelGateways extends Action2 {
 		const registrar = getWorkbenchContribution<AgentHostModelSourceRegistrar>(AgentHostModelSourceRegistrar.ID);
 		const gateways = registrar.getGateways();
 		if (!gateways.length) {
-			await accessor.get(IPreferencesService).openUserSettings({ jsonEditor: true, revealSetting: { key: ModelGatewaysSettingId, edit: true } });
+			await accessor.get(IPreferencesService).openApplicationSettings({ jsonEditor: true, revealSetting: { key: ModelGatewaysSettingId, edit: true } });
 			return;
 		}
 		const quickInput = accessor.get(IQuickInputService);
 		const dialogs = accessor.get(IDialogService);
 		const remoteAuthority = accessor.get(IWorkbenchEnvironmentService).remoteAuthority;
 		const items = accessor.get(IAgentHostConnectionsService).connections.flatMap(({ connection, name, isAmbient, address }) => {
-			const kind = connection?.clientConnectionKind;
-			if (!connection || !kind || kind === AgentHostClientConnectionKind.Unknown || kind === AgentHostClientConnectionKind.DirectWebSocket
-				|| ((kind === AgentHostClientConnectionKind.MissionControl || kind === AgentHostClientConnectionKind.WebPubSub) && !connection.canSendModelSourceCredentials?.())) {
+			if (!connection) {
 				return [];
 			}
 			const host = (isAmbient ? remoteAuthority : address) ?? name;
 			return gateways.flatMap(gateway => {
 				const connected = registrar.isGatewayConnected(connection, gateway.name);
 				const item = { connection, host, gateway, description: host, detail: gateway.baseUrl };
-				const signIn = { ...item, disconnect: false, label: connected ? localize('gateway.reconnect', "Sign In Again to {0}", gateway.name) : localize('gateway.connect', "Sign In to {0}", gateway.name) };
-				return connected ? [signIn, { ...item, disconnect: true, label: localize('gateway.disconnect', "Disconnect {0}", gateway.name) }] : [signIn];
+				const actions = [];
+				if (registrar.canConnectGateway(connection)) {
+					actions.push({ ...item, disconnect: false, label: connected ? localize('gateway.reconnect', "Sign In Again to {0}", gateway.name) : localize('gateway.connect', "Sign In to {0}", gateway.name) });
+				}
+				if (connected) {
+					actions.push({ ...item, disconnect: true, label: localize('gateway.disconnect', "Disconnect {0}", gateway.name) });
+				}
+				return actions;
 			});
 		});
 		if (!items.length) {

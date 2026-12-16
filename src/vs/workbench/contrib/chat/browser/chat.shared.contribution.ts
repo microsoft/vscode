@@ -1657,7 +1657,7 @@ configurationRegistry.registerConfiguration({
 			ignoreSync: true,
 			disallowConfigurationDefault: true,
 			tags: ['experimental', 'advanced'],
-			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host. Requires `#{0}#`. Never include credentials here.", AgentHostByokDirectEndpointsSettingId),
+			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host for this window. The host calls the gateway directly. Requires `#{0}#`. Never include credentials here.", AgentHostByokModelsEnabledSettingId),
 			items: {
 				type: 'object',
 				required: ['name', 'baseUrl', 'wireApi', 'authentication', 'models'],
@@ -1670,7 +1670,7 @@ configurationRegistry.registerConfiguration({
 					authentication: {
 						type: 'object', additionalProperties: false, required: ['providerId', 'clientId', 'scopes'],
 						properties: {
-							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID or the ID of an installed authentication provider supporting the authorization server.") },
+							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID. Other providers must declare support for the authorization server and client ID using the proposed authIssuers API.") },
 							clientId: { type: 'string', minLength: 1 },
 							tenantId: { type: 'string', description: nls.localize('modelGateway.tenantId', "Tenant GUID for Microsoft Entra ID.") },
 							authorizationServer: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.issuer', "Issuer URL for other authentication providers.") },

@@ -23,10 +23,20 @@ export interface IModelGateway {
 }
 
 /** A gateway selection survives credential rotation but cannot silently switch accounts or audiences. */
-export function getModelGatewayGroup(gateway: IModelGateway, accountId: string): string {
+export function getModelGatewayGroup(gateway: IModelGateway, accountId: string, clientId: string): string {
+	const { wireApi, headers } = gateway.definition.models[0].endpoint;
+	const routing = Object.entries(headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 	const hash = new StringSHA1();
-	hash.update(JSON.stringify([gateway.name, gateway.baseUrl, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
+	// Removing a source affects every client. Only this contributing client owns this approval.
+	hash.update(JSON.stringify([clientId, gateway.name, gateway.baseUrl, wireApi, routing, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
 	return hash.digest();
+}
+
+function isEntraScope(scope: string): boolean {
+	if (/^api:\/\/[\w.-]+(?:\/[\w.-]+)+$/.test(scope)) {
+		return true;
+	}
+	return isPublicHttpsUrl(scope) && new URL(scope).pathname.length > 1;
 }
 
 /** Credentials are acquired in the workbench. Only the validated endpoint definition goes into shared host state. */
@@ -55,7 +65,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 		let issuer: string;
 		if (providerId === 'microsoft') {
 			if (authorizationServer !== undefined || typeof tenantId !== 'string' || !isUUID(tenantId) || !isUUID(clientId)
-				|| !scopes.every(scope => /^api:\/\/[\w.-]+\/[\w.-]+$/.test(scope))) {
+				|| !scopes.every(isEntraScope)) {
 				throw new Error(localize('modelGateway.entra', "Specify a Microsoft tenant ID, client ID and delegated API scopes such as api://<resource-app-id>/access_as_user."));
 			}
 			issuer = `https://login.microsoftonline.com/${tenantId}`;
