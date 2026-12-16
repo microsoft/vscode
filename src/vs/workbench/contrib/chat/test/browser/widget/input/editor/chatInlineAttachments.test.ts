@@ -109,7 +109,7 @@ suite('ChatInlineAttachments', () => {
 	 * does not.
 	 * @param showsSessionLinks Whether a widget can show the sessions that links in the input link to, as in the Agents window.
 	 */
-	function createInput(text: string, showsPills = true, renderEditor = false, showsSessionLinks = false, preview?: () => HTMLElement, previewHover?: IManagedHover): ITestInput {
+	function createInput(text: string, showsPills = true, renderEditor = false, showsSessionLinks = false, preview?: () => HTMLElement, previewHover?: IManagedHover, canOpen?: boolean): ITestInput {
 		const disposables = store.add(new DisposableStore());
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.InlineAttachmentsEnabled]: true });
 		const instantiationService = createCodeEditorServices(disposables, new ServiceCollection([IConfigurationService, configurationService]));
@@ -204,7 +204,7 @@ suite('ChatInlineAttachments', () => {
 				const element = dom.append(container, dom.$('span.chat-attached-context-attachment', undefined, attachment.name));
 				const onDidChangePreview = new Emitter<void>();
 				return {
-					element, supportsPreview: !!preview, getPreviewHoverContent: preview, previewHover,
+					element, canOpen, supportsPreview: !!preview, getPreviewHoverContent: preview, previewHover,
 					onDidChangePreview: onDidChangePreview.event, onDidDelete: Event.None, onDidOpen: Event.None,
 					dispose: () => { onDidChangePreview.fire(); onDidChangePreview.dispose(); element.remove(); },
 				};
@@ -483,6 +483,35 @@ suite('ChatInlineAttachments', () => {
 			clicks: click.callCount,
 			draft: input.state(),
 		}, { dismissedOnRefresh: true, opensActiveReference: true, clicks: 1, draft: before });
+	});
+
+	test('the pill right before the cursor shows its actions, as hovering it does', async () => {
+		const input = createInput('a  b', true, true);
+		input.editor.setPosition(new Position(1, 3));
+		input.attachments.addContext(file('x.ts'));
+		await settle();
+		const pill = input.editor.getDomNode()!.querySelector<HTMLElement>('.chat-inline-attachment .chat-attached-context-attachment')!;
+		const showsActions = () => pill.classList.contains('chat-attachment-show-actions');
+
+		input.editor.focus();
+		const beforeActivation = showsActions();
+		input.editor.trigger('keyboard', 'cursorLeft', {});
+		input.editor.trigger('keyboard', 'cursorRight', {});
+		const active = showsActions();
+		input.editor.trigger('keyboard', 'cursorRight', {});
+		assert.deepStrictEqual({ beforeActivation, active, caretAway: showsActions() }, { beforeActivation: false, active: true, caretAway: false });
+	});
+
+	test('a pasted image can be opened from the caret when its widget offers image preview', async () => {
+		const input = createInput('', true, true, false, undefined, undefined, true);
+		input.attachments.addContext({ kind: 'image', id: 'preview-image', name: 'Pasted Image', value: new Uint8Array([1]) });
+		await settle();
+		input.editor.setPosition(new Position(1, 1));
+		input.editor.trigger('keyboard', 'cursorRight', {});
+		const pill = input.editor.getDomNode()!.querySelector<HTMLElement>('.chat-inline-attachment .chat-attached-context-attachment')!;
+		let activations = 0;
+		store.add(dom.addDisposableListener(pill, 'click', () => activations++));
+		assert.deepStrictEqual({ active: input.isActive(), opened: input.controller.openActivePill(), activations }, { active: true, opened: true, activations: 1 });
 	});
 
 	test('the input owns one GitHub resolver across pill rerenders and warms only new arrivals', async () => {

@@ -215,6 +215,8 @@ export interface IDebugger {
 export interface IDebuggerMetadata {
 	label: string;
 	type: string;
+	/** Display name of the extension contributing this debugger. */
+	readonly extensionDisplayName: string;
 	strings?: { [key in DebuggerString]: string };
 	interestedInLanguage(languageId: string): boolean;
 }
@@ -1013,6 +1015,7 @@ export enum DebugConfigurationProviderTriggerKind {
 
 export interface IDebugConfigurationProvider {
 	readonly type: string;
+	readonly extensionId?: string;
 	readonly triggerKind: DebugConfigurationProviderTriggerKind;
 	resolveDebugConfiguration?(folderUri: uri | undefined, debugConfiguration: IConfig, token: CancellationToken): Promise<IConfig | null | undefined>;
 	resolveDebugConfigurationWithSubstitutedVariables?(folderUri: uri | undefined, debugConfiguration: IConfig, token: CancellationToken): Promise<IConfig | null | undefined>;
@@ -1042,13 +1045,13 @@ export interface IConfigurationManager {
 		type: string | undefined;
 	};
 
-	selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfigOptions?: { type?: string }): Promise<void>;
+	selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfigOptions?: { type?: string; extensionId?: string }): Promise<void>;
 
 	getLaunches(): ReadonlyArray<ILaunch>;
 	getLaunch(workspaceUri: uri | undefined): ILaunch | undefined;
 	getAllConfigurations(): { launch: ILaunch; name: string; presentation?: IConfigPresentation }[];
-	removeRecentDynamicConfigurations(name: string, type: string): void;
-	getRecentDynamicConfigurations(): { name: string; type: string }[];
+	removeRecentDynamicConfigurations(name: string, type: string, extensionId?: string): void;
+	getRecentDynamicConfigurations(): { name: string; type: string; extensionId?: string; extensionDisplayName?: string }[];
 
 	/**
 	 * Allows to register on change of selected debug configuration.
@@ -1061,7 +1064,7 @@ export interface IConfigurationManager {
 	readonly onDidChangeConfigurationProviders: Event<void>;
 
 	hasDebugConfigurationProvider(debugType: string, triggerKind?: DebugConfigurationProviderTriggerKind): boolean;
-	getDynamicProviders(): Promise<{ label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string } | undefined> }[]>;
+	getDynamicProviders(): Promise<{ label: string; type: string; extensionId?: string; extensionDisplayName?: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string; extensionId?: string } | undefined> }[]>;
 	getDynamicConfigurationsByType(type: string, token?: CancellationToken): Promise<{ launch: ILaunch; config: IConfig; label: string }[]>;
 
 	registerDebugConfigurationProvider(debugConfigurationProvider: IDebugConfigurationProvider): IDisposable;

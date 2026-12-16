@@ -46,10 +46,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 	private dropdownLabel: HTMLElement | undefined;
 	private dropdown!: ActionWidgetDropdown;
 	private currentStartAction: IAction | undefined;
-	private debugOptions: { label: string; handler: (() => Promise<boolean>); toolbarActions?: IAction[] }[] = [];
+	private debugOptions: { label: string; description?: string; handler: (() => Promise<boolean>); toolbarActions?: IAction[] }[] = [];
 	private toDispose: IDisposable[];
 	private selected = 0;
-	private providers: { label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig } | undefined> }[] = [];
+	private providers: { label: string; type: string; extensionId?: string; extensionDisplayName?: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; extensionId?: string } | undefined> }[] = [];
 
 	constructor(
 		private context: unknown,
@@ -210,10 +210,8 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 
 		const configManager = this.debugService.getConfigurationManager();
 		const updateDynamicConfigs = () => configManager.getDynamicProviders().then(providers => {
-			if (providers.length !== this.providers.length) {
-				this.providers = providers;
-				this.updateOptions();
-			}
+			this.providers = providers;
+			this.updateOptions();
 		});
 
 		this.toDispose.push(configManager.onDidChangeConfigurationProviders(updateDynamicConfigs));
@@ -287,6 +285,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			actions.push({
 				id: `debug.config.${i}`,
 				label: option.label,
+				description: option.description,
 				tooltip: option.label,
 				class: undefined,
 				enabled: true,
@@ -343,14 +342,15 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		});
 
 		// Only take 3 elements from the recent dynamic configurations to not clutter the dropdown
-		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type }) => {
+		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type, extensionId, extensionDisplayName }) => {
 			if (type === manager.selectedConfiguration.type && manager.selectedConfiguration.name === name) {
 				this.selected = this.debugOptions.length;
 			}
 			pushOption({
 				label: name,
+				description: extensionDisplayName,
 				handler: async () => {
-					await manager.selectConfiguration(undefined, name, undefined, { type });
+					await manager.selectConfiguration(undefined, name, undefined, { type, extensionId });
 					return true;
 				},
 				toolbarActions: [toAction({
@@ -369,10 +369,11 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		this.providers.forEach(p => {
 			pushOption({
 				label: `${p.label}...`,
+				description: p.extensionDisplayName,
 				handler: async () => {
 					const picked = await p.pick();
 					if (picked) {
-						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type });
+						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type, extensionId: picked.extensionId });
 						return true;
 					}
 					return false;

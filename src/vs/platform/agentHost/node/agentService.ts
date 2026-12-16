@@ -8377,6 +8377,7 @@ export class AgentService extends Disposable implements IAgentService {
 							source: URI.parse(resolvedSideChat.sourceChat),
 							turnId: resolvedSideChat.anchorTurnId ?? sideChat.turnId,
 							independentQueue: true,
+							deferRuntime: true,
 						},
 					}
 					: {

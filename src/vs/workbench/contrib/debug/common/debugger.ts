@@ -137,6 +137,11 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 		return this.debuggerContribution.type;
 	}
 
+	get extensionDisplayName(): string {
+		const extension = this.getMainExtensionDescriptor();
+		return extension.displayName || extension.name;
+	}
+
 	get variables(): { [key: string]: string } | undefined {
 		return this.debuggerContribution.variables;
 	}

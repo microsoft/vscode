@@ -148,7 +148,7 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		const request: ChatPhoneInputPresenterRequest = {
 			kind: 'delegates', modeDelegate: mode, modelDelegate: model,
 		};
-		return new MobileChatInputActionViewItem(action, mode, model, target => this.showCombinedModeAndModelSheet(target, request), () => this._phonePresenter.registerSessionModelPicker({
+		return new MobileChatInputActionViewItem(action, mode, model, target => this._phonePresenter.showCombinedModeAndModelSheet(target, request), () => this._phonePresenter.registerSessionModelPicker({
 			getSessionContext: () => this._getSessionContext(request),
 			modelDelegate: model,
 			selectModel: identifier => {

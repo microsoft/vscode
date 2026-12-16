@@ -23,7 +23,10 @@ const unusedHistoryEventTypes: ReadonlySet<string> = new Set(['system.message', 
 
 type ReadSessionEventPage = (cursor: string | undefined) => ReturnType<CopilotClient['rpc']['sessions']['readPersistedEvents']>;
 
-/** Yields journal pages in request order, with only events that reconstruction uses. */
+/**
+ * Yields journal pages in request order, with only events that reconstruction uses.
+ * Observes cancellation at page boundaries without aborting an in-flight read.
+ */
 export async function* readCopilotSessionEventPages(readPage: ReadSessionEventPage, token: CancellationToken): AsyncIterable<SessionEvent[]> {
 	const seenCursors = new Set<string>();
 	let cursor: string | undefined;
