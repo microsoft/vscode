@@ -831,8 +831,13 @@ export class ChatInlineAttachments extends Disposable {
 					? { data: { ...toAttachmentPillData(existing), text: data.text, refersToAttachment: true }, attachment }
 					: { data: { ...data, id: reference.id, reference, entry: moveFileVariableEntry(data.entry, e.getMovedResource, e.isReservedId) ?? data.entry }, attachment };
 			}
+			// The snapshot of an image is not the file that was moved, even when a reference to that file has its id.
+			const previous = attachment ?? data.entry;
+			if (previous.kind !== 'file' && previous.kind !== 'directory') {
+				return undefined;
+			}
 			// An attachment that went before its pill, which undo restores, is not among those that followed the move.
-			const movedSnapshot = moveFileVariableEntry(attachment ?? data.entry, e.getMovedResource, e.isReservedId);
+			const movedSnapshot = moveFileVariableEntry(previous, e.getMovedResource, e.isReservedId);
 			const id = e.renamed.get(data.id);
 			if (id === undefined && !movedSnapshot) {
 				return undefined;

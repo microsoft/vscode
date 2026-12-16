@@ -1319,4 +1319,31 @@ suite('ChatInlineAttachments', () => {
 			removed: { prompt: 'like ', attachments: ['file:///ws/c.ts'], input: 'like ', shownInline: false },
 		});
 	});
+
+	test('renaming a file that is referred to leaves the snapshot of its image for undo to restore', async () => {
+		const input = createInput('');
+		const [source, target] = [URI.file('/ws/logo.png'), URI.file('/ws/renamed.png')];
+		input.attachments.addContext({ kind: 'image', id: source.toString(), name: 'logo.png', value: new Uint8Array([1]) });
+		await settle();
+		const model = input.editor.getModel()!;
+		input.editor.pushUndoStop();
+		input.editor.executeEdits('test', [{ range: model.getFullModelRange(), text: '' }]);
+		await settle();
+		const removed = input.state().attachments;
+		// The prompt then refers to the file of the image, whose attachment has the id that the snapshot had.
+		input.attachments.addContext({ kind: 'file', id: source.toString(), name: 'file:logo.png', value: source, range: { start: 0, endExclusive: 14 } });
+
+		input.moveFile(source, target);
+		await settle();
+		const renamed = input.attachments.attachments.map(attachment => `${attachment.kind} ${attachment.id}`);
+		model.undo();
+		await settle();
+
+		assert.deepStrictEqual({ removed, renamed, restored: input.attachments.attachments.map(attachment => `${attachment.kind} ${attachment.id}`), shown: input.rendered.at(-1)?.kind }, {
+			removed: [],
+			renamed: ['file file:///ws/renamed.png'],
+			restored: ['file file:///ws/renamed.png', 'image file:///ws/logo.png'],
+			shown: 'image',
+		});
+	});
 });
