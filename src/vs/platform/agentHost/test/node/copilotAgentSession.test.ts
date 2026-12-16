@@ -83,6 +83,7 @@ import { chatReducer, sessionReducer } from '../../common/state/sessionReducers.
 import { BackgroundWorkKind, TerminalClaimKind, type BackgroundWork, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { canStopBackgroundWork, toStoppableBackgroundWorkMeta } from '../../common/meta/agentHostBackgroundWorkStopMeta.js';
 import { readCopilotShellAttachment, toCopilotBackgroundShellMeta } from '../../common/meta/copilotBackgroundWorkMeta.js';
+import { readCopilotChatContextUsage, withCopilotChatUsageInfo } from '../../common/meta/copilotd/copilotdMetadataReader.js';
 import { toAttachmentSourceUriMeta, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../common/streamingToolCallDisplay.js';
 import { CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, type Customization, type CustomizationEnablement, type McpServerCustomization } from '../../common/state/protocol/channels-session/state.js';
@@ -3574,6 +3575,29 @@ suite('CopilotAgentSession', () => {
 				launchOwner: first.toString(),
 				chats: [buildSubagentChatUri(second.toString(), 'tc-running')],
 			});
+		});
+
+		test('clears the previous owner\'s per-chat context usage when the chat moves while idle', async () => {
+			const first = AgentSession.uri('copilot', 'owner-first');
+			const second = AgentSession.uri('copilot', 'owner-second');
+			const owner = disposables.add(new TestChatOwnerRef(first));
+			const chatUri = buildDefaultChatUri(first);
+			const usage = { currentTokens: 120, tokenLimit: 1000, messagesLength: 3 };
+			const initialSessionMeta = withCopilotChatUsageInfo({ unrelated: true }, chatUri, usage);
+			assert.ok(initialSessionMeta);
+			const { signals } = await createAgentSession(disposables, { sessionUri: first, owner, initialSessionMeta });
+
+			owner.set(second);
+
+			assert.deepStrictEqual(signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.SessionMetaChanged ? [{
+				resource: signal.resource.toString(),
+				meta: signal.action._meta,
+				usage: readCopilotChatContextUsage({ _meta: signal.action._meta }, chatUri),
+			}] : []), [{
+				resource: first.toString(),
+				meta: { unrelated: true },
+				usage: undefined,
+			}]);
 		});
 
 		test('configures the running process for its launch owner until the relaunch, while per-turn identity follows the current owner', async () => {
