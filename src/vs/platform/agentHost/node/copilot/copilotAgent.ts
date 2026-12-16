@@ -6551,9 +6551,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (value && typeof value === 'object' && typeof value.id === 'string') {
 				const modelSelection: ModelSelection = { id: value.id };
 				if (value.config && typeof value.config === 'object') {
-					const config: Record<string, string> = {};
+					const config: NonNullable<ModelSelection['config']> = {};
 					for (const [key, configValue] of Object.entries(value.config)) {
-						if (typeof configValue === 'string') {
+						if (typeof configValue === 'string' || typeof configValue === 'number' || typeof configValue === 'boolean' || configValue === null) {
 							config[key] = configValue;
 						}
 					}
