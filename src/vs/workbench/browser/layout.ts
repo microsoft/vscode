@@ -1619,6 +1619,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const config = getZenModeConfiguration(this.configurationService);
 		const zenModeExitInfo = this.stateModel.getRuntimeValue(LayoutStateKeys.ZEN_MODE_EXIT_INFO);
 
+		if (restoring) {
+			// Older sessions only recorded whether Zen Mode turned centering on.
+			zenModeExitInfo.wasEditorCentered ??= !zenModeExitInfo.transitionedToCenteredEditorLayout && this.isMainEditorLayoutCentered();
+		}
+
 		// Zen Mode Active
 		if (this.isZenModeActive()) {
 
@@ -1626,7 +1631,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 			if (!restoring) {
 				zenModeExitInfo.transitionedToFullScreen = toggleMainWindowFullScreen;
-				zenModeExitInfo.transitionedToCenteredEditorLayout = !this.isMainEditorLayoutCentered() && config.centerLayout;
+				zenModeExitInfo.wasEditorCentered = this.isMainEditorLayoutCentered();
+				zenModeExitInfo.transitionedToCenteredEditorLayout = !zenModeExitInfo.wasEditorCentered && config.centerLayout;
+				zenModeExitInfo.centerLayoutChangedInZenMode = false;
 				zenModeExitInfo.handleNotificationsDoNotDisturbMode = this.notificationService.getFilter() === NotificationsFilter.OFF;
 				zenModeExitInfo.wasVisible.sideBar = this.isVisible(Parts.SIDEBAR_PART);
 				zenModeExitInfo.wasVisible.panel = this.isVisible(Parts.PANEL_PART);
@@ -1670,6 +1677,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				// Center Layout
 				if (e.affectsConfiguration(ZenModeSettings.CENTER_LAYOUT)) {
 					const zenModeCenterLayout = this.configurationService.getValue<boolean>(ZenModeSettings.CENTER_LAYOUT);
+					zenModeExitInfo.centerLayoutChangedInZenMode ||= zenModeCenterLayout !== this.isMainEditorLayoutCentered();
 					this.centerMainEditorLayout(zenModeCenterLayout, true);
 				}
 
@@ -1715,8 +1723,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.setActivityBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true));
 			this.setStatusBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true));
 
-			if (zenModeExitInfo.transitionedToCenteredEditorLayout) {
-				this.centerMainEditorLayout(false, true);
+			if (zenModeExitInfo.transitionedToCenteredEditorLayout || zenModeExitInfo.centerLayoutChangedInZenMode) {
+				this.centerMainEditorLayout(zenModeExitInfo.wasEditorCentered, true);
 			}
 
 			if (zenModeExitInfo.handleNotificationsDoNotDisturbMode) {
@@ -3958,7 +3966,9 @@ const LayoutStateKeys = {
 	// Zen Mode
 	ZEN_MODE_ACTIVE: new RuntimeStateKey<boolean>('zenMode.active', StorageScope.WORKSPACE, StorageTarget.MACHINE, false),
 	ZEN_MODE_EXIT_INFO: new RuntimeStateKey('zenMode.exitInfo', StorageScope.WORKSPACE, StorageTarget.MACHINE, {
+		wasEditorCentered: false,
 		transitionedToCenteredEditorLayout: false,
+		centerLayoutChangedInZenMode: false,
 		transitionedToFullScreen: false,
 		handleNotificationsDoNotDisturbMode: false,
 		wasVisible: {
