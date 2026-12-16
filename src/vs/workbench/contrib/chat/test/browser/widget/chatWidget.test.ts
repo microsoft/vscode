@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
@@ -3771,6 +3772,32 @@ suite('ChatWidget - acceptInput submission', () => {
 		await sent.complete(fixture.sent);
 		await steering;
 		assert.deepStrictEqual({ sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, , send] }) => send.metadata), editing }, { sends: [{ id: 'twice' }, { id: 'taken' }], editing: undefined });
+	});
+
+	test('a new suggested request is announced with its words, and its warning when it has one', () => {
+		const fixture = createSubmissionWidget();
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const domNode = mainWindow.document.body.appendChild(dom.$('div'));
+		domNode.appendChild(dom.$('input')).focus();
+		const aria = dom.$('.aria-container');
+		setARIAContainer(aria);
+		Object.defineProperties(fixture.widget, {
+			suggestedRequestService: { value: drafts },
+			scopedContextKeyService: { value: store.add(new MockContextKeyService()) },
+			viewModelDisposables: { value: store.add(new DisposableStore()) },
+			_visible: { value: observableValue('visible', true) },
+			domNode: { value: domNode },
+			onDidFocus: { value: Event.None },
+		});
+		const session = fixture.original.model.sessionResource;
+		(fixture.widget as unknown as { bindSuggestedRequests(viewModel: unknown, session: URI): void }).bindSuggestedRequests({ setSuggestedRequestSource: () => { }, model: { hasRequests: true } }, session);
+		const heard: string[] = [];
+		for (const draft of [{ id: 's1', text: 'Run only the parser tests' }, { id: 's2', text: 'Reply to Ana', warning: 'Relays someone else\'s instruction: check it before sending' }]) {
+			drafts.setSuggestedRequest({ ...draft, session, label: 'Suggested', createdAt: 0 });
+			heard.push(aria.textContent ?? '');
+		}
+		domNode.remove();
+		assert.deepStrictEqual(heard, ['Suggested draft available: Run only the parser tests', 'Suggested draft available: Reply to Ana. Relays someone else\'s instruction: check it before sending']);
 	});
 
 	test('a failed send does not report an accepted request', async () => {

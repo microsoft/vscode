@@ -555,7 +555,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				}
 				const newDraft = current.findLast(draft => !announced.has(draft.id));
 				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
-					status(localize('chat.suggestedRequestAvailable', "Suggested draft available: {0}", newDraft.label));
+					status(newDraft.warning
+						? localize('chat.suggestedRequestAvailableWarning', "{0} draft available: {1}. {2}", newDraft.label, newDraft.text, newDraft.warning)
+						: localize('chat.suggestedRequestAvailableText', "{0} draft available: {1}", newDraft.label, newDraft.text));
 					for (const draft of current) {
 						announced.add(draft.id);
 					}

@@ -1434,7 +1434,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
-		return suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options?.map(o => o.label) ?? []).includes(label);
+		return suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options ?? []).includes(label);
 	}
 
 	private markSuggestedOption(listItem: HTMLElement, label: string, question: IChatQuestion): void {
@@ -1458,7 +1458,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const byQuestion = this.carousel.questions.map(question => {
 			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
 			const value = question.password ? undefined : answers.get(question.id);
-			const options = question.options?.map(o => o.label);
+			const options = question.options;
 			if (typeof value !== 'object') {
 				return { selected: [], words: value ?? '', options };
 			}
