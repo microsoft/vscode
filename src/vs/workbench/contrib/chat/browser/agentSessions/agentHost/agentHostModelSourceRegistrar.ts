@@ -774,15 +774,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 		}
 		const { providerId, clientId, scopes, definition } = config;
-		const authorizationServer = URI.parse(config.authorizationServer);
-		if (await this._authenticationService.getOrActivateProviderIdForServer(authorizationServer) !== providerId) {
-			throw new Error(localize('modelGateway.provider', "No matching authentication provider is available for this gateway's authorization server."));
-		}
+		const options = { clientId, authorizationServer: URI.parse(config.authorizationServer) };
 		checkCurrent();
-		const options = { clientId, authorizationServer };
-		const existing = previous ? [] : await this._authenticationService.getSessions(providerId, scopes, { ...options, silent: true }, true);
+		// getSessions activates the configured provider and checks its issuer, including before explicit reauthentication.
+		const existing = await this._requestGatewaySession(previous?.gateway, () => this._authenticationService.getSessions(providerId, scopes, { ...options, silent: true }, true));
 		checkCurrent();
-		const session = existing.length === 1 && sessionCredential(existing[0]) && scopes.every(scope => existing[0].scopes.includes(scope))
+		const session = !previous && existing.length === 1 && sessionCredential(existing[0]) && scopes.every(scope => existing[0].scopes.includes(scope))
 			? existing[0] : await this._requestGatewaySession(previous?.gateway, () => this._authenticationService.createSession(providerId, scopes, { ...options, activateImmediate: true }));
 		const credential = sessionCredential(session);
 		if (!credential?.expiresIn || !session.account.id || !scopes.every(scope => session.scopes.includes(scope))) {
@@ -915,7 +912,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				this._gateways.delete(connection);
 			}
 			if (!live.has(connection) && infos.some(info => !info.connection && info.authority === registrar.authority)) {
-				registrar.pause();
+				registrar.pause('offline');
 			} else if (!live.has(connection)) {
 				this._connections.deleteAndDispose(connection);
 				for (const gateway of gateways?.values() ?? []) {
@@ -936,9 +933,10 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			if (relayed) {
 				this._watchRelayCapability(connection);
 			}
+			const available = connection.connectionAvailable?.get() !== false;
 			// A relay sees what passes through it unless the key is sealed, and an unknown connection may be one.
 			if (!canSendCredentials(connection)) {
-				this._connections.get(connection)?.pause();
+				this._connections.get(connection)?.pause(available ? 'unsealed' : 'offline');
 				continue;
 			}
 			let registrar = this._connections.get(connection);
@@ -951,8 +949,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				}, this._logService);
 				this._connections.set(connection, registrar);
 			}
-			if (connection.connectionAvailable?.get() === false) {
-				registrar.pause();
+			if (!available) {
+				registrar.pause('offline');
 				continue;
 			}
 			const isLocal = kind === AgentHostClientConnectionKind.Local;
@@ -1108,11 +1106,17 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 					return { token: initial.token, expiresIn };
 				}
 			}
-			const { account, config: { providerId, clientId, authorizationServer, scopes } } = source.gateway;
-			const sessions = await this._requestGatewaySession(source.gateway, () => this._authenticationService.getSessions(providerId, scopes, { account, clientId, authorizationServer: URI.parse(authorizationServer), silent: true }, true));
-			const session = sessions.find(candidate => candidate.id === source.gateway?.sessionId && candidate.account.id === account.id && scopes.every(scope => candidate.scopes.includes(scope)));
+			const gateway = source.gateway;
+			const { account, config: { providerId, clientId, authorizationServer, scopes } } = gateway;
+			const sessions = await this._requestGatewaySession(gateway, () => this._authenticationService.getSessions(providerId, scopes, { account, clientId, authorizationServer: URI.parse(authorizationServer), silent: true }, true));
+			// A provider may have removed the old session in a separate event during this lookup.
+			const matches = sessions.filter(candidate => (gateway.sessionId === undefined || candidate.id === gateway.sessionId)
+				&& candidate.account.id === account.id && scopes.every(scope => candidate.scopes.includes(scope)));
+			const session = matches.length === 1 ? matches[0] : undefined;
 			const credential = session && sessionCredential(session);
-			if (!credential) {
+			if (session && credential) {
+				gateway.sessionId = session.id;
+			} else {
 				this._logService.warn('[AgentHostModelSourceRegistrar] Model gateway sign-in unavailable. The current lease will expire unless renewed.');
 			}
 			return credential;
@@ -1198,7 +1202,7 @@ const byokModelSourceFormat: IModelSourceFormat<IByokModelSource> = {
 
 /** The BYOK model sources and credential deliveries of this window on one agent host connection. */
 class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<IByokModelSource> {
-	private _paused = false;
+	private _paused: 'offline' | 'unsealed' | undefined;
 	private readonly _withdrawals = new Map<string, { provider: string; definitionKey: string; until?: number }>();
 	private readonly _rearm = new Set<string>();
 
@@ -1232,10 +1236,12 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 		}
 	}
 
-	pause(): void {
-		this._paused = true;
-		for (const withdrawal of this._withdrawals.values()) {
-			withdrawal.until = undefined;
+	pause(reason: 'offline' | 'unsealed'): void {
+		this._paused = reason;
+		if (reason === 'offline') {
+			for (const withdrawal of this._withdrawals.values()) {
+				withdrawal.until = undefined;
+			}
 		}
 		this._delivering.clear();
 		this._renewals.clearAndDisposeAll();
@@ -1245,7 +1251,7 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	resume(update: IConnectionModelSourceUpdate<IByokModelSource>): void {
 		if (this._paused) {
 			this._resetContributions();
-			this._paused = false;
+			this._paused = undefined;
 		}
 		this.update(update);
 	}
@@ -1313,7 +1319,8 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	}
 
 	protected override _onDidSync(desired: ReadonlyMap<string, IDesiredModelSource<IByokModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
-		if (!this._paused) {
+		// Withdrawals carry no credentials and must revoke existing leases even on an unsealed relay.
+		if (this._paused !== 'offline') {
 			for (const [id, withdrawal] of this._withdrawals) {
 				const existing = current.get(id);
 				withdrawal.until ??= Date.now() + 60_000;
