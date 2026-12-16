@@ -684,9 +684,12 @@ suite('chatSessionObserver', () => {
 		send();
 		await tab('r3');
 		const editing = drafts.editingSuggestedRequest(session);
+		const unshown = URI.parse('agent-host-copilot:/unshown');
+		drafts.setSuggestedRequest({ id: 's2', session: unshown, text: 'Lint the docs', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s2');
 		configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === NextActionPredictionEnabledSettingId, affectedKeys: new Set([NextActionPredictionEnabledSettingId]), change: { keys: [NextActionPredictionEnabledSettingId], overrides: [] }, source: ConfigurationTarget.USER });
 		send();
-		assert.deepStrictEqual({ rejected: states.filter(s => s.state === 'rejected'), editing, sent: submissions.map(s => s.fromSuggestion?.id) }, { rejected: [], editing: undefined, sent: ['r1', undefined, undefined] });
+		assert.deepStrictEqual({ rejected: states.filter(s => s.state === 'rejected'), editing, unshown: drafts.editingSuggestedRequest(unshown), sent: submissions.map(s => s.fromSuggestion?.id) }, { rejected: [], editing: undefined, unshown: undefined, sent: ['r1', undefined, undefined] });
 	});
 
 	test('input suggestions: an untaken send never goes with the reply, even exactly its words', () => {

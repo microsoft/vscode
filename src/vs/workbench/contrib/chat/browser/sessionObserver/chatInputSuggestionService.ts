@@ -215,6 +215,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				&& (configurationService.getValue(NextActionPredictionEnabledSettingId) !== true || configurationService.getValue(ChatAIDisabledSettingId) === true)) {
 				this.taken.clear();
 				this.restoring.clear();
+				// Also the steer of a chat no window shows any more.
+				for (const steer of this.suggestedRequests.editingSuggestedRequests()) {
+					this.suggestedRequests.resolveSuggestedRequest(steer.id, 'expired', { reason: 'withdrawn' });
+				}
 				for (const session of new ResourceSet([...this.entries.keys(), ...this.answerSurfaces.keys()])) {
 					this.answerSurfaces.get(session)?.forEach(surface => surface.shown = surface.taken = undefined);
 					this.setSuggestion(session, undefined);

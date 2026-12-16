@@ -87,6 +87,10 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 		return this.editing.get(session);
 	}
 
+	editingSuggestedRequests(): readonly IChatSuggestedRequest[] {
+		return [...this.editing.values()];
+	}
+
 	endTakes(session: URI): void {
 		const held = this.editing.get(session);
 		if (held) {

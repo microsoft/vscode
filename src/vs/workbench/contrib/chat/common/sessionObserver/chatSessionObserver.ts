@@ -184,6 +184,8 @@ export interface IChatSuggestedRequestService {
 	takeForEditing(id: string): IChatSuggestedRequest | undefined;
 	/** The suggested request the session is editing, until a send from any of its inputs or a newer take. */
 	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined;
+	/** The suggested requests every session is editing. */
+	editingSuggestedRequests(): readonly IChatSuggestedRequest[];
 	/** Ends, without credit, what the session's inputs took, as a command does that sends the input to another chat. */
 	endTakes(session: URI): void;
 	readonly onDidEndTakes: Event<URI>;
