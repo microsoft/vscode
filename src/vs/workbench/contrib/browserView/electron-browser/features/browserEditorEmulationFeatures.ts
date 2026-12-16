@@ -508,7 +508,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 
 	/**
 	 * Toggle the toolbar. Entering toolbar mode engages device emulation
-	 * (responsive viewport, default device); exiting disables it.
+	 * (responsive viewport, default device); exiting disables it and clears the color scheme override.
 	 */
 	setVisible(visible: boolean): void {
 		if (visible === this._toolbar.isVisible) {
@@ -523,6 +523,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 			this._setToolbarVisible(true);
 		} else {
 			void model?.setDevice(undefined);
+			void model?.setColorScheme(undefined);
 			this._setToolbarVisible(false);
 		}
 	}
@@ -590,8 +591,11 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		return this.editor.model?.colorScheme;
 	}
 
-	/** Override the tab's color scheme, or follow the view's default again when `undefined`. */
+	/** Override the tab's color scheme, or follow the view's default again when `undefined`. Engages emulation if not already active. */
 	setColorScheme(scheme: 'light' | 'dark' | undefined): void {
+		if (scheme) {
+			this.setVisible(true);
+		}
 		void this.editor.model?.setColorScheme(scheme);
 	}
 
