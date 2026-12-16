@@ -79,8 +79,11 @@ export async function awaitStatsForSession(model: IChatModel): Promise<IChatSess
 		return undefined;
 	}
 
-	await Promise.all(model.editingSession.entries.get().map(entry => entry.getDiffInfo?.()));
-	if (!model.editingSession) {
+	const resolved = await Promise.all(model.editingSession.entries.get().map(async entry => {
+		await entry.getDiffInfo?.();
+		return entry.updateSessionDiffStats?.();
+	}));
+	if (!model.editingSession || resolved.includes(false)) {
 		return undefined;
 	}
 
@@ -99,12 +102,15 @@ export function getStatsForSession(model: IChatModel): IChatSessionStats | undef
 
 	const diffs = model.editingSession.entries.get();
 	const reduceResult = diffs.reduce((acc, diff) => {
-		if (diff.state.get() === ModifiedFileEntryState.Rejected) {
+		const stats = diff.sessionDiffStats;
+		// Rejecting the last pending hunk can leave earlier kept edits in the file.
+		const unchanged = stats ? stats.added === 0 && stats.removed === 0 : diff.state.get() === ModifiedFileEntryState.Rejected;
+		if (unchanged) {
 			return acc;
 		}
 		acc.fileUris.add(diff.originalURI);
-		acc.added += diff.linesAdded?.get() ?? 0;
-		acc.removed += diff.linesRemoved?.get() ?? 0;
+		acc.added += stats?.added ?? diff.linesAdded?.get() ?? 0;
+		acc.removed += stats?.removed ?? diff.linesRemoved?.get() ?? 0;
 		return acc;
 	}, { fileUris: new ResourceSet(), added: 0, removed: 0 });
 
