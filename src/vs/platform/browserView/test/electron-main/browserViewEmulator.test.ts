@@ -10,6 +10,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
+import type { BrowserViewColorScheme } from '../../common/browserView.js';
 import type { BrowserView } from '../../electron-main/browserView.js';
 import type { BrowserViewDebugger, CDPCommandInterceptor } from '../../electron-main/browserViewDebugger.js';
 import { BrowserViewEmulator } from '../../electron-main/browserViewEmulator.js';
@@ -20,7 +21,7 @@ const CUSTOM_UA = 'Mozilla/5.0 Chrome/150.0.0.0 Safari/537.36';
 suite('BrowserViewEmulator', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createEmulator() {
+	function createEmulator(viewColorScheme?: BrowserViewColorScheme) {
 		let userAgent = DEFAULT_UA;
 		let url = '';
 		const webContentsEvents = new EventEmitter<Record<string, []>>();
@@ -54,7 +55,7 @@ suite('BrowserViewEmulator', () => {
 		});
 		const onDidChange = disposables.add(new Emitter<void>());
 		const nativeColorScheme = { shouldUseDarkColors: false, onDidChange: onDidChange.event };
-		const emulator = disposables.add(new BrowserViewEmulator(browser, new NullLogService(), nativeColorScheme));
+		const emulator = disposables.add(new BrowserViewEmulator(browser, new NullLogService(), viewColorScheme, nativeColorScheme));
 		return {
 			emulator,
 			getUserAgent: () => userAgent,
@@ -94,21 +95,21 @@ suite('BrowserViewEmulator', () => {
 		assert.deepStrictEqual(seen, [CUSTOM_UA, 'Mobile UA', CUSTOM_UA, DEFAULT_UA]);
 	});
 
-	test('an override wins over the default, and media is only sent when it differs from the native theme', async () => {
+	test('an override wins over the window scheme, and media is only sent when it differs from the native theme', async () => {
 		const { emulator, commands, navigate, setNativeDark } = createEmulator();
 		const changes: ('light' | 'dark' | undefined)[] = [];
 		disposables.add(emulator.onDidChangeColorScheme(scheme => changes.push(scheme)));
 
-		emulator.setDefaultColorScheme('dark');
+		emulator.setWindowColorScheme('dark', false);
 		navigate();
 		await emulator.setColorScheme('light');
 		const sentAfterOverride = commands.length;
 		await emulator.setColorScheme('light');
-		emulator.setDefaultColorScheme(undefined);
+		emulator.setWindowColorScheme(undefined, false);
 		await emulator.setColorScheme(undefined);
 		setNativeDark(true);
 		navigate();
-		emulator.setDefaultColorScheme('light');
+		emulator.setWindowColorScheme('light', false);
 		await Promise.resolve();
 
 		assert.deepStrictEqual({ changes, override: emulator.colorScheme, sentAfterOverride, commands }, {
@@ -121,6 +122,19 @@ suite('BrowserViewEmulator', () => {
 				{ method: 'Emulation.setEmulatedMedia', params: { media: '', features: [{ name: 'prefers-color-scheme', value: 'light' }] } },
 			],
 		});
+	});
+
+	test('the view scheme replaces the window scheme, and theme follows the window color theme', async () => {
+		const { emulator, navigate, mediaCommands } = createEmulator('theme');
+		navigate();
+		emulator.setWindowColorScheme('light', true);
+		emulator.setWindowColorScheme('light', false);
+		await Promise.resolve();
+
+		assert.deepStrictEqual(mediaCommands(), [
+			{ media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
+			{ media: '', features: [] },
+		]);
 	});
 
 	test('combines mobile pointer and external media with the view color scheme', async () => {

@@ -5,7 +5,7 @@
 
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { IBrowserDeviceProfile } from '../common/browserView.js';
+import { BrowserViewColorScheme, IBrowserDeviceProfile, resolveBrowserViewColorScheme } from '../common/browserView.js';
 import { ILogService } from '../../log/common/log.js';
 import type { BrowserView } from './browserView.js';
 import { ICDPConnection } from '../common/cdp/types.js';
@@ -26,7 +26,8 @@ interface IEmulatedMedia {
 export class BrowserViewEmulator extends Disposable {
 
 	private _device: IBrowserDeviceProfile | undefined;
-	private _defaultColorScheme: 'light' | 'dark' | undefined;
+	private _windowColorScheme: BrowserViewColorScheme | undefined;
+	private _isDarkColorTheme = false;
 	private _colorSchemeOverride: 'light' | 'dark' | undefined;
 	private _externalMedia: IEmulatedMedia = {};
 	private _hasEmulatedMedia = false;
@@ -45,6 +46,8 @@ export class BrowserViewEmulator extends Disposable {
 	constructor(
 		private readonly browser: BrowserView,
 		private readonly logService: ILogService,
+		/** Replaces the window's color scheme for this view. */
+		private readonly _viewColorScheme: BrowserViewColorScheme | undefined,
 		private readonly _nativeColorScheme: { readonly shouldUseDarkColors: boolean; readonly onDidChange: Event<void> },
 	) {
 		super();
@@ -71,9 +74,10 @@ export class BrowserViewEmulator extends Disposable {
 		return this._colorSchemeOverride;
 	}
 
-	/** Sets the scheme this view reports when it has no override; `undefined` follows the native theme. */
-	setDefaultColorScheme(scheme: 'light' | 'dark' | undefined): void {
-		this._defaultColorScheme = scheme;
+	/** Sets the window's color scheme and whether its color theme is dark, which the view follows unless it has its own scheme or an override. */
+	setWindowColorScheme(scheme: BrowserViewColorScheme | undefined, isDarkColorTheme: boolean): void {
+		this._windowColorScheme = scheme;
+		this._isDarkColorTheme = isDarkColorTheme;
 		this._refreshMedia();
 	}
 
@@ -230,7 +234,7 @@ export class BrowserViewEmulator extends Disposable {
 		if (this._device) {
 			features.set('pointer', this._device.mobile ? 'coarse' : 'fine');
 		}
-		const scheme = this._colorSchemeOverride ?? this._defaultColorScheme;
+		const scheme = this._colorSchemeOverride ?? resolveBrowserViewColorScheme(this._viewColorScheme ?? this._windowColorScheme, this._isDarkColorTheme);
 		if (scheme && (scheme === 'dark') !== this._nativeColorScheme.shouldUseDarkColors) {
 			features.set('prefers-color-scheme', scheme);
 		}

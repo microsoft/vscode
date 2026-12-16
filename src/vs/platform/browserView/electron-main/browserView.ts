@@ -53,8 +53,6 @@ export class BrowserView extends Disposable {
 	private readonly _dialogProbeToken = randomUUID();
 	private readonly _faviconRequestCache = new Map<string, Promise<string>>();
 	presentation = BrowserViewPresentation.Listed;
-	/** The color scheme this view was created with, which replaces the window's. */
-	defaultColorScheme: BrowserViewColorScheme | undefined;
 
 	private _lastScreenshot: VSBuffer | undefined = undefined;
 	private readonly _favicon: BrowserViewFavicon;
@@ -155,6 +153,7 @@ export class BrowserView extends Disposable {
 		owner: IBrowserViewOwner,
 		public readonly associatedResource: URI | undefined,
 		public readonly session: BrowserSession,
+		colorScheme: BrowserViewColorScheme | undefined,
 		private readonly _createChildView: (owner: IBrowserViewOwner, url: string, electronOptions: Electron.WebContentsViewConstructorOptions | undefined, editorOptions: IBrowserViewEditorOpenOptions) => BrowserView,
 		openContextMenu: (view: BrowserView, params: Electron.ContextMenuParams) => void,
 		options: Electron.WebContentsViewConstructorOptions | undefined,
@@ -280,7 +279,7 @@ export class BrowserView extends Disposable {
 		this.debugger = new BrowserViewDebugger(this);
 		this._registerRenderThrottling();
 		this._registerDialogs();
-		this.emulator = this._register(new BrowserViewEmulator(this, this.logService, nativeColorScheme));
+		this.emulator = this._register(new BrowserViewEmulator(this, this.logService, colorScheme, nativeColorScheme));
 		this.inspector = this._register(new BrowserViewInspector(this));
 
 		this._register(this.session.permissions.onDidRequestPermission(e => {
