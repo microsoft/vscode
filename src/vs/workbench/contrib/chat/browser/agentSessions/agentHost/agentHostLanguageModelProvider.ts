@@ -15,6 +15,7 @@ import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHos
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../../../../../platform/agentHost/common/localModel.js';
+import { isModelHidden } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { readLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { ConfigPropertySchema, ConfigSchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, isAgentModelFusion, readAgentModelFusionInlineChatTier, readAgentModelPricingMeta, type IAgentModelAutoTierPromotion, type IAgentModelAutoTiersMeta } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
@@ -161,7 +162,8 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		const hostModelIds = new Set(this._models.map(model => model.id));
 		const additionalModels = new Map(this._additionalModels.map(model => [model.id, model]));
 		return [...this._models, ...this._additionalModels.filter(model => !hostModelIds.has(model.id))]
-			.filter(m => m.policyState !== 'disabled')
+			// Models marked hidden (`_meta['x-isHidden']`), such as utility models, aren't offered in pickers.
+			.filter(m => m.policyState !== 'disabled' && !isModelHidden(m))
 			.map(m => {
 				const modelGroup = this._modelGroupFor(m);
 				const additional = additionalModels.get(m.id);

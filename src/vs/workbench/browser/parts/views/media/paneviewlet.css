@@ -3,16 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-.monaco-pane-view .split-view-view:first-of-type > .pane > .pane-header {
-	border-top: none !important; /* less clutter: do not show any border for first views in a pane */
+.monaco-pane-view .split-view-view:first-of-type > .pane > .pane-header::before,
+.monaco-pane-view .pane.horizontal > .pane-header::before {
+	display: none;
 }
 
 .monaco-pane-view .split-view-view:first-of-type > .pane {
 	border-left: none !important; /* less clutter: do not show any border for first views in a pane */
 }
 
-.monaco-pane-view .pane > .pane-header {
+/* The sash covers the top of the centered button. Keep the last row clickable per label, including split buttons. */
+.monaco-workbench:not(.modern-ui) .monaco-pane-view .split-view-view:not(:first-of-type) > .pane.vertical > .pane-header > .actions .action-label:is(.codicon, .icon) {
 	position: relative;
+
+	&::after {
+		content: "";
+		position: absolute;
+		inset: 100% 0 auto;
+		height: 1px;
+	}
 }
 
 .monaco-pane-view .pane > .pane-header.not-collapsible .twisty-container {

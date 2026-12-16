@@ -21,7 +21,7 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex};
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -48,7 +48,6 @@ use super::agent_host_registry::{
 	self, AgentHostEndpointAddress, AgentHostEndpointIdentity, AgentHostEndpointMetadata,
 	AgentHostServerType, AGENT_HOST_PROTOCOL_VERSION,
 };
-use super::agent_host_wake;
 use super::idle_timeout;
 use super::paths::{get_server_folder_name, SERVER_FOLDER_NAME};
 use super::shutdown_signal::ShutdownSignal;
@@ -147,10 +146,6 @@ pub struct AgentHostConfig {
 	/// Whether the agent host forwards what clients offer to the processes
 	/// it starts, see `code agent host --client-forwarding`.
 	pub client_forwarding: bool,
-	/// Directory in which each running server is marked for supervisors that
-	/// share its server data directory; see
-	/// [`agent_host_wake::any_backend_running`]. `None` doesn't mark it.
-	pub backend_marker_dir: Option<PathBuf>,
 }
 
 /// State of the running VS Code server process. The process itself is
@@ -167,28 +162,6 @@ struct RunningServer {
 	kill: oneshot::Sender<Duration>,
 }
 
-/// The process exit signal and its activity hold. A wake observer retains
-/// this hold through its post-exit read before handing off to pending work.
-#[derive(Clone)]
-pub(super) struct BackendLifetime {
-	exited: Barrier<()>,
-	_activity: Option<Arc<idle_timeout::ClientGuard>>,
-}
-
-impl BackendLifetime {
-	pub(super) async fn wait_for_exit(&mut self) {
-		if !self.exited.is_open() {
-			let _ = self.exited.wait().await;
-		}
-	}
-}
-
-#[derive(Default)]
-struct BackendLifetimes {
-	current: Option<BackendLifetime>,
-	observer: Option<mpsc::UnboundedSender<BackendLifetime>>,
-}
-
 /// Manages the VS Code server lifecycle: on-demand start, auto-restart
 /// after idle shutdown, and background update checking.
 pub struct AgentHostManager {
@@ -202,9 +175,6 @@ pub struct AgentHostManager {
 	starting: Mutex<()>,
 	/// The currently running server, if any.
 	running: Mutex<Option<RunningServer>>,
-	/// Includes startup before readiness; snapshotting and subscribing share
-	/// one lock, and queued lifetimes keep the exit-to-wake idle handoff held.
-	backend_lifetimes: Mutex<BackendLifetimes>,
 	/// Barrier that opens when a server is ready (socket path available).
 	/// Reset each time a new server is started.
 	ready: Mutex<Option<Barrier<Result<PathBuf, String>>>>,
@@ -225,8 +195,7 @@ pub struct AgentHostManager {
 	/// started with `--enable-remote-auto-shutdown` and only exits on its
 	/// own once no agent session has a turn in progress and no client is
 	/// connected, so this keeps the supervisor from killing in-flight
-	/// sessions after the last client disconnects. The wake observer retains
-	/// the same guard until its first post-exit intent read finishes.
+	/// sessions after the last client disconnects.
 	activity: Option<idle_timeout::ActivityTracker>,
 	/// Why the GitHub environment server stopped for good, for example
 	/// because enterprise policy prohibits it; such a stop is not restarted.
@@ -251,7 +220,6 @@ impl AgentHostManager {
 			latest_release: Mutex::new(None),
 			starting: Mutex::new(()),
 			running: Mutex::new(None),
-			backend_lifetimes: Mutex::new(BackendLifetimes::default()),
 			ready: Mutex::new(None),
 			management_socket_path: get_socket_name(),
 			management_listener_started: AtomicBool::new(false),
@@ -320,103 +288,7 @@ impl AgentHostManager {
 		}
 
 		// Need to start a new server
-		let marker = if let Some(dir) = self.config.backend_marker_dir.as_deref() {
-			Some(
-				agent_host_wake::mark_backend_running(dir)
-					.await
-					.map_err(CodeError::AgentHostStartupReservationFailed)?,
-			)
-		} else {
-			None
-		};
-		self.start_server(marker).await
-	}
-
-	/// Starts a backend only if none sharing its storage has reserved or started.
-	/// Returns `None` when skipped, which must not count as a successful wake.
-	pub async fn ensure_server_for_wake(self: &Arc<Self>) -> Result<Option<PathBuf>, CodeError> {
-		let _starting = self.starting.lock().await;
-		if self.is_server_running().await {
-			return Ok(None);
-		}
-		let dir = self.config.backend_marker_dir.as_deref().ok_or_else(|| {
-			CodeError::AgentHostStartupReservationFailed(std::io::Error::new(
-				std::io::ErrorKind::InvalidInput,
-				"backend marker directory is not configured",
-			))
-		})?;
-		let Some(marker) = agent_host_wake::reserve_backend_for_wake(dir)
-			.await
-			.map_err(CodeError::AgentHostStartupReservationFailed)?
-		else {
-			return Ok(None);
-		};
-		self.start_server(Some(marker)).await.map(Some)
-	}
-
-	/// Returns whether a server process is running.
-	pub async fn is_server_running(&self) -> bool {
-		self.running
-			.lock()
-			.await
-			.as_ref()
-			.is_some_and(|server| !server.exited.is_open())
-	}
-
-	/// Subscribes the scheduled-wake observer, including any current backend.
-	/// The queued lifetime retains activity even if the backend exits before
-	/// the observer receives it or starts waiting on its exit barrier.
-	pub(super) async fn observe_backend_lifetimes(
-		&self,
-	) -> mpsc::UnboundedReceiver<BackendLifetime> {
-		let (observer, receiver) = mpsc::unbounded_channel();
-		let mut lifetimes = self.backend_lifetimes.lock().await;
-		if let Some(current) = &lifetimes.current {
-			observer.send(current.clone()).unwrap();
-		}
-		lifetimes.observer = Some(observer);
-		receiver
-	}
-
-	async fn begin_backend_lifetime(&self) -> (BackendLifetime, BarrierOpener<()>) {
-		let (exited, opener) = new_barrier();
-		let lifetime = BackendLifetime {
-			exited,
-			_activity: self
-				.activity
-				.as_ref()
-				.map(|activity| Arc::new(activity.client_connected())),
-		};
-		let mut lifetimes = self.backend_lifetimes.lock().await;
-		lifetimes.current = Some(lifetime.clone());
-		if let Some(observer) = &lifetimes.observer {
-			// The observer is dropped when the supervisor shuts down.
-			let _ = observer.send(lifetime.clone());
-		}
-		(lifetime, opener)
-	}
-
-	async fn finish_backend_lifetime(&self, exited: BarrierOpener<()>) {
-		// Open before locking `running`: kill_running_server holds that lock
-		// while it waits for this same exit barrier.
-		exited.open(());
-		{
-			let mut lifetimes = self.backend_lifetimes.lock().await;
-			if lifetimes
-				.current
-				.as_ref()
-				.is_some_and(|l| l.exited.is_open())
-			{
-				lifetimes.current = None;
-			}
-		}
-		let mut running = self.running.lock().await;
-		if running
-			.as_ref()
-			.is_some_and(|server| server.exited.is_open())
-		{
-			*running = None;
-		}
+		self.start_server().await
 	}
 
 	pub async fn maintain_server(self: &Arc<Self>) -> Result<(), CodeError> {
@@ -440,10 +312,7 @@ impl AgentHostManager {
 
 	/// Starts the server with the latest already-downloaded version.
 	/// Only blocks on a network fetch if no version has been downloaded yet.
-	async fn start_server(
-		self: &Arc<Self>,
-		backend_marker: Option<agent_host_wake::BackendMarker>,
-	) -> Result<PathBuf, CodeError> {
+	async fn start_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
 		// Every managed agent host gets a management listener: the
 		// listener is what makes server upgrades possible, and every
 		// AgentHostManager-managed server can be upgraded. Idempotent so
@@ -462,7 +331,7 @@ impl AgentHostManager {
 		let release_clone = release.clone();
 		tokio::spawn(async move {
 			self_clone
-				.run_server(release_clone, server_dir, opener, backend_marker)
+				.run_server(release_clone, server_dir, opener)
 				.await;
 		});
 
@@ -474,27 +343,12 @@ impl AgentHostManager {
 
 	/// Runs the server process to completion: signals readiness through
 	/// `opener`, then waits for the process to exit, carrying out kill
-	/// requests from [`Self::kill_running_server`] and holding its reservation.
+	/// requests from [`Self::kill_running_server`].
 	async fn run_server(
 		self: &Arc<Self>,
 		release: Release,
 		server_dir: PathBuf,
 		opener: BarrierOpener<Result<PathBuf, String>>,
-		backend_marker: Option<agent_host_wake::BackendMarker>,
-	) {
-		let (lifetime, exited) = self.begin_backend_lifetime().await;
-		self.run_server_process(release, server_dir, opener, lifetime.exited.clone())
-			.await;
-		drop(backend_marker);
-		self.finish_backend_lifetime(exited).await;
-	}
-
-	async fn run_server_process(
-		self: &Arc<Self>,
-		release: Release,
-		server_dir: PathBuf,
-		opener: BarrierOpener<Result<PathBuf, String>>,
-		exited: Barrier<()>,
 	) {
 		let executable = if let Some(p) = option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH") {
 			PathBuf::from(p)
@@ -562,6 +416,9 @@ impl AgentHostManager {
 		};
 		// Child::wait closes child.stdin, even when its future is cancelled by select!.
 		let mut stdin = child.stdin.take();
+
+		// Held until this server process ends; see `AgentHostManager::activity`.
+		let activity_guard = self.activity.as_ref().map(|a| a.client_connected());
 
 		let commit_prefix = &release.commit[..release.commit.len().min(7)];
 		let (mut stdout, mut stderr) = (
@@ -673,6 +530,7 @@ impl AgentHostManager {
 		}
 
 		// Store the running server state
+		let (exited, exited_opener) = new_barrier::<()>();
 		let (kill, mut kill_rx) = oneshot::channel::<Duration>();
 		{
 			let mut running = self.running.lock().await;
@@ -765,6 +623,18 @@ impl AgentHostManager {
 			// the pipes open, so the wait is bounded.
 			let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
 		}
+		// Open before locking `running`: `kill_running_server` holds that
+		// lock while it waits for this barrier.
+		exited_opener.open(());
+		{
+			// Clear the slot unless a newer server that is still running
+			// has already replaced this one.
+			let mut running = self.running.lock().await;
+			if running.as_ref().is_some_and(|r| r.exited.is_open()) {
+				*running = None;
+			}
+		}
+		drop(activity_guard);
 	}
 
 	/// Returns a release and its local directory. Prefers the latest known
@@ -2626,62 +2496,6 @@ mod tests {
 	use super::*;
 	use crate::util::http::ReqwestSimpleHttp;
 	use std::path::Path;
-	use tokio::sync::watch;
-
-	struct WakeTestSleeper {
-		polls: mpsc::UnboundedSender<oneshot::Sender<()>>,
-	}
-
-	impl idle_timeout::IdleSleeper for WakeTestSleeper {
-		fn sleep(
-			&self,
-			_: Duration,
-		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-			let polls = self.polls.clone();
-			Box::pin(async move {
-				let (elapsed, wait) = oneshot::channel();
-				polls.send(elapsed).unwrap();
-				wait.await.unwrap();
-			})
-		}
-	}
-
-	struct ImmediateIdleSleeper;
-
-	impl idle_timeout::IdleSleeper for ImmediateIdleSleeper {
-		fn sleep(
-			&self,
-			_: Duration,
-		) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-			Box::pin(std::future::ready(()))
-		}
-	}
-
-	async fn next_wake_poll(
-		waking: &mut (impl std::future::Future<Output = ()> + Unpin),
-		polls: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>,
-	) -> oneshot::Sender<()> {
-		tokio::time::timeout(Duration::from_secs(5), async {
-			tokio::select! {
-				_ = waking => panic!("wake loop must keep running"),
-				poll = polls.recv() => poll.unwrap(),
-			}
-		})
-		.await
-		.expect("wake evaluation must finish without waiting for a poll interval")
-	}
-
-	async fn write_wake_test_configuration(file: &Path, enabled: bool) {
-		tokio::fs::create_dir_all(file.parent().unwrap())
-			.await
-			.unwrap();
-		tokio::fs::write(
-			file.with_file_name("agent-host-config.json"),
-			format!(r#"{{"automationsEnabled":true,"automationsRunInBackground":{enabled}}}"#),
-		)
-		.await
-		.unwrap();
-	}
 
 	fn make_test_manager(cache_dir: &Path) -> Arc<AgentHostManager> {
 		make_test_manager_with_activity(cache_dir, None)
@@ -2704,279 +2518,9 @@ mod tests {
 				connection_token: None,
 				connection_token_file: None,
 				client_forwarding: false,
-				backend_marker_dir: None,
 			},
 			activity,
 		)
-	}
-
-	#[tokio::test]
-	async fn wake_loop_does_not_poll_while_its_backend_is_running() {
-		let dir = tempfile::tempdir().unwrap();
-		let manager = make_test_manager(dir.path());
-		let (backend, _exit) = manager.begin_backend_lifetime().await;
-		let (kill, _kill) = oneshot::channel();
-		*manager.running.lock().await = Some(RunningServer {
-			commit: "test".into(),
-			exited: backend.exited.clone(),
-			kill,
-		});
-		let file = agent_host_wake::next_wake_file(dir.path());
-		tokio::fs::create_dir_all(file.parent().unwrap())
-			.await
-			.unwrap();
-		tokio::fs::write(
-			file.with_file_name("agent-host-config.json"),
-			r#"{"automationsEnabled":true,"automationsRunInBackground":true}"#,
-		)
-		.await
-		.unwrap();
-		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
-			.await
-			.unwrap();
-		let (polls, mut polled) = mpsc::unbounded_channel();
-		let sleeper = WakeTestSleeper { polls };
-		let (pending, hold) = watch::channel(false);
-		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
-			log::Logger::test(),
-			manager,
-			file,
-			Some(pending),
-			&sleeper,
-		));
-		let polled_while_running = tokio::select! {
-			_ = &mut waking => panic!("wake loop must keep running"),
-			Some(_) = polled.recv() => true,
-			_ = tokio::time::sleep(Duration::from_millis(100)) => false,
-		};
-		assert_eq!((polled_while_running, *hold.borrow()), (false, false));
-	}
-
-	#[tokio::test]
-	async fn wake_loop_rereads_changed_configuration_and_intent_immediately_after_exit() {
-		let mut results = Vec::new();
-		for (enabled, deadline, malformed) in [
-			(true, Some("2099-01-01T00:00:00Z"), false),
-			(false, Some("2099-01-01T00:00:00Z"), false),
-			(true, None, false),
-			(true, Some("2099-01-01T00:00:00Z"), true),
-		] {
-			let dir = tempfile::tempdir().unwrap();
-			let (activity, events) = idle_timeout::new_activity_channel();
-			let manager = make_test_manager_with_activity(dir.path(), Some(activity));
-			let file = agent_host_wake::next_wake_file(dir.path());
-			write_wake_test_configuration(&file, false).await;
-			let (backend, exit) = manager.begin_backend_lifetime().await;
-			let (polls, mut polled) = mpsc::unbounded_channel();
-			let sleeper = WakeTestSleeper { polls };
-			let (pending, hold) = watch::channel(true);
-			let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
-				Duration::ZERO,
-				events,
-				hold.clone(),
-				&ImmediateIdleSleeper,
-			));
-			let mut waking = Box::pin(agent_host_wake::run_wake_loop(
-				log::Logger::test(),
-				manager.clone(),
-				file.clone(),
-				Some(pending),
-				&sleeper,
-			));
-			assert!(futures::poll!(&mut waking).is_pending());
-			write_wake_test_configuration(&file, enabled).await;
-			if malformed {
-				tokio::fs::write(file.with_file_name("agent-host-config.json"), "{")
-					.await
-					.unwrap();
-			}
-			if let Some(deadline) = deadline {
-				tokio::fs::write(&file, deadline).await.unwrap();
-			}
-			manager.finish_backend_lifetime(exit).await;
-			drop(backend);
-			let _poll = next_wake_poll(&mut waking, &mut polled).await;
-			results.push((*hold.borrow(), futures::poll!(&mut idle).is_ready()));
-		}
-		assert_eq!(
-			results,
-			[(true, false), (false, true), (false, true), (false, true)]
-		);
-	}
-
-	#[tokio::test]
-	async fn wake_loop_without_a_backend_polls_persisted_changes_even_with_a_sibling() {
-		let dir = tempfile::tempdir().unwrap();
-		let manager = make_test_manager(dir.path());
-		let file = agent_host_wake::next_wake_file(dir.path());
-		write_wake_test_configuration(&file, true).await;
-		let _sibling = agent_host_wake::mark_backend_running(file.parent().unwrap())
-			.await
-			.unwrap();
-		let (polls, mut polled) = mpsc::unbounded_channel();
-		let sleeper = WakeTestSleeper { polls };
-		let (pending, hold) = watch::channel(true);
-		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
-			log::Logger::test(),
-			manager,
-			file.clone(),
-			Some(pending),
-			&sleeper,
-		));
-		let first_poll = next_wake_poll(&mut waking, &mut polled).await;
-		let initial = *hold.borrow();
-		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
-			.await
-			.unwrap();
-		first_poll.send(()).unwrap();
-		let second_poll = next_wake_poll(&mut waking, &mut polled).await;
-		let scheduled = *hold.borrow();
-		write_wake_test_configuration(&file, false).await;
-		second_poll.send(()).unwrap();
-		let _third_poll = next_wake_poll(&mut waking, &mut polled).await;
-		assert_eq!((initial, scheduled, *hold.borrow()), (false, true, false));
-	}
-
-	#[tokio::test]
-	async fn backend_exit_between_polls_holds_idle_until_fresh_intent_is_evaluated() {
-		let dir = tempfile::tempdir().unwrap();
-		let (activity, events) = idle_timeout::new_activity_channel();
-		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
-		let file = agent_host_wake::next_wake_file(dir.path());
-		write_wake_test_configuration(&file, true).await;
-		let (polls, mut polled) = mpsc::unbounded_channel();
-		let sleeper = WakeTestSleeper { polls };
-		let (pending, hold) = watch::channel(true);
-		let mut idle = Box::pin(idle_timeout::wait_for_idle_timeout_unless_held(
-			Duration::ZERO,
-			events,
-			hold.clone(),
-			&ImmediateIdleSleeper,
-		));
-		assert!(futures::poll!(&mut idle).is_pending());
-		let mut waking = Box::pin(agent_host_wake::run_wake_loop(
-			log::Logger::test(),
-			manager.clone(),
-			file.clone(),
-			Some(pending),
-			&sleeper,
-		));
-		let offline_poll = next_wake_poll(&mut waking, &mut polled).await;
-		let (backend, exit) = manager.begin_backend_lifetime().await;
-		tokio::fs::write(&file, "2099-01-01T00:00:00Z")
-			.await
-			.unwrap();
-		manager.finish_backend_lifetime(exit).await;
-		drop(backend);
-		assert_eq!(
-			(*hold.borrow(), futures::poll!(&mut idle).is_pending()),
-			(false, true),
-			"the queued lifetime must bridge exit to reevaluation even before it is received"
-		);
-		let after_exit_poll = next_wake_poll(&mut waking, &mut polled).await;
-		assert_eq!(
-			(
-				offline_poll.is_closed(),
-				*hold.borrow(),
-				futures::poll!(&mut idle).is_pending(),
-			),
-			(true, true, true),
-			"exit must interrupt the old poll timer and hand activity to fresh pending work"
-		);
-		tokio::fs::remove_file(&file).await.unwrap();
-		after_exit_poll.send(()).unwrap();
-		let _next_poll = next_wake_poll(&mut waking, &mut polled).await;
-		assert_eq!(
-			(*hold.borrow(), futures::poll!(&mut idle).is_ready()),
-			(false, true),
-			"no obsolete lifetime hold may remain after the pending work is cleared"
-		);
-	}
-
-	#[tokio::test]
-	async fn backend_exit_after_snapshot_before_wait_is_not_missed() {
-		let dir = tempfile::tempdir().unwrap();
-		let manager = make_test_manager(dir.path());
-		let (backend, exit) = manager.begin_backend_lifetime().await;
-		let mut observer = manager.observe_backend_lifetimes().await;
-		let mut observed = observer.recv().await.unwrap();
-		manager.finish_backend_lifetime(exit).await;
-		drop(backend);
-		tokio::time::timeout(Duration::from_secs(5), observed.wait_for_exit())
-			.await
-			.expect("an exit before waiting must still be observed");
-	}
-
-	#[tokio::test]
-	async fn cancelled_backend_start_releases_its_reservation_before_download() {
-		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
-		let dir = tempfile::tempdir().unwrap();
-		let manager = make_test_manager(dir.path());
-		let storage = dir.path().join("storage");
-		let marker = agent_host_wake::mark_backend_running(&storage)
-			.await
-			.unwrap();
-		let _latest_release = manager.latest_release.lock().await;
-		let mut start = Box::pin(manager.start_server(Some(marker)));
-		assert!(futures::poll!(&mut start).is_pending());
-		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
-			.await
-			.unwrap()
-			.is_none();
-		drop(start);
-		let released = agent_host_wake::reserve_backend_for_wake(&storage)
-			.await
-			.unwrap()
-			.is_some();
-		assert_eq!((reserved, released), (true, true));
-	}
-
-	#[tokio::test]
-	async fn failed_backend_start_releases_its_startup_reservation() {
-		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
-		for scheduled in [false, true] {
-			let dir = tempfile::tempdir().unwrap();
-			let mut manager = make_test_manager(dir.path());
-			let storage = dir.path().join("storage");
-			Arc::get_mut(&mut manager)
-				.unwrap()
-				.config
-				.backend_marker_dir = Some(storage.clone());
-			let release = Release {
-				name: String::new(),
-				commit: "0123456789abcdef".into(),
-				platform: Platform::LinuxX64,
-				target: TargetKind::Server,
-				quality: Quality::Insiders,
-			};
-			std::fs::create_dir(
-				dir.path()
-					.join(get_server_folder_name(release.quality, &release.commit)),
-			)
-			.unwrap();
-			*manager.latest_release.lock().await = Some((Instant::now(), release));
-			let mut lifetimes = manager.observe_backend_lifetimes().await;
-			let result = if scheduled {
-				manager.ensure_server_for_wake().await
-			} else {
-				manager.ensure_server().await.map(Some)
-			};
-			let mut lifetime = lifetimes.recv().await.unwrap();
-			tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
-				.await
-				.expect("failed startup must signal its lifetime's exit");
-			assert_eq!(
-				(
-					result.is_err(),
-					manager.is_server_running().await,
-					agent_host_wake::reserve_backend_for_wake(&storage)
-						.await
-						.unwrap()
-						.is_some(),
-				),
-				(true, false, true)
-			);
-		}
 	}
 
 	/// Installs a fake server release under `dir` whose entrypoint is `script`.
@@ -3027,46 +2571,12 @@ mod tests {
 		);
 
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
-		let marker = if let Some(dir) = manager.config.backend_marker_dir.as_deref() {
-			Some(agent_host_wake::mark_backend_running(dir).await.unwrap())
-		} else {
-			None
-		};
 		let manager = manager.clone();
-		let server = tokio::spawn(async move {
-			manager
-				.run_server(release, server_dir, opener, marker)
-				.await
-		});
+		let server =
+			tokio::spawn(async move { manager.run_server(release, server_dir, opener).await });
 		assert!(ready.wait().await.unwrap().is_ok());
 		std::fs::write(&ready_observed, b"").unwrap();
 		server
-	}
-
-	#[cfg(unix)]
-	#[tokio::test]
-	async fn backend_lifetime_observer_retains_activity_after_real_process_exit() {
-		let dir = tempfile::tempdir().unwrap();
-		let (activity, mut events) = idle_timeout::new_activity_channel();
-		let manager = make_test_manager_with_activity(dir.path(), Some(activity));
-		let mut lifetimes = manager.observe_backend_lifetimes().await;
-		let server = start_fake_server(&manager, dir.path(), "").await;
-		server.await.unwrap();
-		let mut lifetime = lifetimes.recv().await.unwrap();
-		tokio::time::timeout(Duration::from_secs(5), lifetime.wait_for_exit())
-			.await
-			.expect("the observer must receive the real process exit");
-		let connected = events.try_recv().unwrap();
-		let before_read = events.try_recv();
-		drop(lifetime);
-		assert_eq!(
-			(connected, before_read, events.try_recv()),
-			(
-				idle_timeout::ActivityEvent::Connected,
-				Err(mpsc::error::TryRecvError::Empty),
-				Ok(idle_timeout::ActivityEvent::Disconnected),
-			)
-		);
 	}
 
 	#[cfg(unix)]
@@ -3081,46 +2591,13 @@ mod tests {
 			 \nexit 127\n",
 		);
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
-		manager.run_server(release, server_dir, opener, None).await;
+		manager.run_server(release, server_dir, opener).await;
 		assert_eq!(
 			ready.wait().await.unwrap(),
 			Err("it exited before it was ready (exit status: 127). Error output:\n\
 				 Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found"
 				.to_string())
 		);
-	}
-
-	#[cfg(unix)]
-	#[tokio::test]
-	async fn backend_reservation_survives_readiness_until_the_process_exits() {
-		let dir = tempfile::tempdir().unwrap();
-		let mut manager = make_test_manager(dir.path());
-		let storage = dir.path().join("storage");
-		Arc::get_mut(&mut manager)
-			.unwrap()
-			.config
-			.backend_marker_dir = Some(storage.clone());
-		let stop = dir.path().join("stop");
-		let server = start_fake_server(
-			&manager,
-			dir.path(),
-			&format!(
-				"i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
-				stop.display()
-			),
-		)
-		.await;
-		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
-			.await
-			.unwrap()
-			.is_none();
-		std::fs::write(stop, b"").unwrap();
-		server.await.unwrap();
-		let released = agent_host_wake::reserve_backend_for_wake(&storage)
-			.await
-			.unwrap()
-			.is_some();
-		assert_eq!((reserved, released), (true, true));
 	}
 
 	#[cfg(unix)]

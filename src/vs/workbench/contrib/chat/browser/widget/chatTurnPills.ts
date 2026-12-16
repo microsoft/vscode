@@ -72,6 +72,8 @@ export async function openChatTurnFile(file: IPreviewFile, openerService: IOpene
 	await openerService.open(file.uri, {
 		fromUserGesture: true,
 		editorOptions: {
+			pinned: true,
+			...(file.created ? { initialMode: 'edit' } : undefined),
 			override: configuredOverride ?? (file.kind === 'html' ? BrowserViewEditorId : undefined),
 		},
 	});

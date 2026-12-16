@@ -5,12 +5,14 @@
 
 import * as fs from 'fs/promises';
 import { DeferredPromise, Limiter, RunOnceScheduler, SequencerByKey } from '../../../../base/common/async.js';
+import { fromNow } from '../../../../base/common/date.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { appendEscapedMarkdownInlineCode } from '../../../../base/common/htmlContent.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/path.js';
 import { dirname, extUriBiasedIgnorePathCase, getComparisonKey, isEqual } from '../../../../base/common/resources.js';
+import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
@@ -81,7 +83,7 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
 	/** Startup reconciliation of detached worktrees that were never claimed; see {@link reconcileDetachedWorktrees}. */
 	cleanupUnclaimedDetachedWorktrees(canRemove?: DetachedWorktreeRemovalGuard): Promise<void>;
 	resolveIsolationConfig(request: IResolveIsolationConfigRequest): Promise<IIsolationConfigContribution | undefined>;
-	branchCompletions(workingDirectory: URI | undefined): Promise<{ items: { value: string; label: string }[] }>;
+	branchCompletions(workingDirectory: URI | undefined, includeCreationSources?: boolean): Promise<{ items: { value: string; label: string; description?: string }[] }>;
 	takePendingAnnouncement(sessionId: string): string | undefined;
 	persistCreationFailure(sessionUri: URI, sessionId: string, diagnostic: string | undefined): Promise<void>;
 	applyRestoreAnnouncement(sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]>;
@@ -589,6 +591,8 @@ export interface IIsolationConfigContribution {
 	readonly pullRequestUrlProperty: ISchemaProperty<string>;
 	/** Which folders a worktree session isolates; declared only for a Git folder. */
 	readonly worktreeFoldersProperty?: ISchemaProperty<'primary' | 'all'>;
+	/** The base branches of the other folders' worktrees, by working directory; declared with {@link worktreeFoldersProperty}. */
+	readonly worktreeFolderBranchesProperty?: ISchemaProperty<Readonly<Record<string, string>>>;
 	readonly isolationValue: 'folder' | 'worktree';
 	readonly branchDefault: string | undefined;
 	readonly branchValue: string | undefined;
@@ -1116,11 +1120,12 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				? request.config![SessionConfigKey.Isolation] as 'folder' | 'worktree'
 				: isolationDefault;
 
+		// Writable before the session is created, so that a draft can pick a pull request after it was created.
 		const pullRequestUrlProperty = schemaProperty<string>({
 			type: 'string',
 			title: localize('agentHost.sessionConfig.pullRequestUrl', "Pull Request"),
 			description: localize('agentHost.sessionConfig.pullRequestUrlDescription', "URL of the pull request to check out into an isolated worktree."),
-			readOnly: true,
+			readOnly: !gitInfo,
 			sessionMutable: false,
 		});
 
@@ -1131,6 +1136,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		let worktreeIncludeFilesProperty: ISchemaProperty<readonly string[]> | undefined;
 		let worktreeSymlinkFoldersProperty: ISchemaProperty<readonly string[]> | undefined;
 		let worktreeFoldersProperty: ISchemaProperty<'primary' | 'all'> | undefined;
+		let worktreeFolderBranchesProperty: ISchemaProperty<Readonly<Record<string, string>>> | undefined;
 
 		if (gitInfo) {
 			if (isolationValue === 'worktree') {
@@ -1222,26 +1228,60 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				default: 'primary',
 				sessionMutable: false,
 			});
+			worktreeFolderBranchesProperty = schemaProperty<Readonly<Record<string, string>>>({
+				type: 'object',
+				title: localize('agentHost.sessionConfig.worktreeFolderBranches', "Worktree Folder Branches"),
+				description: localize('agentHost.sessionConfig.worktreeFolderBranchesDescription', "The branch the worktree of each other folder starts from, by folder; a folder not listed starts from its repository's default branch"),
+				additionalProperties: {
+					type: 'string',
+					title: localize('agentHost.sessionConfig.worktreeFolderBranchesItem', "Branch"),
+				},
+				sessionMutable: false,
+			});
 		}
 
-		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, worktreeFoldersProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
+		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, worktreeFoldersProperty, worktreeFolderBranchesProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
 	}
 
 	/**
 	 * All local branch names for the branch picker, ordered with the current and
 	 * default branches first. Pickers filter the returned list and cap how many rows they show.
 	 */
-	async branchCompletions(workingDirectory: URI | undefined): Promise<{ items: { value: string; label: string }[] }> {
+	async branchCompletions(workingDirectory: URI | undefined, includeCreationSources = false): Promise<{ items: { value: string; label: string; description?: string }[] }> {
 		if (!workingDirectory) {
 			return { items: [] };
 		}
-		const [branches, currentBranch, defaultBranch] = await Promise.all([
+		if (includeCreationSources) {
+			const sources = await this._gitService.getBranchCreationSources(workingDirectory);
+			return {
+				items: sources.map(source => {
+					if (hasKey(source, { unborn: true })) {
+						return { value: source.ref, label: localize('agentHost.branchSource.unborn', "HEAD ({0}, No Commits Yet)", source.name) };
+					}
+					const commit = source.commit.substring(0, 7);
+					return {
+						value: source.ref,
+						label: source.ref === 'HEAD'
+							? source.kind === GitRefType.DetachedHead
+								? localize('agentHost.branchSource.detached', "HEAD (Detached at {0})", commit)
+								: localize('agentHost.branchSource.head', "HEAD ({0}, {1})", source.name, commit)
+							: source.name,
+						description: [source.author, commit, formatCommitAge(source.timestamp), source.subject].join(' \u2022 '),
+					};
+				}),
+			};
+		}
+		const [branches, currentBranchName, defaultBranch] = await Promise.all([
 			this._gitService.getBranches(workingDirectory, { pattern: ['refs/heads'], sort: 'committerdate' }),
-			this._gitService.getCurrentBranch(workingDirectory),
+			this._gitService.getCurrentBranchName?.(workingDirectory),
 			this._gitService.getDefaultBranch(workingDirectory),
 		]);
-		const branchCompletions = getBranchCompletions(branches.map(branch => branch.name), {
-			currentBranch,
+		const branchNames = new Set(branches.map(branch => branch.name));
+		if (currentBranchName) {
+			branchNames.add(currentBranchName);
+		}
+		const branchCompletions = getBranchCompletions([...branchNames], {
+			currentBranch: currentBranchName,
 			defaultBranch: defaultBranch?.name,
 		});
 
@@ -2590,6 +2630,24 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Formats a commit age like the Git extension's branch picker, which counts
+ * completed units (6.7 days is "6 days ago") rather than rounding to the nearest.
+ */
+export function formatCommitAge(timestamp: number): string {
+	const now = Date.now();
+	const elapsedSeconds = Math.round((now - timestamp) / 1000);
+	const minute = 60, hour = minute * 60, day = hour * 24, week = day * 7, month = day * 30, year = day * 365;
+	const unit = elapsedSeconds < minute ? 1
+		: elapsedSeconds < hour ? minute
+			: elapsedSeconds < day ? hour
+				: elapsedSeconds < week ? day
+					: elapsedSeconds < month ? week
+						: elapsedSeconds < year ? month
+							: year;
+	return fromNow(now - Math.floor(elapsedSeconds / unit) * unit * 1000, true, true);
+}
+
 function readStringArray(value: unknown): readonly string[] | undefined {
 	return Array.isArray(value) && value.every(item => typeof item === 'string') ? value : undefined;
 }
@@ -2602,7 +2660,7 @@ const SCP_REMOTE_PATTERN = /^(?:[^@\s]+@)?(?<host>[^:/\s]+):(?<owner>[^/\s]+)\/(
 const URL_REMOTE_PATH_PATTERN = /^\/(?<owner>[^/\s]+)\/(?<repo>[^/\s]+?)(?:\.git)?\/?$/;
 
 /** Finds the fetch remote of `host/owner/repo`, preferring `origin` when several match. */
-function findRemoteForRepository(remotes: readonly IGitRemote[], webHost: string, owner: string, repo: string): IGitRemote | undefined {
+export function findRemoteForRepository(remotes: readonly IGitRemote[], webHost: string, owner: string, repo: string): IGitRemote | undefined {
 	const matches = remotes.filter(remote => {
 		const repository = parseRemoteRepository(remote.url);
 		return repository?.host === webHost.toLowerCase()
@@ -2631,7 +2689,7 @@ function normalizeRemoteHost(host: string): string {
 	return normalized === 'www.github.com' || normalized === 'ssh.github.com' ? 'github.com' : normalized;
 }
 
-function toRemoteBranch(remote: string, branchName: string): IRemoteBranch {
+export function toRemoteBranch(remote: string, branchName: string): IRemoteBranch {
 	return { kind: GitRefType.RemoteHead, remote, name: `${remote}/${branchName}`, ref: `refs/remotes/${remote}/${branchName}` };
 }
 

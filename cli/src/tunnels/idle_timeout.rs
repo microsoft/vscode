@@ -27,7 +27,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 /// One client-connection lifecycle event, as reported by an
 /// [`ActivityTracker`]/[`ClientGuard`] pair.
@@ -198,63 +198,25 @@ pub async fn wait_for_idle_timeout(
 	sleeper: &dyn IdleSleeper,
 ) {
 	let mut active_clients: u64 = 0;
-	idle_countdown(idle_timeout, &mut events, &mut active_clients, sleeper).await;
-}
 
-/// Like [`wait_for_idle_timeout`], but when the timeout expires while `hold`
-/// is `true` (the scheduled wake has work pending), waits until `hold` is
-/// released and then restarts the full countdown instead of resolving. A
-/// dropped `hold` sender counts as released.
-pub async fn wait_for_idle_timeout_unless_held(
-	idle_timeout: Duration,
-	mut events: mpsc::UnboundedReceiver<ActivityEvent>,
-	mut hold: watch::Receiver<bool>,
-	sleeper: &dyn IdleSleeper,
-) {
-	let mut active_clients: u64 = 0;
-	let mut hold_open = true;
 	loop {
-		idle_countdown(idle_timeout, &mut events, &mut active_clients, sleeper).await;
-		if !hold_open || !*hold.borrow_and_update() {
-			return;
-		}
-		while hold_open && *hold.borrow_and_update() {
+		if active_clients == 0 {
 			tokio::select! {
-				result = hold.changed() => hold_open = result.is_ok(),
-				Some(event) = events.recv() => match event {
-					ActivityEvent::Connected => active_clients += 1,
-					ActivityEvent::Disconnected => active_clients = active_clients.saturating_sub(1),
-				},
-			}
-		}
-	}
-}
-
-async fn idle_countdown(
-	idle_timeout: Duration,
-	events: &mut mpsc::UnboundedReceiver<ActivityEvent>,
-	active_clients: &mut u64,
-	sleeper: &dyn IdleSleeper,
-) {
-	loop {
-		if *active_clients == 0 {
-			tokio::select! {
-				biased;
+				_ = sleeper.sleep(idle_timeout) => return,
 				event = events.recv() => match event {
-					Some(ActivityEvent::Connected) => *active_clients += 1,
+					Some(ActivityEvent::Connected) => active_clients += 1,
 					Some(ActivityEvent::Disconnected) => {
 						// Spurious/duplicate disconnect while already at
 						// zero; ignore rather than underflow.
 					}
 					None => std::future::pending::<()>().await,
 				},
-				_ = sleeper.sleep(idle_timeout) => return,
 			}
 		} else {
 			match events.recv().await {
-				Some(ActivityEvent::Connected) => *active_clients += 1,
+				Some(ActivityEvent::Connected) => active_clients += 1,
 				Some(ActivityEvent::Disconnected) => {
-					*active_clients = active_clients.saturating_sub(1);
+					active_clients = active_clients.saturating_sub(1);
 				}
 				None => std::future::pending::<()>().await,
 			}
@@ -392,69 +354,5 @@ mod tests {
 		// fire — never underflowing `active_clients` or hanging despite
 		// the transient connect.
 		wait_for_idle_timeout(Duration::from_secs(3600), rx, &sleeper).await;
-	}
-
-	#[tokio::test]
-	async fn an_unheld_expiry_resolves() {
-		let (_tracker, rx) = new_activity_channel();
-		let (_hold_tx, hold) = watch::channel(false);
-		let sleeper = ScriptedSleeper::new(vec![true]);
-		wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
-	}
-
-	#[tokio::test]
-	async fn a_held_expiry_waits_for_release_then_restarts_the_full_timer() {
-		let (_tracker, rx) = new_activity_channel();
-		let (hold_tx, hold) = watch::channel(true);
-		// 1st expiry happens while held; only after the release is a 2nd,
-		// full countdown armed. A 3rd call would panic.
-		let sleeper = ScriptedSleeper::new(vec![true, true]);
-		let mut task = tokio::spawn(async move {
-			wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
-		});
-		let still_running = tokio::time::timeout(Duration::from_millis(50), &mut task).await;
-		assert!(
-			still_running.is_err(),
-			"idle timeout must not resolve while scheduled work holds the supervisor"
-		);
-		hold_tx.send(false).unwrap();
-		task.await.unwrap();
-	}
-
-	#[tokio::test]
-	async fn a_dropped_hold_sender_releases_the_idle_timer() {
-		let (_tracker, rx) = new_activity_channel();
-		let (hold_tx, hold) = watch::channel(true);
-		drop(hold_tx);
-		let sleeper = ScriptedSleeper::new(vec![true, true]);
-		wait_for_idle_timeout_unless_held(Duration::from_secs(3600), rx, hold, &sleeper).await;
-	}
-
-	#[tokio::test]
-	async fn activity_is_drained_while_held_before_restarting_the_idle_timer() {
-		let (tracker, rx) = new_activity_channel();
-		let (hold_tx, hold) = watch::channel(true);
-		let sleeper = ScriptedSleeper::new(vec![true, true, true]);
-		let mut waiting = Box::pin(wait_for_idle_timeout_unless_held(
-			Duration::from_secs(3600),
-			rx,
-			hold,
-			&sleeper,
-		));
-		assert!(futures::poll!(&mut waiting).is_pending());
-		{
-			let guard = tracker.client_connected();
-			assert!(futures::poll!(&mut waiting).is_pending());
-			drop(guard);
-			assert!(futures::poll!(&mut waiting).is_pending());
-		}
-		let guard = tracker.client_connected();
-		assert!(futures::poll!(&mut waiting).is_pending());
-		hold_tx.send(false).unwrap();
-		assert!(futures::poll!(&mut waiting).is_pending());
-		let timers_while_connected = sleeper.calls.load(Ordering::SeqCst);
-		drop(guard);
-		waiting.await;
-		assert_eq!(timers_while_connected, 1);
 	}
 }

@@ -27,7 +27,7 @@ import { OperatingSystem } from '../../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
-import { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { RemoteAgentHostConnectionStatus, RemoteAgentHostsSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { GITHUB_ENVIRONMENTS_DOCS_URL, GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { WSL_INSTALL_DOCS_URL } from '../../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
@@ -80,6 +80,10 @@ const remoteSetup: Record<RemoteKind, { readonly label: string; readonly descrip
 		label: localize('remotes.empty.environments', "No GitHub Environments available."),
 		description: localize('remotes.empty.environments.description', "Sign in to GitHub and share a GitHub Environment on another computer."),
 		documentation: { label: localize('remotes.docs.environments', "GitHub environments setup guide"), href: GITHUB_ENVIRONMENTS_DOCS_URL },
+	},
+	webSocket: {
+		label: localize('remotes.empty.webSocket', "No WebSocket hosts added."),
+		description: localize('remotes.empty.webSocket.description', "Add an agent host server by its address with Add WebSocket Host."),
 	},
 	extension: {
 		label: localize('remotes.empty.extensions', "No remotes registered by extensions."),
@@ -468,7 +472,7 @@ export class RemotesWidget extends Disposable {
 			this.model.tunnelAuthenticationRequired.read(reader);
 			const canCreateDevContainer = this.model.canCreateDevContainer.read(reader);
 			const hasDevContainers = canCreateDevContainer || remotes.some(remote => remote.kind === 'devContainer');
-			const kinds = getVisibleRemoteKinds(operatingSystem, this.model.environmentsEnabled.read(reader), remotes.some(remote => remote.kind === 'extension'), hasDevContainers);
+			const kinds = getVisibleRemoteKinds(operatingSystem, this.model.environmentsEnabled.read(reader), remotes.some(remote => remote.kind === 'extension'), hasDevContainers, remotes.some(remote => remote.kind === 'webSocket'));
 			const kindsChanged = !equals(this.kinds, kinds);
 			this.kinds = kinds;
 			const remotesById = new Map(remotes.map(remote => [remote.id, remote]));
@@ -544,7 +548,7 @@ export class RemotesWidget extends Disposable {
 				void this.manageRemote(entry.remote, 'restartDistribution');
 			} else if (action === 'createDevContainer' && entry.remote.canCreateDevContainer) {
 				void this.createDevContainer(entry.remote.id);
-			} else if (action === 'delete' && (entry.remote.kind === 'environment' && entry.remote.canRemove || (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh' || entry.remote.kind === 'devContainer') && entry.remote.canDelete)) {
+			} else if (action === 'delete' && ((entry.remote.kind === 'environment' || entry.remote.kind === 'webSocket') && entry.remote.canRemove || (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh' || entry.remote.kind === 'devContainer') && entry.remote.canDelete)) {
 				void this.deleteRemote(entry.remote.id, entry.remote.kind);
 			}
 		}
@@ -587,7 +591,7 @@ export class RemotesWidget extends Disposable {
 			},
 			deleteRemote: async () => {
 				const current = this.model.remotes.get().find(remote => remote.id === id);
-				if (current && (current.kind === 'environment' || current.kind === 'tunnel' || current.kind === 'ssh' || current.kind === 'devContainer')) {
+				if (current && (current.kind === 'environment' || current.kind === 'webSocket' || current.kind === 'tunnel' || current.kind === 'ssh' || current.kind === 'devContainer')) {
 					await this.removeRemote(id, current.kind);
 				}
 			},
@@ -702,8 +706,8 @@ export class RemotesWidget extends Disposable {
 		if (kind === 'ssh') {
 			const resource = await this.sshService.ensureUserSSHConfig();
 			await this.editorService.openEditor({ resource, options: { pinned: true } }, MODAL_GROUP);
-		} else if (kind === 'tunnel') {
-			await this.preferencesService.openSettings({ query: 'chat.remoteAgentHosts' });
+		} else if (kind === 'tunnel' || kind === 'webSocket') {
+			await this.preferencesService.openSettings({ query: RemoteAgentHostsSettingId });
 		} else if (kind === 'environment') {
 			await this.preferencesService.openSettings({ query: GitHubEnvironmentsEnabledSettingId });
 		}
@@ -1154,6 +1158,12 @@ export class RemotesWidget extends Disposable {
 				run: () => this.createDevContainer(),
 			}));
 		}
+		// Last, since adding a host by its address is for agent host servers users run themselves.
+		add.push(toAction({
+			id: 'remotes.header.addWebSocketHost',
+			label: localize('remotes.header.addWebSocketHost', "Add WebSocket Host..."),
+			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addRemoteAgentHost)),
+		}));
 		const signIn = this.model.tunnelAuthenticationRequired.get() && !this.signingInToTunnels ? [toAction({
 			id: 'remotes.header.signInToTunnels',
 			label: localize('remotes.header.signInToTunnels', "Sign In to Dev Tunnels..."),
@@ -1176,16 +1186,18 @@ export class RemotesWidget extends Disposable {
 		}
 	}
 
-	private removeRemote(id: string, kind: 'environment' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
+	private removeRemote(id: string, kind: 'environment' | 'webSocket' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
 		switch (kind) {
 			case 'tunnel': return this.model.deleteTunnel(id);
 			case 'ssh': return this.model.deleteSSHHost(id);
 			case 'devContainer': return this.model.deleteDevContainer(id);
-			case 'environment': return this.model.remove(id);
+			case 'environment':
+			case 'webSocket':
+				return this.model.remove(id);
 		}
 	}
 
-	private async deleteRemote(id: string, kind: 'environment' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
+	private async deleteRemote(id: string, kind: 'environment' | 'webSocket' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
 		if (this.pendingActions.has(id) || this.pendingConnections.has(id)) {
 			return;
 		}
@@ -1348,6 +1360,7 @@ export class RemotesWidget extends Disposable {
 			case 'wsl': return localize('remotes.wslRefreshWarning', "Couldn't refresh WSL distributions. Check that WSL is available. See the Window log for more details.");
 			case 'tunnel': return localize('remotes.tunnelRefreshWarning', "Couldn't refresh tunnels. Check your sign-in and network connection. See the Window log for more details.");
 			case 'environment': return localize('remotes.environmentRefreshWarning', "Couldn't refresh environments. Check your GitHub sign-in and network connection. See the Window log for more details.");
+			case 'webSocket': return undefined;
 			case 'extension': return undefined;
 			case 'devContainer': return undefined;
 		}

@@ -518,6 +518,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 					() => this._resolveAuthenticationInteractively(address, connection, agent.protectedResources ?? []),
 					{
 						connection,
+						address,
 						connectionAuthority: sanitized,
 						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
 					},

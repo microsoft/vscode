@@ -19,8 +19,10 @@ suite('MainThreadDebugService', () => {
 
 	test('disposes debug configuration provider registrations when they are unregistered', async () => {
 		let registrationDisposed = false;
+		let registeredProviderExtensionId: string | undefined;
 		const configurationManager = new class extends mock<IConfigurationManager>() {
-			override registerDebugConfigurationProvider(_provider: IDebugConfigurationProvider) {
+			override registerDebugConfigurationProvider(provider: IDebugConfigurationProvider) {
+				registeredProviderExtensionId = provider.extensionId;
 				return toDisposable(() => registrationDisposed = true);
 			}
 			override unregisterDebugConfigurationProvider(_provider: IDebugConfigurationProvider): void { }
@@ -55,10 +57,10 @@ suite('MainThreadDebugService', () => {
 			new class extends mock<IDebugVisualizerService>() { }
 		));
 
-		await service.$registerDebugConfigurationProvider('test', DebugConfigurationProviderTriggerKind.Initial, true, false, false, 1);
+		await service.$registerDebugConfigurationProvider('test', DebugConfigurationProviderTriggerKind.Initial, true, false, false, 1, 'publisher.extension');
 		service.$unregisterDebugConfigurationProvider(1);
 
-		assert.strictEqual(registrationDisposed, true);
+		assert.deepStrictEqual({ registrationDisposed, registeredProviderExtensionId }, { registrationDisposed: true, registeredProviderExtensionId: 'publisher.extension' });
 	});
 
 	test('disposes debug adapter descriptor factory registrations when they are unregistered', async () => {

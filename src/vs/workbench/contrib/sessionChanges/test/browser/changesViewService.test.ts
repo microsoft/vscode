@@ -56,8 +56,8 @@ suite('ChangesViewService', () => {
 		}, { mainWindow: false, chatWindow: true });
 	});
 
-	function createSession(id: string, options?: { readonly workspace?: ISessionWorkspace; readonly changesets?: readonly ISessionChangeset[]; readonly activeChat?: IObservable<IChat>; readonly mainChat?: IObservable<IChat>; readonly chats?: IObservable<readonly IChat[]>; readonly loading?: IObservable<boolean>; readonly baseBranchProtected?: boolean; readonly pullRequestState?: 'open' | 'closed' | 'merged'; readonly livePullRequestState?: 'open' | 'closed' | 'merged'; readonly pullRequestIcon?: { readonly id: string } }): ITestSessionWithChat {
-		const workspace = options?.workspace ?? (options?.baseBranchProtected === undefined && options?.pullRequestState === undefined && options?.livePullRequestState === undefined && options?.pullRequestIcon === undefined
+	function createSession(id: string, options?: { readonly workspace?: ISessionWorkspace; readonly changesets?: readonly ISessionChangeset[]; readonly activeChat?: IObservable<IChat>; readonly mainChat?: IObservable<IChat>; readonly chats?: IObservable<readonly IChat[]>; readonly loading?: IObservable<boolean>; readonly pullRequestState?: 'open' | 'closed' | 'merged'; readonly livePullRequestState?: 'open' | 'closed' | 'merged'; readonly pullRequestIcon?: { readonly id: string } }): ITestSessionWithChat {
+		const workspace = options?.workspace ?? (options?.pullRequestState === undefined && options?.livePullRequestState === undefined && options?.pullRequestIcon === undefined
 			? undefined
 			: upcastPartial<ISessionWorkspace>({
 				folders: [upcastPartial<ISessionFolder>({
@@ -67,7 +67,6 @@ suite('ChangesViewService', () => {
 						uri: URI.file('/repo'),
 						workTreeUri: URI.file('/repo.worktrees/session'),
 						baseBranchName: 'main',
-						baseBranchProtected: options.baseBranchProtected,
 						gitHubInfo: constObservable(options.pullRequestState || options.livePullRequestState || options.pullRequestIcon ? {
 							owner: 'microsoft',
 							repo: 'vscode',
@@ -1310,7 +1309,7 @@ suite('ChangesViewService', () => {
 	});
 
 	test('labels Branch Changes with the base branch ref a host reports, and plainly when the host omits it', () => {
-		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, branchProtectionPatterns: [], group: undefined };
+		const options = { providerLabel: undefined, fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true, description: undefined, group: undefined };
 		const createHostSession = (id: string, git: Record<string, unknown>) => createSession(id, {
 			workspace: buildAgentHostSessionWorkspace(undefined, [URI.file(`/${id}`)], options, constObservable(undefined), readSessionGitState({ [SESSION_META_GIT_KEY]: git })),
 			changesets: [createChangeset([])],
@@ -1351,8 +1350,8 @@ suite('ChangesViewService', () => {
 		assert.deepStrictEqual(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id), ['create-pr']);
 	});
 
-	test('shows the Agent Host merge operation only when the base branch is known to be unprotected', () => {
-		const operations: readonly ISessionChangesetOperation[] = [
+	test('shows the Agent Host merge operation whenever the host offers it', () => {
+		const changeset = createChangeset([
 			{
 				id: 'merge',
 				label: 'Merge Changes',
@@ -1365,24 +1364,10 @@ suite('ChangesViewService', () => {
 				scopes: [SessionChangesetOperationScope.Changeset],
 				status: SessionChangesetOperationStatus.Idle,
 			},
-		];
-		const changeset = createChangeset(operations);
-		const unprotected = createSession('unprotected', { changesets: [changeset], baseBranchProtected: false });
-		const protectedSession = createSession('protected', { changesets: [changeset], baseBranchProtected: true });
-		const unknown = createSession('unknown', { changesets: [changeset] });
-		const { activeSession, service } = createHarness(protectedSession);
-
-		const visibleOperations = [service.activeSessionChangesetOperationsObs.get().map(operation => operation.id)];
-		activeSession.set(unknown, undefined);
-		visibleOperations.push(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id));
-		activeSession.set(unprotected, undefined);
-		visibleOperations.push(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id));
-
-		assert.deepStrictEqual(visibleOperations, [
-			['create-pr'],
-			['create-pr'],
-			['merge', 'create-pr'],
 		]);
+		const { service } = createHarness(createSession('session', { changesets: [changeset] }));
+
+		assert.deepStrictEqual(service.activeSessionChangesetOperationsObs.get().map(operation => operation.id), ['merge', 'create-pr']);
 	});
 
 	suite('repositories', () => {

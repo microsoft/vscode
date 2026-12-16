@@ -254,6 +254,11 @@ class SessionWorkspaceFolderMount extends Disposable {
 		// gated on trust (see `ISessionsService.canOpenSession`); this backstop
 		// keeps paths that bypass that gate (e.g. startup restore) safe too.
 		if (requiresTrust && !await this.areTrusted(folders)) {
+			// An editor window keeps showing folders of its own workspace that it shows already, as it showed them in
+			// Restricted Mode before it entered the mode, until the user trusts them: emptying it would hide its workspace.
+			if (this.showsOwnFolders(folders)) {
+				return undefined;
+			}
 			return { folders: [], name: undefined, isFallback: false, requiresTrust };
 		}
 		// The workspace is named as the sessions list groups the session: by the workspace file it was created in, and with
@@ -371,6 +376,16 @@ class SessionWorkspaceFolderMount extends Disposable {
 	private getScopeFolderData(scope: URI): IWorkspaceFolderCreationData {
 		const name = basename(scope);
 		return { uri: scope, name: this.workspaceFolderLabelService.getWorkspaceFolderLabel(new WorkspaceFolder({ uri: scope, name, index: 0 })) ?? name };
+	}
+
+	/** Whether this is an editor window that shows `folders` already, and all of them are folders of its own workspace. */
+	private showsOwnFolders(folders: readonly IWorkspaceFolderCreationData[]): boolean {
+		if (!this.fallBackWhenNoChat || folders.length === 0) {
+			return false;
+		}
+		const extUri = this.uriIdentityService.extUri;
+		const shownFolders = this.workspaceContextService.getWorkspace().folders;
+		return folders.every(folder => this.agentsModeService.windowFolders.some(uri => extUri.isEqual(uri, folder.uri)) && shownFolders.some(shown => extUri.isEqual(shown.uri, folder.uri)));
 	}
 
 	private async areTrusted(folders: readonly IWorkspaceFolderCreationData[]): Promise<boolean> {
