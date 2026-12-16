@@ -51,6 +51,19 @@ export function parseViewStates(value: string): IViewStates {
 	return viewStates;
 }
 
+let lastWindowViewStates: { readonly value: string; readonly viewStates: IViewStates } | undefined;
+
+/**
+ * Returns the window's own state of the views of view containers in a stored value, which is parsed once while it does not change, as all
+ * view containers read it whenever one of them stores its state.
+ */
+export function parseWindowViewStates(value: string): IViewStates {
+	if (lastWindowViewStates?.value !== value) {
+		lastWindowViewStates = { value, viewStates: parseViewStates(value) };
+	}
+	return lastWindowViewStates.viewStates;
+}
+
 function isViewContainerViewStates(value: unknown): value is IViewContainerViewStates {
 	if (typeof value !== 'object' || value === null) {
 		return false;
@@ -409,7 +422,7 @@ class ViewDescriptorsState extends Disposable {
 	 */
 	private readWindowViewStates(): IViewStates | undefined {
 		const value = this.storageService.get(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
-		return value === undefined ? undefined : parseViewStates(value);
+		return value === undefined ? undefined : parseWindowViewStates(value);
 	}
 
 	private getWindowViewStatesValue(): string | undefined {

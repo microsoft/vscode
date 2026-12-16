@@ -18,7 +18,7 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { Event } from '../../../../../base/common/event.js';
-import { getViewsStateStorageId, WINDOW_VIEW_STATES_STORAGE_KEY } from '../../common/viewContainerModel.js';
+import { getViewsStateStorageId, parseWindowViewStates, WINDOW_VIEW_STATES_STORAGE_KEY } from '../../common/viewContainerModel.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { equals } from '../../../../../base/common/objects.js';
@@ -1065,6 +1065,15 @@ suite('ViewContainerModel', () => {
 		ViewsRegistry.registerViews([viewDescriptor], container);
 
 		assert.deepStrictEqual({ defaults, stored: shown() }, { defaults: ['extension'], stored: [] });
+	});
+
+	test('the window\'s own state of the views is parsed once while it does not change, as all view containers read it whenever one of them stores its state', () => {
+		const value = JSON.stringify({ test: { global: [{ id: 'view1', isHidden: true }], workspace: {} } });
+		const viewStates = parseWindowViewStates(value);
+		const parsedOnce = parseWindowViewStates(value) === viewStates;
+		const changed = parseWindowViewStates(JSON.stringify({}));
+
+		assert.deepStrictEqual({ parsedOnce, viewStates, changed }, { parsedOnce: true, viewStates: { test: { global: [{ id: 'view1', isHidden: true }], workspace: {} } }, changed: {} });
 	});
 
 });
