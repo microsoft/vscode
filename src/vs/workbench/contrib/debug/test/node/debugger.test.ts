@@ -261,4 +261,22 @@ suite('Debug - Debugger', () => {
 		});
 		assert.deepStrictEqual(attributes![0].properties!['type'].enum, ['mock']);
 	});
+
+	test('configurationSnippets escape launch variables but keep tabstops and raw snippet strings', () => {
+		const snippetDebugger = new Debugger(adapterManager, {
+			...debuggerContribution,
+			configurationSnippets: [{
+				label: 'Mock',
+				body: { name: '${1:Mock}', program: '${command:pickProgram}', args: ['${workspaceFolder}/${2:file}'], cwd: '^"\\${workspaceFolder}"', port: 9229 }
+			}]
+		}, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, undefined!, undefined!, new NullLogService());
+
+		assert.deepStrictEqual(snippetDebugger.configurationSnippets![0].body, {
+			name: '${1:Mock}',
+			program: '^"\\${command:pickProgram}"',
+			args: ['^"\\${workspaceFolder}/${2:file}"'],
+			cwd: '^"\\${workspaceFolder}"',
+			port: 9229
+		});
+	});
 });

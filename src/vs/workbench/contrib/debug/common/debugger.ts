@@ -20,7 +20,7 @@ import { ITelemetryEndpoint } from '../../../../platform/telemetry/common/teleme
 import { cleanRemoteAuthority } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { filter } from '../../../../base/common/objects.js';
+import { cloneAndChange, filter } from '../../../../base/common/objects.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 
@@ -142,7 +142,14 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 	}
 
 	get configurationSnippets(): IJSONSchemaSnippet[] | undefined {
-		return this.debuggerContribution.configurationSnippets;
+		// Snippet bodies are inserted as snippets, so launch variables such as `${workspaceFolder}` must be escaped to not be
+		// parsed as snippet variables. Tabstops such as `${1:name}` and raw `^`-prefixed snippet strings are left untouched.
+		return this.debuggerContribution.configurationSnippets?.map(snippet => ({
+			...snippet,
+			body: cloneAndChange(snippet.body, value => typeof value === 'string' && value[0] !== '^' && /\$\{\D/.test(value)
+				? '^' + JSON.stringify(value).replace(/\$(?=\{\D)/g, '\\$')
+				: undefined)
+		}));
 	}
 
 	get languages(): string[] | undefined {
