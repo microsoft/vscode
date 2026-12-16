@@ -30,8 +30,8 @@ export class AgentsModeEditorHistoryContribution extends Disposable implements I
 		if (!agentsModeService.isActive) {
 			historyService.restoreRecentlyOpened();
 		}
-		this._register(agentsModeService.onWillChange(active => {
-			if (active) {
+		this._register(agentsModeService.onWillChange(e => {
+			if (e.active) {
 				historyService.saveRecentlyOpened();
 			}
 		}));

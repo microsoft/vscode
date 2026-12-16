@@ -11,7 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IQuotaSnapshot } from '../../../../services/chat/common/chatEntitlementService.js';
-import { AUTO_RAW_MODEL_ID } from '../languageModels.js';
+import { AUTO_RAW_MODEL_ID, ILanguageModelChatMetadata } from '../languageModels.js';
 import { AGENT_MD_FILENAME, CLAUDE_LOCAL_MD_FILENAME, CLAUDE_MD_FILENAME, getPromptFileType } from '../promptSyntax/config/promptFileLocations.js';
 import { PromptsType } from '../promptSyntax/promptTypes.js';
 
@@ -169,6 +169,8 @@ export interface IPlanModelInfo {
 	readonly inputCost?: number;
 	/** How capable the model is: `powerful`, `versatile` or `lightweight`. */
 	readonly category?: string;
+	/** Warnings by category, for example that the model is retiring. */
+	readonly warningText?: ILanguageModelChatMetadata['warningText'];
 }
 
 const MODEL_FAMILIES: readonly { readonly name: string; readonly pattern: RegExp }[] = [
@@ -249,23 +251,38 @@ function compareModelCapability(a: IPlanModelInfo, b: IPlanModelInfo): number {
 		|| a.name.localeCompare(b.name);
 }
 
-/** The model line without its version, for example `claude opus` for `Claude Opus 5.5`. */
+/**
+ * The model line without its version and its variants in parentheses, for example
+ * `claude opus` for `Claude Opus 5.5` and `Claude Opus 4.8 (fast mode) (preview)`.
+ */
 function getModelLine(name: string): string {
-	return name.replace(/\d+(?:\.\d+)*/g, '').replace(/[\s-]+/g, ' ').trim().toLowerCase();
+	return name.replace(/\([^)]*\)/g, '').replace(/\d+(?:\.\d+)*/g, '').replace(/[\s-]+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Orders the newer version of a model line first and, within a version, the
+ * base model before its variants, such as `(fast mode)`, whose names are longer.
+ */
+function compareLineVersions(a: IPlanModelInfo, b: IPlanModelInfo): number {
+	return compareVersions(getModelVersion(a.name), getModelVersion(b.name))
+		|| b.name.length - a.name.length;
 }
 
 /**
  * The most capable of the given models. Older versions of a model line can cost
  * more than the newest one, so only the newest version of each line competes,
- * for example `Claude Opus 5.5` over `Claude Opus 4.6`, and then the most
- * capable line wins, for example `GPT-6 Astra` over `GPT-6.1 Sol`.
+ * for example `Claude Opus 5.5` over `Claude Opus 4.6` or over
+ * `Claude Opus 4.8 (fast mode)`, and then the most capable line wins, for example
+ * `GPT-6 Astra` over `GPT-6.1 Sol`. Retiring models only compete when all of
+ * the models are retiring.
  */
 function getMostCapableModel<T extends IPlanModelInfo>(models: readonly T[]): T | undefined {
+	const staying = models.filter(model => !ILanguageModelChatMetadata.isRetiring(model));
 	const newest = new Map<string, T>();
-	for (const model of models) {
+	for (const model of staying.length ? staying : models) {
 		const line = getModelLine(model.name);
 		const current = newest.get(line);
-		if (!current || compareVersions(getModelVersion(model.name), getModelVersion(current.name)) > 0) {
+		if (!current || compareLineVersions(model, current) > 0) {
 			newest.set(line, model);
 		}
 	}
@@ -996,9 +1013,9 @@ export const enum ChatWelcomeTreatment {
 	InactiveDays = 'chatPlanChatWelcomeInactiveDays',
 }
 
-export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 21;
+export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 14;
 /** Users who sent this many Copilot requests recently use Copilot, so the empty Chat view shows no plan. */
-export const CHAT_WELCOME_ACTIVE_REQUESTS = 2;
+export const CHAT_WELCOME_ACTIVE_REQUESTS = 3;
 
 export interface IChatWelcomeContext {
 	/** Whether the setting shows the plan. */
@@ -1058,6 +1075,14 @@ export interface IPlanSuggestionsContext {
 }
 
 /**
+ * Whether suggestions apply to a paid user with Copilot enabled, whatever the
+ * settings say: the user sent no Copilot request in {@link PLAN_SUGGESTIONS_INACTIVE_DAYS} days.
+ */
+export function isPlanSuggestionsTarget(recentChatRequests: readonly number[] | undefined, now: number): boolean {
+	return isCopilotHardlyUsed(recentChatRequests, now, PLAN_SUGGESTIONS_INACTIVE_DAYS, 1);
+}
+
+/**
  * Decides whether suggestions apply to a paid user with Copilot enabled. Every
  * suggestion requires this, so the experiment arms start to differ from here on,
  * and it logs the experiment trigger for the same users in every arm. The trigger
@@ -1065,11 +1090,36 @@ export interface IPlanSuggestionsContext {
  * where only the treatment runs any code of this feature.
  */
 export function shouldShowPlanSuggestions(context: IPlanSuggestionsContext, telemetryService: ITelemetryService): boolean {
-	if (!isCopilotHardlyUsed(context.recentChatRequests, context.now, PLAN_SUGGESTIONS_INACTIVE_DAYS, 1)) {
+	if (!isPlanSuggestionsTarget(context.recentChatRequests, context.now)) {
 		return false;
 	}
 	logSettingExperimentTrigger(telemetryService, PLAN_SUGGESTIONS_SETTING_ID);
 	return context.enabled;
+}
+
+/**
+ * Which of the suggestions that {@link PLAN_SUGGESTIONS_SETTING_ID} shows are
+ * turned on: a map of suggestion id to whether it shows. An experiment-controlled
+ * object setting whose keys experiments assign separately, so an experiment can
+ * show one suggestion without the others.
+ */
+export const PLAN_SUGGESTION_KINDS_SETTING_ID = 'chat.planAwareness.suggestions';
+
+/** The suggestions that {@link PLAN_SUGGESTION_KINDS_SETTING_ID} turns on and off. */
+export const PLAN_SUGGESTION_IDS: readonly PlanNudgeId[] = [
+	PlanNudgeId.AgentUsageLimit,
+	PlanNudgeId.ReviewChanges,
+	PlanNudgeId.SearchFallback,
+];
+
+/**
+ * The suggestions that are turned on, from the value of {@link PLAN_SUGGESTION_KINDS_SETTING_ID}.
+ * A suggestion is on unless the setting turns it off, so that a missing key or an
+ * invalid value doesn't hide it.
+ */
+export function parsePlanSuggestionKinds(value: unknown): ReadonlySet<PlanNudgeId> {
+	const map = typeof value === 'object' && value !== null ? value as { readonly [id: string]: unknown } : {};
+	return new Set(PLAN_SUGGESTION_IDS.filter(id => map[id] !== false));
 }
 
 //#endregion

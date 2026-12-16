@@ -195,6 +195,8 @@ function createBrowserTunnelService(
 		store.add(new InMemoryStorageService()),
 		new class extends mock<IRemoteAgentHostLocationPreferenceService>() {
 			override getPreference() { return undefined; }
+			override isEditorBound() { return false; }
+			override setEditorBound() { }
 		}(),
 		connectionOptions?.dialogService ?? new class extends mock<IDialogService>() { }(),
 		NullTelemetryService,

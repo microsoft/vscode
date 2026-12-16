@@ -353,6 +353,7 @@ export class ChatGroupView extends Disposable implements ISerializableView {
 			showSessionActions: context.showSessionActions,
 			showParentContext: context.showParentContext,
 			openChat: resource => context.openChat(resource),
+			activate: () => context.activate(),
 			onTabDragStart: resource => context.onTabDragStart(resource),
 			onTabDragEnd: () => context.onTabDragEnd(),
 		};
@@ -549,6 +550,10 @@ export class ChatGroupView extends Disposable implements ISerializableView {
 
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
 		return this._currentView.value?.selectWorkspace(folderUri, options) ?? 'notReady';
+	}
+
+	getWorkspaceSelectionId(): number | undefined {
+		return this._currentView.value?.getWorkspaceSelectionId();
 	}
 
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {

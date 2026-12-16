@@ -60,6 +60,7 @@ import { AgentHostEditorUpdate, AgentsWindowInvitationState, IAgentHostEditorSta
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { isOnBatteryPower, isPowerSaveBlockerStarted, onDidChangeOnBatteryPower, startPowerSaveBlocker, stopPowerSaveBlocker } from './power.js';
 import { MouseMoveForwarder } from './mouseMoveForwarder.js';
+import { isValidAssignmentContext } from '../../telemetry/common/assignmentContext.js';
 
 /**
  * Whether a window that ignores mouse events needs a {@link MouseMoveForwarder} to receive mouse moves: on Windows, Electron 43
@@ -288,7 +289,8 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 			title: window.win?.getTitle() ?? '',
 			filename: window.getRepresentedFilename(),
 			dirty: window.isDocumentEdited(),
-			iconPath: window.iconPath
+			iconPath: window.iconPath,
+			lastFocusTime: window.lastFocusTime
 		}));
 
 		const auxiliaryWindows = [];
@@ -823,17 +825,6 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	async setDocumentEdited(windowId: number | undefined, edited: boolean, options?: INativeHostOptions): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
 		window?.setDocumentEdited(edited);
-	}
-
-	async setWindowAgentsMode(windowId: number | undefined, active: unknown, options?: INativeHostOptions): Promise<void> {
-		if (typeof active !== 'boolean') {
-			return; // the renderer is not trusted to send a boolean: only a real one changes the mode main restores the window in
-		}
-
-		const window = this.codeWindowById(options?.targetWindowId ?? windowId);
-		if (window?.config) {
-			window.config.agentsMode = active || undefined;
-		}
 	}
 
 	async setApplicationBadge(windowId: number | undefined, badge: IApplicationBadge | undefined, options?: INativeHostOptions): Promise<void> {
@@ -1434,6 +1425,16 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 	async exit(windowId: number | undefined, code: number): Promise<void> {
 		await this.lifecycleMainService.kill(code);
+	}
+
+	//#endregion
+
+
+	//#region Telemetry
+
+	async setWindowAssignmentContext(windowId: number | undefined, assignmentContext: string | undefined): Promise<void> {
+		const window = this.codeWindowById(windowId);
+		window?.setAssignmentContext(typeof assignmentContext === 'string' && isValidAssignmentContext(assignmentContext) ? assignmentContext : undefined);
 	}
 
 	//#endregion

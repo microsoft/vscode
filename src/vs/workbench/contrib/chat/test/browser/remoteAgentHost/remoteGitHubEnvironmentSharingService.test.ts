@@ -79,7 +79,7 @@ suite('RemoteGitHubEnvironmentSharingService', () => {
 					await heldRefresh?.p;
 				}
 			}(),
-			new class extends mock<IMissionControlAvailabilityService>() { override readonly available = observableValue('available', true); }(),
+			new class extends mock<IMissionControlAvailabilityService>() { override readonly hostPolicy = observableValue('hostPolicy', undefined); }(),
 			configuration,
 			new class extends mock<IChatEntitlementService>() { override readonly onDidChangeSentiment = Event.None; }(),
 			new class extends mock<IAuthenticationService>() {

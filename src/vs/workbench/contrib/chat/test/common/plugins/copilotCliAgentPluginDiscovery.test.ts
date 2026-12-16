@@ -125,6 +125,10 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 				override fileURI(path: string): Promise<URI> {
 					return Promise.resolve(home.with({ path }));
 				}
+
+				override getOperatingSystem(): Promise<undefined> {
+					return Promise.resolve(undefined);
+				}
 			},
 			logService,
 			new TestContextService(testWorkspace(workspaceRoot)),

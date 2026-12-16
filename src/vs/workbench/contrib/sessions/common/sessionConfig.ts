@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { constObservable, IObservable } from '../../../../base/common/observable.js';
+import { IObservable } from '../../../../base/common/observable.js';
 import type { ResolveSessionConfigResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -16,14 +16,12 @@ export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
 export const SESSIONS_WORKSPACES_ENABLED_SETTING = 'sessions.workspaces.enabled';
 
 /**
- * Whether the Agents window offers workspaces. Workspaces are Insiders only: Stable never offers them, also when
- * {@link SESSIONS_WORKSPACES_ENABLED_SETTING}, which Stable does not register, is written into settings.json by hand.
- * Elsewhere they follow that setting. Read workspaces' enablement only through this.
+ * Whether the Agents window offers workspaces, following {@link SESSIONS_WORKSPACES_ENABLED_SETTING} in every quality.
+ * Like the setting's registered default, they are on by default except in Stable, where an experiment can turn them on.
+ * Read workspaces' enablement only through this.
  */
 export function observableSessionWorkspacesEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
-	return productService.quality === 'stable'
-		? constObservable(false)
-		: observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, false, configurationService);
+	return observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, productService.quality !== 'stable', configurationService);
 }
 
 export const SESSIONS_CHAT_TABS_SETTING = 'sessions.showChatTabs';
@@ -33,6 +31,9 @@ export const SESSIONS_SPLIT_SIZING_SETTING = 'sessions.splitSizing';
 
 export const SESSIONS_DETAILS_POSITION_SETTING = 'sessions.experimental.detailsPosition';
 export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floatingDetails';
+
+/** Whether opening the side pane of the desktop Agents window hides the Sessions list until it closes, and widens the side pane. */
+export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.sidePane.autoHideSessionsList';
 
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
@@ -55,11 +56,26 @@ export const SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING = 'sessions.sessionActivi
 export const LEGACY_SESSION_TOOLBAR_SETTING = 'sessions.showSessionToolbar';
 
 export const SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING = 'sessions.list.groupExternalSessions';
-export const SESSIONS_LIST_FILTER_CHIPS_SETTING = 'sessions.list.filterChips.enabled';
 
 export const SESSIONS_LIST_INBOX_ENABLED_SETTING = 'sessions.list.inboxEnabled';
 
+export const SESSIONS_LIST_INBOX_TABS_SETTING = 'sessions.list.inboxTabs.enabled';
+
+/** Whether Inbox Mode shows the workspace and environment filters above the Sessions list, whose pick then narrows Inbox. */
+export const SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING = 'sessions.list.inboxWorkspacesFilter.enabled';
+
 export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAutoAdvance';
+
+export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
+
+/** Whether a decision model marks finished sessions whose last response ends in a question for the user, and raises them in Inbox. */
+export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
+
+/** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_SETTING = 'sessions.list.inboxPriorities.enabled';
+
+/** Whether Inbox invites the user to write their priorities while `~/.copilot/inbox.md` lists none. */
+export const SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING = 'sessions.list.inboxPrioritiesHint.enabled';
 
 /** How attention priority combines with recency when Inbox rows are sorted by update time. */
 export const SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING = 'sessions.list.inboxPriorityOrder';
@@ -85,6 +101,12 @@ export const enum AutomationSessionsListMode {
 
 /** Whether agents get tools to read and organize the Agents window Sessions list. */
 export const SESSIONS_LIST_AGENT_TOOLS_SETTING = 'sessions.list.agentTools.enabled';
+
+/**
+ * Whether the Agents window Sessions list shows each session's own status with a summary of its nested sessions' updates,
+ * and, in Compact View, the status of a collapsed session or section at the row's end.
+ */
+export const SESSIONS_LIST_NESTED_STATUS_SETTING = 'sessions.list.nestedStatus.enabled';
 
 export const SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING = 'sessions.list.externalApplicationBadge';
 

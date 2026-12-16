@@ -97,6 +97,7 @@ export interface IFileLabelOptions extends IResourceLabelOptions {
 export interface IResourceLabel extends IDisposable {
 
 	readonly element: HTMLElement;
+	readonly decorationAriaLabel?: string;
 
 	readonly onDidRender: Event<void>;
 
@@ -234,6 +235,7 @@ export class ResourceLabels extends Disposable {
 		// Only expose a handle to the outside
 		const label: IResourceLabel = {
 			element: widget.element,
+			get decorationAriaLabel() { return widget.decorationAriaLabel; },
 			get onDidRender() { return widget.onDidRender; },
 			setLabel: (label: string, description?: string, options?: IIconLabelValueOptions) => widget.setLabel(label, description, options),
 			setResource: (label: IResourceLabelProps, options?: IResourceLabelOptions) => widget.setResource(label, options),
@@ -311,6 +313,7 @@ class ResourceLabelWidget extends IconLabel {
 
 	private label: IResourceLabelProps | undefined = undefined;
 	private readonly decoration = this._register(new MutableDisposable<IDecoration>());
+	get decorationAriaLabel(): string | undefined { return this.options?.fileDecorations ? this.decoration.value?.ariaLabel : undefined; }
 	private options: IResourceLabelOptions | undefined = undefined;
 	private textBadge: { element: HTMLElement; prefix: HTMLElement; lastCharacter: HTMLElement } | undefined;
 

@@ -9,7 +9,8 @@ import { parseGitHubRequestId } from '../client/headers.js';
 import { ApiRequestOptions, ApiResponse } from '../client/request.js';
 import { pathSegment, withQuery } from '../client/routing.js';
 import { SchemaError, parse } from '../client/schema.js';
-import { AdvertisedEncryptionKey, ClientTokenResponse, ConnectEnvironmentOptions, Environment, EnvironmentConnectResult, EnvironmentConnectionOptions, EnvironmentIdentityToken, IEnvironmentsClient, ListEnvironmentsOptions, SEALED_ENVIRONMENT_TOKEN_PREFIX, SealEnvironmentTokenRequest, SealedEnvironmentToken, WakingResponse } from './environments.js';
+import { GitHubRequestError } from '../githubTypes.js';
+import { AdvertisedEncryptionKey, ClientTokenResponse, ConnectEnvironmentOptions, Environment, EnvironmentConnectResult, EnvironmentConnectionOptions, EnvironmentIdentityToken, ForwardedPort, IEnvironmentsClient, ListEnvironmentsOptions, SEALED_ENVIRONMENT_TOKEN_PREFIX, SealEnvironmentTokenRequest, SealedEnvironmentToken, WakingResponse } from './environments.js';
 import { MissionControlClient, parseActivationContext, parseEnvironmentKind } from './missionControlClient.js';
 
 export class EnvironmentsClient implements IEnvironmentsClient {
@@ -67,6 +68,44 @@ export class EnvironmentsClient implements IEnvironmentsClient {
 		}, cancellationToken, () => { });
 	}
 
+	listPorts(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<readonly ForwardedPort[]> {
+		return this._client.request({
+			domain: 'environments',
+			method: 'GET',
+			path: `${environmentPath(environmentId)}/ports`,
+			expectedStatus: 200,
+			options,
+		}, cancellationToken, response => parseForwardedPortList(response.data).ports);
+	}
+
+	forwardPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<ForwardedPort> {
+		return this._client.request({
+			domain: 'environments',
+			method: 'PUT',
+			path: environmentPortPath(environmentId, port),
+			body: { visibility: 'private' },
+			expectedStatus: 200,
+			options,
+		}, cancellationToken, response => {
+			const forwarded = parseForwardedPort(response.data);
+			if (forwarded.port !== port) {
+				throw new SchemaError('Forwarded port response did not match the requested port');
+			}
+			return forwarded;
+		});
+	}
+
+	stopForwardingPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void> {
+		return this._client.request({
+			domain: 'environments',
+			method: 'DELETE',
+			path: environmentPortPath(environmentId, port),
+			expectedStatus: 204,
+			responseBody: 'none',
+			options,
+		}, cancellationToken, () => { });
+	}
+
 	sealToken(environmentId: string, request: SealEnvironmentTokenRequest, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<SealedEnvironmentToken> {
 		return this._client.request({
 			domain: 'environments',
@@ -113,6 +152,27 @@ export class EnvironmentsClient implements IEnvironmentsClient {
 function environmentPath(environmentId: string): string {
 	return `/environments/${pathSegment(environmentId)}`;
 }
+
+function environmentPortPath(environmentId: string, port: number): string {
+	if (!Number.isInteger(port) || port < 1 || port > 65535) {
+		throw new GitHubRequestError('Expected a port number between 1 and 65535', 'validation');
+	}
+	return `${environmentPath(environmentId)}/ports/${port}`;
+}
+
+const parseForwardedPort = parse.copyObject<ForwardedPort>({
+	port: parse.range(1, 65535),
+	url: parse.refine(parse.nonEmptyString, value => {
+		if (!URL.canParse(value) || /[\\\s]/.test(value)) {
+			return false;
+		}
+		const url = new URL(value);
+		return url.protocol === 'https:' && !url.username && !url.password;
+	}, 'Expected a credential-free HTTPS URL'),
+	visibility: parse.exact('private'),
+});
+
+const parseForwardedPortList = parse.object({ ports: parse.arrayOf(parseForwardedPort) });
 
 const parseEnvironmentIdentityToken = parse.object<EnvironmentIdentityToken>({
 	token: parse.nonEmptyString,

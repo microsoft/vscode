@@ -26,6 +26,7 @@ import { IActionWidgetDropdownAction, withActionWidgetDropdownMotion } from '../
 import { ITabBarAction, ITabDescriptor, TabbedActionListWidget } from '../../../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
 import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_IDS } from '../../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { IManagedSettingsService } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { IKeybindingService } from '../../../../../../../platform/keybinding/common/keybinding.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
@@ -45,7 +46,7 @@ import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummar
 import { IModelCardOptions, IPricingDisclosure, ModelCard } from './modelPickerCard.js';
 import { ModelRouterDetails } from './modelPickerRouterDetails.js';
 import { getPreferredSpeedVariant, IModelSpeedVariants } from './modelPickerVariants.js';
-import { getModelBadge, getOrganizationDefaultDescription, getOrganizationDefaultModel, organizationDefaultLabel } from './modelPickerBadges.js';
+import { getModelBadge, getOrganizationDefaultDescription, getOrganizationDefaultModel, IOrganizationDefaultModel, organizationDefaultLabel } from './modelPickerBadges.js';
 import { buildModelToProviderGroupMap, createModelAction, createUnavailableModelItem, getModelRouterWarning, getUnavailableReason, IModelPickerOrganizationSupport, IProviderGroupInfo, requiresNewerVSCode } from './modelPickerItemPrimitives.js';
 import { getModelPickerAccessibilityProvider, getModelPickerControlModels, NEW_MODEL_ROUTER_ACTION_ID } from './modelPickerItems.js';
 import { compareModelNames } from './modelPickerLineage.js';
@@ -62,11 +63,21 @@ import './modelPickerColors.js'; // Register the Copilot Fusion badge's theme co
 
 /** The collapsible section holding models that are neither pinned, recommended nor recent. */
 const OTHER_MODELS_SECTION = 'other';
+/** The routers listed under Copilot Fusion past the first few, which fold away behind a "More Routers" row. */
+const FUSION_ROUTERS_SECTION = 'fusionRouters';
+/** How many routers Copilot Fusion lists before folding the rest away. */
+const SHOWN_FUSION_ROUTERS = 2;
 const PICKER_WIDTH = 320;
-const COMPARISON_PICKER_WIDTH = 420;
+/** Leave room for the comparison instructions, two lines of actions and three model rows. */
+const COMPARISON_MIN_BODY_HEIGHT = 216;
 const PRICING_EXPANDED_STORAGE_KEY = 'chat.modelPicker.pricingExpanded';
 const OTHER_MODELS_EXPANDED_STORAGE_KEY = 'chat.modelPicker.otherModelsExpanded';
 const MODEL_DETAILS_ACTION_ID = 'chat.modelPicker.details';
+
+/** What model routers are called where they are grouped: their tab, or a search result's provider. */
+function getModelRoutersLabel(): string {
+	return localize('chat.modelPicker.routers', "Routers");
+}
 
 function isComparisonConfigurationValue(value: unknown): value is string | number | boolean | null {
 	return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
@@ -107,8 +118,15 @@ export interface ITabbedModelPickerContext {
 	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier) => void;
 	readonly onTogglePin: ((modelIdentifier: string, pinned: boolean) => void) | undefined;
 	readonly onManageModels: () => void;
-	/** Starts a new model router with the user. When set, the "Routers" tab offers it, and is shown even with no routers to list. */
+	/**
+	 * Starts a new model router with the user. When set, the picker offers it: under Copilot Fusion as a way to
+	 * customize it, or else in the "Routers" tab, which is then shown even with no routers to list.
+	 */
 	readonly onCreateModelRouter?: () => void;
+	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
+	readonly onEditModelRouter?: (file: URI) => void;
+	/** Whether {@link onEditModelRouter} opens the router that `file` defines. When absent, it opens every router. One it does not open links to its file. */
+	readonly canEditModelRouter?: (file: URI) => boolean;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -132,8 +150,9 @@ interface IPickerContextDerivations {
 	autoModel?: { readonly model: ILanguageModelChatMetadataAndIdentifier | undefined };
 	hydraFusionModels?: readonly ILanguageModelChatMetadataAndIdentifier[];
 	hydraFusionTiers?: readonly ILanguageModelChatMetadataAndIdentifier[];
-	organizationDefaultModel?: { readonly model: ILanguageModelChatMetadataAndIdentifier | undefined };
+	organizationDefault?: { readonly value: IOrganizationDefaultModel | undefined };
 	modelToProviderGroup?: Map<string, IProviderGroupInfo>;
+	modelRouters?: readonly ILanguageModelChatMetadataAndIdentifier[];
 }
 
 /** A provider-tabbed picker with Auto leading the Copilot tab and a drill-in configuration page. */
@@ -151,6 +170,8 @@ export class TabbedModelPicker extends Disposable {
 	private readonly _localModelCard = this._register(new MutableDisposable<LocalModelCard>());
 	/** The "On This Device" tab came or went while a detail page covered the list. */
 	private _localModelRebuildPending = false;
+	/** The tabs and the folding of Copilot Fusion's routers the open list was built with, which refreshing it in place can't change. */
+	private _listLayout: string | undefined;
 	private readonly _onDidChangePricingDisclosure = this._register(new Emitter<void>());
 	/** Shared by every card, and remembered, so the breakdown is opened once rather than per model. */
 	private readonly _pricingDisclosure: IPricingDisclosure = {
@@ -201,6 +222,7 @@ export class TabbedModelPicker extends Disposable {
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 	) {
 		super();
 		this._widget = this._register(instantiationService.createInstance(TabbedActionListWidget));
@@ -211,6 +233,11 @@ export class TabbedModelPicker extends Disposable {
 				this._derivations = new WeakMap();
 				this.refresh();
 			}
+		}));
+		this._register(this._managedSettingsService.onDidChangeManagedSettings(() => {
+			// Unless enforced, the organization default is read from managed settings, without a policy change.
+			this._derivations = new WeakMap();
+			this.refresh();
 		}));
 		this._register(this._entitlementService.onDidChangeEntitlement(() => {
 			if (!this.isVisible || !this._context) {
@@ -408,6 +435,9 @@ export class TabbedModelPicker extends Disposable {
 				this._buildSections(destination, context);
 			}
 		}
+		if (this._rebuildIfLayoutChanged(context, destinations)) {
+			return;
+		}
 		const model = context.models.find(model => model.identifier === this._detailsModelId);
 		if (this._detailsModelId && !model) {
 			this._widget.refreshActiveList();
@@ -420,6 +450,26 @@ export class TabbedModelPicker extends Disposable {
 		// e.g. when a model's effort changes: measuring the list again would resize the popup, which
 		// can push it beside its anchor.
 		this._widget.refreshActiveList(this._context.comparison?.state.get() ? { preserveScrollPosition: true, preserveSize: true } : undefined);
+	}
+
+	/**
+	 * Rebuilds the open list when its tabs, or which of Copilot Fusion's routers fold away, have changed, e.g. as
+	 * Fusion comes or goes: refreshing the list in place can't change either. Search shows neither, and a detail
+	 * page leaves its list as it is until Back. Returns whether it rebuilt the list.
+	 */
+	private _rebuildIfLayoutChanged(context: ITabbedModelPickerContext, destinations = this._buildDestinations(context)): boolean {
+		if (this._searchVisible || this._widget.isShowingDetails || this._getListLayout(destinations, context) === this._listLayout) {
+			return false;
+		}
+		// The row the user moved to stays focused, so Enter still picks it, on whichever tab now lists it, e.g. a router
+		// moving between Copilot Fusion and the Routers tab. The list falls back to the checked row if it is gone.
+		const focusedItemId = this._widget.focusedItemId;
+		const focusedDestination = this._destinationForModel(focusedItemId, destinations, context);
+		if (focusedDestination) {
+			this._activeDestination = focusedDestination;
+		}
+		this._showCurrent(undefined, focusedItemId);
+		return true;
 	}
 
 	private _filterModelsForEntitlement(context: ITabbedModelPickerContext): ITabbedModelPickerContext {
@@ -469,8 +519,9 @@ export class TabbedModelPicker extends Disposable {
 		if (!destinations.length) {
 			return;
 		}
+		this._listLayout = this._getListLayout(destinations, context);
 		if (!this._activeDestination || !destinations.some(destination => destination.id === this._activeDestination)) {
-			this._activeDestination = this._destinationForSelectedModel(destinations, context) ?? destinations[0].id;
+			this._activeDestination = this._destinationForModel(context.selectedModelId, destinations, context) ?? destinations[0].id;
 		}
 
 		this._widget.show<IActionWidgetDropdownAction>({
@@ -485,8 +536,8 @@ export class TabbedModelPicker extends Disposable {
 			initialTab: this._activeDestination,
 			// The built-in provider fixes the popup's height, unless all it lists is what an
 			// upgrade would unlock, which is too short to hold another provider's models.
-			sizingTab: this._hasBuiltInChoices(context) ? MODEL_PICKER_BUILT_IN_DESTINATION : undefined,
-			sizingKey: step ? 'comparison' : 'single',
+			sizingTab: this._hasBuiltInChoices(baseContext) ? MODEL_PICKER_BUILT_IN_DESTINATION : comparison ? this._activeDestination : undefined,
+			fixedBody: comparison ? { minHeight: COMPARISON_MIN_BODY_HEIGHT } : undefined,
 			contextViewLayer: this._contextViewLayer,
 			tabBarActions: this._buildTabBarActions(context),
 			tabBarClassName: 'chat-model-picker-tabbar',
@@ -504,9 +555,10 @@ export class TabbedModelPicker extends Disposable {
 			tabLabels: 'active',
 			overflowLabel: localize('chat.modelPicker.moreProviders', "More Providers"),
 			filterInTabBar: true,
-			width: step ? COMPARISON_PICKER_WIDTH : PICKER_WIDTH,
+			width: PICKER_WIDTH,
 			createActionList: (activeTab, forSizing) => {
-				const current = forSizing ? this._context ?? baseContext : this._getActiveContext(this._context ?? baseContext);
+				const source = this._context ?? baseContext;
+				const current = forSizing && step ? { ...source, comparison: undefined } : this._getActiveContext(source);
 				const currentDestinations = this._buildDestinations(current);
 				const destination = currentDestinations.find(candidate => candidate.id === activeTab) ?? currentDestinations[0];
 				const sections = this._buildSections(destination, current);
@@ -545,8 +597,7 @@ export class TabbedModelPicker extends Disposable {
 					headerIcon: hint ? Codicon.info : undefined,
 					headerLink: hint?.link,
 					headerDismiss: hint?.dismiss,
-					// A tab with nothing promoted would open on an empty list, so leave it expanded.
-					collapsedByDefault: hasPromotedModels(sections) && !(forSizing ? this._otherModelsExpandedOnOpen : this._isOtherModelsExpanded()) ? new Set([OTHER_MODELS_SECTION]) : undefined,
+					collapsedByDefault: this._collapsedSections(sections, current, !!forSizing, forSizing ? undefined : initialFocusItemId),
 					onDidToggleSection: (section, collapsed) => {
 						if (section === OTHER_MODELS_SECTION) {
 							this._storageService.store(OTHER_MODELS_EXPANDED_STORAGE_KEY, !collapsed, StorageScope.APPLICATION, StorageTarget.USER);
@@ -554,7 +605,7 @@ export class TabbedModelPicker extends Disposable {
 						}
 					},
 					linkHandler: uri => current.onUnavailableLinkClick(uri),
-					maxWidth: step ? COMPARISON_PICKER_WIDTH : PICKER_WIDTH,
+					maxWidth: PICKER_WIDTH,
 					hideDefaultKeybindingTooltip: true,
 					reserveSubmenuSpace: false,
 				});
@@ -564,7 +615,7 @@ export class TabbedModelPicker extends Disposable {
 					? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
 					: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
 				return {
-					items: step ? items.filter(item => !item.item || !current.models.some(model => model.identifier === item.item?.id && !isModelComparisonSupported(model))) : items,
+					items: step && !forSizing ? items.filter(item => !item.item || !current.models.some(model => model.identifier === item.item?.id && !isModelComparisonSupported(model))) : items,
 					listOptions,
 				};
 			},
@@ -628,6 +679,42 @@ export class TabbedModelPicker extends Disposable {
 		}
 	}
 
+	/** The sections a list opens with folded away, or undefined when none are. The row it opens focused on is never folded away. */
+	private _collapsedSections(sections: IModelPickerSections, context: ITabbedModelPickerContext, forSizing: boolean, focusItemId?: string): ReadonlySet<string> | undefined {
+		const collapsed = new Set<string>();
+		// A tab with nothing promoted would open on an empty list, so leave it expanded.
+		if (hasPromotedModels(sections) && !(forSizing ? this._otherModelsExpandedOnOpen : this._isOtherModelsExpanded())) {
+			collapsed.add(OTHER_MODELS_SECTION);
+		}
+		const routers = this._fusionRouterLayout(context);
+		if (routers?.folded && !routers.more.some(router => router.identifier === focusItemId)) {
+			collapsed.add(FUSION_ROUTERS_SECTION);
+		}
+		return collapsed.size ? collapsed : undefined;
+	}
+
+	/** What an open list was built with that refreshing it in place can't change: its tabs, and which of Copilot Fusion's routers fold away and whether they start folded. */
+	private _getListLayout(destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string {
+		const routers = this._fusionRouterLayout(context);
+		return JSON.stringify([destinations.map(destination => destination.id), routers?.more.map(router => router.identifier), routers?.folded]);
+	}
+
+	/**
+	 * How Copilot Fusion lists the chat's routers, by name: the first few, then the rest behind a "More Routers" row,
+	 * which starts folded unless one of them is in use. Undefined when routers have a tab of their own instead.
+	 */
+	private _fusionRouterLayout(context: ITabbedModelPickerContext): { readonly shown: readonly ILanguageModelChatMetadataAndIdentifier[]; readonly more: readonly ILanguageModelChatMetadataAndIdentifier[]; readonly folded: boolean } | undefined {
+		if (!this._listsRoutersUnderFusion(context)) {
+			return undefined;
+		}
+		const routers = this._modelRouters(context);
+		const more = routers.slice(SHOWN_FUSION_ROUTERS);
+		// While comparing, the models chosen for the step are the ones in use.
+		const step = context.comparison?.state.get();
+		const inUse = (model: ILanguageModelChatMetadataAndIdentifier) => step ? step.selectedModelIds.includes(model.identifier) : model.identifier === context.selectedModelId;
+		return { shown: routers.slice(0, SHOWN_FUSION_ROUTERS), more, folded: more.length > 0 && !more.some(inUse) };
+	}
+
 	private _isOtherModelsExpanded(): boolean {
 		return this._storageService.getBoolean(OTHER_MODELS_EXPANDED_STORAGE_KEY, StorageScope.APPLICATION, false);
 	}
@@ -639,7 +726,7 @@ export class TabbedModelPicker extends Disposable {
 		const fusionHydraFusion = (model: ILanguageModelChatMetadataAndIdentifier) => !!autoModel?.metadata.autoModelFusion && isHydraFusionModel(model) && !isUserProvidedModel(model, this._languageModelsService);
 		// On-device direct models are listed only in the "On This Device" tab, never under a provider of their own or among
 		// the cloud models (even while status is unavailable), and comparisons don't offer them. Model routers are listed
-		// only in the "Routers" tab.
+		// only under Copilot Fusion, or else in the "Routers" tab.
 		const localModels = context.localModels;
 		const models = context.models.filter(model => !isLocalModelDirectRow(model) && !localModels?.getDirectModel(model) && !isModelRouter(model));
 		const destinations = buildModelPickerDestinations(models, this._languageModelsService, context.providerPlaceholders, model => model === autoModel || hydraFusionModels.includes(model) || fusionHydraFusion(model), this._hasBuiltInUpsells(context));
@@ -653,11 +740,19 @@ export class TabbedModelPicker extends Disposable {
 			});
 		}
 		// Last, after every provider: a router is not one, and picks among their models.
-		const routers = this._routersDestination(context);
+		const routers = this._listsRoutersUnderFusion(context) ? undefined : this._routersDestination(context);
 		if (routers) {
 			destinations.push(routers);
 		}
 		return destinations;
+	}
+
+	/**
+	 * Whether the chat's model routers are listed under Copilot Fusion's row, as ways to customize
+	 * it. Without Fusion they keep a tab of their own, since there is no Fusion to customize.
+	 */
+	private _listsRoutersUnderFusion(context: ITabbedModelPickerContext): boolean {
+		return this._isAutoModelFusion(context);
 	}
 
 	/**
@@ -670,7 +765,7 @@ export class TabbedModelPicker extends Disposable {
 		if (!models.length && !create) {
 			return undefined;
 		}
-		const label = localize('chat.modelPicker.routers', "Routers");
+		const label = getModelRoutersLabel();
 		return {
 			id: MODEL_PICKER_ROUTERS_DESTINATION,
 			label,
@@ -786,7 +881,7 @@ export class TabbedModelPicker extends Disposable {
 		const organizationDefault = this._getOrganizationDefaultModel(context);
 		return tiers.find(model => model.identifier === context.selectedModelId)
 			?? tiers.find(model => model.identifier === this._preferredHydraFusionTier)
-			?? tiers.find(model => model.identifier === organizationDefault?.identifier)
+			?? tiers.find(model => model.identifier === organizationDefault?.model.identifier)
 			?? tiers[0];
 	}
 
@@ -820,11 +915,17 @@ export class TabbedModelPicker extends Disposable {
 		return this._hydraFusionModels(context).includes(model) && this._hostsHydraFusion(context) ? this._autoModel(context) : undefined;
 	}
 
-	private _destinationForSelectedModel(destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string | undefined {
-		if (context.selectedModelId === this._autoModel(context)?.identifier || this._hydraFusionModels(context).some(model => model.identifier === context.selectedModelId)) {
+	/** The tab that lists a model's row, if any. */
+	private _destinationForModel(modelId: string | undefined, destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string | undefined {
+		if (modelId === undefined) {
+			return undefined;
+		}
+		if (modelId === this._autoModel(context)?.identifier
+			|| this._hydraFusionModels(context).some(model => model.identifier === modelId)
+			|| (this._listsRoutersUnderFusion(context) && context.models.some(model => model.identifier === modelId && isModelRouter(model)))) {
 			return MODEL_PICKER_BUILT_IN_DESTINATION;
 		}
-		return destinations.find(destination => destination.models.some(model => model.identifier === context.selectedModelId))?.id;
+		return destinations.find(destination => destination.models.some(model => model.identifier === modelId))?.id;
 	}
 
 	private _buildSections(destination: Pick<IModelPickerDestination, 'id' | 'models'>, context: ITabbedModelPickerContext): IModelPickerSections {
@@ -832,7 +933,7 @@ export class TabbedModelPicker extends Disposable {
 		const sections = buildModelPickerSections({
 			models: destination.models,
 			selectedModelId: context.selectedModelId,
-			organizationDefaultModelId: this._getOrganizationDefaultModel(context)?.identifier,
+			organizationDefaultModelId: this._getOrganizationDefaultModel(context)?.model.identifier,
 			pinnedModelIds: context.pinnedModelIds,
 			controlModels: isBuiltIn ? context.controlModels : {},
 			preferredSpeedVariants: this._preferredSpeedVariants,
@@ -847,6 +948,7 @@ export class TabbedModelPicker extends Disposable {
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
+			isUBB: context.isUBB,
 		});
 		for (const [id, pair] of sections.speedVariants) {
 			this._speedVariants.set(id, pair);
@@ -854,10 +956,10 @@ export class TabbedModelPicker extends Disposable {
 		return sections;
 	}
 
-	private _getOrganizationDefaultModel(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _getOrganizationDefaultModel(context: ITabbedModelPickerContext): IOrganizationDefaultModel | undefined {
 		const derived = this._derived(context);
-		derived.organizationDefaultModel ??= { model: getOrganizationDefaultModel(this._configurationService, context.models) };
-		return derived.organizationDefaultModel.model;
+		derived.organizationDefault ??= { value: getOrganizationDefaultModel(this._configurationService, this._managedSettingsService.getManagedSettings(), context.models) };
+		return derived.organizationDefault.value;
 	}
 
 	/** Each model's provider, so search results can name it without rebuilding the map for every row. */
@@ -876,15 +978,16 @@ export class TabbedModelPicker extends Disposable {
 		return derived;
 	}
 
-	private _getOrganizationDefaultForModel(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
-		const defaultModel = this._getOrganizationDefaultModel(context);
+	private _getOrganizationDefaultForModel(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): IOrganizationDefaultModel | undefined {
+		const organizationDefault = this._getOrganizationDefaultModel(context);
+		const defaultModel = organizationDefault?.model;
 		const variants = this._speedVariants.get(model.identifier);
 		// HydraFusion's tiers share one row, which carries the organization default of either.
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		return defaultModel && (defaultModel.identifier === model.identifier
 			|| defaultModel.identifier === variants?.standard.identifier
 			|| defaultModel.identifier === variants?.fast.identifier
-			|| (hydraFusionTiers.includes(model) && hydraFusionTiers.includes(defaultModel))) ? defaultModel : undefined;
+			|| (hydraFusionTiers.includes(model) && hydraFusionTiers.includes(defaultModel))) ? organizationDefault : undefined;
 	}
 
 	private _buildTabBarActions(context: ITabbedModelPickerContext): ITabBarAction[] {
@@ -1046,6 +1149,8 @@ export class TabbedModelPicker extends Disposable {
 	private _buildItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		const isBuiltIn = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION;
 		const items: IActionListItem<IActionWidgetDropdownAction>[] = isBuiltIn ? this._buildRoutingItems(context) : [];
+		// Only the Fusion section, with its heading, gives the routing rows a separator.
+		const endOfFusionSection = items.some(item => item.kind === ActionListItemKind.Separator) ? items.length : undefined;
 		// A plan that grants only Auto still lists the models it could unlock, so the
 		// welcome body is reserved for having genuinely nothing to say.
 		if (!items.length && !destination.models.length && !sections.unavailable.length) {
@@ -1098,6 +1203,10 @@ export class TabbedModelPicker extends Disposable {
 		if (sections.other.length) {
 			const collapsible = hasPromotedModels(sections);
 			const section = collapsible ? OTHER_MODELS_SECTION : undefined;
+			// Models that would follow the Fusion section straight on, with no heading of their own, get a divider, so they don't look part of it.
+			if (!collapsible && items.length === endOfFusionSection) {
+				items.push({ kind: ActionListItemKind.Separator });
+			}
 			if (collapsible) {
 				const label = localize('chat.modelPicker.otherModels', "Other Models");
 				const count = sections.other.length;
@@ -1148,13 +1257,65 @@ export class TabbedModelPicker extends Disposable {
 				.sort((left, right) => compareModelNames(left.metadata.name, right.metadata.name))
 				.map(model => this._createModelItem(model, context, undefined, destination.label));
 		}
-		const routingModels = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION
+		const isBuiltIn = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION;
+		const routingModels = isBuiltIn
 			? [this._autoModel(context), ...this._hydraFusionRowModels(context)].filter((model): model is ILanguageModelChatMetadataAndIdentifier => !!model)
 			: [];
+		// Routers listed under Copilot Fusion are found under the name their tab would have had.
+		const routers = isBuiltIn && this._listsRoutersUnderFusion(context) ? this._modelRouters(context) : [];
+		const routersLabel = getModelRoutersLabel();
 		const modelToProviderGroup = this._modelToProviderGroup(context);
-		return [...sections.pinned, ...sections.suggested, ...sections.other, ...routingModels]
+		return [...sections.pinned, ...sections.suggested, ...sections.other, ...routingModels, ...routers]
 			.sort((left, right) => compareModelNames(this._getRowLabel(left, context), this._getRowLabel(right, context)))
-			.map(model => this._createModelItem(model, context, undefined, getModelProviderLabel(model, this._languageModelsService, modelToProviderGroup)));
+			.map(model => this._createModelItem(model, context, undefined, isModelRouter(model) ? routersLabel : getModelProviderLabel(model, this._languageModelsService, modelToProviderGroup)));
+	}
+
+	/** The chat's model routers, by name. */
+	private _modelRouters(context: ITabbedModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
+		const derived = this._derived(context);
+		derived.modelRouters ??= context.models.filter(isModelRouter).sort((left, right) => compareModelNames(left.metadata.name, right.metadata.name));
+		return derived.modelRouters;
+	}
+
+	/**
+	 * The chat's model routers after Copilot Fusion's row, as its custom versions, then the row that starts another
+	 * when the chat can write one. They are siblings of Fusion under a heading, not its children, so its discount
+	 * does not look like it applies to them. Past the first few, they fold away behind a "More Routers" row.
+	 */
+	private _buildFusionRouterItems(context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+		const layout = this._fusionRouterLayout(context);
+		if (!layout) {
+			return [];
+		}
+		const { shown, more } = layout;
+		const items = shown.map(router => this._createModelItem(router, context));
+		if (more.length) {
+			const label = localize('chat.modelPicker.moreRouters', "More Routers");
+			items.push({
+				item: { id: 'moreRouters', enabled: true, checked: false, class: undefined, tooltip: label, label, run: () => { } },
+				kind: ActionListItemKind.Action,
+				label,
+				ariaDescription: localize('chat.modelPicker.moreRoutersCount', "{0} more routers", more.length),
+				group: { title: '', icon: Codicon.chevronDown },
+				hideIcon: false,
+				section: FUSION_ROUTERS_SECTION,
+				isSectionToggle: true,
+				className: 'chat-model-picker-section-toggle',
+			});
+			items.push(...more.map(router => this._createModelItem(router, context, FUSION_ROUTERS_SECTION)));
+		}
+		const create = this._createModelRouter(context);
+		if (create) {
+			const label = localize('chat.modelPicker.customizeFusion', "Customize Fusion (Experimental)...");
+			items.push({
+				item: { id: NEW_MODEL_ROUTER_ACTION_ID, enabled: true, checked: false, class: undefined, tooltip: label, label, run: create },
+				kind: ActionListItemKind.Action,
+				label,
+				group: { title: '', icon: Codicon.add },
+				hideIcon: false,
+			});
+		}
+		return items;
 	}
 
 	/** The installed on-device models' direct rows, listed only in the "On This Device" tab. */
@@ -1245,6 +1406,8 @@ export class TabbedModelPicker extends Disposable {
 				if (this._localModelRebuildPending) {
 					this._localModelRebuildPending = false;
 					this._showCurrent();
+				} else if (this._context) {
+					this._rebuildIfLayoutChanged(this._getActiveContext(this._context));
 				}
 			},
 		});
@@ -1287,9 +1450,17 @@ export class TabbedModelPicker extends Disposable {
 					detail: fusionDetail,
 					// The row's label replaces its text for screen readers, so it carries the visible line too.
 					ariaDescription: [fusionDetail, item.ariaDescription].filter(Boolean).join(', '),
-					className: [item.className, 'chat-model-picker-featured'].filter(Boolean).join(' '),
+					// Its other badges, e.g. Org default, lead that line, leaving the first room for its
+					// discount and its whole effort level, which would otherwise shrink to an ellipsis.
+					className: [item.className, 'chat-model-picker-featured', item.additionalBadges?.length ? 'chat-model-picker-badges-beneath' : undefined].filter(Boolean).join(' '),
 				}
 				: item);
+			const custom = this._buildFusionRouterItems(context);
+			// With custom versions to list, Copilot Fusion and they are headed together, Fusion first.
+			if (custom.length) {
+				items.unshift({ kind: ActionListItemKind.Separator, label: localize('chat.modelPicker.fusionSection', "Fusion") });
+				items.push(...custom);
+			}
 		}
 		if (comparing || this._hostsHydraFusion(context)) {
 			return items;
@@ -1316,7 +1487,7 @@ export class TabbedModelPicker extends Disposable {
 		return defaultModel ? [{
 			label: organizationDefaultLabel,
 			className: 'chat-model-picker-org-default-badge',
-			tooltip: getOrganizationDefaultDescription(defaultModel.metadata.name),
+			tooltip: getOrganizationDefaultDescription(defaultModel),
 		}] : undefined;
 	}
 
@@ -1344,6 +1515,12 @@ export class TabbedModelPicker extends Disposable {
 					preserveScrollPosition: true,
 					preserveSize: true,
 				});
+				// Choosing a folded router changes whether its section would start folded, which the open list, as the
+				// user left it, already reflects: a later refresh should not rebuild it for that.
+				if (this._context) {
+					const active = this._getActiveContext(this._context);
+					this._listLayout = this._getListLayout(this._buildDestinations(active), active);
+				}
 				return;
 			}
 			this._selectionVersion++;
@@ -1398,7 +1575,7 @@ export class TabbedModelPicker extends Disposable {
 				? localize('chat.modelPicker.hydraFusionTierValue', "Tier: {0}", ownTierLabel)
 				: getModelConfigDescription(model, context.configurationAccess, useModelConfigurationSchema);
 		const defaultModel = this._getOrganizationDefaultForModel(model, context);
-		const defaultDescription = defaultModel && getOrganizationDefaultDescription(defaultModel.metadata.name);
+		const defaultDescription = defaultModel && getOrganizationDefaultDescription(defaultModel);
 		// Auto opens its tiers like any model's details; HydraFusion only when it has tiers of its own, and
 		// Copilot Fusion only when it offers something to configure, which it does not in inline chat.
 		const fusionWithoutConfiguration = !!model.metadata.autoModelFusion
@@ -1407,7 +1584,7 @@ export class TabbedModelPicker extends Disposable {
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
 		// A router's warning, or else its description, is shown on the row as well as in its details: as a
 		// second line in its tab, and in the tooltip of a search result, which stays on one line.
-		const fileDescription = model.metadata.detailsResource ? model.metadata.tooltip : undefined;
+		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
 		const fileLine = getModelRouterWarning(model) ?? fileDescription;
 		const descriptionLine = providerLabel ? undefined : fileLine;
 		return {
@@ -1506,6 +1683,9 @@ export class TabbedModelPicker extends Disposable {
 	private _getModelCard(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): ModelCard {
 		let selectionVersion = this._selectionVersion;
 		const routingModel = isAutoModel(model) || isHydraFusionModel(model);
+		// A router listed under Copilot Fusion is always there, so pinning it would not move it. One pinned
+		// elsewhere can still be unpinned, since pinned models are what switching to the next one cycles through.
+		const pinnable = !routingModel && (!isModelRouter(model) || !this._listsRoutersUnderFusion(this._getActiveContext(context)) || context.pinnedModelIds.includes(model.identifier));
 		const comparisonStep = context.comparison?.state.get();
 		const isCheckedAttempt = !!(context.comparison && comparisonStep?.multiple && comparisonStep.selectedModelIds.includes(model.identifier));
 		// The provider's tiers decide which HydraFusion tiers Fusion offers, including hidden ones, so its
@@ -1515,12 +1695,19 @@ export class TabbedModelPicker extends Disposable {
 			: [];
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
-		const routerFile = model.metadata.detailsResource;
+		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
+		const editModelRouter = routerFile && context.canEditModelRouter?.(routerFile) === false ? undefined : context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
-			// A model router's details also list its routes, say whether it switches between them, and link to its file.
-			renderAdditionalSections: routerFile
-				? card => this.instantiationService.createInstance(ModelRouterDetails, card, { routes: model.metadata.modelRouterRoutes ?? [], switching: model.metadata.modelRouterSwitching, definitionFile: URI.revive(routerFile), onWillOpenDefinitionFile: () => this.hide() })
+			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
+			renderAdditionalSections: isModelRouter(model)
+				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
+					routes: model.metadata.modelRouterRoutes ?? [],
+					switching: model.metadata.modelRouterSwitching,
+					definitionFile: routerFile,
+					editRouter: editModelRouter && routerFile && (() => editModelRouter(routerFile)),
+					onWillOpenDefinitionFile: () => this.hide(),
+				})
 				: undefined,
 			name: ownTiers.length ? this._getRowLabel(model, context) : undefined,
 			// Both tiers share HydraFusion's description.
@@ -1529,7 +1716,7 @@ export class TabbedModelPicker extends Disposable {
 			isUBB: context.isUBB,
 			openerService: this._openerService,
 			isPinned: this._pinnedVariantIds(model.identifier, context).length > 0,
-			organizationDefaultModel: this._getOrganizationDefaultForModel(model, context),
+			organizationDefault: this._getOrganizationDefaultForModel(model, context),
 			externalHeader: true,
 			pricingDisclosure: this._pricingDisclosure,
 			speedVariants: this._speedVariants.get(model.identifier),
@@ -1579,7 +1766,7 @@ export class TabbedModelPicker extends Disposable {
 			onDidAccept: () => {
 				this.refresh();
 			},
-			onTogglePin: context.onTogglePin && !routingModel
+			onTogglePin: context.onTogglePin && pinnable
 				? pinned => this._togglePin(model.identifier, pinned)
 				: undefined,
 			onDidChangeConfiguration: (...change) => {
@@ -1662,6 +1849,9 @@ export class TabbedModelPicker extends Disposable {
 				this._selectionVersion++;
 				this._detailsModelId = undefined;
 				this._detailsCard = undefined;
+				if (this._context) {
+					this._rebuildIfLayoutChanged(this._getActiveContext(this._context));
+				}
 			},
 		});
 	}

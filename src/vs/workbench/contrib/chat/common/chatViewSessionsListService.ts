@@ -3,24 +3,26 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { constObservable, derived, IObservable } from '../../../../base/common/observable.js';
+import { constObservable, IObservable } from '../../../../base/common/observable.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { observeOnInAgentsMode } from './agentsModeSettings.js';
 import { ChatConfiguration } from './constants.js';
 
 export const IChatViewSessionsListService = createDecorator<IChatViewSessionsListService>('chatViewSessionsListService');
 
 /**
- * Whether the Chat view of a window shows the sessions of the Agents window ({@link ChatConfiguration.ChatViewSessionsListEnabled}),
+ * Whether the Chat view of a window shows the sessions of the Agents window ({@link ChatConfiguration.ChatViewSessionsListEnabled},
+ * and always in Agents mode),
  * and so which local agent host agents the window surfaces.
  */
 export interface IChatViewSessionsListService {
 	readonly _serviceBrand: undefined;
 
-	/** Whether the Chat view shows the sessions of the Agents window, as its setting changes. */
+	/** Whether the Chat view shows the sessions of the Agents window, as its setting and the window's mode change. */
 	readonly enabled: IObservable<boolean>;
 
 	/**
@@ -49,9 +51,9 @@ export class ChatViewSessionsListService implements IChatViewSessionsListService
 	constructor(
 		@IConfigurationService configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
-		const setting = observableConfigValue<boolean>(ChatConfiguration.ChatViewSessionsListEnabled, false, configurationService);
-		this.enabled = derived(this, reader => setting.read(reader) === true);
+		this.enabled = observeOnInAgentsMode(ChatConfiguration.ChatViewSessionsListEnabled, configurationService, agentsModeService);
 		this.surfacesAllLocalAgentHostAgents = environmentService.isSessionsWindow
 			? constObservable(true)
 			: environmentService.remoteAuthority ? constObservable(false) : this.enabled;

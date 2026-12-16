@@ -7,10 +7,9 @@ import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../../../../base/common/actions.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
-import { disposableTimeout, timeout } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { ChatCustomizationsLocationContext } from '../../common/customizationsLocation.js';
 import { safeIntl } from '../../../../../base/common/date.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -65,7 +64,6 @@ import { IChatRequestViewModel, IChatResponseViewModel, isRequestVM } from '../.
 import { IChatViewHostService } from '../chatViewHost.js';
 import { IChatWidgetHistoryService } from '../../common/widget/chatWidgetHistoryService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, getDefaultNewChatSessionTypeAndReason } from '../../common/constants.js';
-import { AICustomizationManagementCommands } from '../aiCustomization/aiCustomizationManagement.js';
 import { ILanguageModelChatSelector, ILanguageModelsService } from '../../common/languageModels.js';
 import { CopilotUsageExtensionFeatureId } from '../../common/languageModelStats.js';
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
@@ -517,6 +515,12 @@ abstract class OpenChatGlobalAction extends Action2 {
 		if (opts?.query) {
 
 			if (opts.isPartialQuery) {
+				// Wait until the model is restored before setting the input, or it will be cleared when the model is restored.
+				// The view model may never change, such as when the chat cannot load, so don't wait for it forever.
+				if (!chatWidget.viewModel) {
+					const viewModelChanged = Event.toPromise(chatWidget.onDidChangeViewModel);
+					await raceTimeout(viewModelChanged, 5000, () => viewModelChanged.cancel());
+				}
 				chatWidget.input.showScrollbarUntilAccept();
 				chatWidget.setInput(opts.query);
 			} else {
@@ -1698,22 +1702,6 @@ export function registerChatActions() {
 			const preferencesService = accessor.get(IPreferencesService);
 			preferencesService.openSettings({ query: '@feature:chat ' });
 		}
-	});
-
-	MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-		command: {
-			id: AICustomizationManagementCommands.OpenEditor,
-			title: localize2('openChatCustomizations', "Open Customizations"),
-			category: CHAT_CATEGORY,
-			icon: Codicon.extensions
-		},
-		group: 'navigation',
-		when: ContextKeyExpr.and(
-			ChatContextKeys.enabled,
-			ContextKeyExpr.equals('view', ChatViewId),
-			ChatCustomizationsLocationContext.isEqualTo('chatToolbar'),
-		),
-		order: 6
 	});
 }
 

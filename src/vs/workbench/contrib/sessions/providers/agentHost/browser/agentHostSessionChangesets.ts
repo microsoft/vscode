@@ -13,8 +13,10 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
+import { identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { isMultiRootSession } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { ChangesetOperationTargetKind, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetOperation, ChangesetOperationScope, type ChangesetFile, ChangesetOperationStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -386,7 +388,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			if (!sessionState || sessionState instanceof Error || !channel) {
 				return [];
 			}
-			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), uri => _options.mapWorkingDirectoryUri?.(uri) ?? uri);
+			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), _options.workingDirectoryUris ?? identityAgentHostResourceUriMapper);
 		});
 
 		const retainUntilChangesetFilesPublished = <T extends readonly ISessionFileChange[]>(source: IObservable<T | undefined> | undefined) => {
@@ -443,10 +445,29 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			});
 		})();
 
+		/**
+		 * How far a base branch change this client started got: from the pick until the host reports the Branch changeset
+		 * `Computing` against the new base, then `computing`, during which loading follows the host, whose `Ready` shows
+		 * the new files while the operation still refreshes the Git state.
+		 */
+		const baseBranchChangeObs = derivedObservableWithCache<'none' | 'awaitingComputation' | 'computing'>(this, (reader, lastValue) => {
+			if (!this._locallyRunningOperationCounts.read(reader).has(SET_BASE_BRANCH_OPERATION_ID)) {
+				return 'none';
+			}
+			const changesetState = this.changesetStateObs.read(reader).read(reader);
+			const computing = !!changesetState && !(changesetState instanceof Error) && changesetState.status === ChangesetStatus.Computing;
+			return computing || lastValue === 'computing' ? 'computing' : 'awaitingComputation';
+		});
+
 		this.isLoadingChanges = derived(reader => {
 			if (providedChangesObs.read(reader) !== undefined || streamingChangesObs.read(reader) !== undefined) {
 				return false;
 			}
+
+			if (baseBranchChangeObs.read(reader) === 'awaitingComputation') {
+				return true;
+			}
+
 			const changesetState = this.changesetStateObs.read(reader).read(reader);
 
 			// If the changeset state is `undefined`, it means that the first snapshot
@@ -519,6 +540,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			() => this.channelUriObs.get(),
 			(operationId, metadata) => this._invokeOperation(operationId, undefined, metadata),
 			chat => this._options.getBackendChatResource?.(chat),
+			this._options.signIn,
 		);
 		const baseBranchSelection = new AgentHostBaseBranchSelection(
 			() => this._options.getConnection(),

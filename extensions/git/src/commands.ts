@@ -1100,6 +1100,24 @@ export class CommandCenter {
 		return result.stdout.trim();
 	}
 
+	/** The email that git records as the author of new commits in the repository, if an identity is configured. */
+	@command('_git.getAuthorEmail')
+	async getAuthorEmail(repositoryUri: Uri): Promise<string | undefined> {
+		try {
+			// Resolve the repository without `{ repository: true }`: for a URI that matches no open
+			// repository, that shows a repository picker or a modal error to a background caller.
+			const repository = this.model.getRepository(repositoryUri);
+			if (!repository) {
+				return undefined;
+			}
+
+			const result = await this.git.exec(repository.root, ['var', 'GIT_AUTHOR_IDENT']);
+			return /<(?<email>[^>]*)>/.exec(result.stdout)?.groups?.email || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	@command('_git.revListCount')
 	async revListCount(repositoryPath: string, fromRef: string, toRef: string): Promise<number> {
 		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
@@ -1790,8 +1808,8 @@ export class CommandCenter {
 	}
 
 	@command('git.stageSelectedRanges')
-	async stageSelectedChanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async stageSelectedChanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -1987,8 +2005,8 @@ export class CommandCenter {
 	}
 
 	@command('git.revertSelectedRanges')
-	async revertSelectedRanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async revertSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -2077,8 +2095,8 @@ export class CommandCenter {
 	}
 
 	@command('git.unstageSelectedRanges')
-	async unstageSelectedRanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async unstageSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -2443,8 +2461,11 @@ export class CommandCenter {
 			const canContinueWithoutStaging = (repository.mergeInProgress || repository.rebaseCommit !== undefined)
 				&& repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED);
 
+			// a merge with all conflicts resolved can be committed even if the index matches HEAD
+			const mergeReadyToCommit = repository.mergeInProgress && repository.mergeChanges.length === 0;
+
 			// no changes, and the user has not configured to commit all in this case
-			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging) {
+			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging && !mergeReadyToCommit) {
 				const suggestSmartCommit = config.get<boolean>('suggestSmartCommit') === true;
 
 				if (!suggestSmartCommit) {
@@ -2474,7 +2495,7 @@ export class CommandCenter {
 
 			// smart commit
 			if (enableSmartCommit && !opts.all) {
-				opts = { ...opts, all: noStagedChanges };
+				opts = { ...opts, all: noStagedChanges && !mergeReadyToCommit };
 			}
 		}
 
@@ -2849,19 +2870,18 @@ export class CommandCenter {
 		const config = workspace.getConfiguration('git', Uri.file(repository.root));
 		const pullBeforeCheckout = config.get<boolean>('pullBeforeCheckout', false) === true;
 
-		// Branch, tag
-		if (historyItemRef.id.startsWith('refs/heads/') || historyItemRef.id.startsWith('refs/tags/')) {
-			await repository.checkout(historyItemRef.name, { pullBeforeCheckout });
-			return;
+		let name = historyItemRef.name;
+		if (!historyItemRef.id.startsWith('refs/heads/') && !historyItemRef.id.startsWith('refs/tags/')) {
+			const branches = await repository.findTrackingBranches(name);
+			if (branches.length === 0) {
+				await this.runCheckout(repository, () => repository.checkoutTracking(name));
+				return;
+			}
+
+			name = branches[0].name!;
 		}
 
-		// Remote branch
-		const branches = await repository.findTrackingBranches(historyItemRef.name);
-		if (branches.length > 0) {
-			await repository.checkout(branches[0].name!, { pullBeforeCheckout });
-		} else {
-			await repository.checkoutTracking(historyItemRef.name);
-		}
+		await this.runCheckout(repository, () => repository.checkout(name, { pullBeforeCheckout }));
 	}
 
 	@command('git.checkoutDetached', { repository: true })
@@ -2878,9 +2898,9 @@ export class CommandCenter {
 	}
 
 	private async _checkout(repository: Repository, opts?: { detached?: boolean; treeish?: string }): Promise<boolean> {
-		if (typeof opts?.treeish === 'string') {
-			await repository.checkout(opts?.treeish, opts);
-			return true;
+		const treeish = opts?.treeish;
+		if (typeof treeish === 'string') {
+			return this.runCheckout(repository, () => repository.checkout(treeish, opts));
 		}
 
 		const createBranch = new CreateBranchItem();
@@ -2955,53 +2975,38 @@ export class CommandCenter {
 			return this._checkout(repository, { detached: true });
 		} else {
 			const item = choice as CheckoutItem;
+			return this.runCheckout(repository, () => item.run(repository, opts));
+		}
 
-			try {
-				await item.run(repository, opts);
-			} catch (err) {
-				if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree && err.gitErrorCode !== GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					throw err;
-				}
+		return true;
+	}
 
-				if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					// Not checking out in a worktree (use standard error handling)
-					if (!repository.dotGit.commonPath) {
-						await this.handleWorktreeBranchAlreadyUsed(err);
-						return false;
-					}
+	private async runCheckout(repository: Repository, checkout: () => Promise<void>): Promise<boolean> {
+		try {
+			await checkout();
+		} catch (err) {
+			if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
+				await this.handleWorktreeBranchAlreadyUsed(err, repository);
+				return false;
+			}
 
-					// Check out in a worktree (check if worktree's main repository is open in workspace and if branch is already checked out in main repository)
-					const commonPath = path.dirname(repository.dotGit.commonPath);
-					if (workspace.workspaceFolders && workspace.workspaceFolders.some(folder => pathEquals(folder.uri.fsPath, commonPath))) {
-						const mainRepository = this.model.getRepository(commonPath);
-						if (mainRepository && item.refName && item.refName.replace(`${item.refRemote}/`, '') === mainRepository.HEAD?.name) {
-							const message = l10n.t('Branch "{0}" is already checked out in the current window.', item.refName);
-							await window.showErrorMessage(message, { modal: true });
-							return false;
-						}
-					}
+			if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree) {
+				throw err;
+			}
 
-					// Check out in a worktree, (branch is already checked out in existing worktree)
-					await this.handleWorktreeBranchAlreadyUsed(err);
-					return false;
-				}
+			const stash = l10n.t('Stash & Checkout');
+			const migrate = l10n.t('Migrate Changes');
+			const force = l10n.t('Force Checkout');
+			const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
 
-				const stash = l10n.t('Stash & Checkout');
-				const migrate = l10n.t('Migrate Changes');
-				const force = l10n.t('Force Checkout');
-				const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
+			if (choice === force) {
+				await this.cleanAll(repository);
+				await checkout();
+			} else if ((choice === stash || choice === migrate) && await this._stash(repository, true)) {
+				await checkout();
 
-				if (choice === force) {
-					await this.cleanAll(repository);
-					await item.run(repository, opts);
-				} else if (choice === stash || choice === migrate) {
-					if (await this._stash(repository, true)) {
-						await item.run(repository, opts);
-
-						if (choice === migrate) {
-							await this.stashPopLatest(repository);
-						}
-					}
+				if (choice === migrate) {
+					await this.stashPopLatest(repository);
 				}
 			}
 		}
@@ -3741,16 +3746,26 @@ export class CommandCenter {
 		return worktreePath;
 	}
 
-	private async handleWorktreeBranchAlreadyUsed(err: GitError): Promise<void> {
+	private async handleWorktreeBranchAlreadyUsed(err: GitError, checkoutRepository?: Repository): Promise<void> {
 		const match = err.stderr?.match(/fatal: '([^']+)' is already used by worktree at '([^']+)'/);
 
 		if (!match) {
 			return;
 		}
 
-		const [, branch, path] = match;
-		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, path);
-		await this.handleWorktreeConflict(path, message);
+		const [, branch, worktreePath] = match;
+		if (checkoutRepository?.dotGit.commonPath) {
+			const commonPath = path.dirname(checkoutRepository.dotGit.commonPath);
+			const mainRepository = this.model.repositories.find(r => pathEquals(r.rootRealPath ?? r.root, commonPath));
+			if (mainRepository?.HEAD?.name === branch && workspace.workspaceFolders?.some(folder => pathEquals(folder.uri.fsPath, mainRepository.root))) {
+				const message = l10n.t('Branch "{0}" is already checked out in the current window.', branch);
+				await window.showErrorMessage(message, { modal: true });
+				return;
+			}
+		}
+
+		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, worktreePath);
+		await this.handleWorktreeConflict(worktreePath, message);
 	}
 
 	private async handleWorktreeAlreadyExists(err: GitError): Promise<void> {
@@ -3766,10 +3781,7 @@ export class CommandCenter {
 	}
 
 	private async handleWorktreeConflict(path: string, message: string): Promise<void> {
-		await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
-
-		const worktreeRepository = this.model.getRepository(path);
-
+		const worktreeRepository = await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
 		if (!worktreeRepository) {
 			return;
 		}
@@ -4060,15 +4072,12 @@ export class CommandCenter {
 		const remotes = repository.remotes;
 
 		if (remotes.length === 0) {
-			if (pushOptions.silent) {
-				return;
-			}
+			if (!pushOptions.silent) {
+				const message = l10n.t('Your repository has no remotes configured to push to.');
+				const choices = new Map([[l10n.t('Add Remote'), () => this.addRemote(repository)]]);
 
-			const addRemote = l10n.t('Add Remote');
-			const result = await window.showWarningMessage(l10n.t('Your repository has no remotes configured to push to.'), addRemote);
-
-			if (result === addRemote) {
-				await this.addRemote(repository);
+				// Don't keep Commit & Push busy while the notification is pending.
+				void this.showErrorNotification('warning', message, {}, choices);
 			}
 
 			return;
@@ -5744,17 +5753,24 @@ export class CommandCenter {
 	 * Command Palette pass no URI, so the command runs on the active text editor. Menus
 	 * pass the URI of the diff editor they belong to, which is not necessarily the active
 	 * text editor, for example in the title menu of an editor group that isn't active.
-	 * The API doesn't identify the editor group that invoked a menu, so if the URI is shown
-	 * in more than one editor, the editor is only returned if it can be determined without
-	 * ambiguity. Otherwise a message is shown and `undefined` is returned.
+	 * The editor context menu passes only the URI of the focused editor, while the editor
+	 * title menu also passes the context of its editor group. The API doesn't identify that
+	 * editor group, so if the URI is shown in more than one editor, the editor is only
+	 * returned if it can be determined without ambiguity. Otherwise a message is shown and
+	 * `undefined` is returned.
 	 */
-	private getTextEditor(uri?: Uri): TextEditor | undefined {
+	private getTextEditor(uri?: Uri, context?: unknown): TextEditor | undefined {
 		const activeTextEditor = window.activeTextEditor;
 		if (!(uri instanceof Uri)) {
 			return activeTextEditor;
 		}
 
 		const uriString = uri.toString();
+		const isEditorTitleContext = typeof (context as { groupId?: unknown } | undefined)?.groupId === 'number';
+		if (!isEditorTitleContext && activeTextEditor?.document.uri.toString() === uriString) {
+			return activeTextEditor;
+		}
+
 		let textEditors = window.visibleTextEditors.filter(e => e.document.uri.toString() === uriString);
 
 		if (textEditors.length > 1) {

@@ -19,7 +19,7 @@ export interface IAgentHostClientForwardingMainService {
 	readonly onDidReceiveData: Event<readonly [id: string, data: VSBuffer]>;
 	/** Fires with the connection that the agent closed. */
 	readonly onDidClose: Event<string>;
-	/** The agents of this machine. */
+	/** The agents of this machine, starting its GPG agent and keyboxd so they can be forwarded. */
 	describe(): Promise<IClientAgents>;
 	/** Connects to an agent with a unique identifier the caller chose, so it can listen for the connection's data first. */
 	open(id: string, socket: ClientForwardingSocket): Promise<void>;

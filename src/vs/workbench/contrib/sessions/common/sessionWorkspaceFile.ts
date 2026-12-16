@@ -43,8 +43,6 @@ const NAME_PROPERTY = 'name';
 const ICON_PROPERTY = 'icon';
 const COLOR_PROPERTY = 'color';
 const FOLDERS_PROPERTY = 'folders';
-const REMOTE_AUTHORITY_PROPERTY = 'remoteAuthority';
-const SHOWN_PROPERTIES = new Set([NAME_PROPERTY, ICON_PROPERTY, COLOR_PROPERTY, FOLDERS_PROPERTY, REMOTE_AUTHORITY_PROPERTY]);
 
 const formattingOptions: FormattingOptions = { insertSpaces: false, tabSize: 4, eol: '\n' };
 
@@ -64,7 +62,7 @@ export class SessionWorkspaceFile {
 
 	/** A file name for an owned workspace file, so that VS Code names its window after the workspace. */
 	toFileName(name: string, isWindowsOS: boolean = isWindows): string {
-		const sanitized = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim();
+		const sanitized = name.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^[.\s]+/, '').trim();
 		const fileName = `${sanitized}${WORKSPACE_SUFFIX}`;
 		// Names that the file system reserves, such as `CON` on Windows
 		return sanitized && isValidBasename(fileName, isWindowsOS) ? fileName : `workspace${WORKSPACE_SUFFIX}`;
@@ -100,18 +98,28 @@ export class SessionWorkspaceFile {
 			const names = new Map<string, string>();
 			for (const folder of existing ? toWorkspaceFolders(existing.folders, uri, this.extUri) : []) {
 				if (folder.raw?.name) {
-					names.set(this.extUri.getComparisonKey(folder.uri), folder.raw.name);
+					const key = this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder.uri));
+					if (!names.has(key)) {
+						names.set(key, folder.raw.name);
+					}
 				}
 			}
-			const folders: unknown[] = [
-				...edit.folders.map(folder => {
-					const name = names.get(this.extUri.getComparisonKey(folder));
-					return existing?.remotePaths || (!existing && uri.scheme === Schemas.file && options?.remoteAuthority)
-						? { ...(name ? { name } : {}), uri: folder.toString(true) }
-						: getStoredWorkspaceFolder(folder, !!options?.forceAbsolute, name, configFolder, this.extUri);
-				}),
-				...existing?.skipped ?? [],
-			];
+			const seen = new Set<string>();
+			const folders: unknown[] = [];
+			for (const folder of edit.folders) {
+				const key = this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder));
+				if (seen.has(key)) {
+					continue;
+				}
+				seen.add(key);
+				const name = names.get(key);
+				folders.push(existing?.remotePaths || (!existing && uri.scheme === Schemas.file && options?.remoteAuthority)
+					? { ...(name ? { name } : {}), uri: folder.toString(true) }
+					: getStoredWorkspaceFolder(folder, !!options?.forceAbsolute, name, configFolder, this.extUri));
+			}
+			if (existing) {
+				folders.push(...existing.skipped);
+			}
 			content = applyEdits(content, setProperty(content, [FOLDERS_PROPERTY], folders, formattingOptions));
 		}
 		if (edit.name !== undefined) {
@@ -135,16 +143,6 @@ export class SessionWorkspaceFile {
 	hasAmbiguousFolderPaths(content: string, uri: URI): boolean {
 		const { folders, remotePaths } = this._readWorkspaceFile(content, uri, undefined);
 		return uri.scheme === Schemas.file && !remotePaths && folders.some(folder => hasKey(folder, { path: true }));
-	}
-
-	/** Whether the file has properties the Agents window does not show, such as settings, launch configurations or tasks. Throws for an invalid workspace file. */
-	hasOtherProperties(content: string, uri: URI): boolean {
-		return Object.keys(this._readWorkspaceFile(content, uri, undefined).stored).some(key => !SHOWN_PROPERTIES.has(key));
-	}
-
-	/** Whether the file gives `folder` a custom name, which `${workspaceFolder:name}` variables can refer to. Throws for an invalid workspace file. */
-	hasFolderName(content: string, uri: URI, folder: URI): boolean {
-		return toWorkspaceFolders(this._readWorkspaceFile(content, uri, undefined).folders, uri, this.extUri).some(candidate => !!candidate.raw?.name && this.extUri.isEqual(candidate.uri, folder));
 	}
 
 	private _readWorkspaceFile(content: string, uri: URI, remoteAuthorityOverride: string | undefined): IParsedWorkspaceFile {

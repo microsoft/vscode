@@ -511,5 +511,31 @@ suite('Notebook builtin output renderer', () => {
 		assert.ok(outputElement.innerHTML.indexOf('class="code-background-colored"') === -1, `inner HTML:\n ${outputElement.innerHTML}`);
 	});
 
+	test(`Scrollable outputs wrap content in a child div so padding stays inside the text-cursor area`, async () => {
+		const context = createContext({ outputWordWrap: false, outputScrolling: true });
+		const renderer = await activate(context);
+		assert.ok(renderer, 'Renderer not created');
+
+		const results: Record<string, { hasScrollable: boolean; childTag: string | undefined }> = {};
+		for (const mimeType of [...textLikeMimeTypes, errorMimeType]) {
+			const outputElement = new OutputHtml().getFirstOuputElement();
+			const value = mimeType === errorMimeType ? JSON.stringify(rawIPythonError) : 'line 1\nline 2';
+			await renderer!.renderOutputItem(createOutputItem(value, mimeType), outputElement);
+			const scrollable = outputElement.firstChild as HTMLElement;
+			const innerChild = scrollable.firstElementChild;
+			results[mimeType] = {
+				hasScrollable: scrollable.classList.contains('scrollable'),
+				childTag: innerChild?.tagName.toLowerCase()
+			};
+		}
+
+		assert.deepStrictEqual(results, {
+			'text/plain': { hasScrollable: true, childTag: 'div' },
+			[stdoutMimeType]: { hasScrollable: true, childTag: 'div' },
+			[stderrMimeType]: { hasScrollable: true, childTag: 'div' },
+			[errorMimeType]: { hasScrollable: true, childTag: 'div' },
+		});
+	});
+
 });
 

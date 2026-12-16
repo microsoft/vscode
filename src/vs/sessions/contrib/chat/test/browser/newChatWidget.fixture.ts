@@ -14,7 +14,8 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
-import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { IChatContextPickService, IChatContextValueItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { extUri } from '../../../../../base/common/resources.js';
@@ -33,6 +34,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -606,6 +608,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				}());
 			}
 			reg.defineInstance(IConfigurationService, configurationService);
+			reg.defineInstance(IAgentsModeService, new NullAgentsModeService());
 			reg.defineInstance(IProductService, new class extends mock<IProductService>() {
 				override readonly connectorRecommendations = connectorRecommendations
 					? Object.fromEntries(connectorIds.map(id => [id, fixtureConnectorRecommendations[id]]))
@@ -688,6 +691,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly onDidChangeSessionTypes = Event.None;
 				override readonly onDidSendRequest = Event.None;
 				override readonly onDidEndNewSessionRequest = Event.None;
+				override readonly onDidAcceptNewSessionRequest = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 				override async configureNewSessionDraft() { }
 				override isQuickChatTargetAvailable(): boolean { return false; }
@@ -721,9 +725,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 					return (providerId === provider.id ? provider : undefined) as T | undefined;
 				}
 			}());
-			reg.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-				override readonly workspaces = constObservable([]);
-			}());
+			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService());
 			reg.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);

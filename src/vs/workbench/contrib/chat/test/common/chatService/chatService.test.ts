@@ -189,6 +189,24 @@ suite('ChatService', () => {
 		return service;
 	}
 
+	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {
+		let cancel = false;
+		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {
+			override confirmLegacySandboxMigration() { return cancel ? Promise.resolve(false) : undefined; }
+		}());
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'history');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		cancel = true;
+		const send = await service.sendRequest(model.sessionResource, 'follow-up');
+		const queue = await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued });
+		await service.resendRequest(original);
+		assert.deepStrictEqual([send.kind, queue.kind, model.getPendingRequests().length, model.getRequests().map(r => r.id)], ['rejected', 'rejected', 0, [original.id]]);
+	});
+
 	function startSessionModel(service: IChatService, location: ChatAgentLocation = ChatAgentLocation.Chat): IChatModelReference {
 		const ref = testDisposables.add(service.startNewLocalSession(location));
 		return ref;
@@ -3639,16 +3657,23 @@ suite('ChatService', () => {
 			});
 			testDisposables.add((await service.acquireOrLoadSession(untitledResource, ChatAgentLocation.Chat, CancellationToken.None))!);
 
+			const pending = () => ({ sessionTypes: service.getPendingRequestSessionTypes(), requests: service.getInFlightRequests() });
 			const send = service.sendRequest(untitledResource, 'hello', { agentId: remoteScheme });
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const whileMaterializing = pending();
 
 			materialization.complete(realItem(realResource));
 			const result = await send;
-
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const inProgress = pending();
+			const requestId = service.getSession(realResource)?.getRequests().at(-1)?.id;
 			ChatSendResult.assertSent(result);
 			await result.data.responseCompletePromise;
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), []);
+
+			assert.deepStrictEqual({ hasRequest: requestId !== undefined, whileMaterializing, inProgress, completed: pending() }, {
+				hasRequest: true,
+				whileMaterializing: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId: undefined }] },
+				inProgress: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId }] },
+				completed: { sessionTypes: [], requests: [] },
+			});
 		});
 
 		test('materialization rejects a send when the real session is read-only', async () => {
@@ -6982,6 +7007,41 @@ suite('ChatService', () => {
 				selected: undefined,
 			});
 		});
+
+		const providerConfiguration = { thinkingLevel: 'high' };
+		for (const [description, draftModelId, expectedId, expectedConfiguration] of [
+			['retains the provider model while the catalog is cold', undefined, 'provider-model', providerConfiguration],
+			['keeps the provider settings for the same model', 'provider-model', 'provider-model', providerConfiguration],
+			['does not apply the provider settings to a different model', 'draft-model', 'draft-model', undefined],
+		] as const) {
+			test(`a committed draft ${description}`, async () => {
+				const { resource, provided } = setupRemoteProvider({
+					transferredState: { editingSession: undefined, inputState: undefined, selectedModelId: 'provider-model', selectedModelConfiguration: providerConfiguration },
+				});
+				const service = createChatService();
+				const draft = startSessionModel(service).object;
+				draft.inputModel.setState({
+					inputText: 'unsent follow-up',
+					selectedModel: draftModelId ? { identifier: draftModelId, metadata: upcastPartial<ILanguageModelChatMetadata>({ id: draftModelId }) } : undefined,
+				});
+				service.setSessionCommitState(provided, { editingSession: undefined, inputState: draft.inputModel.toJSON() });
+
+				const model = await getOrRestoreModel(service, resource);
+				assert.deepStrictEqual({
+					text: model?.inputModel.state.get()?.inputText,
+					selected: model?.inputModel.state.get()?.selectedModel?.identifier,
+					configuration: model?.inputModel.state.get()?.modelConfiguration,
+					intended: model?.inputModel.intendedModel?.modelId,
+					intendedConfiguration: model?.inputModel.intendedModel?.configuration,
+				}, {
+					text: 'unsent follow-up',
+					selected: draftModelId,
+					configuration: draftModelId ? expectedConfiguration : undefined,
+					intended: expectedId,
+					intendedConfiguration: expectedConfiguration,
+				});
+			});
+		}
 
 		test('stamps the display time when a streamed remote turn finishes while watched', async () => {
 			const before = Date.now();

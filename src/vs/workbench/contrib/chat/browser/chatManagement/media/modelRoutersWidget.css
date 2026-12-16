@@ -131,8 +131,20 @@
 
 /** The form for a new router: a centred column, which scrolls when it is taller than the page **/
 
-.model-routers-widget .model-routers-form-page {
-	overflow-y: auto;
+.model-routers-widget .model-routers-form-scrollable {
+	height: 100%;
+	margin-inline-end: calc(-1 * var(--vscode-spacing-size240));
+}
+
+.model-routers-widget .model-routers-form-viewport {
+	height: 100%;
+	padding-inline-end: var(--vscode-spacing-size240);
+	box-sizing: border-box;
+	scrollbar-width: none;
+}
+
+.model-routers-widget .model-routers-form-viewport::-webkit-scrollbar {
+	display: none;
 }
 
 .model-routers-widget .model-router-form {

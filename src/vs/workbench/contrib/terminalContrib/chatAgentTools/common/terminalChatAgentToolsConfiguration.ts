@@ -289,12 +289,19 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 	[AgentSandboxSettingId.AgentSandboxProfilesEnabled]: {
 		included: false,
 		type: 'boolean',
-		default: false,
+		default: true,
 		tags: ['experimental', 'chatPermissions'],
 		experiment: {
 			mode: 'auto'
 		},
 		markdownDescription: localize('agentSandbox.profilesEnabled', "Whether to show sandbox profiles: the **Manage Sandbox Profiles** command and the Sandbox Profile column in Remote Environments in the Agents window. Remote environments keep applying a profile that is already assigned when this is turned off."),
+	},
+	[AgentSandboxSettingId.AgentSandboxRepairEnabled]: {
+		included: false,
+		type: 'boolean',
+		default: true,
+		tags: ['experimental'],
+		markdownDescription: localize('agentSandbox.repairEnabled', "Whether the sandbox warning offers **Repair**, which installs missing sandbox dependencies on the session's agent host and then restarts it. Requires an agent host whose Copilot runtime can check sandbox requirements."),
 	},
 	[AgentSandboxSettingId.AgentSandboxEnabled]: {
 		managedSettingsPresentation: read => SandboxSettingsResolutionHelper.resolveEnabled(undefined, read(COPILOT_SANDBOX_ENABLED_KEY) === true),
@@ -363,7 +370,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 		tags: ['chatPermissions'],
 		markdownDescription: localize('agentSandbox.allowLocalNetwork', "Allow the sandboxed process to reach hosts on the local network. Windows needs this on when a proxy, host rules, or credential masking is used: it reaches the local listener over host loopback, and a sandboxed command will not launch without it. The local proxy checks destination addresses for direct connections. An upstream proxy resolves its own destinations."),
 		type: 'boolean',
-		default: false,
+		default: true,
 		restricted: true,
 	},
 	[AgentSandboxSettingId.AgentSandboxAllowUnsandboxedCommands]: {

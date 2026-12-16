@@ -10,6 +10,7 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
@@ -21,7 +22,6 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ChatConfiguration } from '../../../../chat/common/constants.js';
-import { SESSIONS_LIST_WORKSPACES_FILTER_SETTING } from '../../../common/chatConstants.js';
 import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories } from '../../../browser/workspaceFolderRepositories.js';
 
 suite('EditorWindowSessionsProvidersService', () => {
@@ -31,6 +31,7 @@ suite('EditorWindowSessionsProvidersService', () => {
 	function createService(configurationService = new TestConfigurationService()) {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
 		instantiationService.stub(ILifecycleService, upcastPartial<ILifecycleService>({ willShutdown: false }));
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({ stat: () => Promise.reject(new Error('no .git')) }));
@@ -62,13 +63,11 @@ suite('EditorWindowSessionsProvidersService', () => {
 			configurationService.setUserConfiguration(key, value);
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([key]), affectsConfiguration: k => k === key }));
 		};
-		const filterOff = folders();
-		set(SESSIONS_LIST_WORKSPACES_FILTER_SETTING, true);
-		const filterOn = folders();
+		const newList = folders();
 		set(ChatConfiguration.ChatViewSessionsListEnabled, false);
 		const legacyList = folders();
-		assert.deepStrictEqual({ filterOff, filterOn, legacyList }, {
-			filterOff: [], filterOn: [], legacyList: ['vscode-remote://host/work/repo'],
+		assert.deepStrictEqual({ newList, legacyList }, {
+			newList: [], legacyList: ['vscode-remote://host/work/repo'],
 		});
 	});
 

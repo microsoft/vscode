@@ -44,6 +44,7 @@ import { CustomViewVisibleContext } from '../../../../common/agentsWindowContext
 import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeSession, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
 import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 /** Concrete, behaviourless subclass so the abstract base (its view-state hook is a no-op) can be instantiated. */
 class TestBaseLayoutController extends BaseLayoutController { }
@@ -86,6 +87,87 @@ suite('BaseLayoutController', () => {
 	function describeWorkingSetRestore() {
 		const { owner, restoring, applying } = harness.editorWorkingSetService.restoreState.get();
 		return { owner: owner && { session: owner.sessionResource.toString(), chat: owner.chatResource?.toString() }, restoring, applying };
+	}
+
+	test('keeps docked Worktree Cleanup open when the session layout owner changes', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const session = makeSession(URI.parse('session:cleanup'));
+		harness.activeSessionObs.set(session, undefined);
+		await timeout(0);
+		harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+		harness.onDidActiveEditorChange.fire();
+		harness.applyWorkingSetCalls = [];
+		harness.activeSessionObs.set(undefined, undefined);
+		await timeout(0);
+		const deferred = { applies: [...harness.applyWorkingSetCalls], restore: describeWorkingSetRestore() };
+		harness.activeEditorInput = undefined;
+		harness.onDidActiveEditorChange.fire();
+		await timeout(0);
+		assert.deepStrictEqual({ deferred, applies: harness.applyWorkingSetCalls, restore: describeWorkingSetRestore() }, {
+			deferred: { applies: [], restore: { owner: undefined, restoring: true, applying: false } },
+			applies: ['empty'],
+			restore: { owner: undefined, restoring: false, applying: false },
+		});
+	});
+
+	for (const chatLayoutMode of [undefined, 'chat'] as const) {
+		test(`defers working sets during Cleanup without overwriting incoming editors (${chatLayoutMode ?? 'legacy'})`, async () => {
+			createController({ useModal: 'some', chatLayoutMode, desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }] });
+			const sessionA = makeSession(URI.parse('session:a'));
+			const sessionB = makeSession(URI.parse('session:b'));
+			const sessionC = makeSession(URI.parse('session:c'));
+			const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+			const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+			harness.visibleEditorsList = [{}];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileB];
+			harness.activeEditorInput = fileB;
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileA];
+			harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+			harness.onDidActiveEditorChange.fire();
+			harness.applyWorkingSetCalls = [];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const savesBeforeShutdown = harness.saveWorkingSetCalls.length;
+			harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+			const deferred = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+				shutdownSavedIncoming: harness.saveWorkingSetCalls.length !== savesBeforeShutdown,
+			};
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			const returnedToOriginal = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+			};
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeSessionObs.set(sessionC, undefined);
+			await timeout(0);
+			harness.activeEditorInput = undefined;
+			harness.onDidActiveEditorChange.fire();
+			await timeout(0);
+			const afterClose = { applies: [...harness.applyWorkingSetCalls], restoring: describeWorkingSetRestore().restoring };
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const restoredB = harness.activeGroupEditors.map(editor => editor.resource?.toString());
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			assert.deepStrictEqual({
+				deferred, returnedToOriginal, afterClose, restoredB,
+				restoredA: harness.activeGroupEditors.map(editor => editor.resource?.toString()),
+			}, {
+				deferred: { applies: [], restoring: true, shutdownSavedIncoming: false },
+				returnedToOriginal: { applies: [], restoring: false },
+				afterClose: { applies: ['empty'], restoring: false },
+				restoredB: [fileB.resource.toString()],
+				restoredA: [fileA.resource.toString()],
+			});
+		});
 	}
 
 	test('the side panel\'s command, run in a chat window, toggles the editor of that window, never the side panel of the main window, whatever key the user binds to it', () => {
@@ -508,6 +590,19 @@ suite('BaseLayoutController', () => {
 			0,
 			'replacing an active draft with a new draft must not apply an empty working set'
 		);
+	});
+
+	test('[B2] only tracks replacements while the outgoing draft is shown', () => {
+		const controller = createController();
+		const existing = makeSession(URI.parse('session:existing'));
+		harness.activeSessionObs.set(existing, undefined);
+		for (let i = 0; i < 12; i++) {
+			const from = makeSession(URI.parse(`session:draft-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			const to = makeSession(URI.parse(`session:replacement-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			harness.onDidReplaceNewDraftSession.fire({ from, to });
+		}
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify retained state without exposing a test-only API.
+		assert.strictEqual(controller['_replacedSessionResources'].size, 0);
 	});
 
 	test('[B2] switching away discards an empty untitled editor bound to a file path instead of saving it into the working set', async () => {

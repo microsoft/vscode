@@ -20,7 +20,11 @@ import { extensionsViewIcon } from '../../extensions/browser/extensionsIcons.js'
 import { VIEWLET_ID as EXTENSIONS_VIEWLET_ID } from '../../extensions/common/extensions.js';
 import { getEnabledViewContainerContextKey } from '../../../common/contextkeys.js';
 import { EXTENSIONS_AGENTS_WINDOW_MANAGEMENT } from '../../../../platform/extensions/common/extensions.js';
-import { IReader } from '../../../../base/common/observable.js';
+import { autorun, IReader } from '../../../../base/common/observable.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AICustomizationManagementSection } from '../../chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
 import { CanvasesEnabledSettingId } from '../../../../platform/agentHost/common/agentService.js';
@@ -86,17 +90,58 @@ export function readTotalCustomizationCount(
 	toolEnablementService: IAgentHostToolSetEnablementService,
 	harnessService: ICustomizationHarnessService,
 ): number {
-	harnessService.activeHarness.read(reader);
-	harnessService.availableHarnesses.read(reader);
-	const hiddenSections = new Set(harnessService.getActiveDescriptor().hiddenSections ?? []);
 	let total = 0;
-	for (const config of CUSTOMIZATION_ITEMS) {
-		if (config.section && hiddenSections.has(config.section)) {
-			continue;
-		}
+	for (const config of readVisibleCustomizationConfigs(harnessService, reader)) {
 		total += readCustomizationCount(config, reader, itemsModel, mcpServerCountService, toolsService, toolEnablementService);
 	}
 	return total;
+}
+
+export function readVisibleCustomizationConfigs(harnessService: ICustomizationHarnessService, reader: IReader): readonly ICustomizationItemConfig[] {
+	harnessService.activeHarness.read(reader);
+	harnessService.availableHarnesses.read(reader);
+	const hiddenSections = new Set(harnessService.getActiveDescriptor().hiddenSections ?? []);
+	return CUSTOMIZATION_ITEMS.filter(config => !config.section || !hiddenSections.has(config.section));
+}
+
+/** Observe live counts, establishing a still baseline until the active session's discovery settles. */
+export function observeCustomizationCount(
+	harnessService: ICustomizationHarnessService,
+	itemsModel: IAICustomizationItemsModel,
+	agentHostCustomizationService: IAgentHostCustomizationService,
+	readConfigs: (reader: IReader) => readonly ICustomizationItemConfig[],
+	readCount: (config: ICustomizationItemConfig, reader: IReader) => number,
+	render: (count: number, animate: boolean) => void,
+): IDisposable {
+	return autorun(reader => {
+		const session = harnessService.activeSessionResource.read(reader);
+		harnessService.activeHarness.read(reader);
+		const configs = readConfigs(reader);
+		let loaded = false;
+		reader.store.add(autorun(reader => render(configs.reduce((total, config) => total + readCount(config, reader), 0), loaded)));
+		const sections = configs.flatMap(config => config.modelSection ? [config.modelSection] : config.isPlugins ? [AICustomizationManagementSection.Plugins] : []);
+		const includesMcp = configs.some(config => config.isMcp);
+		if (sections.length === 0 && !includesMcp) {
+			loaded = true;
+		} else {
+			const cancellation = new CancellationTokenSource();
+			const token = cancellation.token;
+			reader.store.add(toDisposable(() => cancellation.dispose(true)));
+			// Starting discovery can flush the model's scheduled refresh. Do that outside the observable update.
+			void Promise.resolve().then(async () => {
+				if (token.isCancellationRequested) {
+					return;
+				}
+				await agentHostCustomizationService.whenCustomizationsReady(session, token);
+				if (token.isCancellationRequested) {
+					return;
+				}
+				// The first snapshot can schedule a new section fetch, even for rows without an MCP count.
+				await Promise.all(sections.map(section => itemsModel.whenSectionLoaded(section)));
+				loaded = !token.isCancellationRequested;
+			}).catch(onUnexpectedError);
+		}
+	});
 }
 
 export const CUSTOMIZATION_ITEMS: ICustomizationItemConfig[] = [

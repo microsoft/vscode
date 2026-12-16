@@ -64,13 +64,13 @@ export interface IPinnedBranchGroup {
 /**
  * Removes the pinned branches from `actionItems` and returns them grouped, each
  * group after the first under a separator labeled with its name, followed by a
- * separator labeled "Branches" before the remaining branches. Every branch
+ * separator labeled `remainingLabel` ("Branches") before the remaining branches. Every branch
  * carries its group name as its group title so screen readers, which skip
  * separators, announce it, including in the first group; the remaining
  * branches are updated in place. A branch is pinned once, in its first group;
  * missing remote-tracking branches are created when they match `query`.
  */
-export function takePinnedBranchItems<T extends { readonly value: string }>(actionItems: IActionListItem<T>[], groups: readonly IPinnedBranchGroup[], query: string | undefined): IActionListItem<T | IBranchPickerItem>[] {
+export function takePinnedBranchItems<T extends { readonly value: string }>(actionItems: IActionListItem<T>[], groups: readonly IPinnedBranchGroup[], query: string | undefined, remainingLabel = localize('agentHostSessionConfig.otherBranchesGroup', "Branches")): IActionListItem<T | IBranchPickerItem>[] {
 	const withGroupTitle = <I>(item: IActionListItem<I>, title: string): IActionListItem<I> => ({ ...item, group: { ...item.group, title } });
 	const pinnedItems: IActionListItem<T | IBranchPickerItem>[] = [];
 	const pinnedNames = new Set<string>();
@@ -100,7 +100,6 @@ export function takePinnedBranchItems<T extends { readonly value: string }>(acti
 		}
 	}
 	if (pinnedItems.length > 0 && actionItems.length > 0) {
-		const remainingLabel = localize('agentHostSessionConfig.otherBranchesGroup', "Branches");
 		pinnedItems.push({ kind: ActionListItemKind.Separator, label: remainingLabel });
 		for (let i = 0; i < actionItems.length; i++) {
 			actionItems[i] = withGroupTitle(actionItems[i], remainingLabel);
