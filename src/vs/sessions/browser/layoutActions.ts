@@ -27,7 +27,7 @@ import { setSessionActivityBarSize } from '../../workbench/browser/parts/session
 import { IStorageService } from '../../platform/storage/common/storage.js';
 import { CustomViewAllowsPanelContext, CustomViewVisibleContext, SessionActivityBarLayoutActionsContext } from '../common/agentsWindowContextKeys.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
-import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 
 MenuRegistry.appendMenuItem(MenuId.MenubarAppearanceMenu, {
 	title: localize('detailsPosition', "Details Position"),
@@ -387,7 +387,8 @@ registerAction2(class SwapChatAndSidePanelWidthsAction extends Action2 {
 			title: localize2('swapChatAndSidePanelWidths', "Swap Chat and Side Panel Widths"),
 			category: Categories.View,
 			f1: true,
-			precondition: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), MainEditorAreaVisibleContext, CustomViewVisibleContext.negate()),
+			// Part of the experimental layout edge tabs, whose swap chevron runs it.
+			precondition: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true), DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), MainEditorAreaVisibleContext, CustomViewVisibleContext.negate()),
 		});
 	}
 
