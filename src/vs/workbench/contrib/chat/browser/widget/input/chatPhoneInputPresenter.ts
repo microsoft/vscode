@@ -163,7 +163,7 @@ class ChatPhoneInputPresenterService extends Disposable implements IChatPhoneInp
 		request: ChatPhoneInputPresenterRequest,
 	): Promise<void> {
 		const impl = this._impl.get();
-		return impl ? impl.showCombinedModeAndModelSheet(target, request) : Promise.resolve();
+		return impl && !request.modelDelegate?.isSessionLoading?.get() ? impl.showCombinedModeAndModelSheet(target, request) : Promise.resolve();
 	}
 
 	setImpl(impl: IChatPhonePresenterImpl): IDisposable {
@@ -270,8 +270,8 @@ export class MobileChatInputCombinedPickerActionItem extends BaseActionViewItem 
 		const labelText = loading
 			? localize('chat.modelPicker.modelsLabel', "Models")
 			: (isPendingLegacyAutoModel(currentModel, this._languageModelsService, presentation.hasLiveModelCatalog ? models : undefined) ? undefined : currentModel?.metadata.name)
-				?? models.find(model => isAutoLanguageModel(model) && model.metadata.autoModelFusion)?.metadata.name
-				?? localize('chatPhoneInput.fusionLabel', "Copilot Fusion");
+			?? models.find(model => isAutoLanguageModel(model) && model.metadata.autoModelFusion)?.metadata.name
+			?? localize('chatPhoneInput.fusionLabel', "Copilot Fusion");
 		const labelSpan = dom.append(trigger, dom.$('span.chat-input-picker-label'));
 		labelSpan.textContent = labelText;
 
