@@ -452,7 +452,7 @@ suite('Scheduled chat time picker', () => {
 				const size = parseFloat(vertical ? slider.style.height : slider.style.width);
 				return { size, atEnd: Math.abs(start + size - (vertical ? track.clientHeight : track.clientWidth)) <= 1 };
 			};
-			// Offsets are fractional on a scaled display, extents are not.
+			// Offsets are fractional on a scaled display, extents are not, so offsets are rounded or compared within a pixel.
 			const state = () => ({
 				left: viewport.scrollLeft,
 				top: viewport.scrollTop,
@@ -482,7 +482,7 @@ suite('Scheduled chat time picker', () => {
 			const removed = state();
 			assert.deepStrictEqual({
 				scrolledToEnd: { scrolled: scrolledToEnd.left > 0 && scrolledToEnd.top > 0, atEnd: scrolledToEnd.atEnd, horizontalAtEnd: scrolledToEnd.horizontal.atEnd, verticalAtEnd: scrolledToEnd.vertical.atEnd },
-				narrowed: { left: scrolledToEnd.left - narrowed.left, atEnd: narrowed.atEnd, horizontalGrew: narrowed.horizontal.size > scrolledToEnd.horizontal.size, horizontalAtEnd: narrowed.horizontal.atEnd, verticalKept: narrowed.vertical.size === scrolledToEnd.vertical.size && narrowed.top === scrolledToEnd.top },
+				narrowed: { left: Math.round(scrolledToEnd.left - narrowed.left), atEnd: narrowed.atEnd, horizontalGrew: narrowed.horizontal.size > scrolledToEnd.horizontal.size, horizontalAtEnd: narrowed.horizontal.atEnd, verticalKept: narrowed.vertical.size === scrolledToEnd.vertical.size && narrowed.top === scrolledToEnd.top },
 				removed: { left: removed.left, atEnd: removed.atEnd, topReduced: removed.top < narrowed.top, verticalGrew: removed.vertical.size > narrowed.vertical.size, verticalAtEnd: removed.vertical.atEnd },
 			}, {
 				scrolledToEnd: { scrolled: true, atEnd: true, horizontalAtEnd: true, verticalAtEnd: true },
