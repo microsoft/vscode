@@ -263,7 +263,8 @@ function parseSearchResults(document: vscode.TextDocument, token?: vscode.Cancel
 				originSelectionRange: new vscode.Range(i, 0, i, metadataOffset - 1),
 			};
 			locations.push(convenienceLocation);
-			links[i] = { type: 'result', locations, isContext: separator === ' ', prefixRange: new vscode.Range(i, 0, i, metadataOffset) };
+			// Context lines separate the line number from the text with two spaces, match lines with `: `.
+			links[i] = { type: 'result', locations, isContext: separator === '  ', prefixRange: new vscode.Range(i, 0, i, metadataOffset) };
 		}
 	}
 
