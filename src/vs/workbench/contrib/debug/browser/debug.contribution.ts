@@ -612,10 +612,13 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('debug.console.maximumLines', "Controls the maximum number of lines in the Debug Console."),
 			default: 10000
 		},
-		'debug.console.defaultFilter': {
-			type: 'string',
-			description: nls.localize('debug.console.defaultFilter', "Controls the filter that the Debug Console starts with when no other filter was entered. It uses the same syntax as the filter box: comma-separated terms show only lines that contain one of them, terms prefixed with `!` hide lines that contain them, and `\\` escapes a leading `!`. For example, `!noisy` hides all lines that contain `noisy`."),
-			default: ''
+		'debug.console.filters': {
+			type: 'array',
+			items: {
+				type: 'string'
+			},
+			description: nls.localize('debug.console.filters', "Defines filter presets available from the Debug Console filter menu. Use the same syntax as the filter box, for example `!example`, `foo-bar`, or `anything-else`."),
+			default: []
 		},
 		'launch': {
 			type: 'object',

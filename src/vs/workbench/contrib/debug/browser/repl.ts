@@ -19,7 +19,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../base/common/filters.js';
 import { HistoryNavigator } from '../../../../base/common/history.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI as uri } from '../../../../base/common/uri.js';
@@ -41,8 +41,9 @@ import { SuggestController } from '../../../../editor/contrib/suggest/browser/su
 import { localize, localize2 } from '../../../../nls.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenu, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -60,6 +61,7 @@ import { asCssVariable, editorForeground, resolveColorValue } from '../../../../
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { registerNavigableContainer } from '../../../browser/actions/widgetNavigationCommands.js';
 import { FilterViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
+import { viewFilterSubmenu } from '../../../browser/parts/views/viewFilter.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -85,7 +87,7 @@ const $ = dom.$;
 const HISTORY_STORAGE_KEY = 'debug.repl.history';
 const FILTER_HISTORY_STORAGE_KEY = 'debug.repl.filterHistory';
 const FILTER_VALUE_STORAGE_KEY = 'debug.repl.filterValue';
-const DEFAULT_FILTER_SETTING = 'debug.console.defaultFilter';
+const FILTERS_SETTING = 'debug.console.filters';
 const DECORATION_KEY = 'replinputdecoration';
 
 function revealLastElement(tree: WorkbenchAsyncDataTree<any, any, any>) {
@@ -126,7 +128,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private completionItemProvider: IDisposable | undefined;
 	private modelChangeListener: IDisposable = Disposable.None;
 	private filter: ReplFilter;
-	private defaultFilter: string;
+	private readonly filterPresetsDisposable = this._register(new DisposableStore());
 	private multiSessionRepl: IContextKey<boolean>;
 	private menu: IMenu;
 	private replDataSource: IAsyncDataSource<IDebugSession, IReplElement> | undefined;
@@ -153,8 +155,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 		@ILanguageFeaturesService private readonly languageFeaturesService: ILanguageFeaturesService,
 		@ILogService private readonly logService: ILogService,
 	) {
-		const defaultFilter = configurationService.getValue<string>(DEFAULT_FILTER_SETTING) ?? '';
-		const filterText = storageService.get(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE) ?? defaultFilter;
+		const filterText = storageService.get(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE, '');
 		super({
 			...options,
 			filterOptions: {
@@ -167,9 +168,9 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 		this.menu = menuService.createMenu(MenuId.DebugConsoleContext, contextKeyService);
 		this._register(this.menu);
 		this.history = this._register(new HistoryNavigator(new Set(JSON.parse(this.storageService.get(HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]'))), 100));
-		this.defaultFilter = defaultFilter;
 		this.filter = new ReplFilter();
 		this.filter.filterQuery = filterText;
+		this.updateFilterMenu();
 		this.multiSessionRepl = CONTEXT_MULTI_SESSION_REPL.bindTo(contextKeyService);
 		this.replOptions = this._register(this.instantiationService.createInstance(ReplOptions, this.id, () => this.getLocationBasedColors().background));
 		this._register(this.replOptions.onDidChange(() => this.onDidStyleChange()));
@@ -254,13 +255,8 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 					acceptSuggestionOnEnter: config.console.acceptSuggestionOnEnter === 'on' ? 'on' : 'off'
 				});
 			}
-			if (e.affectsConfiguration(DEFAULT_FILTER_SETTING)) {
-				// Only replace the filter if the user has not typed their own
-				const previousDefault = this.defaultFilter;
-				this.defaultFilter = this.configurationService.getValue<string>(DEFAULT_FILTER_SETTING) ?? '';
-				if (this.filterWidget.getFilterText() === previousDefault) {
-					this.filterWidget.setFilterText(this.defaultFilter);
-				}
+			if (e.affectsConfiguration(FILTERS_SETTING)) {
+				this.updateFilterMenu();
 			}
 		}));
 
@@ -275,6 +271,24 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				revealLastElement(this.tree);
 			}
 		}));
+	}
+
+	private updateFilterMenu(): void {
+		this.filterPresetsDisposable.clear();
+		const filters = this.configurationService.getValue<string[]>(FILTERS_SETTING) ?? [];
+		filters.forEach((filter, index) => {
+			const commandId = `${REPL_VIEW_ID}.filterPreset.${index}`;
+			this.filterPresetsDisposable.add(CommandsRegistry.registerCommand(commandId, () => {
+				this.filterWidget.setFilterText(filter);
+				this.focusFilter();
+			}));
+			this.filterPresetsDisposable.add(MenuRegistry.appendMenuItem(viewFilterSubmenu, {
+				command: { id: commandId, title: filter },
+				group: '1_filter',
+				order: index,
+				when: ContextKeyExpr.equals('view', REPL_VIEW_ID)
+			}));
+		});
 	}
 
 	private async onDidFocusSession(session: IDebugSession | undefined): Promise<void> {
@@ -913,7 +927,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 			this.storageService.remove(FILTER_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE);
 		}
 		const filterValue = this.filterWidget.getFilterText();
-		if (filterValue && filterValue !== this.defaultFilter) {
+		if (filterValue) {
 			this.storageService.store(FILTER_VALUE_STORAGE_KEY, filterValue, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		} else {
 			this.storageService.remove(FILTER_VALUE_STORAGE_KEY, StorageScope.WORKSPACE);
