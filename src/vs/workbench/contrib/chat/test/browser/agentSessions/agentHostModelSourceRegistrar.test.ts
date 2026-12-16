@@ -4,9 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, MAX_TIMEOUT_DELAY, timeout } from '../../../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
@@ -53,10 +52,9 @@ import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/ag
 import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceRegistrar, getByokModelSources } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
-import { discoverGatewayModels } from '../../../browser/agentSessions/agentHost/modelGatewayCatalog.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelProviderDescriptor, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
-import { isPublicHttpsUrl, ModelGatewaysSettingId, readModelGateways } from '../../../common/modelGateway.js';
+import { getModelGatewayGroup, isPublicHttpsUrl, ModelGatewaysSettingId, readModelGateways } from '../../../common/modelGateway.js';
 
 const PUBLIC_URL = 'https://models.example.test/v1/chat/completions';
 const PRIVATE_URL = 'http://10.0.0.5:8000/v1/chat/completions';
@@ -128,6 +126,7 @@ class FakeConnection extends mock<IAgentConnection>() {
 	override readonly connectionAvailable = this._connectionAvailable;
 	/** Whether the connection can deliver model source keys, as a relayed one only can when it seals them to the host. */
 	sealsModelSourceKeys = false;
+	acceptCredential = true;
 
 	constructor(override readonly rootState: FakeRootSubscription, override readonly clientConnectionKind: AgentHostClientConnectionKind, private readonly _publishAfterConfirming = false) {
 		super();
@@ -182,7 +181,7 @@ class FakeConnection extends mock<IAgentConnection>() {
 	override async authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult> {
 		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
 		this.keyRegistrations.push(modelSource);
-		return { authenticated: true };
+		return { authenticated: this.acceptCredential };
 	}
 
 	/** The registration each key was delivered for, as the window passed it. */
@@ -221,6 +220,10 @@ function createAuthenticationServices(microsoft: IFakeMicrosoftAccounts, onDidCh
 	const requests: { provider: string; scopes?: readonly string[]; options?: IAuthenticationGetSessionsOptions }[] = [];
 	return {
 		requests,
+		changeSessions(event: Partial<AuthenticationSessionsChangeEvent>) {
+			onDidChangeSessions.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: [], removed: [], changed: [], ...event } });
+		},
+		sessionOf,
 		authenticationService: new class extends mock<IAuthenticationService>() {
 			override readonly onDidChangeSessions = onDidChangeSessions.event;
 			override async getOrActivateProviderIdForServer(server: URI): Promise<string | undefined> {
@@ -351,15 +354,17 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
 		const onDidChangeContext = disposables.add(new Emitter<IContextKeyChangeEvent>());
+		const onDidChangeConnections = disposables.add(new Emitter<void>());
+		const hosts: IAgentHostConnectionInfo[] = [
+			{ authority: 'host', address: options.kind && options.kind !== AgentHostClientConnectionKind.Local ? 'devbox.example.test:8080' : undefined, name: 'Dev Box', isAmbient: true, connection },
+			...(other ? [{ authority: 'other', address: undefined, name: 'Other', isAmbient: false, connection: other }] : []),
+		];
 		let clientByokEnabled = true;
 
 		const registrar = disposables.add(new AgentHostModelSourceRegistrar(
 			new class extends mock<IAgentHostConnectionsService>() {
-				override readonly onDidChangeConnections = Event.None;
-				override readonly connections: readonly IAgentHostConnectionInfo[] = [
-					{ authority: 'host', address: options.kind && options.kind !== AgentHostClientConnectionKind.Local ? 'devbox.example.test:8080' : undefined, name: 'Dev Box', isAmbient: true, connection },
-					...(other ? [{ authority: 'other', address: undefined, name: 'Other', isAmbient: false, connection: other }] : []),
-				];
+				override readonly onDidChangeConnections = onDidChangeConnections.event;
+				override readonly connections = hosts;
 			},
 			languageModelsService,
 			languageModelsConfigurationService,
@@ -385,6 +390,10 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const modelSources = () => root.value.modelSources ?? [];
 		return {
 			registrar, connection, other, root, models, statusService, modelSources, authentication, telemetryService, configurationService,
+			setConnection(value: IAgentConnection | undefined) {
+				hosts[0] = { ...hosts[0], connection: value };
+				onDidChangeConnections.fire();
+			},
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
@@ -765,6 +774,119 @@ suite('AgentHostModelSourceRegistrar', () => {
 		};
 		const microsoft = () => ({ accounts: ['work', 'other'], scope, expiresAfter: 600_000 });
 
+		test('gateway identity distinguishes clients, routing and wire API but ignores header order and catalog changes', () => {
+			const group = (headers: Record<string, string>, client = 'one', wireApi = 'responses', model = 'model') =>
+				getModelGatewayGroup(readModelGateways([{ ...config, headers, wireApi, models: [{ id: model }] }])[0], 'work', client);
+			const headers = { 'X-Route': 'a', 'X-Team': 'api' };
+			const id = group(headers);
+			assert.deepStrictEqual([
+				group({ 'x-team': 'api', 'x-route': 'a' }, 'one', 'responses', 'new') === id,
+				group(headers, 'two') === id, group(headers, 'one', 'completions') === id, group({ ...headers, 'X-Route': 'b' }) === id,
+			], [true, false, false, false]);
+		});
+
+		test('uses the interactive result without a second lookup and bounds multi-day leases', () => runWithFakedTimers({ startTime: 0 }, async () => {
+			const user = { ...microsoft(), expiresAfter: 30 * 24 * 60 * 60 * 1000 };
+			const { registrar, configurationService, connection, modelSources, root } = createRegistrar({ models: [], enabled: false, microsoft: user });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [{ ...config, authentication: { ...authentication, scopes: ['api://org/service/access_as_user', 'https://api.example.test/service/read', scope] } }]);
+			const [gateway] = registrar.getGateways();
+			assert.strictEqual(gateway.scopes.length, 3);
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			user.accounts.length = 0;
+			await timeout(0);
+			root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required }, { id: modelSources()[0].id });
+			await timeout(0);
+			assert.deepStrictEqual(connection.keys.map(key => [key.token, key.expiresIn]), [[microsoftToken('work', 0), Math.floor(MAX_TIMEOUT_DELAY / 1000)]]);
+		}));
+
+		test('reconnects with replay or a snapshot rearm a lease without approving a different host', () => runWithFakedTimers({ startTime: 0 }, async () => {
+			const { registrar, connection, configurationService, modelSources, root, setConnection } = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			await timeout(0);
+			const { id } = modelSources()[0];
+			root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required }, { id });
+			await timeout(0);
+			root.report({ kind: ModelSourceStatus.Ready }, { id, accountId: connection.keys[0].accountId });
+			root.snapshot();
+			await timeout(360_001);
+			const afterRenewal = connection.keys.length;
+			connection.setAvailable(false);
+			root.apply({ type: ActionType.RootModelSourceRemoved, modelSourceId: id });
+			connection.setAvailable(true);
+			await timeout(0);
+			setConnection(undefined);
+			setConnection(connection);
+			await timeout(0);
+			const afterReplay = modelSources().map(source => source.id);
+			const replacement = new FakeConnection(store.add(new FakeRootSubscription({ ...root.value, modelSources: [] })), AgentHostClientConnectionKind.SSH);
+			setConnection(replacement);
+			assert.deepStrictEqual([afterRenewal, afterReplay, registrar.isGatewayConnected(replacement, config.name), replacement.actions], [3, [id], false, []]);
+		}));
+
+		test('disconnect withdraws a gateway even if the host publishes the registration late', async () => {
+			const { registrar, configurationService, connection, modelSources } = createRegistrar({ publishAfterConfirming: true, models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			await timeout(0);
+			registrar.disconnectGateway(connection, config.name);
+			connection.publishPending();
+			assert.deepStrictEqual([modelSources(), connection.actions.map(action => action.type)], [[], [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved]]);
+		});
+
+		test('withdraws disabled gateways when sealing returns without restoring approval', async () => {
+			const { registrar, connection, configurationService, root, modelSources, setEnabled } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl, sealsModelSourceKeys: true, models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			await timeout(0);
+			connection.sealsModelSourceKeys = false;
+			root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 1 });
+			await setEnabled(false, AgentHostByokModelsEnabledSettingId);
+			await setEnabled(true, AgentHostByokModelsEnabledSettingId);
+			connection.sealsModelSourceKeys = true;
+			root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
+			await timeout(0);
+			assert.deepStrictEqual([registrar.isGatewayConnected(connection, config.name), modelSources(), connection.keys], [false, [], []]);
+		});
+
+		test('replacement sessions and failed delivery do not lose the last accepted credential identity', () => runWithFakedTimers({ startTime: 0 }, async () => {
+			const { registrar, configurationService, connection, modelSources, root, authentication: auth } = createRegistrar({ models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			const [gateway] = registrar.getGateways();
+			await registrar.connectGateway(connection, gateway);
+			await timeout(0);
+			const { id } = modelSources()[0];
+			root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required }, { id });
+			await timeout(0);
+			const accountId = connection.keys[0].accountId;
+			root.report({ kind: ModelSourceStatus.Ready }, { id, accountId });
+			const original = auth.sessionOf('work');
+			auth.changeSessions({ removed: [{ ...original, id: 'unrelated' }] });
+			await timeout(1000);
+			connection.acceptCredential = false;
+			auth.changeSessions({ removed: [original], added: [auth.sessionOf('work')] });
+			await timeout(0);
+			connection.acceptCredential = true;
+			await timeout(1000);
+			await registrar.connectGateway(connection, gateway);
+			await timeout(0);
+			assert.deepStrictEqual([modelSources().map(model => model.id), connection.keys.map(key => key.token)], [
+				[id], [microsoftToken('work', 0), microsoftToken('work', 1), microsoftToken('work', 2)],
+			]);
+		}));
+
+		test('disconnect never removes a different registration with a colliding source ID', async () => {
+			const { registrar, configurationService, connection, modelSources, root } = createRegistrar({ models: [], microsoft: microsoft() });
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
+			await registrar.connectGateway(connection, registrar.getGateways()[0]);
+			await timeout(0);
+			const other = otherCopy(modelSources()[0]);
+			root.apply({ type: ActionType.RootModelSourceSet, modelSource: other });
+			registrar.disconnectGateway(connection, config.name);
+			assert.deepStrictEqual([modelSources(), connection.keys], [[other], []]);
+		});
+
 		test('a registered issuer can renew a short lease and reauthenticate a rejected source without changing the model ID', () => runWithFakedTimers({ startTime: 0 }, async () => {
 			const { registrar, configurationService, connection, root, modelSources, authentication } = createRegistrar({ models: [], microsoft: { ...microsoft(), expiresAfter: 30_000 } });
 			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [{ ...config, authentication: { providerId: 'company', clientId: 'desktop', authorizationServer: 'https://login.example.test/oauth', scopes: [scope] } }]);
@@ -806,7 +928,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			assert.deepStrictEqual({
 				requests: auth.requests, registration, keys: connection.keys, other: other?.actions, remaining: modelSources(),
 			}, {
-				requests: [{ provider: 'microsoft', scopes: [scope], options: { ...options, activateImmediate: true } }, silent, silent],
+				requests: [{ provider: 'microsoft', scopes: [scope], options: { ...options, silent: true } }, { provider: 'microsoft', scopes: [scope], options: { ...options, activateImmediate: true } }, silent],
 				registration: {
 					format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT,
 					definition: { requiresCredential: true, models: [{ id: 'org/model', toolCalling: true, endpoint: { type: 'openai', baseUrl: config.baseUrl, wireApi: 'responses' } }] },
@@ -823,14 +945,14 @@ suite('AgentHostModelSourceRegistrar', () => {
 			}
 			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [config]);
 			const [gateway] = registrar.getGateways();
-			await assert.rejects(registrar.connectGateway(connection, { ...gateway, endpoint: { ...gateway.endpoint, baseUrl: 'https://elsewhere.example.test' } }));
+			await assert.rejects(registrar.connectGateway(connection, { ...gateway, baseUrl: 'https://elsewhere.example.test' }));
 			setClientByokEnabled(false);
 			await assert.rejects(registrar.connectGateway(connection, gateway));
 			assert.deepStrictEqual([auth.requests, connection.actions], [[], []]);
 		});
 
-		test('device policy replaces the user list and withdraws obsolete sources without reconnecting', async () => {
-			const { registrar, configurationService, connection, modelSources } = createRegistrar({ models: [], microsoft: microsoft() });
+		test('policy provisions complete gateways without enabling automatic forwarding or retaining obsolete approvals', async () => {
+			const { registrar, configurationService, connection, modelSources } = createRegistrar({ enabled: false, microsoft: microsoft() });
 			const policy = async (value: unknown) => {
 				await configurationService.setUserConfiguration('test.gatewayPolicy', value);
 				configurationService.onDidChangeConfigurationEmitter.fire({
@@ -846,45 +968,12 @@ suite('AgentHostModelSourceRegistrar', () => {
 			await timeout(0);
 			const disabled = await policy([]);
 			await assert.rejects(registrar.connectGateway(connection, gateway));
+			await assert.rejects(policy([{ ...config, models: undefined }]));
 			const restored = await policy(undefined);
 			assert.deepStrictEqual({ managed, disabled, restored, actions: connection.actions.map(action => action.type), sources: modelSources() }, {
 				managed: ['Enterprise'], disabled: [], restored: ['Personal'],
 				actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved], sources: [],
 			});
-		});
-
-		test('catalog results supply model facts but never change the endpoint or headers', async () => {
-			const [gateway] = readModelGateways([{ ...config, models: undefined, headers: { 'X-Org': 'example' } }]);
-			const definition = await discoverGatewayModels(gateway.endpoint, 'test-token', CancellationToken.None, async (url, init) => {
-				assert.deepStrictEqual({ url, headers: init?.headers, redirect: init?.redirect, credentials: init?.credentials }, {
-					url: 'https://gateway.example.test/v1/models', headers: { 'X-Org': 'example', Authorization: 'Bearer test-token' },
-					redirect: 'error', credentials: 'omit',
-				});
-				return Response.json({
-					data: [
-						{ id: 'org/z', endpoint: 'https://elsewhere.example.test', headers: { Authorization: 'bad' }, aliases: ['other'] },
-						{ id: 'org/a', context_length: 4096, max_output_tokens: 512, toolCalling: true, vision: false },
-					]
-				});
-			});
-			assert.deepStrictEqual(definition, {
-				requiresCredential: true,
-				models: [
-					{ id: 'org/a', endpoint: gateway.endpoint, maxContextWindowTokens: 4096, maxOutputTokens: 512, toolCalling: true, vision: false },
-					{ id: 'org/z', endpoint: gateway.endpoint },
-				],
-			});
-		});
-
-		test('catalog failures reject the source and do not echo response bodies', async () => {
-			const [gateway] = readModelGateways([{ ...config, models: undefined }]);
-			for (const response of [
-				new Response('private', { status: 403 }), new Response('private'), Response.json({ data: [] }),
-				Response.json({ data: [{ id: 'duplicate' }, { id: 'duplicate' }] }), new Response('private'.repeat(300_000)),
-			]) {
-				await assert.rejects(discoverGatewayModels(gateway.endpoint, 'test-token', CancellationToken.None, async () => response),
-					error => error instanceof Error && !error.message.includes('private'));
-			}
 		});
 
 		test('a failed silent renewal preserves the model and never switches accounts', () => runWithFakedTimers({ startTime: 0 }, async () => {

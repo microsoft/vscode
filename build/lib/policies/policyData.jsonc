@@ -829,7 +829,7 @@
             "localization": {
                 "description": {
                     "key": "chat.modelGateways.policy",
-                    "value": "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and optional model lists. Replaces the user list. Does not grant access, enable direct endpoints or restrict other model providers. Do not include secrets."
+                    "value": "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and model lists. The array replaces the user list. An empty array disables gateway sign-in. This policy does not grant access, enable BYOK or restrict other providers. Do not include credentials."
                 }
             },
             "type": "array",

@@ -7,26 +7,36 @@ import { StringSHA1 } from '../../../../base/common/hash.js';
 import { isObject, isStringArray } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
-import { readByokEndpoint, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointsDefinition } from '../../../../platform/agentHost/common/byokModelSource.js';
+import { readByokEndpointsDefinition, type IByokEndpointsDefinition } from '../../../../platform/agentHost/common/byokModelSource.js';
 
 export const ModelGatewaysSettingId = 'chat.modelGateways';
 export const MODEL_GATEWAY_VENDOR = 'model-gateway';
 
 export interface IModelGateway {
 	readonly name: string;
-	readonly endpoint: IByokEndpoint;
+	readonly baseUrl: string;
 	readonly providerId: string;
 	readonly clientId: string;
 	readonly authorizationServer: string;
 	readonly scopes: readonly string[];
-	readonly definition?: IByokEndpointsDefinition;
+	readonly definition: IByokEndpointsDefinition;
 }
 
 /** A gateway selection survives credential rotation but cannot silently switch accounts or audiences. */
-export function getModelGatewayGroup(gateway: IModelGateway, accountId: string): string {
+export function getModelGatewayGroup(gateway: IModelGateway, accountId: string, clientId: string): string {
+	const { wireApi, headers } = gateway.definition.models[0].endpoint;
+	const routing = Object.entries(headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 	const hash = new StringSHA1();
-	hash.update(JSON.stringify([gateway.name, gateway.endpoint.baseUrl, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
+	// Removing a source affects every client. Only this contributing client owns this approval.
+	hash.update(JSON.stringify([clientId, gateway.name, gateway.baseUrl, wireApi, routing, gateway.providerId, gateway.clientId, gateway.authorizationServer, gateway.scopes, accountId]));
 	return hash.digest();
+}
+
+function isEntraScope(scope: string): boolean {
+	if (/^api:\/\/[\w.-]+(?:\/[\w.-]+)+$/.test(scope)) {
+		return true;
+	}
+	return isPublicHttpsUrl(scope) && new URL(scope).pathname.length > 1;
 }
 
 /** Credentials are acquired in the workbench. Only the validated endpoint definition goes into shared host state. */
@@ -42,7 +52,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 		}
 		const { name, baseUrl, authentication, wireApi, models, headers } = item;
 		if (typeof name !== 'string' || !name.trim() || names.has(name) || typeof baseUrl !== 'string' || !isPublicHttpsUrl(baseUrl)
-			|| !isRecord(authentication) || (models !== undefined && !Array.isArray(models)) || (wireApi !== 'responses' && wireApi !== 'completions')) {
+			|| !isRecord(authentication) || !Array.isArray(models) || (wireApi !== 'responses' && wireApi !== 'completions')) {
 			throw invalid();
 		}
 		names.add(name);
@@ -55,7 +65,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 		let issuer: string;
 		if (providerId === 'microsoft') {
 			if (authorizationServer !== undefined || typeof tenantId !== 'string' || !isUUID(tenantId) || !isUUID(clientId)
-				|| !scopes.every(scope => /^api:\/\/[\w.-]+\/[\w.-]+$/.test(scope))) {
+				|| !scopes.every(isEntraScope)) {
 				throw new Error(localize('modelGateway.entra', "Specify a Microsoft tenant ID, client ID and delegated API scopes such as api://<resource-app-id>/access_as_user."));
 			}
 			issuer = `https://login.microsoftonline.com/${tenantId}`;
@@ -65,11 +75,8 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 			}
 			issuer = new URL(authorizationServer).href;
 		}
-		const endpoint = readByokEndpoint({ type: 'openai', wireApi, baseUrl: new URL(baseUrl).href, headers });
-		if (!endpoint) {
-			throw invalid();
-		}
-		const definition = models === undefined ? undefined : readByokEndpointsDefinition({
+		const endpoint = { type: 'openai', wireApi, baseUrl: new URL(baseUrl).href, headers };
+		const definition = readByokEndpointsDefinition({
 			requiresCredential: true,
 			models: models.map(model => {
 				if (!isObject(model) || Object.hasOwn(model, 'aliases') || Object.hasOwn(model, 'endpoint')) {
@@ -78,7 +85,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 				return { ...model, endpoint };
 			}),
 		});
-		return { name, endpoint, providerId, clientId, authorizationServer: issuer, scopes: [...scopes].sort(), definition };
+		return { name, baseUrl: endpoint.baseUrl, providerId, clientId, authorizationServer: issuer, scopes: [...scopes].sort(), definition };
 	});
 }
 

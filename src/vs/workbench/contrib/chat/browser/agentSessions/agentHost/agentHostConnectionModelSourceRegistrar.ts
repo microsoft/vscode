@@ -166,6 +166,10 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		return this._known.get(id);
 	}
 
+	protected _knownSources(): IterableIterator<IDesiredModelSource<TSource>> {
+		return this._known.values();
+	}
+
 	protected _getCurrentModelSource(id: string): ModelSource | undefined {
 		const root = this._connection.rootState.value;
 		return root && !(root instanceof Error) ? root.modelSources?.find(modelSource => modelSource.id === id) : undefined;

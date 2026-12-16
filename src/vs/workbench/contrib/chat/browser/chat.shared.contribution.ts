@@ -1657,7 +1657,7 @@ configurationRegistry.registerConfiguration({
 			ignoreSync: true,
 			disallowConfigurationDefault: true,
 			tags: ['experimental', 'advanced'],
-			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host. Omit `models` to discover the signed-in account's models at `<baseUrl>/models`. Requires `#{0}#`. Never include credentials here.", AgentHostByokDirectEndpointsSettingId),
+			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host for this window. The host calls the gateway directly. Requires `#{0}#`. Never include credentials here.", AgentHostByokModelsEnabledSettingId),
 			policy: {
 				name: 'ChatModelGateways',
 				category: PolicyCategory.InteractiveSession,
@@ -1665,13 +1665,13 @@ configurationRegistry.registerConfiguration({
 				localization: {
 					description: {
 						key: 'chat.modelGateways.policy',
-						value: nls.localize('chat.modelGateways.policy', "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and optional model lists. Replaces the user list. Does not grant access, enable direct endpoints or restrict other model providers. Do not include secrets."),
+						value: nls.localize('chat.modelGateways.policy', "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and model lists. The array replaces the user list. An empty array disables gateway sign-in. This policy does not grant access, enable BYOK or restrict other providers. Do not include credentials."),
 					},
 				},
 			},
 			items: {
 				type: 'object',
-				required: ['name', 'baseUrl', 'wireApi', 'authentication'],
+				required: ['name', 'baseUrl', 'wireApi', 'authentication', 'models'],
 				additionalProperties: false,
 				properties: {
 					name: { type: 'string', minLength: 1 },
@@ -1681,7 +1681,7 @@ configurationRegistry.registerConfiguration({
 					authentication: {
 						type: 'object', additionalProperties: false, required: ['providerId', 'clientId', 'scopes'],
 						properties: {
-							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID or the ID of an installed authentication provider supporting the authorization server.") },
+							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID. Other providers must declare support for the authorization server and client ID using the proposed authIssuers API.") },
 							clientId: { type: 'string', minLength: 1 },
 							tenantId: { type: 'string', description: nls.localize('modelGateway.tenantId', "Tenant GUID for Microsoft Entra ID.") },
 							authorizationServer: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.issuer', "Issuer URL for other authentication providers.") },
