@@ -48,23 +48,6 @@ export interface IUnwrappedEffects {
 	shake(strength?: number): void;
 	/** Runs a callback later, unless the page changes first. */
 	later(ms: number, callback: () => void): void;
-	/** Tells screen readers what just happened, for moments that aren't the result of a key press. */
-	announce?(message: string): void;
-	/** Changes what the hint at the foot of the card says, or puts back the toy's own label. */
-	hint?(label?: string): void;
-	/** Holds the story on this page while a game runs, and lets it move on again after. */
-	hold?(held: boolean): void;
-}
-
-/** A game on a page: while it runs, the arrow keys steer instead of turning the page. */
-export interface IUnwrappedGame {
-	/** Whether the game wants the arrow keys and clicks right now. */
-	readonly capturesKeys: boolean;
-	steer(direction: IUnwrappedPoint): void;
-	/** Steers toward a cell that was clicked or tapped, for people playing without a keyboard. */
-	point?(c: number, r: number): void;
-	/** Ends a game early, as Escape does. */
-	stop(): void;
 }
 
 /** A page's toy: what clicking its artwork does, made from the page's own data. */
@@ -101,10 +84,6 @@ export interface IUnwrappedScene {
 	readonly toy?: IUnwrappedToy;
 	/** Whether a quick pointer can kick this cell's bit loose, like confetti on the floor. */
 	kickable?(c: number, r: number): boolean;
-	/** Runs once a frame before any cell is drawn, for scenes that keep state of their own, like a game. */
-	frame?(t: number, field: UnwrappedField): void;
-	/** The page's game, if it has one. */
-	readonly game?: IUnwrappedGame;
 }
 
 /** A bit flying to its cell in the next scene. The scene draws the cell once it lands. */
@@ -853,7 +832,6 @@ export class UnwrappedField extends Disposable {
 		const reduced = this.reducedMotion;
 		const morphing = !reduced && now < this.morphEnd;
 		const t = reduced ? scene.settle : morphing ? this.morphAt : now - this.sceneStart;
-		scene.frame?.(t, this);
 		const pointerCell = this.pointerCell;
 		const sceneContext: IUnwrappedSceneContext = { pointer: pointerCell, reduced };
 		const device = this.scale * this.ratio;

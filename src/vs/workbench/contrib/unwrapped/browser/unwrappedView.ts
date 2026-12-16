@@ -144,8 +144,6 @@ export class UnwrappedView extends AbstractCustomView {
 	private remaining = 0;
 	private startedAt = 0;
 	private held = false;
-	/** A game on the page is running, so the story waits for it. */
-	private gaming = false;
 	/** A detail is showing under the pointer. */
 	private reading = false;
 	private frozen = false;
@@ -167,20 +165,6 @@ export class UnwrappedView extends AbstractCustomView {
 	private readonly effects: IUnwrappedEffects = {
 		shake: strength => this.shake(strength),
 		later: (ms, callback) => this.later(ms, callback),
-		announce: message => status(message),
-		hint: label => {
-			const toy = this.current?.scene.toy;
-			if (toy) {
-				this.toyLabel.textContent = label ?? this.toyText(toy);
-			}
-		},
-		hold: held => {
-			this.gaming = held;
-			if (this.current) {
-				this.renderSegments();
-				this.scheduleAutoplay(true);
-			}
-		},
 	};
 
 	constructor(
@@ -665,7 +649,6 @@ export class UnwrappedView extends AbstractCustomView {
 		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost) || DOM.isAncestorOfActiveElement(this.middle) || DOM.isAncestorOfActiveElement(this.toyButton);
 		this.pageStore.clear();
 		this.encore.clear();
-		this.gaming = false;
 		this.blobbyAnimation.clear();
 		this.reading = false;
 		DOM.clearNode(this.pageHost);
@@ -857,6 +840,7 @@ export class UnwrappedView extends AbstractCustomView {
 		const first = this.pages.length === 0 || this.index === 0;
 		this.previousButton.disabled = !this.pages.length || this.index === 0;
 		this.nextButton.disabled = !this.pages.length || this.index >= this.pages.length - 1;
+		// Play and Pause only show on pages that autoplay, so the button never sits on a page it can't affect.
 		this.playButton.element.hidden = !this.pages.length || !page.duration;
 		DOM.clearNode(this.middle);
 		DOM.clearNode(this.links);
@@ -1062,7 +1046,7 @@ export class UnwrappedView extends AbstractCustomView {
 				}
 			}
 		}
-		this.card.classList.toggle('paused', !this.playing || this.held || this.reading || this.gaming);
+		this.card.classList.toggle('paused', !this.playing || this.held || this.reading);
 	}
 
 	private setPlaying(playing: boolean, announce: boolean): void {
@@ -1087,8 +1071,8 @@ export class UnwrappedView extends AbstractCustomView {
 		if (reset) {
 			this.remaining = page?.duration ?? 0;
 		}
-		this.card?.classList.toggle('paused', !this.playing || this.held || this.reading || this.gaming);
-		if (!page?.duration || !this.playing || this.held || this.reading || this.gaming || this.index >= this.pages.length - 1) {
+		this.card?.classList.toggle('paused', !this.playing || this.held || this.reading);
+		if (!page?.duration || !this.playing || this.held || this.reading || this.index >= this.pages.length - 1) {
 			return;
 		}
 		const targetWindow = DOM.getWindow(this.root);
@@ -1174,12 +1158,6 @@ export class UnwrappedView extends AbstractCustomView {
 			}
 			const page = this.pages[this.index];
 			const point = toCard(e);
-			const game = this.current?.scene.game;
-			if (game?.capturesKeys && !this.isReduced()) {
-				// A click during a game steers it, and never turns the page out from under it.
-				game.point?.(Math.floor(point.x / unwrappedCellWidth), Math.floor(point.y / unwrappedCellHeight));
-				return;
-			}
 			const toy = this.current?.scene.toy;
 			if (toy && !this.isReduced() && this.toyReady() && toy.hit(Math.floor(point.x / unwrappedCellWidth), Math.floor(point.y / unwrappedCellHeight))) {
 				this.playToy(point);
@@ -1196,25 +1174,6 @@ export class UnwrappedView extends AbstractCustomView {
 		}));
 	}
 
-	/** The way an arrow key, or W, A, S or D, points a game. */
-	private gameDirection(keyCode: KeyCode): IUnwrappedPoint | undefined {
-		switch (keyCode) {
-			case KeyCode.UpArrow:
-			case KeyCode.KeyW:
-				return { x: 0, y: -1 };
-			case KeyCode.DownArrow:
-			case KeyCode.KeyS:
-				return { x: 0, y: 1 };
-			case KeyCode.LeftArrow:
-			case KeyCode.KeyA:
-				return { x: -1, y: 0 };
-			case KeyCode.RightArrow:
-			case KeyCode.KeyD:
-				return { x: 1, y: 0 };
-		}
-		return undefined;
-	}
-
 	private onKeyDown(e: KeyboardEvent): void {
 		const event = new StandardKeyboardEvent(e);
 		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.keyCode === KeyCode.KeyS && this.current?.scene.toy?.key === 'save' && !this.isReduced()) {
@@ -1227,29 +1186,6 @@ export class UnwrappedView extends AbstractCustomView {
 			return;
 		}
 		const onButton = DOM.isHTMLElement(e.target) && !!e.target.closest('button, a, summary, input');
-		const game = this.isReduced() ? undefined : this.current?.scene.game;
-		if (game) {
-			const direction = this.gameDirection(event.keyCode);
-			if (game.capturesKeys) {
-				// While a game runs, the arrow keys steer and Escape stops it, instead of turning the page.
-				if (direction) {
-					DOM.EventHelper.stop(e, true);
-					game.steer(direction);
-					return;
-				}
-				if (event.keyCode === KeyCode.Escape) {
-					DOM.EventHelper.stop(e, true);
-					game.stop();
-					return;
-				}
-			} else if (direction && direction.y !== 0 && !onButton) {
-				// Left and Right still turn the page; Up and Down start a game and steer it.
-				DOM.EventHelper.stop(e, true);
-				this.playToy();
-				game.steer(direction);
-				return;
-			}
-		}
 		let target: number | undefined;
 		switch (event.keyCode) {
 			case KeyCode.RightArrow: target = this.index + 1; break;
