@@ -38,9 +38,31 @@ suite('git hover', () => {
 	});
 
 	test('formatCommitMessage keeps wrapped bullets in a tight list', () => {
-		const message = 'Subject\n\n- First line\n  continued\n  and again\n- Second `item`\n  continued';
+		const messages = [
+			'Subject\n\n- First line\n  continued\n  and again\n- Second `item`\n  continued',
+			'- First line\n    continued\n    and again',
+			'1. First line\n    continued <b>\n    and again'
+		];
 
-		assert.strictEqual(formatCommitMessage(message), 'Subject\n\n- First line  \n  continued  \n  and again  \n- Second `item`  \n  continued');
+		assert.deepStrictEqual(messages.map(formatCommitMessage), [
+			'Subject\n\n- First line  \n  continued  \n  and again  \n- Second `item`  \n  continued',
+			'- First line  \n    continued  \n    and again',
+			'1. First line  \n    continued &lt;b>  \n    and again'
+		]);
+	});
+
+	test('formatCommitMessage measures code indentation relative to the enclosing list item', () => {
+		const messages = [
+			'- Item\n    continued\n\n      first<T>\n      second<T>\n\nBody\n\n    code<T>',
+			'- Parent\n  - Child\n      continued\n\n  Parent\n    and again',
+			'- Item\n\n    ```\n    first<T>\n    second<T>\n    ```'
+		];
+
+		assert.deepStrictEqual(messages.map(formatCommitMessage), [
+			'- Item  \n    continued\n\n      first<T>\n      second<T>\n\nBody\n\n    code<T>',
+			'- Parent  \n  - Child  \n      continued\n\n  Parent  \n    and again',
+			'- Item\n\n    ```\n    first<T>\n    second<T>\n    ```'
+		]);
 	});
 
 	test('formatCommitMessage preserves blank lines between paragraphs', () => {

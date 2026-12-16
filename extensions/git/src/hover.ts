@@ -177,10 +177,24 @@ type CommitMessageLineKind = 'text' | 'blank' | 'fencedCode' | 'indentedCode';
 
 function escapeHtmlTagsInLines(message: string): { line: string; kind: CommitMessageLineKind }[] {
 	let fence: string | undefined;
+	const listIndents = [0];
 
 	return message.split(/\r\n|\r|\n/).map((line): { line: string; kind: CommitMessageLineKind } => {
+		if (line.trim() === '') {
+			return { line, kind: fence !== undefined ? 'fencedCode' : 'blank' };
+		}
+
+		// Markdown measures code indentation relative to the enclosing list item's content.
+		const expandedLine = line.replace(/^ *\t+/, prefix => prefix.replace(/\t/g, '    '));
+		const indent = expandedLine.search(/[^ ]/);
+		while (listIndents[listIndents.length - 1] > indent) {
+			listIndents.pop();
+		}
+		const listIndent = listIndents[listIndents.length - 1];
+		const content = expandedLine.slice(listIndent);
+
 		// Fenced code block (a closing fence can only be followed by whitespace)
-		const fenceMatch = (fence !== undefined ? /^ {0,3}(`{3,}|~{3,})[ \t]*$/ : /^ {0,3}(`{3,}|~{3,})/).exec(line);
+		const fenceMatch = (fence !== undefined ? /^ {0,3}(`{3,}|~{3,})[ \t]*$/ : /^ {0,3}(`{3,}|~{3,})/).exec(content);
 		if (fence !== undefined) {
 			if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) {
 				fence = undefined;
@@ -192,14 +206,14 @@ function escapeHtmlTagsInLines(message: string): { line: string; kind: CommitMes
 			return { line, kind: 'fencedCode' };
 		}
 
-		// Blank line (checked before indented code, as a line with only whitespace is blank)
-		if (line.trim() === '') {
-			return { line, kind: 'blank' };
+		// Indented code block
+		if (indent >= listIndent + 4) {
+			return { line, kind: 'indentedCode' };
 		}
 
-		// Indented code block
-		if (/^( {4}|\t)/.test(line)) {
-			return { line, kind: 'indentedCode' };
+		const listMarker = /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?: {1,4}(?=\S)|[ \t])/.exec(content);
+		if (listMarker) {
+			listIndents.push(listIndent + listMarker[0].length);
 		}
 
 		// Skip backslash escapes (ex: \<div>), code spans, and autolinks (ex: <https://example.com>, <user@example.com>)
