@@ -37,6 +37,17 @@ jobs:
       - template: ./common/setup-node.yml@self
 
       - template: ./distro/download-distro.yml@self
+        parameters:
+          captureBranchHead: true
+
+      - pwsh: node build/azure-pipelines/common/checkDistroCommit.ts
+        displayName: Check distro commit
+        env:
+          BUILD_SOURCEBRANCH: "$(Build.SourceBranch)"
+          VSCODE_DISTRO_BRANCH_HEAD: "$(VSCODE_DISTRO_BRANCH_HEAD)"
+          VSCODE_DISTRO_COMMIT_ON_BRANCH: "$(VSCODE_DISTRO_COMMIT_ON_BRANCH)"
+          VSCODE_PUBLISH: "$(VSCODE_PUBLISH)"
+        condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))
 
       - script: node build/azure-pipelines/distro/mixin-quality.ts
         displayName: Mixin distro quality
