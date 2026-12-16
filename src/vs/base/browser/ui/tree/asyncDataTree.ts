@@ -765,6 +765,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 	layout(height?: number, width?: number): void {
 		this.tree.layout(height, width);
+		this.findController?.layout();
 	}
 
 	style(styles: IListStyles): void {

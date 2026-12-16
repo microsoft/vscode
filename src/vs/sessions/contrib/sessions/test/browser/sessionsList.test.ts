@@ -44,7 +44,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
-import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -111,6 +111,7 @@ import { ISessionChangeEvent, ISessionSearchResult, ISessionsProvider } from '..
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { migrateCloudSandboxRepositorySections } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListStateStorage.js';
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionSectionRenderer, SessionsAccessibilityProvider } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { computeReorderSortChanges, groupByDate, groupByEnvironment, groupByRepository, groupByWorkspace, groupSessionsForList, limitSessionsForList, QUICK_CHATS_SECTION_ID, sortSessions, getSessionGroupingSectionId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
@@ -303,11 +304,13 @@ suite('Sessions - SessionsList', () => {
 				assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
 			});
 
-			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+			function renderWorkspaceList(compact: boolean) {
 				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
 				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
 				const harness = createNestedStatusHarness([parent.session, sibling.session]);
-				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 				const container = harness.createContainer(400, 500);
 				for (const size of [2, 6, 8, 10, 12, 16, 36]) {
 					container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
@@ -322,14 +325,36 @@ suite('Sessions - SessionsList', () => {
 				list.layout(500, 400);
 				const left = (label: string) => [...container.querySelectorAll('.session-section-label, .session-title, .session-chat-title')]
 					.find(element => element.textContent === label)!.getBoundingClientRect().left;
-				const chatItem = container.querySelector<HTMLElement>('.session-chat-item')!;
-				const chatTitle = chatItem.querySelector<HTMLElement>('.session-chat-title-row')!;
+				return { container, configuration, left };
+			}
+
+			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+				const { left } = renderWorkspaceList(compact);
 				assert.deepStrictEqual({
 					belowWorkspace: left('Sibling') > left('project'),
 					siblingsAligned: left('Sibling') === left('Parent'),
-					belowParent: left('Peer') > left('Parent'),
-					noUnusedStatusSlot: chatTitle.getBoundingClientRect().left === chatItem.getBoundingClientRect().left + parseFloat(mainWindow.getComputedStyle(chatItem).paddingLeft),
-				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true, noUnusedStatusSlot: true });
+					chatStepPastParent: left('Peer') - left('Parent'),
+				}, { belowWorkspace: true, siblingsAligned: true, chatStepPastParent: 12 });
+			});
+
+			test(`grows each step with workbench.tree.indent, as tree levels do, without padding the tree (compact: ${compact})`, () => {
+				const { container, configuration, left } = renderWorkspaceList(compact);
+				const layout = () => ({
+					sessionStep: left('Parent') - left('project'),
+					chatStep: left('Peer') - left('Parent'),
+					treePadding: [...container.querySelectorAll<HTMLElement>('.monaco-tl-twistie')].map(twistie => parseFloat(twistie.style.paddingLeft || '0')).filter(padding => padding !== 0),
+					// Rows whose indent box reveals more guides than their hierarchy draws show stray lines.
+					rowsWithStrayGuides: [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].filter(row => {
+						const indent = row.querySelector<HTMLElement>('.monaco-tl-indent')!;
+						const right = indent.getBoundingClientRect().right;
+						const shown = [...indent.querySelectorAll<HTMLElement>('.indent-guide')].filter(guide => guide.getBoundingClientRect().left < right).length;
+						return shown > Number(row.style.getPropertyValue('--session-indent-guides-indented') || 0);
+					}).map(row => row.getAttribute('aria-label')),
+				});
+				const before = layout();
+				configuration.setUserConfiguration('workbench.tree.indent', 20);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'workbench.tree.indent' }));
+				assert.deepStrictEqual([before.rowsWithStrayGuides, layout()], [[], { sessionStep: before.sessionStep + 12, chatStep: before.chatStep + 12, treePadding: [], rowsWithStrayGuides: [] }]);
 			});
 		}
 
@@ -354,39 +379,46 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
-		test('default details show only the highest priority status across the parent and nested sessions', () => {
+		test('default details keep the parent status until it is idle, then summarize collapsed children', () => {
 			const { fixture, list, row, opened } = render(false, true);
 			const units = () => describeUnits(list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-details-row'));
 			const working = units();
 			const workingAnnounced = row.getAttribute('aria-label')?.includes('Working');
 			fixture.mainChat.status.set(SessionStatus.Error, undefined);
 			const failed = units();
+			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
+			const idle = units();
 			list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLButtonElement>('.session-nested-summary')!.click();
-			assert.deepStrictEqual({ working, workingAnnounced, failed, expanded: list.getItemRow({ session: fixture.session.resource })?.getAttribute('aria-expanded'), opened }, {
-				working: ['session-nested-summary: glyph 1 needs input'],
-				workingAnnounced: false,
-				failed: ['session-nested-summary: glyph 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+			assert.deepStrictEqual({ working, workingAnnounced, failed, idle, expanded: list.getItemRow({ session: fixture.session.resource })?.getAttribute('aria-expanded'), opened }, {
+				working: ['session-own-status: glyph Working...'],
+				workingAnnounced: true,
+				failed: ['session-own-status: glyph Failed', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				idle: ['session-nested-summary: glyph 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				expanded: 'true',
 				opened: [],
 			});
 		});
 
-		test('default details prioritize a nested failed PR over the working parent', () => {
+		test('default details summarize a nested failed PR only when the parent is idle', () => {
 			const { fixture, list } = render(false, true, false, true);
+			const working = describeUnits(list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-details-row'));
+			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			const row = list.getItemRow({ session: fixture.session.resource });
 			assert.ok(row);
 			assert.deepStrictEqual({
+				working,
 				units: describeUnits(row.querySelector('.session-details-row')),
 				hasWarningIcon: !!row.querySelector('.session-nested-summary-icon .codicon-circle-filled-compact'),
 			}, {
+				working: ['session-own-status: glyph Working...'],
 				units: [
-					'session-nested-summary: glyph 1 PRs need attention',
+					'session-nested-summary: glyph 1 PRs need attention', '·', 'session-time:', '·', 'session-workspace: glyph project',
 				],
 				hasWarningIcon: true,
 			});
 		});
 
-		test('default details combine matching unread statuses and update as the parent or child is read', () => {
+		test('default details preserve the parent unread status and summarize children after it is read', () => {
 			const { fixture, list } = render(false, true);
 			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			fixture.mainChat.isRead.set(false, undefined);
@@ -411,7 +443,7 @@ suite('Sessions - SessionsList', () => {
 			const parentWins = snapshot();
 			fixture.mainChat.isRead.set(true, undefined);
 			assert.deepStrictEqual({ bothUnread, childUnread, bothRead, parentUnread, parentWins, childWorking: snapshot() }, {
-				bothUnread: { statuses: ['session-nested-summary: glyph 2 ready to review'], unreadAnnouncements: 1 },
+				bothUnread: { statuses: ['session-own-status: glyph Unread'], unreadAnnouncements: 1 },
 				childUnread: { statuses: ['session-nested-summary: glyph 1 ready to review'], unreadAnnouncements: 1 },
 				bothRead: { statuses: [], unreadAnnouncements: 0 },
 				parentUnread: { statuses: ['session-own-status: glyph Unread'], unreadAnnouncements: 1 },
@@ -442,6 +474,7 @@ suite('Sessions - SessionsList', () => {
 
 		test('compact shows nested status only at the title edge and keeps the attention row for the parent\'s own input', () => {
 			const { fixture, list } = render(true, true);
+			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			const snapshot = () => {
 				const row = list.getItemRow({ session: fixture.session.resource })!;
 				return {
@@ -462,7 +495,7 @@ suite('Sessions - SessionsList', () => {
 		});
 
 		for (const quick of [false, true]) {
-			test(`compact collapsed parent shows the highest live status at the right, independently of acknowledgment (quick chat: ${quick})`, () => {
+			test(`compact collapsed parent keeps its own status until idle, independently of acknowledgment (quick chat: ${quick})`, () => {
 				const { fixture, list } = render(true, true, quick);
 				const getRow = () => list.getItemRow({ session: fixture.session.resource })!;
 				const getGlyph = () => getRow().querySelector('.session-title-row .session-status-edge.visible')?.lastElementChild;
@@ -482,7 +515,7 @@ suite('Sessions - SessionsList', () => {
 					atRest, withActions,
 				}, { chevronVisible: true, titleAfterChevron: true, atRest: true, withActions: true });
 
-				const initial = getGlyph()?.className;
+				const initiallyWorking = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
 				fixture.mainChat.status.set(SessionStatus.Error, undefined);
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const parentWins = getGlyph()?.className;
@@ -497,15 +530,15 @@ suite('Sessions - SessionsList', () => {
 				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
 				peer.isRead.set(true, undefined);
 				peer.status.set(SessionStatus.Completed, undefined);
-				assert.deepStrictEqual({ initial, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
-					initial: 'codicon codicon-report-question', parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
-					recollapsed: 'codicon codicon-report-question', announcesUnresolvedChild: true, workingOnly: true, quiet: undefined,
+				assert.deepStrictEqual({ initiallyWorking, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
+					initiallyWorking: true, parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
+					recollapsed: 'codicon codicon-error', announcesUnresolvedChild: false, workingOnly: true, quiet: undefined,
 				});
 			});
 		}
 
 		for (const compact of [false, true]) {
-			test(`collapsed status announces the winning category and tie count once (compact: ${compact})`, () => {
+			test(`announces child status only while the parent is idle and collapsed (compact: ${compact})`, () => {
 				const { fixture, list } = render(compact, true);
 				const peer = fixture.chats.get('peer')!;
 				const statusLabel = () => list.getItemRow({ session: fixture.session.resource })!.getAttribute('aria-label')!
@@ -513,13 +546,21 @@ suite('Sessions - SessionsList', () => {
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const tied = statusLabel();
 				peer.status.set(SessionStatus.NeedsInput, undefined);
-				const childWins = statusLabel();
+				const working = statusLabel();
 				fixture.mainChat.status.set(SessionStatus.NeedsInput, undefined);
-				const bothNeedInput = statusLabel();
-				fixture.mainChat.status.set(SessionStatus.InProgress, undefined);
+				const needsInput = statusLabel();
+				fixture.mainChat.status.set(SessionStatus.Error, undefined);
+				const failed = statusLabel();
+				fixture.mainChat.status.set(SessionStatus.Completed, undefined);
+				const idleCollapsed = statusLabel();
 				clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
-				assert.deepStrictEqual({ tied, childWins, bothNeedInput, expanded: statusLabel() }, {
-					tied: ['2 working'], childWins: ['1 needs input'], bothNeedInput: ['2 needs input'], expanded: ['Working'],
+				const idleExpanded = statusLabel();
+				clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
+				const recollapsed = statusLabel();
+				fixture.mainChat.status.set(SessionStatus.InProgress, undefined);
+				assert.deepStrictEqual({ tied, working, needsInput, failed, idleCollapsed, idleExpanded, recollapsed, resumed: statusLabel() }, {
+					tied: ['Working'], working: ['Working'], needsInput: ['Needs input'], failed: ['Failed'],
+					idleCollapsed: ['1 needs input'], idleExpanded: [], recollapsed: ['1 needs input'], resumed: ['Working'],
 				});
 			});
 		}
@@ -3920,6 +3961,49 @@ suite('Sessions - SessionsList', () => {
 			}
 		});
 
+		test('keeps the Find message under the input when the list lays out after the header moved (#275261)', async () => {
+			let messageLayouts = 0;
+			const harness = createListHarness(disposables, [createTestSession('session').session], instantiationService => {
+				instantiationService.stub(IContextViewService, new class extends mock<IContextViewService>() {
+					override showContextView(delegate: IContextViewDelegate) {
+						delegate.render(mainWindow.document.createElement('div'));
+						return { close: () => { } };
+					}
+					override hideContextView() { }
+					override layout() {
+						messageLayouts++;
+					}
+				});
+			});
+			const container = harness.createContainer();
+			const findWidgetContainer = mainWindow.document.createElement('div');
+			const listContainer = mainWindow.document.createElement('div');
+			container.append(findWidgetContainer, listContainer);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				findWidgetContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(200, 400);
+			list.openFind();
+
+			try {
+				const findInput = findWidgetContainer.querySelector<HTMLInputElement>('input');
+				assert.ok(findInput);
+				findInput.value = 'no matching session';
+				findInput.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+
+				messageLayouts = 0;
+				list.layout(200, 400);
+
+				assert.strictEqual(messageLayouts, 1);
+			} finally {
+				list.closeFind();
+				await timeout(350);
+			}
+		});
+
 		test('filters sessions by workspace and artifact pull request numbers', async () => {
 			const createSessionWithGitHubInfo = (title: string, gitHubInfo: NonNullable<ISessionFolder['gitRepository']>['gitHubInfo']) => {
 				const session = createTestSession(title).session;
@@ -5935,7 +6019,7 @@ suite('Sessions - SessionsList', () => {
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
 			}), orderService, agentsWindowEnvironment));
-			const migrate = () => SessionsList.migrateCloudSandboxRepositorySections(storageService, groupsService, orderService);
+			const migrate = () => migrateCloudSandboxRepositorySections(storageService, groupsService, orderService);
 
 			migrate();
 			const migrated = {
@@ -9303,7 +9387,7 @@ suite('Sessions - SessionsList', () => {
 					const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
-					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, indentItems);
+					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
 					configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 					instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 						override readonly decisions = constObservable(new Map());

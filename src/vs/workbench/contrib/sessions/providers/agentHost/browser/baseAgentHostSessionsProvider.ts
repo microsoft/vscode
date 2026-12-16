@@ -10083,7 +10083,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				(candidate): candidate is IChat => !!candidate,
 			);
 			// Retain the hydrated input state; the new peer's catalog may not yet carry its model or mode.
-			await this._retainChatSessionModel(chat.resource);
+			// Not awaited: the chat opens while its model loads, and opening joins that same load.
+			this._retainChatSessionModel(chat.resource).catch(error => this._logService.error(`[AgentHostSessions] Failed to retain the model of fork ${chat.resource.toString()}`, error));
 			return chat;
 		}
 

@@ -400,7 +400,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const link = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link');
+		const link = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link');
 
 		assert.deepStrictEqual({
 			title: link?.querySelector('.chat-rich-link-title')?.textContent,
@@ -450,7 +450,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link')!;
+		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link')!;
 
 		pill.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
 		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));

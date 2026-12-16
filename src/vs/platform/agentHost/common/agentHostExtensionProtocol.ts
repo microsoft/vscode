@@ -123,6 +123,7 @@ export const devContainerConnectFailureValidator = vObj({
 	cause: vOptionalProp(vString()),
 	configCause: vOptionalProp(vString()),
 	engineErrorCode: vOptionalProp(vString()),
+	cliInstallStep: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),
