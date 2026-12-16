@@ -357,7 +357,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 					id: 'debug.removeRecentDynamicConfiguration',
 					label: nls.localize('removeLaunchConfig', "Remove Launch Configuration"),
 					class: ThemeIcon.asClassName(debugRemoveConfig),
-					run: () => manager.removeRecentDynamicConfigurations(name, type),
+					run: () => manager.removeRecentDynamicConfigurations(name, type, extensionId),
 				})],
 			}, { label: 'recent-dynamic', order: 100 });
 		});
