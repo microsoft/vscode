@@ -23,8 +23,9 @@ import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetR
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CopyPasteController } from '../../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
 import { IBulkEditService } from '../../../../../../editor/browser/services/bulkEditService.js';
+import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import { DocumentPasteEditProvider } from '../../../../../../editor/common/languages.js';
-import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
+import { ITestCodeEditor, withAsyncTestCodeEditor, withTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
@@ -34,6 +35,8 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { IUndoRedoService } from '../../../../../../platform/undoRedo/common/undoRedo.js';
 import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -84,7 +87,7 @@ import { IChatSlashCommandService } from '../../../common/participants/chatSlash
 import { IPromptsService, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
 import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
-import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
+import { ChatDynamicVariableModel, dynamicVariableDecorationType } from '../../../browser/attachments/chatDynamicVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
 import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
@@ -105,6 +108,84 @@ import '../../../../modernUI/browser/media/sidebarColors.css';
 suite('ChatWidget', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createInputWidget(editor: ITestCodeEditor, services: TestInstantiationService) {
+		const input: ChatInputPart = Object.create(ChatInputPart.prototype, {
+			inputEditor: { value: editor },
+			attachmentModel: { value: { attachments: [], onDidChange: Event.None } },
+		});
+		const contribs: ChatDynamicVariableModel[] = [];
+		const widget: ChatWidget = Object.create(ChatWidget.prototype, {
+			input: { value: input },
+			contribs: { value: contribs },
+			undoRedoService: { value: services.get(IUndoRedoService) },
+			onDidChangeActiveInputEditor: { value: Event.None },
+			refreshParsedInput: { value: () => { } },
+		});
+		store.add(services.get(ICodeEditorService).registerDecorationType('test', dynamicVariableDecorationType, {}));
+		const variables = store.add(new ChatDynamicVariableModel(widget, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path })));
+		contribs.push(variables);
+		return { widget, variables };
+	}
+
+	test('repeated prefills keep the draft one undo step away, separate from typing and resets', () => {
+		withTestCodeEditor('Unsent\r\ndraft', {}, (editor, _, services) => {
+			const { widget } = createInputWidget(editor, services);
+			widget.setInput('Create a skill\nfor ', { undoable: true });
+			widget.setInput('Create a skill\nfor ', { undoable: true });
+			editor.trigger('keyboard', 'type', { text: 'testing' });
+			const values = [editor.getValue()];
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			widget.setInput('Restored session');
+			editor.getModel().undo();
+			values.push(editor.getValue());
+			assert.deepStrictEqual(values, ['Create a skill\r\nfor testing', 'Create a skill\r\nfor ', 'Unsent\r\ndraft', 'Restored session']);
+		});
+	});
+
+	test('a prefill does not inherit matching references and undo restores the original skill and file', () => {
+		withTestCodeEditor('/review #file', {}, (editor, _, services) => {
+			const { widget, variables } = createInputWidget(editor, services);
+			const skill: IDynamicVariable = { id: 'review', range: new Range(1, 1, 1, 8), data: { $mid: 'agentHostCompletion', kind: 'skill' } };
+			const file: IDynamicVariable = { id: 'file', range: new Range(1, 9, 1, 14), isFile: true, data: URI.file('/notes.md') };
+			variables.addReference(skill);
+			variables.addReference(file);
+			const prompt = 'Explain what /reviewer stands for.';
+			widget.setInput(prompt, { undoable: true });
+			const state = () => [editor.getValue(), variables.variables];
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, {
+				prefilled: [prompt, []],
+				undone: ['/review #file', [skill, file]],
+				redone: [prompt, []],
+			});
+		});
+	});
+
+	test('a prefill during chat preparation restores the draft selection on undo and the end cursor on redo', () => {
+		withTestCodeEditor('Line one\nLine two', { readOnly: true }, (editor, _, services) => {
+			const { widget } = createInputWidget(editor, services);
+			editor.setSelection(new Range(1, 3, 2, 5));
+			widget.setInput('New prompt\n', { undoable: true });
+			editor.updateOptions({ readOnly: false });
+			const state = () => [editor.getValue(), editor.getSelection().toString()];
+			const prefilled = state();
+			editor.getModel().undo();
+			const undone = state();
+			editor.getModel().redo();
+			assert.deepStrictEqual({ prefilled, undone, redone: state() }, {
+				prefilled: ['New prompt\n', '[2,1 -> 2,1]'],
+				undone: ['Line one\nLine two', '[1,3 -> 2,5]'],
+				redone: ['New prompt\n', '[2,1 -> 2,1]'],
+			});
+		});
+	});
 
 	test('chat surface colors follow scoped side bar theme overrides', () => {
 		const root = dom.append(document.body, dom.$('.monaco-workbench.modern-ui'));
