@@ -12,7 +12,6 @@ import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/butto
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { ITreeNode, ITreeRenderer, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { Action, Separator } from '../../../../../base/common/actions.js';
@@ -26,7 +25,6 @@ import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterSkillName } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
-import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -92,7 +90,9 @@ function getDetail(entry: ModelRouterTreeEntry): string {
 }
 
 function getAriaLabel(entry: ModelRouterTreeEntry): string {
-	return [getLabel(entry), getDetail(entry)].filter(Boolean).join('. ');
+	// A router's row says when its chats can move to another route, as it does to the eye.
+	const switching = entry.type === 'router' && entry.item.switching === 'auto' ? localize('modelRouters.accessibleSwitchingOn', "Route switching on") : undefined;
+	return [getLabel(entry), switching, getDetail(entry)].filter(Boolean).join('. ');
 }
 
 class ModelRouterTreeDelegate implements IListVirtualDelegate<ModelRouterTreeEntry> {
@@ -172,8 +172,6 @@ interface IModelRouterTemplate {
 	readonly label: HTMLElement;
 	readonly count: HTMLElement;
 	readonly detail: HTMLElement;
-	readonly switchingLabel: HTMLElement;
-	readonly switching: Switch;
 	/** Holds the button that changes the router, which a router that can't be changed has none of. */
 	readonly edit: HTMLElement;
 	readonly moreActions: ActionBar;
@@ -186,7 +184,6 @@ interface IModelRouterTemplate {
 
 /** The controls of a router's row that take the keyboard focus, in the order Tab reaches them. */
 const enum ModelRouterRowControl {
-	Switching,
 	/** The button that changes the router. */
 	Edit,
 	/** The arrow beside that button. */
@@ -202,8 +199,6 @@ interface IModelRouterFocusedControl {
 
 /** What a router's row can do. */
 interface IModelRouterRowActions {
-	canSetSwitching(item: IModelRouterItem): boolean;
-	setSwitching(item: IModelRouterItem, switching: ModelRouterSwitching): void;
 	/**
 	 * The ways to change the router. Its button does the first, and the others are under the arrow beside it.
 	 * Each is named for the row, and its tooltip also names the router. None for a router that can't be changed.
@@ -233,10 +228,6 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		const count = DOM.append(title, $('.model-router-row-count'));
 		const detail = DOM.append(text, $('.model-router-row-detail'));
 		const actions = DOM.append(container, $('.model-router-row-actions'));
-		// Named, as a bare switch would read as turning the router itself on and off.
-		const switchingLabel = DOM.append(actions, $('span.model-router-switching-label', { 'aria-hidden': 'true' }, localize('modelRouters.switching', "Route switching")));
-		const switching = templateDisposables.add(new Switch({ ariaLabel: '' }));
-		actions.appendChild(switching.domNode);
 		const edit = DOM.append(actions, $('.model-router-row-edit'));
 		const moreActions = templateDisposables.add(new ActionBar(actions));
 		// A click or a key press on an action is not one on the row, which would open the router's file.
@@ -248,7 +239,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				event.stopPropagation();
 			}
 		}));
-		const template: IModelRouterTemplate = { container, label, count, detail, switchingLabel, switching, edit, moreActions, elementDisposables: new DisposableStore(), templateDisposables, routerId: undefined, editButtons: [] };
+		const template: IModelRouterTemplate = { container, label, count, detail, edit, moreActions, elementDisposables: new DisposableStore(), templateDisposables, routerId: undefined, editButtons: [] };
 		this.templates.add(template);
 		return template;
 	}
@@ -257,23 +248,15 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		const item = node.element.item;
 		template.elementDisposables.clear();
 		setText(template.label, item.name, template.elementDisposables, this.hoverService);
-		template.count.textContent = item.routes.length === 1
+		const count = item.routes.length === 1
 			? localize('modelRouters.routeCountOne', "1 route")
 			: item.routes.length ? localize('modelRouters.routeCount', "{0} routes", item.routes.length) : '';
+		// Route switching is set where the router is edited. The row says so only when it is on, as it is off unless asked for.
+		template.count.textContent = item.switching === 'auto' ? localize('modelRouters.routeCountSwitching', "{0} \u00b7 Route switching on", count) : count;
 		setText(template.detail, item.description, template.elementDisposables, this.hoverService);
 		template.container.classList.toggle('has-warning', item.hasWarning);
 		template.routerId = item.id;
 		this.renderEdit(item, template);
-
-		const canSwitch = this.actions.canSetSwitching(item);
-		template.switching.checked = item.switching === 'auto';
-		template.switching.disabled = !canSwitch;
-		template.switchingLabel.classList.toggle('disabled', !canSwitch);
-		this.describeSwitching(template.switching, item);
-		template.elementDisposables.add(template.switching.onChange(checked => {
-			this.describeSwitching(template.switching, item);
-			this.actions.setSwitching(item, checked ? 'auto' : 'first-turn');
-		}));
 
 		template.moreActions.clear();
 		template.moreActions.push(template.elementDisposables.add(new Action(
@@ -314,17 +297,6 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		}
 	}
 
-	private describeSwitching(control: Switch, item: IModelRouterItem): void {
-		control.setAriaLabel(
-			control.checked
-				? localize('modelRouters.switchingOff', "Turn Off Route Switching for {0}", item.name)
-				: localize('modelRouters.switchingOn', "Turn On Route Switching for {0}", item.name),
-			item.switching === undefined
-				? localize('modelRouters.switchingUnavailable', "This router has no routes to switch between.")
-				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when a message starts other work, which resets the prompt cache when the model changes. When off, it keeps the route picked for its first message."),
-		);
-	}
-
 	/** Puts only the focused router's actions in the tab order. */
 	setFocusedRouter(routerId: string | undefined): void {
 		this.focusedRouterId = routerId;
@@ -339,10 +311,9 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		for (const template of this.templates) {
 			if (template.routerId !== undefined && DOM.isAncestor(focused, template.container)) {
 				const editButton = template.editButtons.findIndex(button => button.hasFocus());
-				const control = DOM.isAncestor(focused, template.switching.domNode) ? ModelRouterRowControl.Switching
-					: editButton === 0 ? ModelRouterRowControl.Edit
-						: editButton === 1 ? ModelRouterRowControl.EditOptions
-							: ModelRouterRowControl.Menu;
+				const control = editButton === 0 ? ModelRouterRowControl.Edit
+					: editButton === 1 ? ModelRouterRowControl.EditOptions
+						: ModelRouterRowControl.Menu;
 				return { routerId: template.routerId, control };
 			}
 		}
@@ -354,7 +325,6 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		for (const template of this.templates) {
 			if (template.routerId === routerId) {
 				switch (control) {
-					case ModelRouterRowControl.Switching: template.switching.domNode.focus(); break;
 					case ModelRouterRowControl.Edit: template.editButtons.at(0)?.focus(); break;
 					case ModelRouterRowControl.EditOptions: template.editButtons.at(1)?.focus(); break;
 					case ModelRouterRowControl.Menu: template.moreActions.focus(); break;
@@ -367,7 +337,6 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 
 	private updateTabOrder(template: IModelRouterTemplate): void {
 		const focused = template.routerId !== undefined && template.routerId === this.focusedRouterId;
-		template.switching.domNode.tabIndex = focused ? 0 : -1;
 		for (const button of template.editButtons) {
 			button.element.tabIndex = focused ? 0 : -1;
 		}
@@ -495,8 +464,6 @@ export class ModelRoutersWidget extends Disposable {
 
 		this.treeContainer = DOM.append(this.routersSection, $('.model-routers-tree'));
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
-			canSetSwitching: item => this.viewModel.canSetSwitching(item),
-			setSwitching: (item, switching) => this.setSwitching(item, switching),
 			getEditActions: item => this.getEditActions(item),
 			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
 		}, hoverService, contextMenuService);
@@ -610,9 +577,6 @@ export class ModelRoutersWidget extends Disposable {
 			...(routers.length ? [] : [query ? this.emptyTitle.textContent ?? '' : localize('modelRouters.none', "No Model Routers")]),
 			...routers.flatMap(item => [
 				getAriaLabel({ type: 'router', item }),
-				...(item.switching ? [item.switching === 'auto'
-					? localize('modelRouters.accessibleSwitchingOn', "Route switching is on.")
-					: localize('modelRouters.accessibleSwitchingOff', "Route switching is off.")] : []),
 				...item.routes.map((_route, index) => getAriaLabel({ type: 'route', item, index })),
 			]),
 		].join('\n\n');
@@ -780,16 +744,6 @@ export class ModelRoutersWidget extends Disposable {
 			status(localize('modelRouters.deleted', "Deleted {0}", item.name));
 		} catch (error) {
 			this.notificationService.error(localize('modelRouters.deleteFailed', "{0} could not be deleted. {1}", item.name, getErrorMessage(error)));
-		}
-	}
-
-	/** The row follows once the agent has read the file again. When the file cannot be written, the row goes back to what the file says. */
-	private async setSwitching(item: IModelRouterItem, switching: ModelRouterSwitching): Promise<void> {
-		try {
-			await this.viewModel.setSwitching(item, switching);
-		} catch (error) {
-			this.notificationService.error(localize('modelRouters.switchingFailed', "Route switching could not be changed for {0}. {1}", item.name, getErrorMessage(error)));
-			this.render();
 		}
 	}
 

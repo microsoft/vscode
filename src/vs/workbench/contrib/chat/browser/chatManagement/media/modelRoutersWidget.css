@@ -188,20 +188,6 @@
 	white-space: nowrap;
 }
 
-.model-routers-widget .model-router-switching-label {
-	color: var(--vscode-descriptionForeground);
-	font-size: var(--vscode-fontSize-body2);
-	white-space: nowrap;
-}
-
-.model-routers-widget .model-router-switching-label.disabled {
-	opacity: 0.6;
-}
-
-.model-routers-widget .monaco-list-row:is(.selected, .focused) .model-router-switching-label {
-	color: inherit;
-}
-
 /* In a narrow page a route shows its name and model; the name's hover says when it is used. */
 .model-routers-widget .model-routers-tree {
 	container-type: inline-size;
@@ -212,8 +198,7 @@
 		grid-template-columns: minmax(0, 1fr) fit-content(50%);
 	}
 
-	.model-routers-widget .model-router-route-when,
-	.model-routers-widget .model-router-switching-label {
+	.model-routers-widget .model-router-route-when {
 		display: none;
 	}
 }
@@ -275,6 +260,26 @@
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body1);
 	line-height: 1.4;
+}
+
+.model-routers-widget .model-router-form-switching {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-form-switching .monaco-custom-toggle {
+	flex: none;
+	margin: 0;
+}
+
+.model-routers-widget .model-router-form-switching-label {
+	cursor: pointer;
+}
+
+.model-routers-widget .model-router-form-switching-label.disabled {
+	cursor: default;
+	opacity: 0.6;
 }
 
 .model-routers-widget .model-router-form-routes {

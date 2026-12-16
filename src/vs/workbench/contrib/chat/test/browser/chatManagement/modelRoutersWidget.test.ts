@@ -328,20 +328,53 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('the switch on a router\'s row writes route switching to its file, and a router with nothing to switch between has none to turn on', async () => {
-		const { container, fileService } = createWidget();
+	test('Route Switching in the form is written to the router\'s file, a router with one route can\'t turn it on, and a row says when it is on', async () => {
+		const { container, fileService, button, shows, listModels, rows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		await fileService.writeFile(file, VSBuffer.fromString('# Mine\nversion: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
-		const switches = [...container.querySelectorAll<HTMLButtonElement>('.model-router-router-row [role="switch"]')];
-		const written = Event.toPromise(fileService.onDidRunOperation);
-		switches[0].click();
-		await written;
+		const checkbox = () => container.querySelector<HTMLElement>('.model-router-form-switching .monaco-custom-toggle')!;
+		const field = () => [checkbox().getAttribute('aria-label'), checkbox().getAttribute('aria-checked'), checkbox().getAttribute('aria-disabled'), container.querySelector(`#${checkbox().getAttribute('aria-describedby')}`)!.textContent];
+		/** Opens the router in the form, changes route switching and saves. Resolves with the field as it opened, and the file as it was saved. */
+		const change = async () => {
+			container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+			await shows(() => !!container.querySelector('.model-router-form'));
+			const opened = field();
+			checkbox().click();
+			const written = Event.toPromise(fileService.onDidRunOperation);
+			button('Save').click();
+			await written;
+			await shows(() => !container.querySelector('.model-router-form'));
+			return { opened, content: (await fileService.readFile(file)).value.toString() };
+		};
+		const turnedOn = await change();
+		const turnedOff = await change();
+
+		container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+		await shows(() => !!container.querySelector('.model-router-form'));
+		container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')[1].click();
+		const oneRoute = field();
+		button('Cancel').click();
+
+		// The agent lists a router whose file turns route switching on.
+		listModels(model('model-router:team', 'Team', { tooltip: 'Plans on Opus.', modelRouterRoutes: [{ model: 'Opus', when: 'Planning.' }, { model: 'Haiku', when: 'The rest.' }], modelRouterSwitching: 'auto' }));
 		assert.deepStrictEqual({
-			switches: switches.map(element => [element.getAttribute('aria-label'), element.disabled]),
-			content: (await fileService.readFile(file)).value.toString(),
+			turnedOn,
+			turnedOff,
+			oneRoute,
+			row: rows().find(row => row?.startsWith('Team')),
+			counts: [...container.querySelectorAll('.model-router-row-count')].map(count => count.textContent),
 		}, {
-			switches: [['Turn Off Route Switching for Daily Driver', false], ['Turn On Route Switching for broken', true]],
-			content: '# Mine\nversion: 1\ndescription: d\nswitching: true\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			turnedOn: {
+				opened: ['Let later messages change the route and model', 'false', 'false', 'When off, a chat keeps the route and model picked for its first message. When on, a message that starts other work moves the chat to the route that fits it, so the model can change from one message to the next. A change of model resets the prompt cache, which may increase cost.'],
+				content: '# Mine\nversion: 1\ndescription: d\nswitching: true\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			},
+			turnedOff: {
+				opened: ['Let later messages change the route and model', 'true', 'false', 'When off, a chat keeps the route and model picked for its first message. When on, a message that starts other work moves the chat to the route that fits it, so the model can change from one message to the next. A change of model resets the prompt cache, which may increase cost.'],
+				content: '# Mine\nversion: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			},
+			oneRoute: ['Let later messages change the route and model', 'false', 'true', 'A router with one route has nothing to switch between.'],
+			row: 'Team. Route switching on. Plans on Opus.',
+			counts: ['2 routes', '', '2 routes \u00b7 Route switching on'],
 		});
 	});
 
@@ -862,35 +895,15 @@ suite('ModelRoutersWidget', () => {
 		assert.strictEqual((await fileService.readFile(file)).value.toString(), 'version: 1\ndescription: Haiku for everything.\nroutes:\n  - model: claude-haiku\n    guidance: Keep answers short.\n');
 	});
 
-	test('a file that route switching cannot be written to as it stands is left as it is', async () => {
-		const { container, fileService, nextError } = createWidget();
-		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = 'version: 1\nswitching: >-\n  first-turn\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n';
-		await fileService.writeFile(file, VSBuffer.fromString(content));
-		const notSwitched = nextError();
-		container.querySelector<HTMLElement>('.model-router-router-row [role="switch"]')!.click();
-		assert.deepStrictEqual({ error: await notSwitched, content: (await fileService.readFile(file)).value.toString() }, {
-			error: 'Route switching could not be changed for Daily Driver. Change `switching` in daily-driver.model-router.yaml instead.',
-			content,
-		});
-	});
-
-	test('a router whose file has unsaved changes in an editor is neither opened in the form nor switched', async () => {
+	test('a router whose file has unsaved changes in an editor is not opened in the form', async () => {
 		const { container, fileService, nextError } = createWidget(true);
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		const content = 'version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n';
 		await fileService.writeFile(file, VSBuffer.fromString(content));
 		const notOpened = nextError();
 		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-		const errors = [await notOpened];
-		const notSwitched = nextError();
-		container.querySelector<HTMLElement>('.model-router-router-row [role="switch"]')!.click();
-		errors.push(await notSwitched);
-		assert.deepStrictEqual({ errors, form: !!container.querySelector('.model-router-form'), content: (await fileService.readFile(file)).value.toString() }, {
-			errors: [
-				'Daily Driver could not be opened to edit. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
-				'Route switching could not be changed for Daily Driver. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
-			],
+		assert.deepStrictEqual({ error: await notOpened, form: !!container.querySelector('.model-router-form'), content: (await fileService.readFile(file)).value.toString() }, {
+			error: 'Daily Driver could not be opened to edit. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
 			form: false,
 			content,
 		});
