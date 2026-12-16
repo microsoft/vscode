@@ -217,6 +217,28 @@ suite('EditorWebWorker', () => {
 			}
 		}
 
+		for (const failure of ['load', 'compute']) {
+			test(`raw WASM preserves the built-in raw matches after a package ${failure} failure`, async () => {
+				const worker = new RolloutWorker();
+				const error = new Error(failure);
+				const errors: unknown[] = [];
+				const previousHandler = errorHandler.getUnexpectedErrorHandler();
+				setUnexpectedErrorHandler(e => errors.push(e));
+				try {
+					worker.package = failure === 'load' ? Promise.reject(error) : Promise.resolve({
+						wasm: true, computer: { computeDiff: () => { throw error; } },
+					});
+					const result = await worker.$computeStringDiff('a a a a', 'b b b b', { maxComputationTimeMs: 500, computeRawChanges: 'wasm' }, 'advanced');
+					assert.deepStrictEqual({ result, errors }, {
+						result: { edit: [0, 2, 4, 6].map(pos => ({ pos, len: 1, txt: 'b' })), isCoarse: false, usedWasm: false },
+						errors: [error],
+					});
+				} finally {
+					setUnexpectedErrorHandler(previousHandler);
+				}
+			});
+		}
+
 		function withoutTimes(timing: IDiffTiming | undefined) {
 			return timing && { ...timing, computeMs: timing.computeMs >= 0, loadMs: timing.loadMs >= 0 };
 		}

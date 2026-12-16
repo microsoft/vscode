@@ -290,7 +290,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 	}
 
 	public async $computeStringDiff(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName): Promise<{ edit: ISerializedStringEdit; isCoarse: boolean; usedWasm?: boolean }> {
-		const result = await computeStringDiffWithMetadata(original, modified, options, algorithm);
+		const result = await computeStringDiffWithMetadata(original, modified, options, algorithm, () => this._getPackageDiffComputer());
 		return { ...result, edit: result.edit.toJson() };
 	}
 
@@ -696,12 +696,21 @@ export async function computeStringDiff(original: string, modified: string, opti
 }
 
 /** @internal */
-export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName): Promise<IStringEditFromDiff> {
+export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, loadPackage = getPackageDiffComputer): Promise<IStringEditFromDiff> {
+	let maxComputationTimeMs = options.maxComputationTimeMs;
 	if (options.computeRawChanges === 'wasm' && algorithm === 'advanced') {
-		const { computer, wasm } = await getPackageDiffComputer();
-		const result = computer.computeDiff(original, modified, { mode: 'raw', maxComputationTimeMs: options.maxComputationTimeMs });
-		const edit = StringEdit.create(result.edits.replacements.map(r => new StringReplacement(new OffsetRange(r.range.start, r.range.endExclusive), r.newText)));
-		return { edit, isCoarse: result.hitTimeout, usedWasm: wasm };
+		const start = Date.now();
+		try {
+			const { computer, wasm } = await loadPackage();
+			const result = computer.computeDiff(original, modified, { mode: 'raw', maxComputationTimeMs });
+			const edit = StringEdit.create(result.edits.replacements.map(r => new StringReplacement(new OffsetRange(r.range.start, r.range.endExclusive), r.newText)));
+			return { edit, isCoarse: result.hitTimeout, usedWasm: wasm };
+		} catch (error) {
+			onUnexpectedError(error);
+			if (maxComputationTimeMs > 0) {
+				maxComputationTimeMs = Math.max(1, maxComputationTimeMs - (Date.now() - start));
+			}
+		}
 	}
 	ensureDependenciesAreSet();
 
@@ -710,14 +719,14 @@ export async function computeStringDiffWithMetadata(original: string, modified: 
 	const modifiedText = new StringText(modified);
 	const modifiedLines = modifiedText.getLines();
 
-	const diffOptions: ILinesDiffComputerOptions = { ignoreTrimWhitespace: false, maxComputationTimeMs: options.maxComputationTimeMs, computeMoves: false, extendToSubwords: false };
+	const diffOptions: ILinesDiffComputerOptions = { ignoreTrimWhitespace: false, maxComputationTimeMs, computeMoves: false, extendToSubwords: false };
 	if (options.computeRawChanges) {
 		if (algorithm !== 'advanced') {
 			throw new BugIndicatingError('Raw character changes require the built-in advanced diff algorithm.');
 		}
 		const result = linesDiffComputers.getDefault().computeDiffWithRawChanges(originalLines, modifiedLines, diffOptions);
 		const edit = originalText.getTransformer().getStringEdit(new CoreTextEdit(result.rawChanges.map(change => change.toTextEdit(modifiedText))));
-		return { edit, isCoarse: result.diff.hitTimeout };
+		return { edit, isCoarse: result.diff.hitTimeout, ...(options.computeRawChanges === 'wasm' && { usedWasm: false }) };
 	}
 
 	const diffAlgorithm = await resolveLinesDiffComputer(algorithm);

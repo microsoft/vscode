@@ -11,11 +11,27 @@ import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLin
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
 import type { IDetailedDiffResult, IDiffCountResult, IDiffHunk, IDiffHunksResult } from '../common/diffComputeService.js';
 
-let packageComputer: Promise<IPackageDiffComputer> | undefined;
+let packageComputer: { url: string; value: Promise<IPackageDiffComputer> } | undefined;
 
 export async function computeWasmDiffCounts(original: string, modified: string, timeoutMs: number, moduleUrl: string): Promise<IDiffCountResult> {
-	packageComputer ??= import(moduleUrl).then((module: typeof import('@vscode/diff')) => createPackageDiffComputer(useWasm => module.createDiffComputer({ useWasm })));
-	return computeDiffCounts(original, modified, timeoutMs, await packageComputer);
+	const start = Date.now();
+	if (packageComputer?.url !== moduleUrl) {
+		packageComputer = {
+			url: moduleUrl,
+			value: import(moduleUrl).then((module: typeof import('@vscode/diff')) => createPackageDiffComputer(useWasm => module.createDiffComputer({ useWasm }))),
+		};
+	}
+	const loading = packageComputer;
+	try {
+		return computeDiffCounts(original, modified, timeoutMs, await loading.value);
+	} catch {
+		if (packageComputer === loading) {
+			packageComputer = undefined;
+		}
+		// The caller reports the fallback via usedWasm. Never let a package failure drop an ARC sample.
+		const remaining = timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - start));
+		return { ...computeDiffCounts(original, modified, remaining), usedWasm: false };
+	}
 }
 
 export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number, backend?: IPackageDiffComputer): IDiffCountResult {

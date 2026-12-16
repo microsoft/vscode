@@ -15,6 +15,7 @@ import { basename, isEqual } from '../../../../../../base/common/resources.js';
 import { stripUTF8BOM } from '../../../../../../base/common/strings.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { StringEdit } from '../../../../../../editor/common/core/edits/stringEdit.js';
 import { LineRange } from '../../../../../../editor/common/core/ranges/lineRange.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
@@ -647,7 +648,7 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 			const originalVersion = trackedOriginal?.getVersionId();
 			const live = model.getValue();
 			const original = await getReviewedOriginal(file, live, model.getEOL(), this._editorWorkerService, async (before, after) => {
-				const local = this._workingSet.get()?.resourceAuthority === LOCAL_AGENT_HOST_AUTHORITY;
+				const local = isLocalReviewResource(this._workingSet.get()?.resourceAuthority, model.uri);
 				const run = local && before !== after ? beginArcDiff(this._telemetryService, await getArcDiffAssignment(this._assignmentService), false) : undefined;
 				if (!run) {
 					return computeEdit(before, after, this._editorWorkerService, true);
@@ -1072,6 +1073,11 @@ async function mapLinesToCurrent(lines: LineRange, live: string, current: string
 function toTextRange(lines: LineRange): TextRange {
 	const start = { line: lines.startLineNumber - 1, character: 0 };
 	return { start, end: lines.isEmpty ? start : { line: lines.endLineNumberExclusive - 1, character: 0 } };
+}
+
+/** An editor-remote window also calls its ambient host local, but maps its files to vscode-remote. */
+export function isLocalReviewResource(authority: string | undefined, resource: URI): boolean {
+	return authority === LOCAL_AGENT_HOST_AUTHORITY && resource.scheme === Schemas.file;
 }
 
 /** The edit that turns `original` into `modified`, as their diff spells it out, or `undefined` if the diff times out. */

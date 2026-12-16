@@ -56,7 +56,7 @@ import { TestFileEditorInput, workbenchInstantiationService } from '../../../../
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
-import { AgentHostEditReview } from '../../../browser/agentSessions/agentHost/agentHostEditReview.js';
+import { AgentHostEditReview, isLocalReviewResource } from '../../../browser/agentSessions/agentHost/agentHostEditReview.js';
 import { AgentHostCheckpointReview } from '../../../browser/agentSessions/agentHost/agentHostCheckpointReview.js';
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
@@ -632,6 +632,16 @@ suite('AgentHostEditReview', () => {
 			});
 		}
 	}
+
+	test('only locally mapped files on the local host are eligible for raw WASM review', () => {
+		const file = URI.file('/a.ts');
+		const remote = createEditorRemoteAgentHostResourceUriMapper('wsl+debian', 'editor-remote').fromAgentHost(file);
+		assert.deepStrictEqual([
+			isLocalReviewResource('local', createAgentHostResourceUriMapper('local').fromAgentHost(file)),
+			isLocalReviewResource('local', remote),
+			isLocalReviewResource('remote.example', file),
+		], [true, false, false]);
+	});
 
 	test('follows the Working Set as the agent host updates it', async () => {
 		hostWrites('/a.ts', 'one\nTWO\nthree\n');

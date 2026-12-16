@@ -44,7 +44,14 @@ export class NodeWorkerDiffComputeService extends Disposable implements IDiffCom
 	private async _callWorker<T extends IDiffCountResult | IDetailedDiffResult | IDiffHunksResult>(functionName: string, original: string, modified: string, timeoutMs: number, useRawWasm = false): Promise<T> {
 		const worker = this._ensureWorker();
 		// Worker threads don't inherit the host's packaged module resolution hooks.
-		const moduleUrl = useRawWasm ? import.meta.resolve('@vscode/diff') : undefined;
+		let moduleUrl: string | undefined;
+		if (useRawWasm) {
+			try {
+				moduleUrl = import.meta.resolve('@vscode/diff');
+			} catch (error) {
+				this._logService.warn('[DiffComputeService] Cannot resolve diff package, using built-in raw diff', error);
+			}
+		}
 		const id = this._nextId++;
 		return new Promise<T>((resolve, reject) => {
 			this._pending.set(id, { resolve: value => resolve(value as T), reject });
