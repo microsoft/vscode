@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ExtensionIdentifier, IExtensionDescription, TargetPlatform } from '../../../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier, ExtensionIdentifierSet, IExtensionDescription, TargetPlatform } from '../../../../../platform/extensions/common/extensions.js';
 import { ExtensionMessageCollector, ExtensionPoint, IExtensionPointUser } from '../../common/extensionsRegistry.js';
 
 suite('ExtensionPoint', () => {
@@ -16,16 +16,15 @@ suite('ExtensionPoint', () => {
 	test('delivers an updated extension as removed, then added', () => {
 		const a1 = user('a', '1.0.0', ['t1']);
 		const a2 = user('a', '2.0.0', ['t1', 't2']);
-		const b = user('b', '1.0.0', ['b']);
 		const c = user('c', '1.0.0', ['c']);
 
 		const calls: string[] = [];
 		const label = (users: readonly IExtensionPointUser<string[]>[]) => users.map(u => `${u.description.identifier.value}@${u.description.version}`).join(',');
 		const extensionPoint = new ExtensionPoint<string[]>('test', undefined);
 		extensionPoint.setHandler((extensions, delta) => calls.push(`all=[${label(extensions)}] added=[${label(delta.added)}] removed=[${label(delta.removed)}]`));
-		extensionPoint.acceptUsers([a1, b]);
-		extensionPoint.acceptUsers([b, a2, c]);
-		extensionPoint.acceptUsers([b, a2]);
+		extensionPoint.acceptUsers([a1, user('b', '1.0.0', ['b'])]);
+		extensionPoint.acceptUsers([user('b', '1.0.0', ['b']), a2, c], new ExtensionIdentifierSet(['a']));
+		extensionPoint.acceptUsers([user('b', '1.0.0', ['b']), a2]);
 
 		assert.deepStrictEqual(calls, [
 			'all=[a@1.0.0,b@1.0.0] added=[a@1.0.0,b@1.0.0] removed=[]',

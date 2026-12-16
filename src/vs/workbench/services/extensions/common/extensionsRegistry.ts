@@ -75,25 +75,21 @@ export interface IExtensionPoint<T> {
 
 export class ExtensionPointUserDelta<T> {
 
-	/**
-	 * Computes the delta between two sets of users. An updated extension (same identifier, new
-	 * description) is removed in the first delta and added again in a second one, so handlers
-	 * drop its old contributions before adding the new ones.
-	 */
-	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[]): [ExtensionPointUserDelta<T>, ExtensionPointUserDelta<T>?] {
-		const previousSet = new Set(previous?.map(user => user.description));
-		const currentSet = new Set(current.map(user => user.description));
+	/** Computes extension point changes, including explicitly identified extension replacements. */
+	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[], updatedExtensions: ExtensionIdentifierSet): [ExtensionPointUserDelta<T>, ExtensionPointUserDelta<T>?] {
+		const previousSet = new ExtensionIdentifierSet((previous ?? []).map(user => user.description.identifier));
+		const currentSet = new ExtensionIdentifierSet(current.map(user => user.description.identifier));
 
-		const added = current.filter(user => !previousSet.has(user.description));
-		const removed = (previous ?? []).filter(user => !currentSet.has(user.description));
+		const added = current.filter(user => !previousSet.has(user.description.identifier) || updatedExtensions.has(user.description.identifier));
+		const removed = (previous ?? []).filter(user => !currentSet.has(user.description.identifier) || updatedExtensions.has(user.description.identifier));
 
-		const removedIds = new ExtensionIdentifierSet(removed.map(user => user.description.identifier));
-		const updated = added.filter(user => removedIds.has(user.description.identifier));
+		const updated = added.filter(user => previousSet.has(user.description.identifier) && updatedExtensions.has(user.description.identifier));
 		if (!updated.length) {
 			return [new ExtensionPointUserDelta<T>(added, removed)];
 		}
+		const updatedIds = new ExtensionIdentifierSet(updated.map(user => user.description.identifier));
 		return [
-			new ExtensionPointUserDelta<T>(added.filter(user => !updated.includes(user)), removed),
+			new ExtensionPointUserDelta<T>(added.filter(user => !updatedIds.has(user.description.identifier)), removed),
 			new ExtensionPointUserDelta<T>(updated, []),
 		];
 	}
@@ -137,10 +133,11 @@ export class ExtensionPoint<T> implements IExtensionPoint<T> {
 		};
 	}
 
-	acceptUsers(users: IExtensionPointUser<T>[]): void {
-		const [delta, readded] = ExtensionPointUserDelta.compute(this._users, users);
+	acceptUsers(users: IExtensionPointUser<T>[], updatedExtensions: ExtensionIdentifierSet = new ExtensionIdentifierSet()): void {
+		const [delta, readded] = ExtensionPointUserDelta.compute(this._users, users, updatedExtensions);
 		if (readded) {
-			this._users = users.filter(user => !readded.added.includes(user));
+			const readdedIds = new ExtensionIdentifierSet(readded.added.map(user => user.description.identifier));
+			this._users = users.filter(user => !readdedIds.has(user.description.identifier));
 			this._delta = delta;
 			this._handle();
 		}
