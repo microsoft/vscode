@@ -586,7 +586,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		void model.setDevice({ ...(device ?? {}), mobile: !device?.mobile });
 	}
 
-	/** Flip the tab's color scheme; flipping back to the window default clears the override. */
+	/** Flip the tab's color scheme; flipping back to the view's default clears the override. */
 	toggleColorScheme(): void {
 		const model = this.editor.model;
 		if (!model) {

@@ -960,7 +960,7 @@ export interface IBrowserViewService {
 	/** Set or clear the active device profile for a browser view. */
 	setDeviceEmulation(id: string, device: IBrowserDeviceProfile | undefined): Promise<void>;
 
-	/** Override the view's color scheme, or clear the override to follow the window default. */
+	/** Override the view's color scheme, or clear the override to follow the view's default. */
 	setColorScheme(id: string, scheme: BrowserViewColorScheme | undefined): Promise<void>;
 
 	/**
