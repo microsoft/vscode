@@ -66,8 +66,11 @@ type UnwrappedState =
 /** Room around the card for the page buttons beside it and the controls below it. */
 const navWidth = 40;
 const stageGap = 20;
-/** The controls under the card: their top margin, one row of buttons and the About summary, with a little slack. */
-const belowHeight = 72;
+/**
+ * The controls under the card: their top margin, the row of learn-more links, one row of buttons and the About summary,
+ * with a little slack. Every page leaves room for the links, so the card keeps one size from page to page.
+ */
+const belowHeight = 96;
 const stagePadding = 20;
 /** The quote beside the stage: its distance from the page button, and how narrow or wide it can be. */
 const quoteGap = 32;
