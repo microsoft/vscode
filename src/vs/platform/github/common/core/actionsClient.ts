@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ApiPaginationOptions, ApiRequestOptions } from '../client/request.js';
 import { numberSegment, repositoryPath, withQuery } from '../client/routing.js';
 import { parse } from '../client/schema.js';
@@ -14,17 +15,18 @@ import { CoreClient, parseCheckConclusion, parseCheckStatus } from './coreClient
 export class ActionsClient implements IActionsClient {
 	constructor(private readonly _client: CoreClient) { }
 
-	async listRuns(repository: RepositoryRef, signal: AbortSignal, options?: ListWorkflowRunsOptions): Promise<WorkflowRunsPage> {
+	async listRuns(repository: RepositoryRef, cancellationToken: CancellationToken, options?: ListWorkflowRunsOptions): Promise<WorkflowRunsPage> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages(
 			{
+				domain: 'actions',
 				method: 'GET',
 				path: withQuery(`${repositoryPath(repository)}/actions/runs`, { ...query }),
 				authentication: 'optional',
 				expectedStatus: 200,
 				options: requestOptions
 			},
-			signal,
+			cancellationToken,
 			parseRuns,
 			pages => ({
 				...pages[pages.length - 1],
@@ -33,28 +35,30 @@ export class ActionsClient implements IActionsClient {
 		);
 	}
 
-	async getRun(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: GetWorkflowRunOptions): Promise<WorkflowRun> {
+	async getRun(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: GetWorkflowRunOptions): Promise<WorkflowRun> {
 		const { attempt, ...requestOptions } = options ?? {};
 		return this._client.request({
+			domain: 'actions',
 			method: 'GET',
 			path: attempt === undefined ? runPath(repository, runId) : `${runPath(repository, runId)}/attempts/${numberSegment(attempt)}`,
 			authentication: 'optional',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseRun);
+		}, cancellationToken, parseRun);
 	}
 
-	async listJobs(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: ListWorkflowJobsOptions): Promise<WorkflowJobsPage> {
+	async listJobs(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: ListWorkflowJobsOptions): Promise<WorkflowJobsPage> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages(
 			{
+				domain: 'actions',
 				method: 'GET',
 				path: withQuery(`${runPath(repository, runId)}/jobs`, { ...query }),
 				authentication: 'optional',
 				expectedStatus: 200,
 				options: requestOptions
 			},
-			signal,
+			cancellationToken,
 			parseJobs,
 			pages => ({
 				...pages[pages.length - 1],
@@ -63,17 +67,18 @@ export class ActionsClient implements IActionsClient {
 		);
 	}
 
-	async listJobsForAttempt(repository: RepositoryRef, runId: number, attempt: number, signal: AbortSignal, options?: ApiPaginationOptions<PageOptions>): Promise<WorkflowJobsPage> {
+	async listJobsForAttempt(repository: RepositoryRef, runId: number, attempt: number, cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<WorkflowJobsPage> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages(
 			{
+				domain: 'actions',
 				method: 'GET',
 				path: withQuery(`${runPath(repository, runId)}/attempts/${numberSegment(attempt)}/jobs`, { ...query }),
 				authentication: 'optional',
 				expectedStatus: 200,
 				options: requestOptions
 			},
-			signal,
+			cancellationToken,
 			parseJobs,
 			pages => ({
 				...pages[pages.length - 1],
@@ -82,19 +87,21 @@ export class ActionsClient implements IActionsClient {
 		);
 	}
 
-	async getJob(repository: RepositoryRef, jobId: number, signal: AbortSignal, options?: ApiRequestOptions): Promise<WorkflowJob> {
+	async getJob(repository: RepositoryRef, jobId: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<WorkflowJob> {
 		return this._client.request({
+			domain: 'actions',
 			method: 'GET',
 			path: `${repositoryPath(repository)}/actions/jobs/${numberSegment(jobId)}`,
 			authentication: 'optional',
 			expectedStatus: 200,
 			options
-		}, signal, parseJob);
+		}, cancellationToken, parseJob);
 	}
 
 	/** Unsupported by browser Fetch, which hides the status and headers of manual redirects. */
-	async getJobLogRedirect(repository: RepositoryRef, jobId: number, signal: AbortSignal, options?: ApiRequestOptions): Promise<DownloadRedirect> {
+	async getJobLogRedirect(repository: RepositoryRef, jobId: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<DownloadRedirect> {
 		const url = await this._client.request({
+			domain: 'actions',
 			method: 'GET',
 			path: `${repositoryPath(repository)}/actions/jobs/${numberSegment(jobId)}/logs`,
 			authentication: 'required',
@@ -102,13 +109,14 @@ export class ActionsClient implements IActionsClient {
 			redirect: 'manual',
 			responseBody: 'text',
 			options
-		}, signal, parse.nonEmptyString);
+		}, cancellationToken, parse.nonEmptyString);
 		return { url };
 	}
 
 	/** Unsupported by browser Fetch, which hides the status and headers of manual redirects. */
-	async getRunLogRedirect(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: ApiRequestOptions): Promise<DownloadRedirect> {
+	async getRunLogRedirect(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<DownloadRedirect> {
 		const url = await this._client.request({
+			domain: 'actions',
 			method: 'GET',
 			path: `${runPath(repository, runId)}/logs`,
 			authentication: 'required',
@@ -116,13 +124,14 @@ export class ActionsClient implements IActionsClient {
 			redirect: 'manual',
 			responseBody: 'text',
 			options
-		}, signal, parse.nonEmptyString);
+		}, cancellationToken, parse.nonEmptyString);
 		return { url };
 	}
 
-	async rerun(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: RerunOptions): Promise<void> {
+	async rerun(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: RerunOptions): Promise<void> {
 		const { enableDebugLogging, ...requestOptions } = options ?? {};
 		return this._client.request({
+			domain: 'actions',
 			method: 'POST',
 			path: `${runPath(repository, runId)}/rerun`,
 			body: { enable_debug_logging: enableDebugLogging },
@@ -130,12 +139,13 @@ export class ActionsClient implements IActionsClient {
 			expectedStatus: 201,
 			responseBody: 'none',
 			options: requestOptions
-		}, signal);
+		}, cancellationToken);
 	}
 
-	async rerunFailedJobs(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: RerunOptions): Promise<void> {
+	async rerunFailedJobs(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: RerunOptions): Promise<void> {
 		const { enableDebugLogging, ...requestOptions } = options ?? {};
 		return this._client.request({
+			domain: 'actions',
 			method: 'POST',
 			path: `${runPath(repository, runId)}/rerun-failed-jobs`,
 			body: { enable_debug_logging: enableDebugLogging },
@@ -143,12 +153,13 @@ export class ActionsClient implements IActionsClient {
 			expectedStatus: 201,
 			responseBody: 'none',
 			options: requestOptions
-		}, signal);
+		}, cancellationToken);
 	}
 
-	async rerunJob(repository: RepositoryRef, jobId: number, signal: AbortSignal, options?: RerunOptions): Promise<void> {
+	async rerunJob(repository: RepositoryRef, jobId: number, cancellationToken: CancellationToken, options?: RerunOptions): Promise<void> {
 		const { enableDebugLogging, ...requestOptions } = options ?? {};
 		return this._client.request({
+			domain: 'actions',
 			method: 'POST',
 			path: `${repositoryPath(repository)}/actions/jobs/${numberSegment(jobId)}/rerun`,
 			body: { enable_debug_logging: enableDebugLogging },
@@ -156,18 +167,19 @@ export class ActionsClient implements IActionsClient {
 			expectedStatus: 201,
 			responseBody: 'none',
 			options: requestOptions
-		}, signal);
+		}, cancellationToken);
 	}
 
-	async cancel(repository: RepositoryRef, runId: number, signal: AbortSignal, options?: ApiRequestOptions): Promise<void> {
+	async cancel(repository: RepositoryRef, runId: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void> {
 		return this._client.request({
+			domain: 'actions',
 			method: 'POST',
 			path: `${runPath(repository, runId)}/cancel`,
 			authentication: 'required',
 			expectedStatus: 202,
 			responseBody: 'none',
 			options
-		}, signal);
+		}, cancellationToken);
 	}
 }
 
@@ -216,13 +228,13 @@ const parseJob = parse.object<WorkflowJob>({
 	conclusion: parse.nullable(parseCheckConclusion),
 	html_url: parse.nullable(parse.string),
 	check_run_url: parse.nonEmptyString,
-	started_at: parse.dateTime,
+	started_at: parse.nullable(parse.dateTime),
 	completed_at: parse.nullable(parse.dateTime),
-	labels: parse.strings,
+	labels: parse.optional(parse.strings),
 	steps: parse.optional(parse.arrayOf(parse.object({
 		name: parse.string,
 		number: parse.integer,
-		status: parse.oneOf('queued', 'in_progress', 'completed'),
+		status: parseCheckStatus,
 		conclusion: parse.nullable(parse.string),
 		started_at: parse.optional(parse.nullable(parse.dateTime)),
 		completed_at: parse.optional(parse.nullable(parse.dateTime)),

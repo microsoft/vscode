@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { assertType } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -18,6 +18,7 @@ import { Position } from '../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { TextEdit } from '../../../../../../editor/common/languages.js';
 import { IEditorWorkerService } from '../../../../../../editor/common/services/editorWorker.js';
+import { computeStringDiffWithMetadata } from '../../../../../../editor/common/services/editorWebWorker.js';
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -30,16 +31,19 @@ import { NullWorkbenchAssignmentService } from '../../../../../services/assignme
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceEditingService } from '../../../../../services/workspaces/common/workspaceEditing.js';
+import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
 import { TestMcpService } from '../../../../mcp/test/common/testMcpService.js';
 import { IMultiDiffSourceResolver, IMultiDiffSourceResolverService } from '../../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { NotebookTextModel } from '../../../../notebook/common/model/notebookTextModel.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
-import { ChatEditingService } from '../../../browser/chatEditing/chatEditingServiceImpl.js';
+import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
+import { ChatEditingMultiDiffSourceResolver, ChatEditingService } from '../../../browser/chatEditing/chatEditingServiceImpl.js';
 import { ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
+import { awaitStatsForSession, getStatsForSession } from '../../../common/chat.js';
 import { ChatAgentService, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
-import { ChatEditingSessionState, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
+import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatService } from '../../../common/chatService/chatServiceImpl.js';
@@ -83,6 +87,7 @@ suite('ChatEditingService', function () {
 	let editingService: ChatEditingService;
 	let chatService: IChatService;
 	let textModelService: ITextModelService;
+	let workerService: TestWorkerService;
 
 	setup(function () {
 		const collection = new ServiceCollection();
@@ -94,6 +99,10 @@ suite('ChatEditingService', function () {
 		collection.set(IChatTransferService, new SyncDescriptor(ChatTransferService));
 		collection.set(IChatSessionsService, new SyncDescriptor(ChatSessionsService));
 		collection.set(IChatEditingService, new SyncDescriptor(ChatEditingService));
+		collection.set(IAiEditTelemetryService, new class extends mock<IAiEditTelemetryService>() {
+			override handleCodeAccepted() { }
+			override handleCodeRejected() { }
+		});
 		collection.set(IEditorWorkerService, new SyncDescriptor(TestWorkerService));
 		collection.set(IChatService, new SyncDescriptor(ChatService));
 		collection.set(IChatOpenDiagnosticsService, new SyncDescriptor(ChatOpenDiagnosticsService));
@@ -109,6 +118,7 @@ suite('ChatEditingService', function () {
 				return Disposable.None;
 			}
 		});
+
 		collection.set(IWorkspaceEditingService, new class extends mock<IWorkspaceEditingService>() {
 			override readonly onDidEnterWorkspace = Event.None;
 		});
@@ -121,7 +131,8 @@ suite('ChatEditingService', function () {
 			}
 		});
 		const insta = store.add(store.add(workbenchInstantiationService(undefined, store)).createChild(collection));
-		store.add(insta.get(IEditorWorkerService) as TestWorkerService);
+		workerService = store.add(insta.get(IEditorWorkerService) as TestWorkerService);
+		workerService.computeStringEditFromDiffWithMetadata = computeStringDiffWithMetadata;
 		const value = insta.get(IChatEditingService);
 		assert.ok(value instanceof ChatEditingService);
 		editingService = value;
@@ -163,7 +174,7 @@ suite('ChatEditingService', function () {
 		return store.add(new class extends Disposable implements IChatEditReviewSession {
 			private readonly onDidDisposeEmitter = this._register(new Emitter<void>());
 
-			readonly isGlobalEditingSession = false;
+			readonly isGlobalEditingSession = constObservable(false);
 			readonly chatSessionResource = URI.parse('test://review-session');
 			readonly onDidDispose = this.onDidDisposeEmitter.event;
 			readonly entries = observableValue<readonly IModifiedFileEntry[]>('entries', [entry]);
@@ -203,7 +214,7 @@ suite('ChatEditingService', function () {
 		const session = editingService.createEditingSession(model, true);
 
 		assert.strictEqual(session.chatSessionResource.toString(), model.sessionResource.toString());
-		assert.strictEqual(session.isGlobalEditingSession, true);
+		assert.strictEqual(session.isGlobalEditingSession.get(), true);
 
 		await assertThrowsAsync(async () => {
 			// DUPE not allowed
@@ -343,6 +354,79 @@ suite('ChatEditingService', function () {
 		});
 	});
 
+	test('session stats keep accepted edits and drop a later edit undone in the same file', async () => {
+		await runWithFakedTimers({}, async () => {
+			const uri = URI.from({ scheme: 'test', path: 'abc\n' });
+			const model = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat)).object as ChatModel;
+			const session = model.editingSession;
+			assertType(session);
+
+			const entry = await idleAfterEdit(session, model, uri, [{ range: new Range(1, 1, 1, 1), text: 'kept\n' }]);
+			const before = await awaitStatsForSession(model);
+			await entry.accept();
+			const kept = await awaitStatsForSession(model);
+			await idleAfterEdit(session, model, uri, [{ range: new Range(1, 1, 1, 5), text: 'replacement\nanother' }]);
+			const edited = await awaitStatsForSession(model);
+			await entry.reject();
+			const undone = await awaitStatsForSession(model);
+
+			const oneLine = { fileCount: 1, added: 1, removed: 0 };
+			assert.deepStrictEqual({ before, kept, edited, undone, stored: getStatsForSession(model) }, {
+				before: oneLine,
+				kept: oneLine,
+				edited: { fileCount: 1, added: 2, removed: 0 },
+				undone: oneLine,
+				stored: oneLine,
+			});
+		});
+	});
+
+	test('restored Keep omits unresolved session stats rather than publishing zero', async () => {
+		await runWithFakedTimers({}, async () => {
+			const uri = URI.from({ scheme: 'test', path: 'abc\n' });
+			const model = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat)).object as ChatModel;
+			const session = model.editingSession;
+			assertType(session);
+			const entry = await idleAfterEdit(session, model, uri, [{ range: new Range(1, 1, 1, 1), text: 'kept\n' }]);
+			assert.ok(entry instanceof ChatEditingModifiedDocumentEntry);
+			const snapshot = entry.createSnapshot(model.sessionResource, undefined, undefined);
+			await entry.restoreFromSnapshot({ ...snapshot, state: ModifiedFileEntryState.Accepted, original: snapshot.current }, false);
+
+			workerService.computeStringEditFromDiffWithMetadata = async (...args) => ({ ...await computeStringDiffWithMetadata(...args), isCoarse: true });
+			const unresolved = await awaitStatsForSession(model);
+			workerService.computeStringEditFromDiffWithMetadata = computeStringDiffWithMetadata;
+			const restored = await awaitStatsForSession(model);
+			assert.deepStrictEqual({ unresolved, restored }, { unresolved: undefined, restored: { fileCount: 1, added: 1, removed: 0 } });
+		});
+	});
+
+	test('session stats include a kept hunk after undoing the remaining hunk', async () => {
+		await runWithFakedTimers({}, async () => {
+			const uri = URI.from({ scheme: 'test', path: 'abc\n' });
+			const model = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat)).object as ChatModel;
+			const session = model.editingSession;
+			assertType(session);
+			const entry = await idleAfterEdit(session, model, uri, [
+				{ range: new Range(1, 1, 1, 1), text: 'kept\n' },
+				{ range: new Range(9, 1, 9, 4), text: 'undone' },
+			]);
+			assert.ok(entry instanceof ChatEditingModifiedDocumentEntry);
+			const before = await awaitStatsForSession(model);
+			const diff = entry.diffInfo.get();
+			assert.ok(await diff.keep(diff.changes[0]));
+			const kept = await awaitStatsForSession(model);
+			const remaining = entry.diffInfo.get();
+			assert.ok(await remaining.undo(remaining.changes[0]));
+			const undone = await awaitStatsForSession(model);
+
+			assert.deepStrictEqual({ before, kept, undone }, {
+				before: { fileCount: 1, added: 2, removed: 1 },
+				kept: { fileCount: 1, added: 2, removed: 1 },
+				undone: { fileCount: 1, added: 1, removed: 0 },
+			});
+		});
+	});
+
 	test('mirror typing outside -> accept', async function () {
 		return runWithFakedTimers({}, async () => {
 			assert.ok(editingService);
@@ -469,4 +553,41 @@ suite('ChatEditingService', function () {
 		});
 	});
 
+});
+
+suite('ChatEditingMultiDiffSourceResolver', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('live review takes precedence over snapshots and keeps unsupported files until their host change disappears', async () => {
+		const instantiation = workbenchInstantiationService(undefined, store);
+		const entry = new class extends mock<IModifiedFileEntry>() {
+			override readonly entryId = 'live';
+			override readonly originalURI = URI.parse('chat-editing:/original/file.ts');
+			override readonly modifiedURI = URI.file('/file.ts');
+		}();
+		const entries = observableValue<readonly IModifiedFileEntry[]>('entries', [entry]);
+		const deleted = { ...emptySessionEntryDiff(URI.parse('snapshot:/deleted.bin'), URI.file('/deleted.bin')), isDeleted: true };
+		const extra = observableValue<readonly IEditSessionEntryDiff[]>('extra', [
+			{ ...emptySessionEntryDiff(URI.parse('snapshot:/before/file.ts'), entry.modifiedURI), modifiedSnapshotURI: URI.parse('snapshot:/after/file.ts') },
+			deleted,
+		]);
+		const session = new class extends mock<IChatEditingSession>() {
+			override readonly chatSessionResource = URI.parse('agent-host-copilot:/session');
+			override readonly entries = entries;
+			override readonly additionalReviewFiles = extra;
+		}();
+		const resolver = instantiation.createInstance(ChatEditingMultiDiffSourceResolver, constObservable([session]), () => session);
+		const source = await resolver.resolveDiffSource(getMultiDiffSourceUri(session));
+		const resources = () => source.resources.value.map(item => [item.originalUri?.toString(), item.modifiedUri?.toString()]);
+		const initial = resources();
+		entries.set([], undefined);
+		extra.set([deleted], undefined);
+		const kept = resources();
+		extra.set([], undefined);
+		assert.deepStrictEqual({ initial, kept, empty: resources() }, {
+			initial: [['chat-editing:/original/file.ts', 'file:///file.ts'], ['snapshot:/deleted.bin', undefined]],
+			kept: [['snapshot:/deleted.bin', undefined]],
+			empty: [],
+		});
+	});
 });

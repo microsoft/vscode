@@ -7,6 +7,7 @@ import type { IJSONSchemaSnippet } from '../../../base/common/jsonSchema.js';
 import { diffEditorDefaultOptions } from './diffEditor.js';
 import { editorOptionsRegistry } from './editorOptions.js';
 import { EDITOR_MODEL_DEFAULTS } from '../core/misc/textModelDefaults.js';
+import { MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING } from '../multiDiffEditor.js';
 import * as nls from '../../../nls.js';
 import { ConfigurationScope, Extensions, IConfigurationNode, IConfigurationPropertySchema, IConfigurationRegistry } from '../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -96,6 +97,14 @@ const editorConfiguration: IConfigurationNode = {
 			default: 20_000,
 			description: nls.localize('maxTokenizationLineLength', "Lines above this length will not be tokenized for performance reasons")
 		},
+		'editor.textMateWebAssembly': {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
+			tags: ['experimental'],
+			experiment: { mode: 'startup' },
+		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
 			default: true,
@@ -111,6 +120,29 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'boolean',
 			default: false,
 			description: nls.localize('editor.experimental.asyncTokenizationVerification', "Controls whether async tokenization should be verified against legacy background tokenization. Might slow down tokenization. For debugging only."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewGlyphCache': {
+			type: 'string',
+			enum: ['runs', 'characters'],
+			default: 'characters',
+			enumDescriptions: [
+				nls.localize('editor.experimental.editorViewGlyphCache.runs', "Rasterize each token's text as one image."),
+				nls.localize('editor.experimental.editorViewGlyphCache.characters', "Rasterize each character of ASCII text in a monospace font once per subpixel position, and place it in its cell."),
+			],
+			markdownDescription: nls.localize('editor.experimental.editorViewGlyphCache', "Controls how the renderer of `#editor.experimentalGpuAcceleration#` `editorView` caches text."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewIncrementalRendering': {
+			type: 'boolean',
+			default: true,
+			markdownDescription: nls.localize('editor.experimental.editorViewIncrementalRendering', "Controls whether the renderer of `#editor.experimentalGpuAcceleration#` `editorView` keeps its pixels between frames and redraws only what changed. When off, it redraws every frame in full."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewOverscan': {
+			type: 'boolean',
+			default: true,
+			markdownDescription: nls.localize('editor.experimental.editorViewOverscan', "Controls whether the renderer of `#editor.experimentalGpuAcceleration#` `editorView` draws beyond the visible part of the editor, so that scrolling moves its picture instead of drawing it again. It applies at whole-number display scales, with `#editor.experimental.editorViewIncrementalRendering#`."),
 			tags: ['experimental'],
 		},
 		'editor.experimental.treeSitterTelemetry': {
@@ -157,6 +189,20 @@ const editorConfiguration: IConfigurationNode = {
 			experiment: {
 				mode: 'auto'
 			}
+		},
+		'editor.dirtyDiff.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.dirtyDiff.useDiffPackage', "Controls whether Format Modified Lines finds the modified lines with the @vscode/diff package instead of the legacy diff algorithm."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+		},
+		'editor.minimalEdits.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.minimalEdits.useDiffPackage', "Controls whether formatting and other edits are reduced to minimal changes with the @vscode/diff package instead of the legacy character diff."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
 		},
 		'editor.language.brackets': {
 			type: ['array', 'null'],
@@ -273,7 +319,18 @@ const editorConfiguration: IConfigurationNode = {
 				nls.localize('diffAlgorithm.advanced', "Uses the advanced diffing algorithm."),
 				nls.localize('diffAlgorithm.advancedExternal', "Uses the advanced diffing algorithm from the external `@vscode/diff` package (pure JavaScript)."),
 				nls.localize('diffAlgorithm.advancedWasm', "Uses the advanced diffing algorithm from the external `@vscode/diff` package (WebAssembly)."),
-			]
+			],
+			experiment: { mode: 'startup' },
+		},
+		'diffEditor.experimental.verifyDiffSampleRate': {
+			type: 'number',
+			default: 0,
+			minimum: 0,
+			maximum: 1,
+			description: nls.localize('diffEditor.experimental.verifyDiffSampleRate', "The probability (from 0 to 1) that a computed diff is checked for correctness and the result is reported in telemetry."),
+			included: false,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		'diffEditor.hideUnchangedRegions.enabled': {
 			type: 'boolean',
@@ -313,6 +370,12 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'boolean',
 			default: diffEditorDefaultOptions.experimental.useTrueInlineView,
 			description: nls.localize('useTrueInlineView', "If enabled and the editor uses the inline view, word changes are rendered inline."),
+		},
+		[MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('multiDiffEditor.syncSplitView', "Controls whether resizing the split between the original and modified side of one file in a multi diff editor resizes all files."),
 		},
 	}
 };

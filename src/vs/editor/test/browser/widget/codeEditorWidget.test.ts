@@ -4,24 +4,115 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { IME } from '../../../../base/common/ime.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { TabFocus } from '../../../browser/config/tabFocus.js';
+import { ContentWidgetPositionPreference, MouseTargetType } from '../../../browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorOption } from '../../../common/config/editorOptions.js';
+import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
+import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { ILanguageService } from '../../../common/languages/language.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
 import { GlyphMarginLane } from '../../../common/model.js';
 import { createTextModel } from '../../common/testTextModel.js';
-import { createCodeEditorServices, withTestCodeEditor } from '../testCodeEditor.js';
+import { createCodeEditorServices, createTestCodeEditor, withTestCodeEditor } from '../testCodeEditor.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
+import { MockContextKeyService } from '../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { NotificationText } from '../../../../platform/notification/common/notificationMessage.js';
 import { TestNotificationService } from '../../../../platform/notification/test/common/testNotificationService.js';
 
 suite('CodeEditorWidget', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('tabFocusMode', () => {
+		let originalTabFocusMode: boolean;
+		setup(() => {
+			originalTabFocusMode = TabFocus.getTabFocusMode();
+			TabFocus.setTabFocusMode(false);
+		});
+		teardown(() => TabFocus.setTabFocusMode(originalTabFocusMode));
+
+		for (const tabFocusMode of [undefined, false, true]) {
+			test(`tabMovesFocus follows the effective mode with tabFocusMode=${tabFocusMode}`, () => {
+				const contextKeyService = new MockContextKeyService();
+				const editor = disposables.add(createTestCodeEditor(undefined, {
+					tabFocusMode,
+					serviceCollection: new ServiceCollection([IContextKeyService, contextKeyService]),
+				}));
+				const states: { option: boolean; contextKey: boolean | undefined }[] = [];
+				const recordState = () => states.push({
+					option: editor.getOption(EditorOption.tabFocusMode),
+					contextKey: contextKeyService.getContextKeyValue(EditorContextKeys.tabMovesFocus.key),
+				});
+
+				recordState();
+				TabFocus.setTabFocusMode(false);
+				recordState();
+				TabFocus.setTabFocusMode(true);
+				recordState();
+				TabFocus.setTabFocusMode(false);
+				recordState();
+				editor.updateOptions({ tabFocusMode: true });
+				recordState();
+				TabFocus.setTabFocusMode(false);
+				recordState();
+				editor.updateOptions({ tabFocusMode: false });
+				recordState();
+
+				const initialValue = tabFocusMode === true;
+				assert.deepStrictEqual(states, [
+					{ option: initialValue, contextKey: initialValue },
+					{ option: initialValue, contextKey: initialValue },
+					{ option: true, contextKey: true },
+					{ option: initialValue, contextKey: initialValue },
+					{ option: true, contextKey: true },
+					{ option: true, contextKey: true },
+					{ option: false, contextKey: false },
+				]);
+			});
+		}
+	});
+
+	test('issue #347431: native edit context releases focus when another editor is focused while IME is disabled', function () {
+		// Needs real focus/blur events, which don't fire while the document is unfocused
+		if (typeof (globalThis as { EditContext?: unknown }).EditContext !== 'function' || !document.hasFocus()) {
+			this.skip();
+		}
+
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const containerA = document.createElement('div');
+		const containerB = document.createElement('div');
+		container.append(containerA, containerB);
+
+		const instantiationService = createCodeEditorServices(disposables);
+		const editorA = disposables.add(instantiationService.createInstance(CodeEditorWidget, containerA, { editContext: true }, { contributions: [] }));
+		const editorB = disposables.add(instantiationService.createInstance(CodeEditorWidget, containerB, { editContext: true }, { contributions: [] }));
+		editorA.setModel(disposables.add(createTextModel('first')));
+		editorB.setModel(disposables.add(createTextModel('second')));
+
+		try {
+			editorA.focus();
+			IME.disable();
+			editorB.focus();
+			assert.deepStrictEqual([editorA.hasTextFocus(), editorB.hasTextFocus()], [false, true]);
+
+			IME.enable();
+			assert.strictEqual(document.activeElement, containerB.querySelector('.native-edit-context'));
+		} finally {
+			IME.enable();
+		}
+	});
 
 	test('preserves the documentation link when the cursor limit is reached', () => {
 		const prompts: Parameters<INotificationService['prompt']>[] = [];
@@ -51,6 +142,51 @@ suite('CodeEditorWidget', () => {
 				actions: ['Find and Replace', 'Increase Multi Cursor Limit'],
 			});
 		});
+	});
+
+	test('cursorShape rounds only line cursors without restarting their blink', () => {
+		// Keep animation frames real: a frame queued on a fake clock never runs after restore(),
+		// which leaves dom.ts's animation frame scheduler stuck for every later test.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		const store = disposables.add(new DisposableStore());
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		try {
+			const instantiationService = createCodeEditorServices(store);
+			const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container, { cursorBlinking: 'blink' }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel('test')));
+			editor.focus();
+			editor.render();
+
+			const cursor = container.querySelector('.cursors-layer > .cursor');
+			assert.ok(cursor);
+			const getStyle = () => mainWindow.getComputedStyle(cursor);
+			const radii = [getStyle().borderRadius];
+
+			clock.tick(750);
+			const visibility = [getStyle().visibility];
+			editor.updateOptions({ cursorShape: 'rounded' });
+			radii.push(getStyle().borderRadius);
+			visibility.push(getStyle().visibility);
+			clock.tick(250);
+			visibility.push(getStyle().visibility);
+
+			editor.updateOptions({ cursorStyle: 'block' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorStyle: 'line-thin' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorShape: 'square' });
+			radii.push(getStyle().borderRadius);
+
+			assert.deepStrictEqual({ radii, visibility }, {
+				radii: ['0px', '9999px', '0px', '9999px', '0px'],
+				visibility: ['hidden', 'hidden', 'visible'],
+			});
+		} finally {
+			store.dispose();
+			clock.restore();
+		}
 	});
 
 	test('onDidChangeModelDecorations', () => {
@@ -314,6 +450,66 @@ suite('CodeEditorWidget', () => {
 		});
 
 		disposables.dispose();
+	});
+
+	test('mouse down just below an empty line at a sub-pixel editor offset targets that line', () => {
+		const container = document.createElement('div');
+		container.style.position = 'fixed';
+		container.style.top = '0.1px';
+		container.style.left = '0';
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+
+		const instantiationService = createCodeEditorServices(disposables);
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { lineHeight: 20, padding: { top: 12, bottom: 12 }, minimap: { enabled: false } }, { contributions: [] }));
+		editor.setModel(disposables.add(createTextModel('')));
+		editor.layout({ width: 400, height: 64 });
+		editor.render(true);
+
+		const targets: { type: MouseTargetType; position: Position | null }[] = [];
+		disposables.add(editor.onMouseDown(e => targets.push({ type: e.target.type, position: e.target.position })));
+
+		// The empty line spans vertical offsets 12 to 32 of an editor at a fractional page offset. Chromium
+		// paints and hit tests the composited lines layer at whole pixels, so at the first whole pixel after
+		// the line it hits the `.view-lines` container. The editor's unrounded mouse math still maps that
+		// pixel into the line, where hit testing an empty line finds no text.
+		const viewLines = container.querySelector<HTMLElement>('.view-lines')!;
+		const editorRect = container.querySelector('.monaco-editor')!.getBoundingClientRect();
+		const init: MouseEventInit = { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: Math.round(editorRect.left + 200), clientY: Math.floor(editorRect.top + 32) };
+		viewLines.dispatchEvent(new MouseEvent('mousedown', { ...init, buttons: 1 }));
+		viewLines.dispatchEvent(new PointerEvent('pointerup', init));
+		viewLines.dispatchEvent(new MouseEvent('mouseup', init));
+
+		assert.deepStrictEqual(targets, [{ type: MouseTargetType.CONTENT_EMPTY, position: new Position(1, 1) }]);
+	});
+
+	test('issue #271597: an overflowing content widget as wide as the window keeps clear of both window edges', () => {
+		const container = document.createElement('div');
+		container.style.position = 'fixed';
+		container.style.top = '0';
+		container.style.left = '0';
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+
+		const windowWidth = mainWindow.innerWidth;
+		const instantiationService = createCodeEditorServices(disposables);
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { fixedOverflowWidgets: true, minimap: { enabled: false } }, { contributions: [] }));
+		editor.setModel(disposables.add(createTextModel('line1\nline2\nline3')));
+		editor.layout({ width: windowWidth, height: 200 });
+
+		const widgetNode = document.createElement('div');
+		widgetNode.style.width = `${windowWidth}px`;
+		widgetNode.style.height = '20px';
+		editor.addContentWidget({
+			getId: () => 'test.wideOverflowingContent',
+			allowEditorOverflow: true,
+			getDomNode: () => widgetNode,
+			getPosition: () => ({ position: new Position(2, 1), preference: [ContentWidgetPositionPreference.BELOW] })
+		});
+		editor.render(true);
+
+		const rect = widgetNode.getBoundingClientRect();
+		assert.deepStrictEqual({ left: rect.left, right: rect.right }, { left: 15, right: windowWidth - 15 });
 	});
 
 });

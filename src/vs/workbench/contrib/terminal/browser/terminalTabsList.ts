@@ -35,7 +35,7 @@ import { getColorClass, getIconId, getUriClasses } from './terminalIcon.js';
 import { IEditableData } from '../../../common/views.js';
 import { InlineEditInputBox } from '../../../browser/parts/views/inlineEditInputBox.js';
 import { CodeDataTransfers, containsDragType, getPathForFile } from '../../../../platform/dnd/browser/dnd.js';
-import { terminalStrings } from '../common/terminalStrings.js';
+import { getTerminalAccessibleTitle, terminalStrings } from '../common/terminalStrings.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { TerminalContextKeys } from '../common/terminalContextKey.js';
 import { getTerminalResourcesFromDragEvent, parseTerminalUri } from './terminalUri.js';
@@ -364,6 +364,7 @@ export class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, IT
 	}
 
 	renderElement(instance: ITerminalInstance, index: number, template: ITerminalTabEntryTemplate): void {
+		template.element.dataset.terminalInstanceId = String(instance.instanceId);
 		this.updateElement(instance, template);
 		if (this._getVisibilityState.getHasText() && this._getVisibilityState.getHasActionBar()) {
 			this.fillActionBar(instance, template);
@@ -379,7 +380,7 @@ export class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, IT
 		const editableData = this._terminalEditingService.getEditableData(instance);
 		template.label.element.classList.toggle('editable-tab', !!editableData);
 		if (editableData) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			template.elementDisposables.add(this._renderInputBox(template.label.element.querySelector('.monaco-icon-label-container')!, instance, editableData));
 			template.actionBar.clear();
 		}
@@ -583,6 +584,7 @@ export class TerminalTabsAccessibilityProvider implements IListAccessibilityProv
 
 	getAriaLabel(instance: ITerminalInstance): string {
 		let ariaLabel: string = '';
+		const title = getTerminalAccessibleTitle(instance.title, instance.shellLaunchConfig.hostLabel);
 		const tab = this._terminalGroupService.getGroupForInstance(instance);
 		if (tab && tab.terminalInstances?.length > 1) {
 			const terminalIndex = tab.terminalInstances.indexOf(instance);
@@ -594,7 +596,7 @@ export class TerminalTabsAccessibilityProvider implements IListAccessibilityProv
 					`The terminal's split number`,
 					`The terminal group's total split number`
 				]
-			}, "Terminal {0} {1}, split {2} of {3}", instance.instanceId, instance.title, terminalIndex + 1, tab.terminalInstances.length);
+			}, "Terminal {0} {1}, split {2} of {3}", instance.instanceId, title, terminalIndex + 1, tab.terminalInstances.length);
 		} else {
 			ariaLabel = localize({
 				key: 'terminalAriaLabel',
@@ -602,7 +604,7 @@ export class TerminalTabsAccessibilityProvider implements IListAccessibilityProv
 					`The terminal's ID`,
 					`The terminal's title`
 				]
-			}, "Terminal {0} {1}", instance.instanceId, instance.title);
+			}, "Terminal {0} {1}", instance.instanceId, title);
 		}
 		return ariaLabel;
 	}

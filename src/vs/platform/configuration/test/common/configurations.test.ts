@@ -11,19 +11,16 @@ import { allSettings, Extensions, IConfigurationNode, IConfigurationRegistry } f
 import { DefaultConfiguration } from '../../common/configurations.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { Registry } from '../../../registry/common/platform.js';
+import { restoreConfigurationRegistryAfterSuite } from './configurationRegistryTestUtils.js';
 
 suite('DefaultConfiguration', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
+	const reset = restoreConfigurationRegistryAfterSuite();
 
 	setup(() => reset());
 	teardown(() => reset());
-
-	function reset() {
-		configurationRegistry.deregisterConfigurations(configurationRegistry.getConfigurations());
-		configurationRegistry.deregisterDefaultConfigurations(configurationRegistry.getRegisteredDefaultConfigurations());
-	}
 
 	test('hidden experimental defaults update and unregister without entering settings schemas', async () => {
 		const key = 'test.hiddenExperimentalDefault';
@@ -143,6 +140,22 @@ suite('DefaultConfiguration', () => {
 		const { defaults: actual, properties } = await promise;
 		assert.strictEqual(actual.getValue('defaultConfiguration.testSetting1'), false);
 		assert.deepStrictEqual(properties, ['defaultConfiguration.testSetting1']);
+	});
+
+	test('Test initializing again does not notify more than once', async () => {
+		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
+		await testObject.initialize();
+		await testObject.initialize();
+		let changes = 0;
+		disposables.add(testObject.onDidChangeConfiguration(() => changes++));
+		configurationRegistry.registerConfiguration({
+			'id': 'a',
+			'type': 'object',
+			'properties': {
+				'defaultConfiguration.testSetting1': { 'type': 'boolean', 'default': false }
+			}
+		});
+		assert.strictEqual(changes, 1);
 	});
 
 	test('Test registering nested properties', async () => {

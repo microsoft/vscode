@@ -32,6 +32,7 @@ import { IEditableData } from '../../../../common/views.js';
 import { TestTerminalGroupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ICreateTerminalOptions, ITerminalChatService, ITerminalEditingService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalService, TerminalConnectionState, TerminalDataTransfers } from '../../browser/terminal.js';
 import { TerminalTabbedView } from '../../browser/terminalTabbedView.js';
+import { ITerminalAppearanceCustomization } from '../../browser/terminalActions.js';
 import { InstanceContext } from '../../browser/terminalContextMenu.js';
 import { TerminalTabsBar } from '../../browser/terminalTabsBar.js';
 import { TerminalStatusList } from '../../browser/terminalStatusList.js';
@@ -124,6 +125,7 @@ suite('Terminal tabs', () => {
 		configurationService = new TestConfigurationService({ terminal: { integrated: { tabs, rightClickBehavior: 'default' } } });
 		store.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, store);
+		instantiationService.stub(ITerminalAppearanceCustomization, { enabled: false });
 		const workbench = $('.monaco-workbench');
 		const pane = $('.pane-body.integrated-terminal');
 		workbench.appendChild(pane);

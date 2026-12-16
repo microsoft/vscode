@@ -16,6 +16,7 @@
 }
 
 .monaco-workbench .pane-body.integrated-terminal .horizontal-tabs .tabs-list-container {
+	padding-top: 0;
 	flex-direction: row;
 	align-items: center;
 	min-width: 0;

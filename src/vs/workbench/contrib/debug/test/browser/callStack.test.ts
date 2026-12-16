@@ -21,7 +21,7 @@ import { getContext, getContextForContributedActions, getSessionContextOverlay, 
 import { debugStackframe, debugStackframeFocused } from '../../browser/debugIcons.js';
 import { getStackFrameThreadAndSessionToFocus } from '../../browser/debugService.js';
 import { DebugSession } from '../../browser/debugSession.js';
-import { CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSessionOptions, State } from '../../common/debug.js';
+import { CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSession, IDebugSessionOptions, State } from '../../common/debug.js';
 import { DebugModel, StackFrame, Thread } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
 import { MockRawSession } from '../common/mockDebug.js';
@@ -557,6 +557,37 @@ suite('Debug - CallStack', () => {
 			}
 		});
 		assert.strictEqual(stackDepth(getSessionContextOverlay(session)), true);
+	});
+
+	test('item-level disconnect contexts', () => {
+		const attachSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'attach' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const launchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: { supportTerminateDebuggee: true },
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const unsupportedLaunchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const contextValue = (session: IDebugSession, key: string) => getSessionContextOverlay(session).find(([contextKey]) => contextKey === key)?.[1];
+
+		assert.deepStrictEqual([
+			[contextValue(attachSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(attachSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(launchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(launchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(unsupportedLaunchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(unsupportedLaunchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)]
+		], [[true, true], [false, true], [false, false]]);
 	});
 
 	test('focusStackFrameThreadAndSession', () => {

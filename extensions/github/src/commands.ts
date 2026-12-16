@@ -9,11 +9,15 @@ import type { API as GitAPI, Repository } from './typings/git.d.ts';
 import { publishRepository } from './publish.js';
 import { DisposableStore, getRepositoryFromUrl } from './util.js';
 import { LinkContext, getCommitLink, getLink, getVscodeDevHost } from './links.js';
-import { getOctokit } from './auth.js';
+import { GitHubService } from './auth.js';
 
-async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context: LinkContext, includeRange = true) {
+/**
+ * Copies the vscode.dev link of the resource of `context`, or else of the active editor.
+ * Without `useSelection`, as in File > Share, the link is to the repository, so it is copied whatever editor is active.
+ */
+export async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context: LinkContext, includeRange = true) {
 	try {
-		const permalink = await getLink(gitAPI, useSelection, true, getVscodeDevHost(), 'headlink', context, includeRange);
+		const permalink = await getLink(gitAPI, useSelection, true, getVscodeDevHost(), 'headlink', context, includeRange, !useSelection);
 		if (permalink) {
 			return vscode.env.clipboard.writeText(permalink);
 		}
@@ -26,7 +30,7 @@ async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context:
 
 async function openVscodeDevLink(gitAPI: GitAPI): Promise<vscode.Uri | undefined> {
 	try {
-		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink');
+		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink', undefined, undefined, true);
 		return headlink ? vscode.Uri.parse(headlink) : undefined;
 	} catch (err) {
 		if (!(err instanceof vscode.CancellationError)) {
@@ -125,17 +129,15 @@ async function createPullRequest(gitAPI: GitAPI, sessionResource: vscode.Uri | u
 	vscode.env.openExternal(vscode.Uri.parse(prUrl));
 }
 
-async function openPullRequest(gitAPI: GitAPI, _sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined): Promise<void> {
+async function openPullRequest(gitAPI: GitAPI, githubService: GitHubService, _sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined): Promise<void> {
 	const resolved = resolveSessionRepo(gitAPI, sessionMetadata, true);
 	if (!resolved) {
 		return;
 	}
 
 	try {
-		const octokit = await getOctokit();
-		const { data: pullRequests } = await octokit.pulls.list({
-			owner: resolved.remoteInfo.owner,
-			repo: resolved.remoteInfo.repo,
+		const client = await githubService.getClient();
+		const pullRequests = await client.pullRequests.list(resolved.remoteInfo, {
 			head: `${resolved.remoteInfo.owner}:${resolved.head.name}`,
 			state: 'all',
 		});
@@ -176,12 +178,12 @@ async function openOnGitHub(repository: Repository, commit: string): Promise<voi
 	vscode.env.openExternal(vscode.Uri.parse(link));
 }
 
-export function registerCommands(gitAPI: GitAPI): vscode.Disposable {
+export function registerCommands(gitAPI: GitAPI, githubService: GitHubService): vscode.Disposable {
 	const disposables = new DisposableStore();
 
 	disposables.add(vscode.commands.registerCommand('github.publish', async () => {
 		try {
-			publishRepository(gitAPI);
+			publishRepository(gitAPI, githubService);
 		} catch (err) {
 			vscode.window.showErrorMessage(err.message);
 		}
@@ -239,7 +241,7 @@ export function registerCommands(gitAPI: GitAPI): vscode.Disposable {
 	}));
 
 	disposables.add(vscode.commands.registerCommand('github.openPullRequest', async (sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined) => {
-		return openPullRequest(gitAPI, sessionResource, sessionMetadata);
+		return openPullRequest(gitAPI, githubService, sessionResource, sessionMetadata);
 	}));
 
 	return disposables;

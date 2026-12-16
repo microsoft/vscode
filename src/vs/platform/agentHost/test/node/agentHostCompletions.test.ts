@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { CompletionItemKind, type CompletionsParams } from '../../common/state/protocol/commands.js';
@@ -15,9 +14,7 @@ import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 
 suite('AgentHostCompletions', () => {
 
-	const disposables = new DisposableStore();
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('tells providers the completing chat from recorded state', async () => {
 		const logService = new NullLogService();
@@ -29,11 +26,11 @@ suite('AgentHostCompletions', () => {
 		stateManager.addChat(session, peer, peer);
 
 		const completions = disposables.add(new AgentHostCompletions(logService, stateManager));
-		const seen: (string | undefined)[] = [];
+		const seen: { session: string | undefined; chat: string | undefined }[] = [];
 		disposables.add(completions.registerProvider({
 			kinds: new Set([CompletionItemKind.UserMessage]),
 			provideCompletionItems: async (_params: CompletionsParams, context: IAgentHostCompletionContext) => {
-				seen.push(context.chat);
+				seen.push({ session: context.session, chat: context.chat });
 				return [];
 			},
 		}));
@@ -41,6 +38,11 @@ suite('AgentHostCompletions', () => {
 			await completions.completions({ kind: CompletionItemKind.UserMessage, channel, text: '/', offset: 1 }, CancellationToken.None);
 		}
 
-		assert.deepStrictEqual(seen, [defaultChat, peer, undefined, undefined]);
+		assert.deepStrictEqual(seen, [
+			{ session, chat: defaultChat },
+			{ session, chat: peer },
+			{ session: undefined, chat: undefined },
+			{ session: 'copilotcli:/unknown-session', chat: undefined },
+		]);
 	});
 });
