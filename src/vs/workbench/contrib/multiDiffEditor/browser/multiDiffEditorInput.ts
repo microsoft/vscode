@@ -12,7 +12,7 @@ import { Disposable, DisposableStore, IDisposable, IReference } from '../../../.
 import { parse } from '../../../../base/common/marshalling.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { deepClone } from '../../../../base/common/objects.js';
-import { IObservable, ObservableLazyPromise, ValueWithChangeEventFromObservable, autorun, constObservable, derived, mapObservableArrayCached, observableFromEvent, observableFromValueWithChangeEvent, observableValue, recomputeInitiallyAndOnChange, transaction } from '../../../../base/common/observable.js';
+import { IObservable, ValueWithChangeEventFromObservable, autorun, constObservable, derived, mapObservableArrayCached, observableFromEvent, observableFromValueWithChangeEvent, observableValue, recomputeInitiallyAndOnChange, transaction } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { isDefined, isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -28,7 +28,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IEditorConfiguration } from '../../../browser/parts/editor/textEditor.js';
-import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorInputWithOptions, GroupIdentifier, IEditorSerializer, IResourceMultiDiffEditorInput, IRevertOptions, ISaveOptions, IUntypedEditorInput } from '../../../common/editor.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorInputWithOptions, GroupIdentifier, IEditorSerializer, IMoveResult, IResourceMultiDiffEditorInput, IRevertOptions, ISaveOptions, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput, IEditorCloseHandler } from '../../../common/editor/editorInput.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../services/editor/common/editorResolverService.js';
 import { ILanguageSupport, ITextFileEditorModel, ITextFileService, TextFileOperationError, TextFileOperationResult } from '../../../services/textfile/common/textfiles.js';
@@ -122,10 +122,10 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 	) {
 		super();
 		this._name = '';
-		this._viewModel = new LazyStatefulPromise(async () => {
+		const createViewModel = async (): Promise<MultiDiffEditorViewModel> => {
 			const store = new DisposableStore();
 			try {
-				const model = store.add(await this._createModel());
+				const model = store.add(await this._createModel(store));
 				if (this._store.isDisposed) {
 					throw new CancellationError();
 				}
@@ -140,26 +140,16 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 				return vm;
 			} catch (error) {
 				store.dispose();
+				if (this._isDocument && !this._store.isDisposed) {
+					// Try Again reuses this input. Don't keep a failed read or its watcher.
+					this._resolvedSource.set(undefined, undefined);
+					this._viewModel = new LazyStatefulPromise(createViewModel);
+				}
 				throw error;
 			}
-		});
-		this._resolvedSource = new ObservableLazyPromise(async () => {
-			let source: IResolvedMultiDiffSource | undefined;
-			if (this._isDocument) {
-				const document = this._register(this._instantiationService.createInstance(MultiDiffDocumentSource, this.multiDiffSource));
-				source = await document.resolve();
-			} else if (this.initialResources) {
-				source = { resources: ValueWithChangeEvent.const(this.initialResources) };
-			} else {
-				source = await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
-			}
-			return {
-				source,
-				resources: source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]),
-				label: source?.label ? observableFromValueWithChangeEvent(this, source.label) : undefined,
-			};
-		});
-		this.resources = derived(this, reader => this._resolvedSource.cachedPromiseResult.read(reader)?.data?.resources.read(reader));
+		};
+		this._viewModel = new LazyStatefulPromise(createViewModel);
+		this.resources = derived(this, reader => this._resolvedSource.read(reader)?.resources.read(reader));
 		this.textFileServiceOnDidChange = new FastEventDispatcher<ITextFileEditorModel, URI>(
 			this._textFileService.files.onDidChangeDirty,
 			item => item.resource.toString(),
@@ -190,7 +180,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		this._register(autorun((reader) => {
 			/** @description Updates name */
 			const resources = this.resources.read(reader);
-			const resolvedSource = this._resolvedSource.cachedPromiseResult.read(reader)?.data;
+			const resolvedSource = this._resolvedSource.read(reader);
 			const label = resolvedSource?.label?.read(reader) ?? this.label ?? localize('name', "Multi Diff Editor");
 			if (resources && resources.length === 1) {
 				this._name = localize({ key: 'nameWithOneFile', comment: ['{0} is the name of the editor'] }, "{0} (1 file)", label);
@@ -221,6 +211,10 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		return this._isDocument ? { resource: this.multiDiffSource, options: { override: this.editorId } } : undefined;
 	}
 
+	override async rename(group: GroupIdentifier, target: URI): Promise<IMoveResult | undefined> {
+		return this._isDocument ? { editor: { resource: target } } : undefined;
+	}
+
 	public setLanguageId(languageId: string, source?: string | undefined): void {
 		const activeDiffItem = this._viewModel.requireValue().activeDiffItem.get();
 		const value = activeDiffItem?.documentDiffItem;
@@ -238,7 +232,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		return this._viewModel.getPromise();
 	}
 
-	private readonly _viewModel;
+	private _viewModel: LazyStatefulPromise<MultiDiffEditorViewModel>;
 
 	private readonly _resourceOrder = observableValue<((resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[]) | undefined>(this, undefined);
 
@@ -255,11 +249,21 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 	 */
 	public readonly isResolvingDocuments: IObservable<boolean> = derived(this, reader => this._resolvingDocuments.read(reader)?.read(reader) ?? false);
 
-	private async _createModel(): Promise<IMultiDiffEditorModel & IDisposable> {
-		const source = await this._resolvedSource.getPromise();
+	private async _createModel(inputStore: DisposableStore): Promise<IMultiDiffEditorModel & IDisposable> {
+		let source: IResolvedMultiDiffSource | undefined;
+		if (this._isDocument) {
+			const document = inputStore.add(this._instantiationService.createInstance(MultiDiffDocumentSource, this.multiDiffSource));
+			source = await document.resolve();
+		} else if (this.initialResources) {
+			source = { resources: ValueWithChangeEvent.const(this.initialResources) };
+		} else {
+			source = await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
+		}
+		const resources = source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]);
+		this._resolvedSource.set({ resources, label: source?.label ? observableFromValueWithChangeEvent(this, source.label) : undefined }, undefined);
 		const textResourceConfigurationService = this._textResourceConfigurationService;
 
-		const documentsWithPromises = mapObservableArrayCached(this, source.resources, async (r, store) => {
+		const documentsWithPromises = mapObservableArrayCached(this, resources, async (r, store) => {
 			/** @description documentsWithPromises */
 			let original: IReference<IResolvedTextEditorModel> | undefined;
 			let modified: IReference<IResolvedTextEditorModel> | undefined;
@@ -321,7 +325,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 				}),
 			};
 			return store.add(RefCounted.createOfNonDisposable(result, multiDiffItemStore, this));
-		}, i => JSON.stringify([i.modifiedUri?.toString(), i.originalUri?.toString()]));
+		}, i => JSON.stringify([i.modifiedUri?.toString(), i.originalUri?.toString(), i.goToFileUri?.toString()]));
 
 		const documents = observableValue<readonly RefCounted<IDocumentDiffItemWithMultiDiffEditorItem>[] | 'loading'>('documents', 'loading');
 		const orderedDocuments = derived(this, reader => {
@@ -362,12 +366,15 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 				this._resolvingDocuments.set(undefined, undefined);
 			},
 			documents: new ValueWithChangeEventFromObservable(orderedDocuments),
-			contextKeys: source.source?.contextKeys,
+			contextKeys: source?.contextKeys,
 		};
 		return result;
 	}
 
-	private readonly _resolvedSource;
+	private readonly _resolvedSource = observableValue<{
+		readonly resources: IObservable<readonly MultiDiffEditorItem[]>;
+		readonly label: IObservable<string> | undefined;
+	} | undefined>(this, undefined);
 
 	override matches(otherInput: EditorInput | IUntypedEditorInput): boolean {
 		if (super.matches(otherInput)) {
