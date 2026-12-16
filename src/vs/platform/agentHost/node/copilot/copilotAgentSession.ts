@@ -90,7 +90,7 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type MessageResourceAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { ActionType, isChatAction, type ChatAction, type ChatToolCallReadyAction, type SessionAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ResponsePart, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
@@ -9188,18 +9188,18 @@ export class CopilotAgentSession extends Disposable {
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
 		const automaticAnswers = new AutomaticAnswers();
+		const emitAutomaticAnswer = (part: ResponsePart | undefined) => {
+			if (part && this._turnId) {
+				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
+			}
+		};
 		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => {
-			automaticAnswers.recorded(e);
+			emitAutomaticAnswer(automaticAnswers.recorded(e, toolCallId => this._activeToolCalls.has(toolCallId)));
 			if (!e.agentId && e.data.actor === 'human_response') {
 				bridge.answerRecorded(e.data.requestId);
 			}
 		}));
-		this._wrapperDisposables.add(wrapper.onToolComplete(e => {
-			const part = automaticAnswers.completed(e);
-			if (part && this._turnId) {
-				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
-			}
-		}));
+		this._wrapperDisposables.add(wrapper.onToolComplete(e => emitAutomaticAnswer(automaticAnswers.completed(e))));
 		this._nextActionPrediction = bridge;
 		bridge.start(launched);
 		this._syncNextActionPredictionOptions();

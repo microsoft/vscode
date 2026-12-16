@@ -723,15 +723,15 @@ export class ChatInlineAttachments extends Disposable {
 		this._isReconcileScheduled = true;
 		// Reconcile once the current task settled, since attachments, text, and
 		// references of the input change in separate steps, but before rendering.
-		queueMicrotask(() => {
-			this._isReconcileScheduled = false;
-			if (!this._store.isDisposed) {
-				this._reconcile();
-			}
-		});
+		queueMicrotask(() => this.flushPendingChanges());
 	}
 
-	private _reconcile(): void {
+	/** Applies pending pill changes before another edit needs the resulting attachments. */
+	flushPendingChanges(): void {
+		if (!this._isReconcileScheduled || this._store.isDisposed) {
+			return;
+		}
+		this._isReconcileScheduled = false;
 		const model = this._editor.getModel();
 		if (this._suspensions > 0 || !model) {
 			return;

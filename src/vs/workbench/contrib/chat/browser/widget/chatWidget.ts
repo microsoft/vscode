@@ -35,6 +35,7 @@ import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CopyPasteController } from '../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
 import { localize } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -89,6 +90,7 @@ import { ChatViewModel, IChatResponseViewModel, IChatScheduledRequestEditing, IC
 import { IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IUndoRedoService, UndoRedoElementType, UndoRedoGroup } from '../../../../../platform/undoRedo/common/undoRedo.js';
 import { ChatMessageRole, IChatMessage } from '../../common/languageModels.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, CONTINUE_CHAT_IN_COPILOT_ACTION_ID, getAgentHostSessionResource, IResolvedNewChatSessionType, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage } from '../../common/constants.js';
 import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -555,7 +557,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				}
 				const newDraft = current.findLast(draft => !announced.has(draft.id));
 				if (newDraft && dom.isAncestorOfActiveElement(this.domNode)) {
-					status(localize('chat.suggestedRequestAvailable', "Suggested draft available: {0}", newDraft.label));
+					status(newDraft.warning
+						? localize('chat.suggestedRequestAvailableWarning', "{0} draft available: {1}. {2}", newDraft.label, newDraft.text, newDraft.warning)
+						: localize('chat.suggestedRequestAvailableText', "{0} draft available: {1}", newDraft.label, newDraft.text));
 					for (const draft of current) {
 						announced.add(draft.id);
 					}
@@ -791,6 +795,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IChatSuggestedRequestService private readonly suggestedRequestService: IChatSuggestedRequestService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@IUndoRedoService private readonly undoRedoService: IUndoRedoService,
 	) {
 		super();
 		this.requestParser = instantiationService.createInstance(ChatRequestParser);
@@ -1496,9 +1501,16 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}).filter(isDefined);
 
 		this._register(this.chatWidgetService.register(this));
+		this._register(this.observePromptAttachments());
 
+		if (!this.focusedInputDOM) {
+			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
+		}
+	}
+
+	private observePromptAttachments(): IDisposable {
 		const parsedInput = observableFromEvent(this.onDidChangeParsedInput, () => this.parsedInput);
-		this._register(autorun(r => {
+		return autorun(r => {
 			const input = parsedInput.read(r);
 
 			const newPromptAttachments = new Map<string, IChatRequestVariableEntry>();
@@ -1529,11 +1541,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 
 			this.attachmentModel.updateContext(oldPromptAttachments, newPromptAttachments.values());
-		}));
-
-		if (!this.focusedInputDOM) {
-			this.focusedInputDOM = this.container.appendChild(dom.$('.focused-input-dom'));
-		}
+		});
 	}
 
 	focusInput(): void {
@@ -4009,9 +4017,52 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 	}
 
-	setInput(value = ''): void {
-		this.clearEditedSuggestedRequest(this.input);
-		this.input.setValue(value, false);
+	setInput(value = '', options?: { undoable: boolean }): void {
+		const input = this.input;
+		const model = options?.undoable ? input.inputEditor.getModel() : undefined;
+		this.clearEditedSuggestedRequest(input);
+		if (model?.getValueLength()) {
+			const editor = input.inputEditor;
+			const text = value.replace(/\r\n|\r|\n/g, model.getEOL());
+			if (model.getValueLength() !== text.length || model.getValue() !== text) {
+				model.pushStackElement();
+				const variables = this.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID);
+				const references = variables?.variables;
+				let group: UndoRedoGroup | undefined;
+				if (variables && references?.length) {
+					// Clear references before replacing text so matching substrings never inherit the draft's metadata.
+					group = new UndoRedoGroup();
+					const target = new WeakRef(variables);
+					const attachmentModel = new WeakRef(input.attachmentModel);
+					const referencedIds = new Set(references.filter(ref => ref.isAttachmentReference).map(ref => ref.id));
+					// Restore payloads without ranges: parsing each restored reference assigns its range and removes unreferenced ranges.
+					const attachments = input.attachmentModel.attachments
+						.filter(entry => entry.range && referencedIds.has(entry.id))
+						.map(entry => ({ ...entry, range: undefined }));
+					this.undoRedoService.pushElement({
+						type: UndoRedoElementType.Resource,
+						resource: model.uri,
+						label: localize('chat.replaceInput', "Replace Chat Input"),
+						code: 'chat.replaceInput',
+						undo: () => {
+							if (attachments.length) {
+								attachmentModel.deref()?.addContext(...attachments);
+							}
+							target.deref()?.setInputState({ [ChatDynamicVariableModel.ID]: references });
+						},
+						redo: () => target.deref()?.setInputState({}),
+					}, group);
+					variables.setInputState({});
+				}
+				// The editor can be temporarily read-only during chat preparation.
+				model.pushEditOperations(editor.getSelections(), [{ range: model.getFullModelRange(), text }],
+					() => [Selection.fromPositions(model.getFullModelRange().getEndPosition())], group);
+				model.pushStackElement();
+			}
+			editor.setPosition(model.getFullModelRange().getEndPosition());
+		} else {
+			input.setValue(value, false);
+		}
 		this.refreshParsedInput();
 	}
 

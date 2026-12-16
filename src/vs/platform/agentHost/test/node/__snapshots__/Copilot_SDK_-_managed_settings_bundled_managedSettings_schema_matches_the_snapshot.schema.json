@@ -173,6 +173,41 @@
 				"strategy": "highest-layer-wins"
 			}
 		},
+		"modelDefaultMode": {
+			"description": "Precedence of the managed model at new-session startup. Enforced (also the behavior when omitted) prefers the managed model. Soft prefers an eligible saved personal default, falling back to the managed model. The last-used value is reserved in the policy schema; the runtime uses enforced startup behavior for it. This does not lock the session model or apply without a managed model.",
+			"oneOf": [
+				{
+					"type": "string",
+					"enum": [
+						"enforced",
+						"soft",
+						"last-used"
+					]
+				},
+				{
+					"type": "object",
+					"properties": {
+						"overridable": {
+							"type": "string",
+							"enum": [
+								"enforced",
+								"soft",
+								"last-used"
+							]
+						}
+					},
+					"required": [
+						"overridable"
+					],
+					"additionalProperties": false
+				}
+			],
+			"x-composition": {
+				"strategy": "enum-order-wins",
+				"collapseStrategy": "enum-order-permissive-wins",
+				"allowOverridable": true
+			}
+		},
 		"copilotInferenceUrl": {
 			"description": "Base URL for GitHub Copilot inference (chat completions, Anthropic messages, and HTTP/WebSocket responses) and optional gateway model discovery (`/v1/models`, or `/models` when the URL already ends in `/v1`). Only supported for user bearer authentication; a nonblank URL fails model-turn preparation for HMAC/service authentication, including HMAC credential helpers. Authentication, token refresh, and other control-plane services keep their original endpoints. Does not enable offline mode or affect BYOK/Azure providers. Requires an absolute HTTPS URL with a host; HTTP is allowed only for localhost or literal loopback IP addresses. May include a path prefix, but not embedded credentials, a query, or a fragment. Leading/trailing whitespace and trailing slashes are normalized. Unset or blank uses the normal inference endpoint. Device policy takes precedence over server policy, then policy-helper settings; a blank value in a higher-priority channel overrides lower-priority URLs. User and repository settings cannot set this property. Only use a trusted gateway: inference requests carry Copilot credentials and session tokens. Changes apply to subsequently prepared model turns; an in-flight request keeps its captured route.",
 			"type": "string",

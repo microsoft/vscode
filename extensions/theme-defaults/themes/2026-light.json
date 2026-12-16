@@ -103,7 +103,7 @@
 		"menubar.selectionForeground": "#202020",
 		"menu.background": "#FAFAFD",
 		"menu.foreground": "#202020",
-		"menu.selectionBackground": "#0069CC1A",
+		"menu.selectionBackground": "#00000014",
 		"menu.selectionForeground": "#202020",
 		"menu.selectionBorder": "#0069CC",
 		"menu.separatorBackground": "#EEEEF1",

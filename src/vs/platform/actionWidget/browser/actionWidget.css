@@ -111,7 +111,7 @@
 .action-widget .monaco-list .monaco-list-row.action.focused:not(.option-disabled) {
 	background-color: var(--vscode-list-hoverBackground) !important;
 	color: var(--vscode-list-hoverForeground);
-	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-menu-selectionBorder, transparent);
+	outline: var(--vscode-strokeThickness, 1px) solid var(--action-widget-focus-border, var(--vscode-menu-selectionBorder, transparent));
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 

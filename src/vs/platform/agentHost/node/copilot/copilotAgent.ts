@@ -70,7 +70,7 @@ import { IAgentHostAuthenticationService } from '../agentHostAuthenticationServi
 import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
-import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { toCopilotRuntimeOpenSslErrorInfo } from './copilotRuntimeOpenSsl.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
@@ -2214,7 +2214,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** The credentials a session launched for a chat signs in with: the Microsoft account when one is selected and the chat has no scoped GitHub credential. */
-	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext'> {
+	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext' | 'internalAccount'> {
 		const scoped = chat && this._scopedClients.get(chat.toString());
 		if (scoped?.credentials.usesScopedCredential) {
 			return { githubCredentials: scoped.credentials };
@@ -2230,6 +2230,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
 				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
 				: credentials,
+			internalAccount: () => this._resolveInternalAccount(credentials.token),
 		};
 	}
 
@@ -5082,6 +5083,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 			});
 		} catch (err) {
 			this._logService.debug(`[Copilot] Restricted telemetry resolution failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	/**
+	 * Whether `/copilot_internal/user` reports the account of `githubToken` as internal. Joins the lookup in flight, so a
+	 * session launched before it answers waits for it, as long as managed settings may take. False if it fails or times out.
+	 */
+	private async _resolveInternalAccount(githubToken: string | undefined): Promise<boolean> {
+		if (!githubToken) {
+			return false;
+		}
+		try {
+			return (await raceTimeout(this._copilotApiService.resolveRestrictedTelemetryContext(githubToken), COPILOT_MANAGED_SETTINGS_TIMEOUT_MS))?.isInternal === true;
+		} catch (error) {
+			this._logService.debug(`[Copilot] Internal account lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
 		}
 	}
 

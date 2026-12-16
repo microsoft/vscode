@@ -41,21 +41,25 @@ import { KeybindingResolver, ResultKind } from '../../../../../../../../platform
 import { ResolvedKeybindingItem } from '../../../../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { registerAction2 } from '../../../../../../../../platform/actions/common/actions.js';
-import { CommandsRegistry } from '../../../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../../../../platform/dnd/browser/dnd.js';
 import { IFileService, IFileSystemWatcher } from '../../../../../../../../platform/files/common/files.js';
 import { ServiceCollection } from '../../../../../../../../platform/instantiation/common/serviceCollection.js';
+import { ServiceIdentifier } from '../../../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
 import { IProductService } from '../../../../../../../../platform/product/common/productService.js';
 import { ISharedWebContentExtractorService } from '../../../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IExtensionService } from '../../../../../../../services/extensions/common/extensions.js';
+import { IHostService } from '../../../../../../../services/host/browser/host.js';
+import { ISCMService } from '../../../../../../scm/common/scm.js';
 import { ChatAttachmentModel } from '../../../../../browser/attachments/chatAttachmentModel.js';
 import { ChatDynamicVariableModel } from '../../../../../browser/attachments/chatDynamicVariables.js';
 import { IChatAttachmentResolveService } from '../../../../../browser/attachments/chatAttachmentResolveService.js';
 import { IChatWidget, IChatWidgetService } from '../../../../../browser/chat.js';
 import { ChatResponseAccessibleView } from '../../../../../browser/accessibility/chatResponseAccessibleView.js';
+import { ModeOpenChatGlobalAction } from '../../../../../browser/actions/chatActions.js';
 import { ChatSubmitAction } from '../../../../../browser/actions/chatExecuteActions.js';
 import { ChatQueueMessageAction, ChatSteerWithMessageAction } from '../../../../../browser/actions/chatQueueActions.js';
 import { IChatAttachmentWidgetRegistry } from '../../../../../browser/attachments/chatAttachmentWidgetRegistry.js';
@@ -64,13 +68,18 @@ import '../../../../../browser/widget/input/editor/chatInputEditorHover.js';
 import { GitHubResourceDetailsResolver } from '../../../../../../github/browser/githubResourceDetails.js';
 import { IManagedHover } from '../../../../../../../../base/browser/ui/hover/hover.js';
 import { IWorkbenchGitHubService } from '../../../../../../../services/github/common/githubService.js';
-import { IChatWidgetContrib } from '../../../../../browser/widget/chatWidget.js';
+import { ChatWidget, IChatWidgetContrib } from '../../../../../browser/widget/chatWidget.js';
 import { ChatDragAndDrop } from '../../../../../browser/widget/chatDragAndDrop.js';
 import { ChatContextKeys } from '../../../../../common/actions/chatContextKeys.js';
 import { IChatRequestVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IDynamicVariable, toAttachedContextDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
-import { ChatConfiguration } from '../../../../../common/constants.js';
+import { ChatMode } from '../../../../../common/chatModes.js';
+import { IChatService } from '../../../../../common/chatService/chatService.js';
+import { ChatConfiguration, ChatModeKind } from '../../../../../common/constants.js';
+import { ILanguageModelsService } from '../../../../../common/languageModels.js';
+import { IChatAgentService } from '../../../../../common/participants/chatAgents.js';
 import { IParsedChatRequest } from '../../../../../common/requestParser/chatParserTypes.js';
+import { ILanguageModelToolsService } from '../../../../../common/tools/languageModelToolsService.js';
 
 suite('ChatInlineAttachments', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -845,6 +854,59 @@ suite('ChatInlineAttachments', () => {
 			undoneAdd: { prompt: 'fix ', attachments: [] },
 			undoneRemove: { prompt: 'fix #attachment:a.ts ', attachments: ['file:a.ts'] },
 			redoneRemove: { prompt: 'fix ', attachments: [] },
+		});
+	});
+
+	test('a partial query can attach the same file as the draft it replaces', async () => {
+		const input = createInput('Review ');
+		const { editor, attachments, instantiationService } = input;
+		const uri = URI.file('/notes.md');
+		editor.setPosition(new Position(1, 8));
+		await attachments.addFile(uri);
+		await settle();
+		const draft = input.state();
+
+		assert.ok(editor instanceof CodeEditorWidget);
+		const chatInput = upcastPartial<IChatWidget['input']>({
+			inputEditor: editor, attachmentModel: attachments, inlineAttachments: input.controller,
+			currentModeKind: ChatModeKind.Agent, setChatMode: () => { }, showScrollbarUntilAccept: () => { },
+		});
+		const widget: ChatWidget = Object.create(ChatWidget.prototype, {
+			input: { value: chatInput },
+			viewModel: { value: {} },
+			contribs: { value: [] },
+			refreshParsedInput: { value: () => { } },
+			focusInput: { value: () => { } },
+		});
+		instantiationService.stub(IChatWidgetService, { revealWidget: async () => widget });
+		instantiationService.stub(IFileService, 'exists', async () => true);
+		const unrelatedServices: ServiceIdentifier<unknown>[] = [IChatService, ILanguageModelToolsService, IHostService, IChatAgentService, ICommandService, ILanguageModelsService, ISCMService];
+		for (const service of unrelatedServices) {
+			instantiationService.stub(service, {});
+		}
+		await instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
+			constructor() { super(ChatMode.Agent); }
+		}().run(accessor, { query: 'Summarize ', isPartialQuery: true, attachFiles: [uri] }));
+		await settle();
+		const prefilled = input.state();
+		const model = editor.getModel()!;
+		model.undo();
+		await settle();
+		const withoutFile = input.state();
+		model.undo();
+		await settle();
+		const undone = input.state();
+		model.redo();
+		await settle();
+		model.redo();
+		await settle();
+		const replacement = { prompt: 'Summarize #attachment:notes.md ', attachments: [uri.toString()] };
+		assert.deepStrictEqual({ draft, prefilled, withoutFile, undone, redone: input.state() }, {
+			draft: { prompt: 'Review #attachment:notes.md ', attachments: [uri.toString()] },
+			prefilled: replacement,
+			withoutFile: { prompt: 'Summarize ', attachments: [] },
+			undone: draft,
+			redone: replacement,
 		});
 	});
 
