@@ -7,7 +7,7 @@ import { appendEscapedMarkdownInlineCode, MarkdownString, type IMarkdownString }
 import { ResourceSet } from '../../../../base/common/map.js';
 import { escapeControlAndFormatCharacters } from '../../../../base/common/strings.js';
 import { localize } from '../../../../nls.js';
-import { chatEditingSessionIsReady } from './editing/chatEditingService.js';
+import { chatEditingSessionIsReady, ChatEditingSessionState, ModifiedFileEntryState } from './editing/chatEditingService.js';
 import { IChatModel } from './model/chatModel.js';
 import { isLegacyChatTerminalToolInvocationData, type IChatSessionStats, type IChatTerminalToolInvocationData, type ILegacyChatTerminalToolInvocationData } from './chatService/chatService.js';
 import { ChatModeKind } from './constants.js';
@@ -84,7 +84,12 @@ export async function awaitStatsForSession(model: IChatModel): Promise<IChatSess
 		return undefined;
 	}
 
-	return getStatsForSession(model);
+	const stats = getStatsForSession(model);
+	// An omitted summary keeps the sidebar's cached diff, even after the last edit was undone.
+	if (!stats && model.editingSession.state.get() === ChatEditingSessionState.Idle) {
+		return { fileCount: 0, added: 0, removed: 0 };
+	}
+	return stats;
 }
 
 export function getStatsForSession(model: IChatModel): IChatSessionStats | undefined {
@@ -94,6 +99,9 @@ export function getStatsForSession(model: IChatModel): IChatSessionStats | undef
 
 	const diffs = model.editingSession.entries.get();
 	const reduceResult = diffs.reduce((acc, diff) => {
+		if (diff.state.get() === ModifiedFileEntryState.Rejected) {
+			return acc;
+		}
 		acc.fileUris.add(diff.originalURI);
 		acc.added += diff.linesAdded?.get() ?? 0;
 		acc.removed += diff.linesRemoved?.get() ?? 0;
