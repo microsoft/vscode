@@ -27,7 +27,7 @@ export class BrowserViewEmulator extends Disposable {
 
 	private _device: IBrowserDeviceProfile | undefined;
 	private _windowColorScheme: BrowserViewColorScheme | undefined;
-	private _colorScheme: BrowserViewColorScheme | undefined;
+	private _colorSchemeOverride: BrowserViewColorScheme | undefined;
 	private _externalMedia: IEmulatedMedia = {};
 	private _hasEmulatedMedia = false;
 	private _elementSelectionActive = false;
@@ -72,8 +72,8 @@ export class BrowserViewEmulator extends Disposable {
 
 	get colorScheme(): IBrowserViewColorScheme {
 		const defaultDark = this._windowColorScheme === undefined ? this._nativeColorScheme.shouldUseDarkColors : this._windowColorScheme === 'dark';
-		const dark = this._colorScheme === undefined ? defaultDark : this._colorScheme === 'dark';
-		return { override: this._colorScheme, dark, defaultDark };
+		const dark = this._colorSchemeOverride === undefined ? defaultDark : this._colorSchemeOverride === 'dark';
+		return { override: this._colorSchemeOverride, dark, defaultDark };
 	}
 
 	setWindowColorScheme(scheme: BrowserViewColorScheme | undefined): void {
@@ -85,8 +85,8 @@ export class BrowserViewEmulator extends Disposable {
 	}
 
 	async setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void> {
-		if (scheme !== this._colorScheme) {
-			this._colorScheme = scheme;
+		if (scheme !== this._colorSchemeOverride) {
+			this._colorSchemeOverride = scheme;
 			this._onDidChangeColorScheme.fire(this.colorScheme);
 		}
 		await this._applyMedia();
