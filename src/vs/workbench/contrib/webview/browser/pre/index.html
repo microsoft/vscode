@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-6YWTAZKNhGq0ppgEqHiTYyVDp0HxYt61/NxmPaDZgKs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-oEcqbZP+dKu4tos++MnToUo7/+xDtjdKLmde2eOmVhA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -793,6 +793,8 @@
 
 			// The legacy wheel deltas are in ticks of 120, which the host prefers over the pixel deltas, as for its own wheel events
 			hostMessaging.postMessage('did-scroll-wheel', {
+				shiftKey: event.shiftKey,
+				altKey: event.altKey,
 				deltaMode: event.deltaMode,
 				deltaX: event.deltaX,
 				deltaY: event.deltaY,

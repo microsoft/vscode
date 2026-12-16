@@ -337,7 +337,7 @@ suite('Webview shell messaging', () => {
 		assert.ok(handler);
 		const posted: unknown[] = [];
 		const hostMessaging = { postMessage: (channel: string, data: unknown) => posted.push({ channel, data }) };
-		const tick = { type: 'wheel', deltaMode: 0, deltaX: 0, deltaY: 100, deltaZ: 0, wheelDelta: -120, wheelDeltaX: 0, wheelDeltaY: -120, detail: 0 };
+		const tick = { type: 'wheel', shiftKey: true, altKey: true, deltaMode: 0, deltaX: 0, deltaY: 100, deltaZ: 0, wheelDelta: -120, wheelDeltaX: 0, wheelDeltaY: -120, detail: 0 };
 		const handle = new Function('hostMessaging', 'isHandlingScroll', 'event', `${handler}\nhandleWheel(event);`);
 		handle(hostMessaging, true, tick);
 		assert.deepStrictEqual(posted, []);

@@ -136,6 +136,8 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 				// Consumers spread the event. DOM getters aren't enumerable, unlike the preload message.
 				this._onDidWheel.fire({
 					...e,
+					shiftKey: e.shiftKey,
+					altKey: e.altKey,
 					deltaMode: e.deltaMode,
 					deltaX: e.deltaX,
 					deltaY: e.deltaY,
