@@ -1139,9 +1139,15 @@ export function applyNamedLayoutSettingsAtStartup(configurationService: IWorkben
  * a named layout that was active, gives them up as it starts, before the bars read their pinned view containers as the workbench renders,
  * so that the window does not show them until the named layouts service is created. The view locations go first, so that a view container
  * that moves back to where the profile has it moves while the bars still have the window's own pinned view containers.
+ *
+ * While a named layout is active, the window has its own state of the views from the start, which is a copy of the state that it shares
+ * when it has none, as it closed while named layouts were disabled, so that what changes as the workbench restores, such as the sizes of
+ * the views as the parts get their sizes, and as the layout applies once the window restored, does not change the shared state that the
+ * default layout keeps.
  */
-export function shareProfileViewsUnlessNamedLayoutActive(storageService: IStorageService, configurationService: IConfigurationService, viewDescriptorService: IViewDescriptorService, paneCompositePartService: IPaneCompositePartService): void {
+export function initializeWindowViews(storageService: IStorageService, configurationService: IConfigurationService, viewDescriptorService: IViewDescriptorService, paneCompositePartService: IPaneCompositePartService): void {
 	if (getActiveNamedLayoutId(storageService, configurationService)) {
+		viewDescriptorService.setWindowViewStates(viewDescriptorService.getViewStates());
 		return;
 	}
 

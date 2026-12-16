@@ -30,7 +30,7 @@ import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { NAMED_LAYOUTS_ENABLED_SETTING } from '../../browser/namedLayouts.js';
-import { NamedLayoutsService, shareProfileViewsUnlessNamedLayoutActive } from '../../browser/namedLayoutsService.js';
+import { initializeWindowViews, NamedLayoutsService } from '../../browser/namedLayoutsService.js';
 
 suite('NamedLayoutsService', () => {
 
@@ -1038,8 +1038,9 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
-	test('a window that starts without a named layout active, as named layouts are disabled or the active one was deleted, gives up its own view locations, its own state of the views and then its own pinned view containers before the workbench renders, so that the view containers that move do so while the bars have the window\'s own', () => {
-		const givesUpOwnViews = (enabled: boolean, activeLayoutId: string | undefined, storedLayoutId: string | undefined) => {
+	test('a window that starts without a named layout active, as named layouts are disabled or the active one was deleted, gives up its own view locations, its own state of the views and then its own pinned view containers before the workbench renders, so that the view containers that move do so while the bars have the window\'s own, and one that starts with a named layout active takes its own state of the views, also when it has none', () => {
+		const viewStates: IViewStates = { 'workbench.view.explorer': { global: [{ id: 'outline', isHidden: true }], workspace: {} } };
+		const initializesViews = (enabled: boolean, activeLayoutId: string | undefined, storedLayoutId: string | undefined) => {
 			const storageService = store.add(new TestStorageService());
 			if (activeLayoutId) {
 				storageService.store('workbench.namedLayouts.activeLayout', activeLayoutId, StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -1047,35 +1048,34 @@ suite('NamedLayoutsService', () => {
 			if (storedLayoutId) {
 				storageService.store(`${LAYOUT_STORAGE_KEY_PREFIX}${storedLayoutId}.name`, 'Review', StorageScope.APPLICATION, StorageTarget.MACHINE);
 			}
-			const givenUp: string[] = [];
-			shareProfileViewsUnlessNamedLayoutActive(storageService, new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: enabled }), upcastPartial<IViewDescriptorService>({
+			const initialized: string[] = [];
+			initializeWindowViews(storageService, new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: enabled }), upcastPartial<IViewDescriptorService>({
 				setWindowViewLocationCustomizations: (customizations: IViewLocationCustomizations | undefined) => {
 					if (!customizations) {
-						givenUp.push('view locations');
+						initialized.push('view locations');
 					}
 				},
-				setWindowViewStates: (viewStates: IViewStates | undefined) => {
-					if (!viewStates) {
-						givenUp.push('view states');
-					}
+				getViewStates: () => viewStates,
+				setWindowViewStates: (states: IViewStates | undefined) => {
+					initialized.push(states === viewStates ? 'own view states' : !states ? 'view states' : 'other view states');
 				},
 			}), upcastPartial<IPaneCompositePartService>({
 				setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
 					if (!pinned) {
-						givenUp.push(`pinned view containers of ${location}`);
+						initialized.push(`pinned view containers of ${location}`);
 					}
 				},
 			}));
-			return givenUp;
+			return initialized;
 		};
 		const all = ['view locations', 'view states', ...[ViewContainerLocation.Sidebar, ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar].map(location => `pinned view containers of ${location}`)];
 
 		assert.deepStrictEqual({
-			disabled: givesUpOwnViews(false, 'review', 'review'),
-			defaultLayout: givesUpOwnViews(true, undefined, 'review'),
-			deletedLayout: givesUpOwnViews(true, 'review', 'other'),
-			namedLayout: givesUpOwnViews(true, 'review', 'review'),
-		}, { disabled: all, defaultLayout: all, deletedLayout: all, namedLayout: [] });
+			disabled: initializesViews(false, 'review', 'review'),
+			defaultLayout: initializesViews(true, undefined, 'review'),
+			deletedLayout: initializesViews(true, 'review', 'other'),
+			namedLayout: initializesViews(true, 'review', 'review'),
+		}, { disabled: all, defaultLayout: all, deletedLayout: all, namedLayout: ['own view states'] });
 	});
 
 	test('while named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and pinning does not change the layout, until they are enabled again', async () => {
