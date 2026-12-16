@@ -124,7 +124,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/659e581a45960e0a2fd631e70025b7bcd52aca62381ef547e9dd7633d9471d30)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionAttachedContext/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/ff65a91a9efaf5b7388579153a46c0aabe6bd4244d1d402898e4ec72de1a5964)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/c60fa59bdc418682a11e569c65bbf13dc0435e8d899dba446de2cd5e696b6377)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionAutoModel/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/07dacc96d204f2f16001ed8bbfacd5a74386862cc85c7ea285d3b1c8bc9f765d)
