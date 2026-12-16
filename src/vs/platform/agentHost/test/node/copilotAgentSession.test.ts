@@ -1828,7 +1828,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	let sandboxEnabled: boolean | undefined;
 	const configValues = options?.configValues ?? {};
 	let configLoaded = !options?.configLoadsAfterLaunch;
-	const rootValues: Record<string, unknown> = { ...(options?.rootValues ?? {}) };
+	const rootValues: Record<string, unknown> = { ...options?.rootValues };
 	const rootConfigUpdates: Record<string, unknown>[] = [];
 	const rootConfigEmitter = disposables.add(new Emitter<void>());
 	const sessionConfigEmitter = disposables.add(new Emitter<{ session: string; config: Record<string, unknown>; origin: { clientId: string; clientSeq: number } | undefined }>());
@@ -35035,9 +35035,7 @@ Use the attached image as context.
 						workingDirectory: { kind: 'workspaceless' as const },
 					}),
 				}),
-				rootValues: {
-					...(routingEnabled === undefined ? {} : { [AgentHostMcpToolRoutingEnabledConfigKey]: routingEnabled }),
-				},
+				rootValues: (routingEnabled === undefined ? {} : { [AgentHostMcpToolRoutingEnabledConfigKey]: routingEnabled }),
 				configureMockSession: mock => {
 					mock.mcpListResult = { servers: [{ name: serverName, status: connected ? serverEnabled ? 'connected' : 'disabled' : 'stopped' }] };
 				},
