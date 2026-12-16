@@ -57,7 +57,7 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { Menus } from '../menus.js';
 import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBackground, inactiveSessionViewBackground } from '../../common/theme.js';
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
-import { ISessionsProvidersService, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
+import { ISessionsProvidersService, observeDraftAttachmentCapabilities, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
@@ -86,6 +86,9 @@ import { installMobileChipLaneScroll } from '../mobile/mobileChipLaneScroll.js';
 import { shownChatOf } from '../../../../services/sessions/common/sessionPane.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING } from './sessionsChatHistory.js';
 
 /** Body height the composer lays its chat widget out with; the transcript is hidden, so it only bounds the input. */
 const COMPOSER_LAYOUT_HEIGHT = 200;
@@ -256,6 +259,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this.host = parentHost;
@@ -357,6 +361,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				// The input sits flush with the composer's picker rows.
 				inputPartHorizontalPadding: 0,
 				hostModelSelection: this._createHostModelSelection(),
+				draftAttachmentCapabilities: observeDraftAttachmentCapabilities(this.options.session, this.options.sessionTypePickerOptions?.providerId, this.sessionsProvidersService),
 				deferredNotificationsEnabled: this.options.deferredNotificationsEnabled,
 				ownsDraftVoiceSession,
 				resolveVoiceTarget: () => {
@@ -402,6 +407,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			widget.setVisible(true);
 		}
 		widget.setInputPartMaxHeightOverride(COMPOSER_INPUT_MAX_HEIGHT);
+		// Scope the input history to the session like the session's chat view does, so a sent prompt is recalled there.
+		const scopedHistory = observableConfigValue(AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING, true, this.configurationService);
+		this._register(autorun(reader => widget.inputPart.setHistoryKey(scopedHistory.read(reader) !== false ? this.options.session.read(reader)?.sessionId : undefined)));
 
 		this._register(widget.onDidFocus(() => this._onDidFocus.fire()));
 		this._register(widget.inputEditor.onDidChangeModelContent(() => {
@@ -1257,8 +1265,10 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		let disabledInputFocus = targetWindow.document.activeElement;
 		const canRestoreInputFocus = () => {
 			const activeElement = targetWindow.document.activeElement;
+			// The editor's own focus state lags behind the DOM and would let the input take focus back from
+			// another control the send focused, such as the workspace picker.
 			return this.options.inputVisible?.get() !== false && this.options.hostVisible?.get() !== false
-				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || widget.input.hasFocus());
+				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || dom.isAncestor(activeElement, widget.inputEditor.getDomNode()));
 		};
 		// The request is captured before it waits for its session or the host's confirmation, during which the input is read-only.
 		// It can still be replaced programmatically, such as by Run Prompt, and sending would then clear the newer draft.

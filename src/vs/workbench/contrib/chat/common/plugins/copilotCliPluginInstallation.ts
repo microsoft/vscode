@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
-import { URI } from '../../../../../base/common/uri.js';
 
 export type CopilotCliPluginInstallSource =
 	| { readonly kind: 'github'; readonly repository: string; readonly ref?: string; readonly sha?: string; readonly path?: string }
@@ -31,15 +30,4 @@ export interface ICopilotCliPluginInstallation {
 	readonly name: string;
 	readonly marketplace: string;
 	readonly directSourceId?: string;
-	readonly source?: CopilotCliPluginInstallSource;
-}
-
-/** A Copilot runtime plugin installation together with the installed content that the client has read. */
-export interface ICopilotCliPluginContent {
-	readonly installation: ICopilotCliPluginInstallation;
-	/** Folder with the installed content, in the client's URI space. */
-	readonly uri: URI;
-	/** Display name from the plugin's manifest. */
-	readonly label: string;
-	readonly version?: string;
 }

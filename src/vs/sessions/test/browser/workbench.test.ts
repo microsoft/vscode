@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { $, append, scheduleAtNextAnimationFrame } from '../../../base/browser/dom.js';
 import { Direction, Grid, ISerializableView, ISerializedGrid, ISerializedNode, LayoutPriority, SerializableGrid, Sizing } from '../../../base/browser/ui/grid/grid.js';
+import { toAction } from '../../../base/common/actions.js';
 import { Emitter, Event as BaseEvent } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, constObservable, IObservable, observableValue } from '../../../base/common/observable.js';
@@ -32,7 +33,7 @@ import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart
 import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
-import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
+import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS, getSessionsPartFrameInset, getSidePaneFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
 import { DesktopMainEditorPart } from '../../browser/parts/desktopEditorPart.js';
@@ -43,10 +44,15 @@ import { EditorInputCapabilities, IEditorPartOptions, IEditorPartOptionsChangeEv
 import { GroupDirection, GroupOrientation, IEditorGroupsService } from '../../../workbench/services/editor/common/editorGroupsService.js';
 import { SESSIONS_LIST_MINIMUM_WIDTH } from '../../browser/parts/sidebarPart.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
+import { NotificationsFilter, Severity } from '../../../platform/notification/common/notification.js';
+import { NotificationsList } from '../../../workbench/browser/parts/notifications/notificationsList.js';
 import { DEFAULT_NOTIFICATION_ROW_HEIGHT, onDidChangeNotificationRowHeight, setNotificationRowHeight } from '../../../workbench/browser/parts/notifications/notificationsViewer.js';
+import { NotificationViewItem } from '../../../workbench/common/notifications.js';
+import { workbenchInstantiationService } from '../../../workbench/test/browser/workbenchTestServices.js';
 import { DEFAULT_EDITOR_PART_OPTIONS, IEditorGroupViewOptions } from '../../../workbench/browser/parts/editor/editor.js';
 import { EditorInput } from '../../../workbench/common/editor/editorInput.js';
 import '../../../workbench/contrib/sessions/browser/parts/media/chatCompositeBar.css';
+import '../../browser/mobile/media/mobileWorkbench.css';
 import { TestDataTelemetryService } from '../../../platform/telemetry/test/common/testTelemetryService.js';
 
 interface IViewSize { width: number; height: number }
@@ -171,6 +177,9 @@ suite('Sessions - Workbench', () => {
 	const toggleSecondarySideBarDesktop = DesktopWorkbench.prototype.toggleSecondarySideBar as (this: ITestWorkbench) => void;
 	const isSecondarySideBarVisibleDesktop = DesktopWorkbench.prototype.isSecondarySideBarVisible as (this: ITestWorkbench) => boolean;
 	const toggleSidePane = DesktopWorkbench.prototype.toggleSidePane as (this: ITestWorkbench) => boolean;
+	const setAutoHideSessionsList = Workbench.prototype.setAutoHideSessionsList as (this: ITestWorkbench, enabled: boolean) => void;
+	const toggleSessionsList = Workbench.prototype.toggleSessionsList as (this: ITestWorkbench) => boolean;
+	const suppressEditorPartAutoVisibility = Workbench.prototype.suppressEditorPartAutoVisibility as (this: ITestWorkbench) => IDisposable;
 	const hideSidePane = Workbench.prototype.hideSidePane as (this: ITestWorkbench) => void;
 	const captureSidePaneComposition = Workbench.prototype.captureSidePaneComposition as (this: ITestWorkbench) => ISidePaneState;
 	const restoreSidePaneComposition = Workbench.prototype.restoreSidePaneComposition as (this: ITestWorkbench, composition: ISidePaneState) => void;
@@ -205,7 +214,7 @@ suite('Sessions - Workbench', () => {
 	interface ITestWorkbench {
 		partVisibility: { sidebar: boolean; auxiliaryBar: boolean; editor: boolean; panel: boolean; sessions: boolean; customViewGrid: boolean };
 		auxiliaryBarPartView: object;
-		_savedPartSizes: { sidebar?: number; auxiliaryBar?: number; editor?: number; sessions?: number; panel?: number };
+		_savedPartSizes: { sidebar?: number; auxiliaryBar?: number; editor?: number; sessions?: number; panel?: number; sidePaneChatShare?: number };
 		_editorMaximized: boolean;
 		_editorRevealedExplicitly: boolean;
 		_editorPartAutoVisibilitySuppressionCount: number;
@@ -605,7 +614,47 @@ suite('Sessions - Workbench', () => {
 		isPhoneLayout.set(false, undefined);
 		registeredDisposables.dispose();
 
-		assert.deepStrictEqual(rowHeights, [34, 44, 34, 42]);
+		assert.deepStrictEqual(rowHeights, [34, 56, 34, 42]);
+	});
+
+	test('keeps phone notification actions visible below a two-line prompt', () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench.phone-layout.mobile-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		root.style.cssText = 'position: fixed; top: 0; left: 0; width: 320px; --vscode-spacing-size80: 8px; --vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px;';
+		registerNotificationRowHeight.call({ layoutPolicy: { isPhoneLayout: constObservable(true) }, _register: disposable => store.add(disposable) });
+		const list = store.add(workbenchInstantiationService(undefined, store).createInstance(NotificationsList, root, {}));
+		const notification = NotificationViewItem.create({
+			severity: Severity.Error, message: 'Cannot connect to the selected environment.',
+			actions: { primary: [toAction({ id: 'retry', label: 'Retry', run: () => { } })] },
+		}, { global: NotificationsFilter.OFF, sources: new Map() })!;
+		store.add(toDisposable(() => notification.close()));
+		list.show();
+		list.layout(320);
+		list.updateNotificationsList(0, 0, [notification]);
+
+		const button = root.querySelector<HTMLElement>('.monaco-button')!;
+		const dismiss = root.querySelector<HTMLElement>('.notification-list-item-toolbar-container .action-label')!;
+		const message = root.querySelector<HTMLElement>('.notification-list-item-message')!;
+		const range = mainWindow.document.createRange();
+		range.selectNodeContents(button);
+		const label = range.getBoundingClientRect();
+		const bounds = button.getBoundingClientRect();
+		const hasFullTarget = (element: HTMLElement) => {
+			const { left, top, width, height } = element.getBoundingClientRect();
+			return width >= 44 && height >= 44 && [top + 1, top + height - 1].every(y => element.contains(mainWindow.document.elementFromPoint(left + width / 2, y)));
+		};
+		range.selectNodeContents(message.firstElementChild!);
+		const prompt = range.getBoundingClientRect();
+		const messageBounds = message.getBoundingClientRect();
+		assert.deepStrictEqual({
+			promptLines: range.getClientRects().length,
+			promptVisible: prompt.top >= messageBounds.top && prompt.bottom <= Math.min(messageBounds.bottom, bounds.top),
+			centeredLabel: Math.abs(label.top + label.bottom - bounds.top - bounds.bottom) <= 4 && Math.abs(label.left + label.right - bounds.left - bounds.right) <= 2,
+			retryTarget: hasFullTarget(button),
+			dismissTarget: hasFullTarget(dismiss),
+		}, {
+			promptLines: 2, promptVisible: true, centeredLabel: true, retryTarget: true, dismissTarget: true,
+		});
 	});
 
 	test('centers notification content in touch-sized phone rows', () => {
@@ -1260,16 +1309,21 @@ suite('Sessions - Workbench', () => {
 		]);
 	});
 
-	test('lays out the activity bar with equal gaps beside inset frames and the window edge without moving it when details close', () => {
-		const root = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel'));
+	test('lays out the activity bar with equal gaps beside frames and the window edge regardless of panel spacing', () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel.panel-alignment-justify.session-activity-bar-column-visible'));
 		root.style.cssText = 'position: relative; width: 800px; height: 200px; --vscode-strokeThickness: 1px;';
 		store.add(toDisposable(() => root.remove()));
 		const frame = append(root, $('div'));
-		frame.style.cssText = 'position: absolute; top: 0; height: 200px;';
+		frame.style.cssText = 'position: absolute; top: 0; height: 100px;';
+		const panelRow = append(root, $('div'));
+		panelRow.style.cssText = 'position: absolute; top: 100px; height: 100px;';
+		const panel = append(panelRow, $('.part.panel'));
+		panel.style.transition = 'none';
 		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		append(root, column.element);
 		const strip = append(column.element, $('.session-activity-bar.docked'));
 		strip.style.width = '30px';
+		let spacing = 4;
 		const host = {
 			mainContainer: root,
 			sessionActivityBarColumn: column,
@@ -1277,12 +1331,13 @@ suite('Sessions - Workbench', () => {
 			layoutPolicy: { viewportClass: { get: () => 'desktop' } },
 			_mainContainerDimension: { width: 800, height: 200 },
 			isEditorPaneVisible: () => !root.classList.contains('noeditorpane'),
-			getPanelSpacing: () => host.layoutDensity === ModernUIDensity.Compact ? 0 : 4,
+			getPanelSpacing: () => host.layoutDensity === ModernUIDensity.Compact ? 0 : spacing,
 			workbenchGrid: {
 				layout: (width: number, height: number) => {
-					const inset = root.classList.contains('modern-ui-compact') ? 0 : 1;
+					const inset = host.isEditorPaneVisible() ? getSidePaneFrameInset(root, host.getPanelSpacing()) : getSessionsPartFrameInset(root, host.getPanelSpacing());
 					column.element.style.cssText = `position: absolute; left: ${width - column.minimumWidth}px; width: ${column.minimumWidth}px; height: ${height}px;`;
 					frame.style.width = `${width - column.minimumWidth - inset}px`;
+					panelRow.style.width = `${width - column.minimumWidth}px`;
 				},
 			},
 		};
@@ -1292,21 +1347,27 @@ suite('Sessions - Workbench', () => {
 			root.classList.remove('noeditorpane', AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS, 'modern-ui-compact');
 			root.classList.add(...classes.split(' '));
 			host.layoutDensity = compact ? ModernUIDensity.Compact : ModernUIDensity.Default;
+			root.style.setProperty('--vscode-agentsWindow-panels-spacing', `${spacing}px`);
 			layout.call(host);
 			const bounds = strip.getBoundingClientRect();
-			return { gaps: [bounds.left - frame.getBoundingClientRect().right, root.getBoundingClientRect().right - bounds.right], right: bounds.right };
+			return { gaps: [bounds.left - frame.getBoundingClientRect().right, bounds.left - panel.getBoundingClientRect().right, root.getBoundingClientRect().right - bounds.right], right: bounds.right };
 		};
 
+		const snapshots = [0, 1, 4, 7, 16].map(value => {
+			spacing = value;
+			return {
+				open: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+				closed: gaps('noeditorpane'),
+				reopened: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+			};
+		});
+		const defaultGap = { gaps: [4, 4, 4], right: root.getBoundingClientRect().right - 4 };
 		assert.deepStrictEqual({
-			open: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
-			closed: gaps('noeditorpane'),
-			reopened: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+			snapshots,
 			compact: gaps('modern-ui-compact', true),
 		}, {
-			open: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			closed: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			reopened: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			compact: { gaps: [0, 0], right: root.getBoundingClientRect().right },
+			snapshots: [0, 1, 4, 7, 16].map(() => ({ open: defaultGap, closed: defaultGap, reopened: defaultGap })),
+			compact: { gaps: [0, 0, 0], right: root.getBoundingClientRect().right },
 		});
 	});
 
@@ -1377,6 +1438,158 @@ suite('Sessions - Workbench', () => {
 			detailWidth: 300,
 			resizes: [],
 			layoutCount: 0,
+		});
+	});
+
+	function createAutoHideSessionsListHost(partVisibility: Partial<ITestWorkbench['partVisibility']>, focusedPart?: Parts): ITestWorkbench {
+		const host = createHost({ single: true, sideBarWidth: 280, sessionsWidth: 1000, editorWidth: 620, focusedPart, partVisibility: { sidebar: true, ...partVisibility } });
+		Object.assign(host, { restored: true });
+		setAutoHideSessionsList.call(host, true);
+		return host;
+	}
+
+	test('auto-hides the Sessions list while a side pane the user opened shows, keeping the chat readable', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false }, Parts.SIDEBAR_PART);
+		toggleSidePane.call(host);
+
+		toggleSidePane.call(host);
+		const opened = {
+			sessionsListVisible: host.partVisibility.sidebar,
+			// The chat keeps 30% of the 1900px that the Sessions part and the side pane share without the Sessions list.
+			editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width,
+		};
+		// A programmatic composition change passes through a closed side pane.
+		restoreSidePaneComposition.call(host, { editor: false, auxiliaryBar: true });
+		const sessionsListVisibleWithDetailsOnly = host.partVisibility.sidebar;
+		toggleSidePane.call(host);
+
+		assert.deepStrictEqual({
+			opened,
+			sessionsListVisibleWithDetailsOnly,
+			sessionsListVisibleAfterClose: host.partVisibility.sidebar,
+			focusedParts: host.focusedParts,
+		}, {
+			opened: { sessionsListVisible: false, editorWidth: 1330 },
+			sessionsListVisibleWithDetailsOnly: false,
+			sessionsListVisibleAfterClose: true,
+			focusedParts: [Parts.EDITOR_PART],
+		});
+	});
+
+	test('leaves the Sessions list to session-switch restores and to the user', () => {
+		const host = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: false });
+
+		const sessionSwitch = suppressEditorPartAutoVisibility.call(host);
+		setEditorHidden.call(host, false);
+		sessionSwitch.dispose();
+		const sessionsListVisibleAfterSessionSwitch = host.partVisibility.sidebar;
+		setEditorHidden.call(host, true);
+
+		setEditorHidden.call(host, false, true);
+		const sessionsListVisibleAfterOpen = host.partVisibility.sidebar;
+		setSideBarHidden.call(host, false);
+		setSideBarHidden.call(host, true);
+		setEditorHidden.call(host, true);
+
+		assert.deepStrictEqual({
+			sessionsListVisibleAfterSessionSwitch,
+			sessionsListVisibleAfterOpen,
+			sessionsListVisibleAfterClose: host.partVisibility.sidebar,
+		}, {
+			sessionsListVisibleAfterSessionSwitch: true,
+			sessionsListVisibleAfterOpen: false,
+			sessionsListVisibleAfterClose: false,
+		});
+	});
+
+	test('shows the Sessions list again when a session switch closes the side pane that hid it', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+		toggleSidePane.call(host);
+		toggleSidePane.call(host);
+		const sessionsListVisibleWhileOpen = host.partVisibility.sidebar;
+
+		const sessionSwitch = suppressEditorPartAutoVisibility.call(host);
+		setEditorHidden.call(host, true);
+		sessionSwitch.dispose();
+
+		assert.deepStrictEqual({ sessionsListVisibleWhileOpen, sessionsListVisibleAfterSwitch: host.partVisibility.sidebar }, {
+			sessionsListVisibleWhileOpen: false,
+			sessionsListVisibleAfterSwitch: true,
+		});
+	});
+
+	test('sizes the side pane for editor content that toggle listeners reveal after a Details-only reopen', () => {
+		const host = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: true });
+		toggleSidePane.call(host);
+		// The focused chat's own last-open composition shows editor content too.
+		Object.assign(host, {
+			_onDidToggleSidePane: {
+				fire: (event: ISidePaneToggleEvent) => {
+					if (event.after.auxiliaryBar && !event.after.editor) {
+						restoreSidePaneComposition.call(host, { editor: true, auxiliaryBar: true });
+					}
+				}
+			}
+		});
+		toggleSidePane.call(host);
+
+		assert.deepStrictEqual({
+			sessionsListVisible: host.partVisibility.sidebar,
+			editor: host.partVisibility.editor,
+			// The chat keeps 30% of the 1913px that it shares with the side pane, instead of the editor reappearing at 633px.
+			editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width,
+		}, {
+			sessionsListVisible: false,
+			editor: true,
+			editorWidth: 1339,
+		});
+	});
+
+	test('reuses the chat share that the user sets while the Sessions list is auto-hidden', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+		toggleSidePane.call(host);
+		toggleSidePane.call(host);
+
+		// The user drags the chat to 40% of the 1900px that it shares with the side pane.
+		host.workbenchGrid.resizeView(host.sessionsPartView, { width: 760, height: 800 });
+		host.workbenchGrid.resizeView(host.editorPartView, { width: 1140, height: 800 });
+		onEditorNodeResized.call(host, 1140);
+		toggleSidePane.call(host);
+		// The window is wider when the side pane opens again: they share 2400px without the Sessions list.
+		host.workbenchGrid.resizeView(host.sessionsPartView, { width: 980, height: 800 });
+		toggleSidePane.call(host);
+
+		assert.deepStrictEqual({
+			chatShare: host._savedPartSizes.sidePaneChatShare,
+			editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width,
+		}, {
+			chatShare: 0.4,
+			editorWidth: 1440,
+		});
+	});
+
+	test('toggling the Sessions list closes the side pane and reopens only a side pane that showing it closed', () => {
+		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+		const savedMarkers: boolean[] = [];
+		Object.assign(host, { _savePartVisibility: () => savedMarkers.push(Reflect.get(host, '_sidebarHiddenForSidePane')) });
+		toggleSidePane.call(host);
+		toggleSidePane.call(host);
+		const state = () => ({ sessionsList: host.partVisibility.sidebar, editor: host.partVisibility.editor });
+
+		const toggles = [toggleSessionsList.call(host)];
+		const shown = state();
+		toggles.push(toggleSessionsList.call(host));
+		const hidden = { ...state(), persistedHiddenForSidePane: savedMarkers.at(-1) };
+		toggleSidePane.call(host);
+		const sidePaneClosed = state();
+		toggles.push(toggleSessionsList.call(host));
+
+		assert.deepStrictEqual({ toggles, shown, hidden, sidePaneClosed, hiddenWithSidePaneClosed: state() }, {
+			toggles: [true, false, false],
+			shown: { sessionsList: true, editor: false },
+			hidden: { sessionsList: false, editor: true, persistedHiddenForSidePane: true },
+			sidePaneClosed: { sessionsList: true, editor: false },
+			hiddenWithSidePaneClosed: { sessionsList: false, editor: false },
 		});
 	});
 
@@ -1489,18 +1702,23 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('shows the Session Activity Bar column on the next frame while a strip is in it, as wide as an activity bar and the gap between cards, and not while a view is maximized', async () => {
-		const column = new SessionActivityBarColumn(constObservable(true));
+	test('hides the Session Activity Bar dock while a view is maximized and restores it afterward', async () => {
+		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		const onDidChangeViewMaximized = store.add(new Emitter<boolean>());
 		const changes: boolean[] = [];
 		const widths: number[] = [];
-		column.setLayout(8, false, MenuActivityBarSize.Normal);
+		const relayoutDockStates: boolean[] = [];
 		let visible = false;
 		let maximized = false;
 		const mainContainer = document.createElement('div');
+		const size = MenuActivityBarSize.Normal;
 		const host = {
 			sessionActivityBarColumn: column,
+			sessionActivityBarSize: constObservable(size),
 			mainContainer,
+			layoutPolicy: { viewportClass: { get: () => 'desktop' } },
+			isEditorPaneVisible: () => false,
+			getPanelSpacing: () => 4,
 			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
 			workbenchGrid: {
 				hasMaximizedView: () => maximized,
@@ -1508,9 +1726,14 @@ suite('Sessions - Workbench', () => {
 				setViewVisible: (_view: object, value: boolean) => { visible = value; changes.push(value); },
 				getViewSize: () => ({ width: 34, height: 600 }),
 				resizeView: (_view: object, size: IViewSize) => widths.push(size.width),
+				getViews: () => ({
+					view: { layout: () => relayoutDockStates.push(mainContainer.classList.contains('session-activity-bar-column-visible')) },
+					box: { width: 1, height: 1, top: 0, left: 0 }
+				}),
 				onDidChangeViewMaximized: onDidChangeViewMaximized.event,
 			},
 		};
+		Object.setPrototypeOf(host, Workbench.prototype);
 		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		(Reflect.get(Workbench.prototype, '_registerSessionActivityBarColumn') as (this: typeof host) => void).call(host);
 		const [first, second] = [{}, {}];
@@ -1524,17 +1747,21 @@ suite('Sessions - Workbench', () => {
 		const shown = [...changes];
 		const classWhileShown = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = true;
-		column.setOccupied(second, false);
-		await nextFrame();
+		onDidChangeViewMaximized.fire(true);
 		const whileMaximized = [...changes];
+		const classWhileMaximized = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = false;
 		onDidChangeViewMaximized.fire(false);
+		const classAfterRestore = mainContainer.classList.contains('session-activity-bar-column-visible');
+		column.setOccupied(second, false);
+		await nextFrame();
 
-		column.dispose();
-
-		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, classWhileShown, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
-			widths: [8 + 44],
+		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, relayoutDockStates, classWhileShown, classWhileMaximized, classAfterRestore, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
+			widths: [MenuActivityBar.getWidth(false, size) + 4],
+			relayoutDockStates: [false, true],
 			classWhileShown: true,
+			classWhileMaximized: false,
+			classAfterRestore: true,
 			classWhenHidden: false,
 			beforeFrame: [],
 			shown: [true],
@@ -1543,7 +1770,37 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('main grid uses semantic spacing beside the Activity Bar column while preserving exterior gutters', () => {
+	test('refreshes the dock width when closing and reopening the editor-only side pane without a window resize', async () => {
+		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
+		const base = createHost({ single: true, editorWidth: 500, partVisibility: { editor: true, auxiliaryBar: false, panel: true } });
+		const grid = base.workbenchGrid;
+		const host = Object.assign(base, {
+			sessionActivityBarColumn: column,
+			mainContainer: $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel.agents-side-pane-multiple-tabs'),
+			getPanelSpacing: () => 1,
+			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
+			workbenchGrid: {
+				...grid,
+				isViewVisible: (view: object) => view === column || grid.isViewVisible(view),
+				onDidChangeViewMaximized: BaseEvent.None,
+			},
+		});
+		(Reflect.get(Workbench.prototype, '_registerSessionActivityBarColumn') as (this: typeof host) => void).call(host);
+		column.setOccupied({}, true);
+		const nextWidth = async () => {
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			return column.minimumWidth;
+		};
+		const open = await nextWidth();
+		host.setEditorHidden(true);
+		const closed = await nextWidth();
+		host.setEditorHidden(false);
+		const reopened = await nextWidth();
+		const stripWidth = MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact);
+		assert.deepStrictEqual({ open, closed, reopened }, { open: stripWidth + 4, closed: stripWidth + 3, reopened: stripWidth + 4 });
+	});
+
+	test('main grid keeps the Activity Bar column independent of panel spacing while preserving exterior gutters', () => {
 		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		const layouts: { width: number; height: number; column: number }[] = [];
 		let spacing = 0;
@@ -1570,8 +1827,8 @@ suite('Sessions - Workbench', () => {
 		compact = true;
 		layout();
 		assert.deepStrictEqual(layouts, [
-			...[0, 1, 16].map(gap => ({ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact) + Math.max(0, gap - 1) })),
-			{ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Normal) + 15 },
+			...[0, 1, 16].map(gap => ({ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact) + 4 - Math.min(1, gap) })),
+			{ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Normal) + 3 },
 			{ width: 1000, height: 600, column: MenuActivityBar.getWidth(true, MenuActivityBarSize.Normal) },
 		]);
 	});
@@ -2726,6 +2983,23 @@ suite('Sessions - Workbench', () => {
 
 		assert.deepStrictEqual(host.resizes, []);
 	});
+
+	for (const [previous, viewport, maximized, layoutScope] of [['desktop', 'desktop', true, 'chat'], ['desktop', 'phone', false, 'chat'], ['desktop', 'phone', true, 'session-shared'], ['desktop', 'phone', true, 'chat'], ['phone', 'phone', true, 'chat']] as const) {
+		const keepsEditorHidden = previous === 'desktop' && viewport === 'phone' && maximized && layoutScope === 'chat';
+		test(`hiding Details of a Details-only side pane ${previous === viewport ? `in the ${viewport} layout` : 'as the phone layout starts'} ${maximized ? `while a pane is maximized in ${layoutScope} ` : ''}${keepsEditorHidden ? 'keeps the Editor hidden' : 'reveals the Editor'}`, () => {
+			const host = createHost({ single: true, partVisibility: { editor: false, auxiliaryBar: true } });
+			Object.assign(host, {
+				_previousViewportClass: previous,
+				layoutPolicy: { viewportClass: { get: () => viewport } },
+				sessionsPartService: { isPaneMaximized: constObservable(maximized) },
+				chatLayoutPresentation: { configured: layoutScope },
+			});
+
+			setAuxiliaryBarHidden.call(host, true);
+
+			assert.deepStrictEqual({ editor: host.partVisibility.editor, auxiliaryBar: host.partVisibility.auxiliaryBar }, { editor: !keepsEditorHidden, auxiliaryBar: false });
+		});
+	}
 
 	test('hiding Details after Editor restores the captured side-pane width', () => {
 		const host = createHost({ single: true, sessionsWidth: 560, editorWidth: 840, dockedWidth: 280, partVisibility: { editor: true, auxiliaryBar: true } });
@@ -4091,7 +4365,8 @@ suite('Sessions - Workbench', () => {
 		layoutPolicy: { viewportClass: { get(): 'phone' | 'tablet' | 'desktop' } };
 		storageService: { store(...args: unknown[]): void };
 		agentWorkbenchLayout: AgentWorkbenchLayout;
-		_loadPartVisibility(storageService: unknown): { editor?: boolean; auxiliaryBar?: boolean; sidebar?: boolean; panel?: boolean };
+		_loadPartVisibility(storageService: unknown): { editor?: boolean; auxiliaryBar?: boolean; sidebar?: boolean; sidebarHiddenForSidePane?: boolean; panel?: boolean };
+		_sidebarHiddenForSidePane?: boolean;
 		_editorPartAutoVisibilitySuppressionCount: number;
 		_editorMaximized: boolean;
 		_restoreAttachedEditorMaximizedOnShow: boolean;
@@ -5648,6 +5923,21 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual(
 			{ desktop: restoredPanel(true), mobile: restoredPanel(false) },
 			{ desktop: true, mobile: false }
+		);
+	});
+
+	test('restores a Sessions list that a side pane hid once that side pane was closed before reload', () => {
+		function restoredSessionsList(editorVisible: boolean) {
+			const workbench = createWorkbenchHarness();
+			workbench._loadPartVisibility = () => ({ editor: editorVisible, auxiliaryBar: false, sidebar: false, sidebarHiddenForSidePane: true });
+
+			applyPersistedPartVisibility.call(workbench);
+			return { visible: workbench.partVisibility.sidebar, hiddenForSidePane: workbench._sidebarHiddenForSidePane };
+		}
+
+		assert.deepStrictEqual(
+			{ sidePaneOpen: restoredSessionsList(true), sidePaneClosed: restoredSessionsList(false) },
+			{ sidePaneOpen: { visible: false, hiddenForSidePane: true }, sidePaneClosed: { visible: true, hiddenForSidePane: false } }
 		);
 	});
 

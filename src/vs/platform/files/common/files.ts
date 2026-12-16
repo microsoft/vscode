@@ -701,7 +701,8 @@ export interface IFileSystemProvider {
 
 	stat(resource: URI): Promise<IStat>;
 	mkdir(resource: URI): Promise<void>;
-	readdir(resource: URI): Promise<[string, FileType][]>;
+	/** Providers can stop early with FileTooLarge when maxChildren is exceeded. Never return a partial listing. */
+	readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]>;
 	delete(resource: URI, opts: IFileDeleteOptions): Promise<void>;
 
 	rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void>;
@@ -1351,6 +1352,9 @@ export interface IFileStat extends IBaseFileStat {
 	 * The children of the file stat or undefined if none.
 	 */
 	children: IFileStat[] | undefined;
+
+	/** The directory exceeded the requested maxChildren and its children were left unresolved. */
+	readonly childrenLimitExceeded?: boolean;
 }
 
 export interface IFileStatWithMetadata extends IFileStat, IBaseFileStatWithMetadata {
@@ -1457,6 +1461,9 @@ export interface IWriteFileOptions {
 }
 
 export interface IResolveFileOptions {
+
+	/** Maximum immediate children per directory, including recursively resolved directories. */
+	readonly maxChildren?: number;
 
 	/**
 	 * Automatically continue resolving children of a directory until the provided resources

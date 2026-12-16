@@ -264,9 +264,9 @@ suite('CopilotShellTools', () => {
 		(await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-1', 'tool-1')).dispose();
 		(await shellManager.getOrCreateShell('bash', TEST_CHAT_URI, 'turn-2', 'tool-2', explicitCwd)).dispose();
 
-		assert.deepStrictEqual(terminalManager.created.map(c => c.params.cwd), [
-			worktreePath,
-			explicitCwd,
+		assert.deepStrictEqual(terminalManager.created.map(c => ({ cwd: c.params.cwd, scheme: URI.parse(c.params.channel).scheme, authority: URI.parse(c.params.channel).authority })), [
+			{ cwd: worktreePath, scheme: 'ahp-terminal', authority: 'shell' },
+			{ cwd: explicitCwd, scheme: 'ahp-terminal', authority: 'shell' },
 		]);
 	});
 

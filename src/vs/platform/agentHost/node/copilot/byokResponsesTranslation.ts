@@ -15,7 +15,7 @@ import {
 	IByokLmStreamDeltaBody,
 	IByokLmTool,
 } from '../../common/agentHostByokLm.js';
-import { OPENAI_COMPATIBLE_MAX_TOOLS } from './toolSearchDeferral.js';
+import { OPENAI_COMPATIBLE_MAX_TOOLS, RUNTIME_TOOL_SEARCH_TOOL_NAME } from './toolSearchDeferral.js';
 
 interface IResponsesContentPart {
 	readonly type?: string;
@@ -54,9 +54,12 @@ interface IResponsesInputItem {
 	readonly encrypted_content?: string | null;
 	readonly call_id?: string;
 	readonly name?: string;
-	readonly arguments?: string;
+	/** A JSON string, except on a `tool_search_call`, which carries the object. */
+	readonly arguments?: string | object;
 	readonly input?: string;
 	readonly output?: string | IResponsesContentPart[];
+	/** On a `tool_search_output`: the tools the search loaded. */
+	readonly tools?: IResponsesTool[];
 	readonly reasoning?: {
 		readonly effort?: string;
 	};
@@ -67,6 +70,8 @@ interface IResponsesTool {
 	readonly name?: string;
 	readonly description?: string;
 	readonly parameters?: object;
+	/** On a `tool_search` tool: `client` when the client runs the search. */
+	readonly execution?: string;
 }
 
 export interface IResponsesRequest {
@@ -172,6 +177,16 @@ function requiredString(value: string | undefined, path: string): string {
 	return value;
 }
 
+function toArgumentsJson(value: string | object | undefined): string {
+	return typeof value === 'string' ? value : JSON.stringify(value ?? {});
+}
+
+/** What the model reads as the result of a search it ran through the function {@link responsesToolsToBridge} offers. */
+function toolSearchOutputText(tools: readonly IResponsesTool[] | undefined): string {
+	const names = (tools ?? []).flatMap(tool => tool.name ? [tool.name] : []);
+	return names.length ? `Loaded tools: ${names.join(', ')}` : 'No tools matched the search.';
+}
+
 function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInputItem {
 	switch (item.type) {
 		case 'message':
@@ -197,13 +212,27 @@ function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInp
 				type: 'function_call',
 				callId: requiredString(item.call_id, `input[${index}].call_id`),
 				name: requiredString(item.name, `input[${index}].name`),
-				argumentsJson: item.arguments ?? '{}',
+				argumentsJson: toArgumentsJson(item.arguments),
 			};
 		case 'function_call_output':
 			return {
 				type: 'function_call_output',
 				callId: requiredString(item.call_id, `input[${index}].call_id`),
 				...toToolOutput(item.output, `input[${index}].output`),
+			};
+		// The runtime replays a call to the tool-search function as these native items.
+		case 'tool_search_call':
+			return {
+				type: 'function_call',
+				callId: requiredString(item.call_id, `input[${index}].call_id`),
+				name: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				argumentsJson: toArgumentsJson(item.arguments),
+			};
+		case 'tool_search_output':
+			return {
+				type: 'function_call_output',
+				callId: requiredString(item.call_id, `input[${index}].call_id`),
+				output: toolSearchOutputText(item.tools),
 			};
 		case 'custom_tool_call':
 			return {
@@ -223,29 +252,59 @@ function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInp
 	}
 }
 
-function toBridgeTools(tools: IResponsesTool[] | undefined): IByokLmTool[] | undefined {
-	if (!tools?.length) {
-		return undefined;
+function toBridgeTool(tool: IResponsesTool, path: string): IByokLmTool | undefined {
+	switch (tool.type) {
+		case 'function':
+			return {
+				type: 'function',
+				name: requiredString(tool.name, `${path}.name`),
+				description: tool.description,
+				parametersSchema: tool.parameters,
+			};
+		case 'custom':
+			return {
+				type: 'custom',
+				name: requiredString(tool.name, `${path}.name`),
+				description: tool.description,
+			};
+		case 'tool_search':
+			// Hosted search runs at the provider, which the bridge can't offer. The request also carries
+			// the tools it would defer, which are then sent as ordinary tools.
+			return tool.execution === 'client'
+				? { type: 'function', name: RUNTIME_TOOL_SEARCH_TOOL_NAME, description: tool.description, parametersSchema: tool.parameters }
+				: undefined;
+		default:
+			throw new ResponsesTranslationError(`Unsupported ${path} type '${tool.type ?? ''}'`);
 	}
-	return tools.map((tool, index) => {
-		switch (tool.type) {
-			case 'function':
-				return {
-					type: 'function',
-					name: requiredString(tool.name, `tools[${index}].name`),
-					description: tool.description,
-					parametersSchema: tool.parameters,
-				};
-			case 'custom':
-				return {
-					type: 'custom',
-					name: requiredString(tool.name, `tools[${index}].name`),
-					description: tool.description,
-				};
-			default:
-				throw new ResponsesTranslationError(`Unsupported tools[${index}] type '${tool.type ?? ''}'`);
-		}
-	});
+}
+
+/**
+ * The bridge tools for a request: its tools, and the tools its tool searches loaded.
+ *
+ * The runtime uses client-executed tool search for a model it serves with native tool search on the
+ * Responses API, such as GPT-5.4 and later, whichever provider serves it. The language model API only
+ * carries function and custom tools, so the search is offered as the function the runtime registers
+ * for tool search. The runtime runs a call to it as a search, and replays it as `tool_search_call` and
+ * `tool_search_output` items, which are the only place the tools the search loaded are listed.
+ */
+export function responsesToolsToBridge(body: Pick<IResponsesRequest, 'tools' | 'input'>): IByokLmTool[] | undefined {
+	const tools = (body.tools ?? []).flatMap((tool, index) => toBridgeTool(tool, `tools[${index}]`) ?? []);
+	const names = new Set(tools.map(tool => tool.name));
+	if (Array.isArray(body.input)) {
+		body.input.forEach((item, index) => {
+			if (item.type !== 'tool_search_output') {
+				return;
+			}
+			(item.tools ?? []).forEach((loaded, loadedIndex) => {
+				const tool = toBridgeTool(loaded, `input[${index}].tools[${loadedIndex}]`);
+				if (tool && !names.has(tool.name)) {
+					names.add(tool.name);
+					tools.push(tool);
+				}
+			});
+		});
+	}
+	return tools.length ? tools : undefined;
 }
 
 /**
@@ -297,7 +356,7 @@ export function responsesRequestToBridge(vendor: string, body: IResponsesRequest
 		modelId,
 		instructions: body.instructions,
 		input,
-		tools: toBridgeTools(body.tools),
+		tools: responsesToolsToBridge(body),
 		previousResponseId: body.previous_response_id,
 		reasoningEffort: effectiveReasoningEffort(body),
 		modelOptions: Object.keys(modelOptions).length ? modelOptions : undefined,

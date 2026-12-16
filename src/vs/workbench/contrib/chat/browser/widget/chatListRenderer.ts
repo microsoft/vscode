@@ -55,6 +55,7 @@ import { defaultButtonStyles } from '../../../../../platform/theme/browser/defau
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { isCreateChatTool, isCreateSessionTool, isSendMessageTool } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CodiconActionViewItem } from '../../../notebook/browser/view/cellParts/cellActionView.js';
 import { annotateSpecialMarkdownContent, extractSubAgentInvocationIdFromText, hasCodeblockUriTag, hasEditCodeblockUriTag } from '../../common/widget/annotations.js';
@@ -70,21 +71,21 @@ import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/mode
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { getExplicitFileOrImageAttachmentSummary, IChatRequestVariableEntry, isExplicitFileOrImageVariableEntry, isPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
-import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM, IChatSuggestedRequestViewModel, isSuggestedRequestVM } from '../../common/model/chatViewModel.js';
 import { getNWords } from '../../common/model/chatWordCounter.js';
-import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../common/constants.js';
+import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, ThinkingDisplayMode } from '../../common/constants.js';
 import { getConfiguredProgressAnimation } from './chatWorkingLogo.js';
 import { formatChatRequestTimestamp, formatChatResponseDetails, formatChatResponseElapsedTime } from '../../common/chatProgressFormatting.js';
 import { ClickAnimation } from '../../../../../base/browser/ui/animations/animations.js';
 import { ForkConversationActionId } from '../actions/chatForkActions.js';
 import { MarkHelpfulActionId } from '../actions/chatTitleActions.js';
 import { focusChatModelFeedbackSurveyAction } from '../actions/chatModelFeedbackSurveyActions.js';
-import { ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatSuggestedRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { stripSystemNotificationWrapper } from '../chatRequestText.js';
 import { ChatModelFeedbackSurveyWidget } from '../feedbackSurvey/chatModelFeedbackSurveyWidget.js';
 import { AgentHostSnapshotController } from '../agentSessions/agentHost/agentHostSnapshotController.js';
-import { RestoreCheckpointActionId, StartOverActionId } from '../chatEditing/chatEditingActions.js';
+import { hasEditsToDiscard, RestoreCheckpointActionId, StartOverActionId } from '../chatEditing/chatEditingActions.js';
 import { ChatForkActionViewItem } from './chatForkActionViewItem.js';
 import { ChatRestoreCheckpointActionViewItem } from './chatRestoreCheckpointActionViewItem.js';
 import { ChatAgentHover, getChatAgentHoverOptions } from './chatAgentHover.js';
@@ -100,7 +101,7 @@ import { ChangesSummaryFileListPool, ChatCheckpointFileChangesSummaryContentPart
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from './chatContentParts/chatTurnPillsPart.js';
 import { ChatCodeCitationContentPart } from './chatContentParts/chatCodeCitationContentPart.js';
 import { ChatCollapsibleContentPart } from './chatContentParts/chatCollapsibleContentPart.js';
-import { ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
+import { areChatCommandsEnabled, ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
 import { ChatConfirmationContentPart } from './chatContentParts/chatConfirmationContentPart.js';
 import { DiffEditorPool, EditorPool } from './chatContentParts/chatContentCodePools.js';
 import { IChatContentPart, IChatContentPartDiffData, IChatContentPartRenderContext, InlineTextModelCollection } from './chatContentParts/chatContentParts.js';
@@ -319,18 +320,22 @@ export function getFinalResponseStartIndex(content: ReadonlyArray<IChatRendererC
 	}
 
 	// A final tool call, and the reasoning around it, can separate a detailed answer from its closing summary.
+	// So can the routing notice of the model call that wrote the summary, such as an autopilot continuation.
 	let gapStartIndex = index;
 	let toolCount = 0;
+	let hasRoutingNotice = false;
 	while (gapStartIndex > 0) {
 		const previous = content[gapStartIndex - 1];
 		if (previous.kind === 'toolInvocation' || previous.kind === 'toolInvocationSerialized') {
 			toolCount++;
+		} else if (previous.kind === 'autoModeResolution') {
+			hasRoutingNotice = true;
 		} else if (previous.kind !== 'thinking') {
 			break;
 		}
 		gapStartIndex--;
 	}
-	if (toolCount !== 1) {
+	if (toolCount > 1 || (toolCount === 0 && !hasRoutingNotice)) {
 		return index;
 	}
 	const answerStartIndex = getMarkdownRunStartIndex(content, gapStartIndex);
@@ -706,14 +711,6 @@ export function renderChatRequestTimestamp(container: HTMLElement, timestamp: nu
 
 export function shouldRenderInitialProgressiveContentImmediately(isComplete: boolean, hasMarkdownParts: boolean, hasRenderData: boolean): boolean {
 	return !isComplete && hasMarkdownParts && !hasRenderData;
-}
-
-export function shouldStartNewCollapsedThinkingGroup(displayMode: ThinkingDisplayMode, existingGroup: 'reasoning' | 'items', incomingGroup: 'reasoning' | 'items'): boolean {
-	return displayMode === ThinkingDisplayMode.Collapsed && existingGroup !== incomingGroup;
-}
-
-export function shouldCreateGroupedThinkingPart(collapsedToolsMode: CollapsedToolsDisplayMode, separatedFromReasoning: boolean): boolean {
-	return collapsedToolsMode === CollapsedToolsDisplayMode.Always || separatedFromReasoning;
 }
 
 function isTimedThinkingPart(part: IChatRendererContent | undefined): part is IChatThinkingPart {
@@ -2026,7 +2023,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return false;
 		}
 
-		return requests.slice(index).some(request => session.hasEditsInRequest(request.id));
+		return hasEditsToDiscard(session, requests.slice(index));
 	}
 
 	renderElement(node: ITreeNode<ChatTreeItem, FuzzyScore>, index: number, templateData: IChatListItemTemplate, details?: IListElementRenderDetails): void {
@@ -2058,7 +2055,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			templateData.renderedParts = undefined;
 			templateData.renderedContent = undefined;
 			dom.clearNode(templateData.value);
-		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement)) {
+		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement) || isSuggestedRequestVM(templateData.currentElement)) {
 			dom.clearNode(templateData.value);
 		}
 		templateData.stickyScrollSource = undefined;
@@ -2095,7 +2092,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private updatePersistentFooter(templateData: IChatListItemTemplate): void {
 		const element = templateData.currentElement;
 		const persistent = isResponseVM(element) && element.id === this.delegate.getLastCompleteResponseId?.()
-			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryAction(commandId));
+			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryOrSubmenuAction(commandId));
 		templateData.rowContainer.classList.toggle(persistentFooterClassName, persistent);
 	}
 
@@ -2145,14 +2142,14 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// Clear pending-related classes and drag handle from previous renders
 		// Do this before element-type checks to ensure dividers also get cleaned up
-		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
+		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'suggested-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
 		templateData.dragHandle?.remove();
 		templateData.dragHandle = undefined;
 		delete templateData.rowContainer.dataset.pendingRequestId;
 		delete templateData.rowContainer.dataset.pendingKind;
 
 		const rowRoot = templateData.rowContainer.parentElement?.parentElement?.parentElement;
-		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element));
+		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element) || isSuggestedRequestVM(element));
 		rowRoot?.classList.toggle('response', isResponseVM(element));
 
 		// Handle pending divider with simplified rendering
@@ -2162,6 +2159,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		if (isScheduledRequestVM(element)) {
 			this.renderScheduledRequest(element, templateData, element.editing ? !wasScheduledEditing || hadScheduledFocus : hadScheduledFocus);
+			return;
+		}
+		if (isSuggestedRequestVM(element)) {
+			this.renderSuggestedRequest(element, templateData);
 			return;
 		}
 
@@ -2326,6 +2327,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const isSystemInitiatedRequest = isRequestVM(element) && !!element.isSystemInitiated;
+		// A steer the user's assistant applied is never edited or resent as the user's own message.
+		const isAssistantSteer = isRequestVM(element) && isNextActionPredictionSteerMessage(element.agentHostMetadata);
 
 		// A chat answered by another agent than its session type's presents that agent, which is not the session type's.
 		const responseIdentity = isResponseVM(element) ? this.rendererOptions.responseIdentity : undefined;
@@ -2408,7 +2411,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('editing', editing && !isInput);
 		templateData.rowContainer.classList.toggle('editing-input', editing && isInput);
 		templateData.requestHover.classList.toggle('editing', editing && isInput);
-		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest);
+		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest || isAssistantSteer);
 		templateData.requestHover.classList.toggle('expanded', this.configService.getValue<string>('chat.editRequests') === 'hover');
 		templateData.requestHover.classList.toggle('checkpoints-enabled', checkpointEnabled);
 		templateData.elementDisposables.add(dom.addStandardDisposableListener(templateData.rowContainer, dom.EventType.CLICK, (e) => {
@@ -2588,6 +2591,41 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 	}
 
+	private renderSuggestedRequest(element: IChatSuggestedRequestViewModel, templateData: IChatListItemTemplate): void {
+		this.preparePendingItem(templateData);
+		// Cleared before each render of the row, as for a scheduled request.
+		const store = templateData.scheduledRequestDisposables;
+		templateData.rowContainer.classList.add('suggested-request', 'interactive-request');
+		const content = dom.append(templateData.value, dom.$('.rendered-markdown'));
+		const header = dom.append(content, dom.$('.suggested-request-header'));
+		dom.append(header, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`, { 'aria-hidden': 'true' }));
+		const label = dom.append(header, dom.$('span.suggested-request-label', undefined, element.label));
+		label.title = localize('suggestedRequestDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
+		if (element.warning) {
+			const warning = dom.append(header, dom.$(`span.suggested-request-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
+			warning.title = element.warning;
+			warning.setAttribute('aria-label', element.warning);
+		}
+		// Its actions stay in the row, clear of the rows around it.
+		const toolbar = store.add(templateData.instantiationService.createInstance(MenuWorkbenchToolBar, dom.append(header, dom.$('.suggested-request-actions')), ChatSuggestedRequestMenu, { menuOptions: { shouldForwardArgs: true } }));
+		toolbar.context = element;
+		const text = dom.append(content, dom.$('.suggested-request-text', undefined, element.text));
+		content.tabIndex = 0;
+		if (!this.rendererOptions.editable) {
+			return;
+		}
+		// A click on its text or Enter on the row takes it into the input to edit, as its Edit action and Tab do.
+		store.add(dom.addDisposableListener(text, dom.EventType.CLICK, () => this._onDidClickRequest.fire(templateData)));
+		store.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
+			const ev = new StandardKeyboardEvent(e);
+			if ((e.target === content || e.target === templateData.rowContainer) && (ev.equals(KeyCode.Enter) || ev.equals(KeyCode.Space))) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this._onDidClickRequest.fire(templateData);
+			}
+		}));
+	}
+
 	private renderScheduledRequestEditor(element: IChatScheduledRequestViewModel, templateData: IChatListItemTemplate): void {
 		const editing = element.editing!;
 		const store = templateData.scheduledRequestDisposables;
@@ -2714,10 +2752,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 	private shouldRenderProgressAtBottomOfResponse(): boolean {
 		return this.isPersistentProgressEnabled() || !!checkModeOption(this.delegate.currentChatMode(), this.rendererOptions.progressMessageAtBottomOfResponse);
-	}
-
-	private getCollapsedToolsMode(): CollapsedToolsDisplayMode {
-		return this.isPersistentProgressEnabled() ? CollapsedToolsDisplayMode.Always : this.configService.getValue<CollapsedToolsDisplayMode>('chat.agent.thinking.collapsedTools');
 	}
 
 	private renderConfirmationAction(element: IChatRequestViewModel, templateData: IChatListItemTemplate) {
@@ -2906,8 +2940,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 
 			const isEffectivelyHiddenToolInvocation = IChatToolInvocation.isEffectivelyHidden(lastPart);
-			const collapsedToolsMode = this.configService.getValue<CollapsedToolsDisplayMode>('chat.agent.thinking.collapsedTools');
-			if (!isEffectivelyHiddenToolInvocation && collapsedToolsMode !== CollapsedToolsDisplayMode.Off && this.shouldPinPart(lastPart, isResponseVM(element) ? element : undefined)) {
+			if (!isEffectivelyHiddenToolInvocation && this.shouldPinPart(lastPart, isResponseVM(element) ? element : undefined)) {
 				return undefined;
 			}
 		}
@@ -3300,7 +3333,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this._onDidRerender.fire(templateData);
 		}
 
-		if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
+		const isAssistantSteer = isNextActionPredictionSteerMessage(element.agentHostMetadata);
+		if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
 			templateData.elementDisposables.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
 				const ev = new StandardKeyboardEvent(e);
 				if (ev.equals(KeyCode.Space) || ev.equals(KeyCode.Enter)) {
@@ -3344,6 +3378,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const requestOriginPart = this.instantiationService.createInstance(ChatRequestOriginPart, element.sessionResource, element.origin);
 			templateData.value.appendChild(requestOriginPart.domNode);
 			templateData.elementDisposables.add(requestOriginPart);
+		}
+		if (!isStickyScrollRow && isAssistantSteer) {
+			const label = dom.append(templateData.value, dom.$('.chat-request-steered-by-assistant'));
+			dom.append(label, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`)).setAttribute('aria-hidden', 'true');
+			dom.append(label, dom.$('span')).textContent = localize('chat.request.steeredByAssistant', "Steered by your assistant");
 		}
 		const parts: IChatContentPart[] = [];
 		let hasRequestContent = !!requestSummary;
@@ -3425,7 +3464,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 
 			container.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				container.classList.add('clickable');
 				store.add(dom.addDisposableListener(container, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {
@@ -3861,7 +3900,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			ChatSystemNotificationContentPart,
 			{ kind: 'systemNotification', content: new MarkdownString(label) },
 			this.chatContentMarkdownRenderer,
-			element.sessionResource.toString(),
+			{ parentSessionResource: element.sessionResource.toString() },
 		);
 		templateData.elementDisposables.add(notificationPart);
 		templateData.value.appendChild(notificationPart.domNode);
@@ -4934,8 +4973,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 	// todo @justschen initially split up each of the checks to easily see what should be pinned/not pinned, we can probably consolidate this down by a lot once we're more confident in the logic.
 	private shouldPinPart(part: IChatRendererContent, element?: IChatResponseViewModel): boolean {
-		const collapsedToolsMode = this.getCollapsedToolsMode();
-
 		// thinking and working content are always pinned (they are the thinking container itself)
 		if (part.kind === 'thinking' || part.kind === 'working') {
 			return true;
@@ -4952,10 +4989,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				return false;
 			}
 			return part.hookType === HookType.PreToolUse || part.hookType === HookType.PostToolUse;
-		}
-
-		if (collapsedToolsMode === CollapsedToolsDisplayMode.Off) {
-			return false;
 		}
 
 		// is an edit related part
@@ -5080,18 +5113,17 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return undefined;
 	}
 
-	private getLastThinkingPartForGroupedItem(context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): { part: ChatThinkingContentPart | undefined; separatedFromReasoning: boolean } {
+	private getLastThinkingPartForGroupedItem(context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): ChatThinkingContentPart | undefined {
 		const lastThinking = this.getLastThinkingPart(templateData.renderedParts, context.contentIndex);
 		if (lastThinking?.hasActiveReasoningTiming() && !isReasoningTimingBoundary(context.content[context.contentIndex])) {
-			return { part: lastThinking, separatedFromReasoning: false };
+			return lastThinking;
 		}
-		const displayMode = getEffectiveThinkingDisplayMode(this.configService, this.contextKeyService, context.readOnly);
-		// Conversation sections keep tool calls with the reasoning around them.
-		if (lastThinking && !context.isConversation && (this.isPersistentProgressEnabled() ? !lastThinking.isToolChain : lastThinking.hasReasoningContent() && shouldStartNewCollapsedThinkingGroup(displayMode, 'reasoning', 'items'))) {
+		// Persistent progress separates reasoning from tool chains. Conversation sections keep tool calls with the reasoning around them.
+		if (lastThinking && !context.isConversation && this.isPersistentProgressEnabled() && !lastThinking.isToolChain) {
 			this.finalizeCurrentThinkingPart(context, templateData);
-			return { part: undefined, separatedFromReasoning: true };
+			return undefined;
 		}
-		return { part: lastThinking, separatedFromReasoning: false };
+		return lastThinking;
 	}
 
 	/**
@@ -5335,7 +5367,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			if (!context.isConversation) {
 				thinking.collapseContentWhenUnfocused();
 			}
-		} else if (getEffectiveThinkingDisplayMode(this.configService, this.contextKeyService, context.readOnly) === ThinkingDisplayMode.CollapsedPreview) {
+		} else if (getEffectiveThinkingDisplayMode(this.contextKeyService, context.readOnly) === ThinkingDisplayMode.CollapsedPreview) {
 			thinking.collapseContent();
 		}
 		thinking.finalizeTitleIfDefault();
@@ -5531,7 +5563,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				return this.instantiationService.createInstance(ChatProgressContentPart, content, this.chatContentMarkdownRenderer, context, undefined, undefined, undefined, undefined, content.shimmer, undefined);
 			} else if (content.kind === 'systemNotification') {
 				this.finalizeCurrentThinkingPart(context, templateData);
-				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, context.element.sessionResource.toString());
+				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, { parentSessionResource: context.element.sessionResource.toString(), commandsEnabled: areChatCommandsEnabled(context) });
 			} else if (content.kind === 'working') {
 				if (this.isStickyProgressEnabled() && context.element === this.viewModel?.getItems().findLast(isResponseVM)) {
 					this.updateStickyProgressContent();
@@ -5861,10 +5893,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 		}
 
-		if (this.getCollapsedToolsMode() === CollapsedToolsDisplayMode.Off) {
-			this.finalizeCurrentThinkingPart(context, templateData);
-		}
-
 		// Factory that creates the tool invocation part with all necessary setup
 		const retainedPart = retainedToolParts?.get(toolInvocation.toolCallId);
 		const partToReuse = retainedPart instanceof ChatToolInvocationPart ? retainedPart : undefined;
@@ -5893,13 +5921,12 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		};
 
 		// handling for when we want to put tool invocations inside a thinking part
-		const collapsedToolsMode = this.getCollapsedToolsMode();
-		if (isResponseVM(context.element) && collapsedToolsMode !== CollapsedToolsDisplayMode.Off) {
-			const { part: lastThinking, separatedFromReasoning } = this.getLastThinkingPartForGroupedItem(context, templateData);
+		if (isResponseVM(context.element)) {
+			const lastThinking = this.getLastThinkingPartForGroupedItem(context, templateData);
 			const shouldGroup = this.shouldGroupToolInvocation(context.content, context.contentIndex, context.element);
 
 			// create thinking part if it doesn't exist yet
-			if (!lastThinking && !IChatToolInvocation.isEffectivelyHidden(toolInvocation) && shouldGroup && shouldCreateGroupedThinkingPart(collapsedToolsMode, separatedFromReasoning)) {
+			if (!lastThinking && !IChatToolInvocation.isEffectivelyHidden(toolInvocation) && shouldGroup) {
 				const thinkingPart = this.renderThinkingPart({
 					kind: 'thinking',
 				}, context, templateData);
@@ -6112,7 +6139,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					? localize('hook.thinking.warning', "Used {0}, but received a warning", hookPart.toolDisplayName)
 					: localize('hook.thinking.warningGeneric', "Tool call received a warning"));
 
-			let { part: thinkingPart } = this.getLastThinkingPartForGroupedItem(context, templateData);
+			let thinkingPart = this.getLastThinkingPartForGroupedItem(context, templateData);
 			if (!thinkingPart) {
 				// Create a thinking part if one doesn't exist yet (e.g. hook arrives before/with its tool in the same turn)
 				const newThinking = this.renderThinkingPart({ kind: 'thinking' }, context, templateData);
@@ -6135,7 +6162,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private renderPullRequestContent(pullRequestContent: IChatPullRequestContent, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): IChatContentPart | undefined {
-		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent);
+		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent, context);
 		return part;
 	}
 
@@ -6235,8 +6262,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// If carousel is already used or response is complete/canceled, render summary inline in the list
 		const responseIsComplete = isResponseVM(context.element) && context.element.isComplete;
-		const inputPartHasCarousel = widget?.input.questionCarousel !== undefined;
-
 		if (carousel.isUsed || responseIsComplete) {
 			if (responseIsComplete && !carousel.isUsed && isResponseVM(context.element) && carousel.resolveId) {
 				carousel.data = {};
@@ -6253,12 +6278,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// Clear the carousel from the input area once it has been answered or when the
 			// whole response completes. `carousel.isUsed` covers externally completed
 			// flows (for example, a remote answer winning over the local input UI).
-			if (inputPartHasCarousel) {
-				if (carousel.isUsed) {
-					widget?.input.clearQuestionCarousel(undefined, carouselKey);
-				} else if (responseIsComplete && responseId) {
-					widget?.input.clearQuestionCarousel(responseId);
-				}
+			if (carousel.isUsed) {
+				widget?.input.clearQuestionCarousel(undefined, carouselKey);
+			} else if (responseIsComplete && responseId) {
+				widget?.input.clearQuestionCarousel(responseId);
 			}
 
 			const part = this.instantiationService.createInstance(ChatQuestionCarouselPart, carousel, context, {
@@ -6597,10 +6620,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		// Pin the pill into the surrounding thinking part so diff stats bubble
 		// up into the thinking title. The list renderer pinning logic above
 		// already routes externalEdit kinds through this path.
-		const collapsedToolsMode = this.getCollapsedToolsMode();
-		if (isResponseVM(context.element) && collapsedToolsMode !== CollapsedToolsDisplayMode.Off && this.shouldPinPart(content, context.element)) {
-			const { part: lastThinking, separatedFromReasoning } = this.getLastThinkingPartForGroupedItem(context, templateData);
-			if (!lastThinking && shouldCreateGroupedThinkingPart(collapsedToolsMode, separatedFromReasoning)) {
+		if (isResponseVM(context.element) && this.shouldPinPart(content, context.element)) {
+			const lastThinking = this.getLastThinkingPartForGroupedItem(context, templateData);
+			if (!lastThinking) {
 				const thinkingPart = this.renderThinkingPart({ kind: 'thinking' }, context, templateData);
 				if (thinkingPart instanceof ChatThinkingContentPart) {
 					// New thinking part owns the edit pill via eagerDisposable.
@@ -6617,20 +6639,18 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				}
 				return thinkingPart;
 			}
-			if (lastThinking) {
-				// Thinking part takes ownership via eagerDisposable; we return
-				// a no-content shim so renderedParts does not also own editPart
-				// (that would double-dispose).
-				lastThinking.appendItem(
-					() => ({ domNode: editPart.domNode, disposable: editPart }),
-					partId,
-					content,
-					templateData.value,
-					editPart,
-					editPart,
-				);
-				return this.renderNoContent(other => other.kind === content.kind, lastThinking);
-			}
+			// Thinking part takes ownership via eagerDisposable; we return
+			// a no-content shim so renderedParts does not also own editPart
+			// (that would double-dispose).
+			lastThinking.appendItem(
+				() => ({ domNode: editPart.domNode, disposable: editPart }),
+				partId,
+				content,
+				templateData.value,
+				editPart,
+				editPart,
+			);
+			return this.renderNoContent(other => other.kind === content.kind, lastThinking);
 		}
 
 		return editPart;
@@ -6660,7 +6680,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));
 		if (isRequestVM(element)) {
 			markdownPart.domNode.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isNextActionPredictionSteerMessage(element.agentHostMetadata) && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				markdownPart.domNode.classList.add('clickable');
 				markdownPart.addDisposable(dom.addDisposableListener(markdownPart.domNode, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {
@@ -6730,13 +6750,12 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 		}
 
-		const collapsedToolsMode = this.getCollapsedToolsMode();
-		if (isResponseVM(context.element) && collapsedToolsMode !== CollapsedToolsDisplayMode.Off) {
+		if (isResponseVM(context.element)) {
 			const shouldPin = this.shouldPinPart(markdown, context.element);
 			if (markdownPart?.domNode && shouldPin && isComplete) {
 				// create thinking part if it doesn't exist yet
-				const { part: lastThinking, separatedFromReasoning } = this.getLastThinkingPartForGroupedItem(context, templateData);
-				if (!lastThinking && shouldCreateGroupedThinkingPart(collapsedToolsMode, separatedFromReasoning)) {
+				const lastThinking = this.getLastThinkingPartForGroupedItem(context, templateData);
+				if (!lastThinking) {
 					const thinkingPart = this.renderThinkingPart({
 						kind: 'thinking',
 					}, context, templateData);
@@ -6756,20 +6775,18 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					return thinkingPart;
 				}
 
-				if (lastThinking) {
-					// Factory wrapping already-created markdown part.
-					// No eagerDisposable needed here because the markdownPart is returned
-					// from this method and tracked directly in renderedParts, so it will
-					// be disposed by clearRenderedParts.
-					lastThinking.appendItem(
-						() => ({ domNode: markdownPart.domNode, disposable: markdownPart }),
-						markdownPart.codeblocksPartId,
-						markdown,
-						templateData.value,
-						markdownPart
-					);
-					this.thinkingPartOwners.set(markdownPart, lastThinking);
-				}
+				// Factory wrapping already-created markdown part.
+				// No eagerDisposable needed here because the markdownPart is returned
+				// from this method and tracked directly in renderedParts, so it will
+				// be disposed by clearRenderedParts.
+				lastThinking.appendItem(
+					() => ({ domNode: markdownPart.domNode, disposable: markdownPart }),
+					markdownPart.codeblocksPartId,
+					markdown,
+					templateData.value,
+					markdownPart
+				);
+				this.thinkingPartOwners.set(markdownPart, lastThinking);
 			} else if (!shouldPin && !isBlankMarkdown && !hasPendingEditCodeblock) {
 				this.finalizeCurrentThinkingPart(context, templateData);
 			}
@@ -6791,8 +6808,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const toolChain = !!context.suppressProgressShimmer && !context.isConversation && context.content[context.contentIndex]?.kind !== 'thinking';
 		const thinkingContext = toolChain ? { ...context, isToolChain: true } : context;
 		const lastThinkingPart = this.getLastThinkingPart(templateData.renderedParts, context.contentIndex);
-		if (lastThinkingPart && !context.isConversation && (context.suppressProgressShimmer ? lastThinkingPart.isToolChain !== toolChain
-			: lastThinkingPart.hasGroupedItems() && shouldStartNewCollapsedThinkingGroup(getEffectiveThinkingDisplayMode(this.configService, this.contextKeyService, context.readOnly), 'items', 'reasoning'))) {
+		if (lastThinkingPart && !context.isConversation && context.suppressProgressShimmer && lastThinkingPart.isToolChain !== toolChain) {
 			this.finalizeCurrentThinkingPart(context, templateData);
 		}
 

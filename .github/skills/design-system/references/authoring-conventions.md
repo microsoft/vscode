@@ -16,7 +16,8 @@ For intentional guidance work, use the [design-system skill](../SKILL.md) (`/des
 | Example-specific explanations and captions | Beside the owning examples or foundation; keep specimen labels and controls out of general design rules |
 | Cross-cutting design guidance without a narrower owner | The owning foundation or pattern directory; existing instruction and workflow documents retain their scope |
 | Images and other specification assets | Beside the owning shared or component specification |
-| Topic identity, readiness, chapter presentation, specimens, and component relationships | The owning specification's front matter; keep only choices that cannot be derived from its Markdown or product source |
+| Topic identity, readiness, shared examples, and component relationships | The owning specification's front matter; keep only choices that cannot be derived from its Markdown or product source |
+| Reading order, visual presentation, specimens, and heading bindings | The external viewer's configuration, not the specification |
 | Token values, APIs, and executable behavior | Product code and tests |
 | Actual interactive examples | The existing component-fixture infrastructure |
 | Layout, playback controls, and explanatory diagram mechanics | The external viewer repository, outside product documentation contributions |
@@ -24,6 +25,8 @@ For intentional guidance work, use the [design-system skill](../SKILL.md) (`/des
 Keep component specifications beside their implementation and shared foundations and patterns in their respective directories. Discovery derives kinds and readiness from their front matter.
 
 A viewer consumes product-owned guidance and metadata; it does not supply their source of truth. Product documentation must be usable without installing or modifying a viewer.
+
+Agents read these files directly through ordinary repository search. Rich browsing is an optional consumer: it combines the same Markdown with source-derived references, diagrams, and real fixtures. Adding prose needs no viewer registration; adding or changing a visualization belongs in the viewer and must preserve the document's explanations. Compatibility with older checkouts and viewer installation belong to the consumer, not to extra product metadata or sidecar files.
 
 Existing document boundaries still apply. For example, a feature's state-ownership specification should not acquire row-styling instructions if its change policy excludes them. Add a separate focused document only when there is a real missing body of guidance.
 
@@ -47,17 +50,18 @@ General guidance and captions must remain useful if sample content changes. Expl
 - Use `<subject>.design.md` for authored design specifications, with a descriptive lowercase kebab-case name: `button.design.md`, `input-box.design.md`, `count-badge.design.md`, `motion.design.md`, and `typography.design.md`. Components stay beside their code; shared foundations and patterns live in their respective directories under `.github/skills/design-system/`.
 - Keep the repository README and the design-system skill as entry points. Instructions, skills, and authored example explanations retain their existing formats rather than acquiring a design-spec suffix.
 - Derive shared topic identity from its stable filename unless a documented compatibility requirement needs an explicit `id`. Do not encode display order, renderer implementation, dates, or draft status in IDs.
-- Put readiness, search aliases, and optional editorial order in the specification's front matter.
+- Put readiness and search aliases in the specification's front matter.
 - Group authored content by subject, not by the agent or task that produced it.
 - Use ordinary Markdown for prose and the specification's front matter for structured choices that cannot be derived from source. Do not hide application code or serialized HTML inside metadata.
 - Use sentence-case headings that describe the reader's task or decision.
+- Ordinary headings supply fragment links automatically; do not add HTML anchors. Update inbound links when renaming a heading. Front matter `aliases` are search names, not section redirects; viewer-specific compatibility mappings belong in the viewer.
 - Do not create placeholder files for topics that have no authored content.
 
 ### Change guidance with its owner
 
 Explain when to use a component or pattern, the mistakes to avoid, accessibility obligations, and any scoped exceptions that the API alone cannot communicate. Link to implemented values and signatures rather than copying them. Existing repository requirements remain authoritative; a filename does not promote draft or local guidance into a universal rule.
 
-Edit the owning Markdown once and review it with the relevant component or foundation maintainers. A prose edit should not require a viewer change. Update front matter or anchors only when the chapter's selected sections change. Keep agent procedures and decisive instruction rules at their existing entry points, with links to the design specification; do not thin a skill merely to regularize filenames.
+Edit the owning Markdown once and review it with the relevant component or foundation maintainers. A prose edit should not require a viewer change. Update the viewer configuration when a heading it binds is renamed or removed. Keep agent procedures and decisive instruction rules at their existing entry points, with links to the design specification; do not thin a skill merely to regularize filenames.
 
 When renaming a specification, update inbound Markdown links, `$text` file references, and affected source tests together. Keep topic and example IDs stable. Do not keep path aliases or a second editable copy at the old location; repository links are the compatibility contract. Consumer-specific adaptations belong in the consuming project.
 
@@ -71,7 +75,7 @@ Read [component bindings](visual-topic-authoring.md#component-bindings) only whe
 
 ## Optional presentation
 
-A useful specification needs no `presentation`, `specimens`, or renderer-specific anchors. Use [visual topic authoring](visual-topic-authoring.md) only for intentional visual teaching or [renderer composition](visual-topic-authoring.md#optional-renderer-composition) changes.
+A useful specification needs no viewer metadata or anchors. Use [visual topic authoring](visual-topic-authoring.md) only for intentional visual teaching or [renderer composition](visual-topic-authoring.md#optional-renderer-composition) changes.
 
 ## Preserve evidence boundaries
 
@@ -94,9 +98,9 @@ When adding an interactive example, reuse the real component and its existing fi
 ## Verify the change
 
 1. Check the owning source and its guidance for consistency.
-2. Check links, anchors, and referenced source sections.
+2. Check links and referenced source sections.
 3. When metadata, placement, or source bindings change, run `node .github/skills/design-system/scripts/validate.mts`. Use `--list` only when a specification inventory helps.
-4. Read the Markdown to confirm its decisions and examples remain understandable without a viewer.
+4. Read the Markdown to confirm its decisions and examples remain understandable without a viewer. When checking an optional presentation, confirm that unbound guidance and nested explanations remain readable, not just its bound illustrations.
 5. If an interactive example changed, use its existing fixture checks, including keyboard and reduced-motion behavior where relevant.
 
 External viewer checks are optional and separate. Do not use a successful screenshot or an extracted value as proof of product-wide adherence.

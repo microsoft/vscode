@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -24,7 +25,7 @@ import { discoveredSessionProject } from '../../../../chat/browser/remoteAgentHo
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ChatInteractivity, DEFAULT_CHAT_CAPABILITIES, IChat, ISession, ISessionCapabilities, ISessionWorkspace, SessionRemoteConnectionFailureReason, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsManagement.js';
-import { IChatMovedEvent, ISessionChangeEvent, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChangeEvent, ISessionCreationTarget, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import { BaseAgentHostSessionsProvider } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CloudSandboxSessionsProvider } from './cloudSandboxSessionsProvider.js';
 import { RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
@@ -71,7 +72,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 				: status === ProtocolSessionStatus.Error ? SessionStatus.Error : SessionStatus.Completed;
 	});
 	const workspace = property(session => session.workspace, reader =>
-		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, undefined, Codicon.cloudCompact));
+		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, Codicon.cloudCompact));
 	const isRead = property(session => session.isRead, reader => read.read(reader));
 	const isArchived = derived(reader => summary.read(reader).isArchived === true);
 	const modelId = property(session => session.modelId, () => undefined);
@@ -270,6 +271,15 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 	getNewSessionTarget(resource: URI) {
 		const task = this._tasks.get(resource.path.slice(1))?.summary.get();
 		return task?.repoName ? CloudSandboxSessionsProvider.creationTarget(task.repoName, isWeb) : undefined;
+	}
+
+	getRecentSessionTargets(): readonly ISessionCreationTarget[] {
+		const repositories = [...this._tasks.values()]
+			.filter(({ session }) => !session.isArchived.get() && !session.isQuickChat?.get())
+			.sort((a, b) => b.session.updatedAt.get().getTime() - a.session.updatedAt.get().getTime())
+			.map(({ summary }) => summary.get().repoName)
+			.filter((repo): repo is string => !!repo);
+		return distinct(repositories, repo => repo.toLowerCase()).map(repo => CloudSandboxSessionsProvider.creationTarget(repo, isWeb));
 	}
 
 	setTasks(tasks: readonly ICloudSandboxTask[], announce = true): void {

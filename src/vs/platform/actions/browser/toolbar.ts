@@ -338,6 +338,9 @@ export interface IToolBarRenderOptions {
 
 export interface IMenuWorkbenchToolBarOptions extends IWorkbenchToolBarOptions {
 
+	/** When rendering the menu, applies a separator class based on the visible action immediately after it. */
+	getSeparatorClassName?: (nextAction: IAction) => string | undefined;
+
 	/**
 	 * Optional options to configure how the toolbar renderes items.
 	 */
@@ -368,7 +371,9 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	private readonly _menu: IMenu;
 	private readonly _menuOptions: IMenuActionOptions | undefined;
 	private readonly _toolbarOptions: IToolBarRenderOptions | undefined;
+	private readonly _getSeparatorClassName: IMenuWorkbenchToolBarOptions['getSeparatorClassName'];
 	private readonly _container: HTMLElement;
+	private readonly _resetMenu: MenuId | undefined;
 
 	constructor(
 		container: HTMLElement,
@@ -402,6 +407,8 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 		this._container = container;
 		this._menuOptions = options?.menuOptions;
 		this._toolbarOptions = options?.toolbarOptions;
+		this._getSeparatorClassName = options?.getSeparatorClassName;
+		this._resetMenu = { resetMenu: menuId, ...options }.resetMenu;
 
 		// update logic
 		this._menu = this._store.add(menuService.createMenu(menuId, contextKeyService, { emitEventsForSubmenuChanges: true, eventDebounceDelay: options?.eventDebounceDelay }));
@@ -420,14 +427,35 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	}
 
 	private _updateToolbar(): void {
+		const inlinedMenuIds: MenuId[] = [];
+		const shouldInlineSubmenu = this._toolbarOptions?.shouldInlineSubmenu;
 		const { primary, secondary } = getActionBarActions(
 			this._menu.getActions(this._menuOptions),
 			this._toolbarOptions?.primaryGroup,
-			this._toolbarOptions?.shouldInlineSubmenu,
+			shouldInlineSubmenu && ((action, group, groupSize) => {
+				const inline = shouldInlineSubmenu(action, group, groupSize);
+				if (inline && action instanceof SubmenuItemAction) {
+					inlinedMenuIds.push(action.item.submenu);
+				}
+				return inline;
+			}),
 			this._toolbarOptions?.useSeparatorsInPrimaryActions
 		);
 		this._container.classList.toggle('has-no-actions', primary.length === 0 && secondary.length === 0);
-		super.setActions(primary, secondary);
+		// Inlined items store their hidden state under their submenu, so Reset Menu resets those submenus too
+		super.setActions(primary, secondary, this._resetMenu && inlinedMenuIds.length ? [this._resetMenu, ...inlinedMenuIds] : undefined);
+		if (this._getSeparatorClassName) {
+			const length = this.getItemsLength();
+			for (let i = 0; i < length - 1; i++) {
+				if (this.getItemAction(i)?.id === Separator.ID) {
+					const nextAction = this.getItemAction(i + 1);
+					const className = nextAction && this._getSeparatorClassName(nextAction);
+					if (className) {
+						this.getItemElement(i)?.classList.add(className);
+					}
+				}
+			}
+		}
 	}
 
 	/**

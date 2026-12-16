@@ -5,12 +5,14 @@
 
 .monaco-workbench {
 	--chat-input-control-height: 22px;
+	/* Content height of reference pills, such as attachments and rich links. */
+	--chat-pill-height: 18px;
 }
 
 .interactive-session {
 	display: flex;
 	flex-direction: column;
-	max-width: 950px;
+	max-width: var(--chat-max-content-width, 950px);
 	height: 100%;
 	margin: auto;
 	position: relative;
@@ -75,6 +77,7 @@
 
 .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-tree-sticky-container .monaco-tree-sticky-row:hover {
 	background-color: var(--vscode-chat-list-background) !important;
+	background-image: none;
 }
 
 .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-tree-sticky-container .monaco-tree-sticky-row {
@@ -743,7 +746,8 @@
 }
 
 .interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) {
-	.codicon {
+	/* Rich-link pills size their own icons. */
+	.codicon:where(:not(.chat-rich-link *)) {
 		font-size: inherit;
 	}
 
@@ -804,7 +808,7 @@
 	border-bottom: none;
 }
 
-.interactive-item-container .value .rendered-markdown a,
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)),
 .interactive-item-container .value .interactive-session-followups {
 	color: var(--vscode-textLink-foreground);
 }
@@ -817,8 +821,8 @@
 	user-select: text;
 }
 
-.interactive-item-container .value .rendered-markdown a:hover,
-.interactive-item-container .value .rendered-markdown a:active {
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)):hover,
+.interactive-item-container .value .rendered-markdown a:where(:not(.chat-rich-link)):active {
 	color: var(--vscode-textLink-activeForeground);
 }
 
@@ -891,8 +895,8 @@
 	margin: 1.5em 0 0.875em 0;
 }
 
-/* Inline text icons align to the baseline; activity-gutter icons own their positioning. */
-.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) .codicon:where(:not(.chat-tool-call-icon)) {
+/* Inline text icons align to the baseline; activity-gutter icons and rich-link pills own their positioning. */
+.interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) .codicon:where(:not(.chat-tool-call-icon, .chat-rich-link *)) {
 	position: relative;
 	top: 2px;
 }
@@ -2364,9 +2368,77 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	max-width: 100%;
 }
 
-.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only) .codicon,
-.monaco-workbench .interactive-session .chat-input-toolbars .action-label .codicon {
+.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only, .chat-send-button) .codicon,
+.monaco-workbench .interactive-session .chat-input-toolbars .action-label:not(:where(.chat-send-button .action-label)) .codicon {
 	color: var(--vscode-icon-foreground) !important;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled) {
+	background-color: var(--vscode-button-background);
+
+	&:is(:hover, .hovered, :focus-within) {
+		background-color: var(--vscode-button-hoverBackground);
+	}
+
+	.action-label {
+		background: transparent;
+		color: var(--vscode-button-foreground);
+	}
+
+	.action-label .codicon {
+		color: var(--vscode-button-foreground);
+	}
+
+	> .action-container.chat-submit-button.labeled {
+		background-color: transparent;
+	}
+
+	> .dropdown-action-container {
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-button-separator, transparent);
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+
+	.action-label {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+		margin-left: 0;
+		padding: 0;
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	width: var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button.disabled {
+	background-color: transparent;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container.disabled .action-label {
+	opacity: 0.4;
+	pointer-events: none;
 }
 
 .monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item.disabled .codicon,
@@ -2626,16 +2698,21 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	padding: 8px 0 0 0
 }
 
+/* Reference pills, such as attachments and rich links, share one border. */
+.interactive-session .chat-attached-context .chat-attached-context-attachment,
+.chat-rich-link {
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-input-background, transparent));
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment {
 	display: flex;
 	overflow: hidden;
 	font-size: var(--vscode-fontSize-label2);
-	padding: 0 4px 0 0;
-	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-input-background, transparent));
+	padding-inline-end: var(--vscode-spacing-size40);
 	border-radius: var(--vscode-cornerRadius-small);
-	height: 18px;
+	height: var(--chat-pill-height);
 	/* Centers the label in the pill rather than in the line height of its surroundings, such as the text of a request. */
-	line-height: 18px;
+	line-height: var(--chat-pill-height);
 	max-width: 100%;
 	width: fit-content;
 }
@@ -2701,27 +2778,22 @@ have to be updated for changes to the rules above, or to support more deeply nes
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label-container {
 	display: flex;
 
+	.monaco-icon-name-container {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+
+		.codicon {
+			line-height: inherit;
+			vertical-align: top;
+		}
+	}
+
 	.monaco-icon-suffix-container {
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-}
-
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label-container .monaco-highlighted-label {
-	display: inline-flex;
-	align-items: center;
-	overflow: hidden;
-	white-space: nowrap;
-	text-overflow: ellipsis;
-	text-decoration: inherit;
-}
-
-/*
- * The pills of the issues and pull requests of a repository differ only by their number. A pill that is
- * shortened to fit shortens the repository and keeps the number, which is the suffix of its label.
- */
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-icon-name-container {
-	min-width: 0;
 }
 
 /* The number is not clipped at its box either, which would dim the edge of its first character. */
@@ -2735,21 +2807,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	color: inherit;
 }
 
-/* A block shows an ellipsis for the part of the repository that is cut off, which a flex container does not. */
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-highlighted-label {
-	display: block;
-}
-
-/* The icon of the label takes the height of its line, which centers it as the flex container did. */
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.github-reference .monaco-highlighted-label .codicon {
-	line-height: inherit;
-	vertical-align: top;
-}
-
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .monaco-button.codicon.codicon-close-compact,
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button.codicon.codicon-close-compact,
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .monaco-button.codicon.codicon-add-compact,
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button.codicon.codicon-add-compact {
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button:is(.chat-attachment-action, .codicon-close-compact, .codicon-add-compact) {
 	color: var(--vscode-descriptionForeground);
 	cursor: pointer;
 }
@@ -2758,16 +2816,56 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	display: none;
 }
 
-/* An image in the input ends with a Mark Up button, which mirrors the remove button that starts the pill. */
-.interactive-session .chat-attached-context .chat-attached-context-attachment.can-mark-up {
-	padding-right: 0;
+.interactive-session .chat-attached-context .chat-session-link-attachment-status:not([hidden]) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 var(--vscode-codiconFontSize);
+
+	& > .codicon {
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
 }
 
-.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-button.chat-attached-context-mark-up-button {
-	order: 1;
-	padding-left: var(--vscode-spacing-size40);
-	padding-right: var(--vscode-spacing-size40);
-	color: var(--vscode-descriptionForeground);
+.interactive-session .chat-attached-context .chat-attached-context-attachment > .chat-session-link-attachment-status {
+	margin-inline-start: var(--vscode-spacing-size20);
+}
+
+.interactive-session .chat-attached-context .chat-attachment-has-actions {
+	padding-inline: var(--vscode-spacing-size20);
+
+	& > .chat-attachment-actions {
+		display: flex;
+		order: 1;
+		flex-shrink: 0;
+		align-self: stretch;
+		gap: var(--vscode-spacing-size20);
+		padding-block: var(--vscode-spacing-size20);
+		margin-inline-start: var(--vscode-spacing-size20);
+	}
+
+	& > .chat-attachment-actions > .chat-attachment-action {
+		display: none;
+		width: var(--vscode-spacing-size160);
+		height: auto;
+		margin: 0;
+		padding: 0;
+		justify-content: center;
+		border-radius: var(--vscode-cornerRadius-xSmall);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+
+	&.chat-attachment-show-actions {
+		width: var(--chat-attachment-width);
+
+		& > .chat-attachment-actions > .chat-attachment-action {
+			display: flex;
+		}
+
+		& > .chat-attachment-actions > .chat-session-link-attachment-status {
+			display: none;
+		}
+	}
 }
 
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label .codicon {
@@ -4728,6 +4826,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 
 	.interactive-item-container.interactive-request .value > .rendered-markdown p {
 		width: fit-content;
+		max-width: 100%;
 	}
 
 	.interactive-item-container.interactive-request .chat-request-timestamp {
@@ -5673,6 +5772,56 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.scheduled-request .scheduled-request-time > time {
 		transition: none;
 	}
+}
+
+.interactive-item-container.suggested-request {
+	.value > .rendered-markdown {
+		border: 1px dashed var(--vscode-focusBorder);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.suggested-request-header {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+
+	.suggested-request-actions {
+		margin-inline-start: auto;
+	}
+
+	.suggested-request-warning {
+		color: var(--vscode-editorWarning-foreground);
+		font-size: 12px;
+	}
+
+	.suggested-request-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+}
+
+.interactive-item-container.suggested-request .suggested-request-header > .codicon-sparkle,
+.interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
+	color: var(--vscode-focusBorder);
+	font-size: 12px;
+}
+
+.interactive-item-container .chat-request-steered-by-assistant {
+	align-self: flex-end;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	margin-block-end: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	font-size: var(--vscode-fontSize-label2);
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The editor's own placeholder yields to ghost text in the empty input, as the placeholder decoration does. */
+.chat-input-ghost-text .editorPlaceholder {
+	visibility: hidden;
 }
 
 /* Outline removal except for HC themes */

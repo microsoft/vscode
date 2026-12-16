@@ -204,6 +204,8 @@
 			.chat-question-list-label-desc {
 				font-weight: var(--vscode-fontWeight-regular);
 				color: var(--vscode-descriptionForeground);
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
 			}
 		}
 
@@ -575,6 +577,11 @@
 		color: var(--vscode-descriptionForeground);
 	}
 
+	.chat-question-summary-question-detail {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
 	.chat-question-summary-prefix {
 		flex-shrink: 0;
 		font-weight: var(--vscode-fontWeight-semiBold);
@@ -696,6 +703,19 @@
 		flex: 1;
 	}
 
+	.chat-question-summary-option-content {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.chat-question-summary-option-description {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		color: var(--vscode-descriptionForeground);
+	}
+
 	.chat-question-summary-option-selected {
 		display: flex;
 		flex-shrink: 0;
@@ -757,4 +777,16 @@
 /* lets the primary button's text label take the swap animation's transform */
 .interactive-session .chat-question-carousel-container .chat-question-submit-button-content {
 	display: inline-block;
+}
+
+.interactive-session .chat-question-carousel-container .chat-question-list-item.chat-question-list-item-suggested {
+	outline: 1px dashed var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.interactive-session .chat-question-carousel-container .chat-question-list-item .chat-question-suggested-marker {
+	color: var(--vscode-focusBorder);
+	margin-left: 4px;
+	font-size: 12px;
+	flex-shrink: 0;
 }

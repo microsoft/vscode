@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
+import { Event } from '../../../base/common/event.js';
 import { disposableTimeout, SequencerByKey } from '../../../base/common/async.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../base/common/objects.js';
 import { Iterable } from '../../../base/common/iterator.js';
-import { autorun, type IReader } from '../../../base/common/observable.js';
+import { autorun, derived, observableFromEvent, observableValue, type IObservable, type IReader } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
@@ -28,6 +29,7 @@ import { AUTOMATION_CATALOG_URI, type AutomationState, type ErrorInfo, type Mess
 import { automationReducer } from '../common/state/sessionReducers.js';
 import type { AutomationCapabilities } from '../common/state/protocol/common/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
+import type { AutomationOperationPrecondition } from '../common/agentService.js';
 import { AutomationMisfirePolicy, AutomationOperation, AutomationTargetKind, AutomationTriggerKind, type AutomationDefinition, type AutomationEntry, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { AutomationRunOriginKind, AutomationRunStatus, type AutomationRunLifecycle, type AutomationRunOrigin, type AutomationRunState, type AutomationRunSummary } from '../common/state/protocol/channels-automation-run/state.js';
 import { MessageKind, PendingMessageKind } from '../common/state/protocol/channels-chat/state.js';
@@ -35,7 +37,7 @@ import { IAgentHostStateManager, type AgentHostStateManager } from './agentHostS
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
 import { nextAutomationCronOccurrence, validateAutomationCron } from '../common/automationCron.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../common/automationRequest.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
@@ -46,7 +48,7 @@ import { AuthenticateTargetKind } from '../common/state/sessionProtocol.js';
 import { getMcpServerCustomizations } from './shared/mcpCustomizationController.js';
 import { McpServerStatus, type AutomationSessionOrigin, type McpAuthRequirement } from '../common/state/protocol/channels-session/state.js';
 import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExtensionProtocol.js';
-import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
+import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, usesAgentHostRelayWorkspaceGrants, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostRelayWorkspaceGrants, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
 import { readMcpServerConnectorName } from '../common/meta/mcpCustomizationMeta.js';
 
 const STORAGE_KEY = 'automations';
@@ -135,13 +137,13 @@ export interface IAgentHostAutomationService {
 	readonly capabilities: AutomationCapabilities | undefined;
 	readonly isAvailable: boolean;
 	handleCreate(action: AutomationCreateRequestedAction, clientId?: string): Promise<void>;
-	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void>;
-	handleRemove(action: AutomationRemovedAction): Promise<void>;
-	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]>;
+	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void>;
+	handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void>;
+	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]>;
 	acknowledgeAutomationDeletion(requestId: string): Promise<void>;
 	handleCancel(resource: string, action: AutomationRunCancelRequestedAction): Promise<void>;
 	listTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
-	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
+	runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 	handleConfigurationChanged(): Promise<void>;
 	handleAgentsChanged(): void;
@@ -188,6 +190,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private readonly _customizations: AgentHostAutomationCustomizations;
 	private readonly _startup: Promise<void>;
 	private readonly _mcpAuthenticationChallenges = new Map<string, Map<string, Set<string>>>();
+	private readonly _hasScheduledWork = observableValue<boolean>(this, false);
+
+	/** Whether persisted scheduled work should keep the host alive under the background opt-in, independently of execution readiness. */
+	readonly hasScheduledWork: IObservable<boolean>;
 
 	constructor(
 		private readonly _execution: IAgentHostAutomationExecution,
@@ -204,6 +210,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		@IAgentHostSystemWakeService private readonly _systemWake: IAgentHostSystemWakeService,
 	) {
 		super();
+		const canHoldScheduledWork = observableFromEvent(this,
+			Event.filter(this._stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.RootConfigChanged && !envelope.rejectionReason),
+			() => this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true);
+		this.hasScheduledWork = derived(reader => this._hasScheduledWork.read(reader) && canHoldScheduledWork.read(reader));
 		this._customizations = new AgentHostAutomationCustomizations(pluginManager.hostPluginsPath, fileService, this._logService, environmentService.userHome);
 		this._register(toDisposable(() => this._mcpAuthenticationChallenges.clear()));
 		const stored = this._load();
@@ -230,6 +240,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(stored.catalog._meta ? { _meta: stored.catalog._meta } : {}),
 		} : undefined;
 		this._manualRunRequests = new Map(stored?.manualRunRequests?.map(request => [request.requestId, request]));
+		this._hasScheduledWork.set(hasScheduledWork(this._catalog, this._runs), undefined);
 		if (this._catalog) {
 			this._stateManager.setAutomationCatalogState(this._catalog);
 		}
@@ -389,6 +400,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			],
 			createdAt: timestamp,
 			modifiedAt: timestamp,
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(undefined) } : {}),
 		}, new Date(timestamp)));
 		const next = automationReducer(catalog, { type: ActionType.AutomationSet, automation }, this._log);
 		await this._persist(next, this._runs, this._manualRunRequests);
@@ -398,16 +410,17 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		this._scheduleNext();
 	}
 
-	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
-		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId)));
+	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void> {
+		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId, precondition)));
 	}
 
-	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
+	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<void> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === action.resource);
 		if (!existing) {
 			throw new Error(`Automation not found: ${action.resource}`);
 		}
+		await precondition?.(existing, []);
 		this._requireOperation(existing, AutomationOperation.Update);
 		const oneTimeRun = getAgentHostOneTimeRun(existing);
 		if (oneTimeRun) {
@@ -422,6 +435,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...existing,
 			definition,
 			modifiedAt: new Date(Math.max(Date.now(), Date.parse(existing.modifiedAt) + 1)).toISOString(),
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(existing._meta) } : {}),
 		};
 		if (!equals(getAgentHostScheduledChat(existing.definition), getAgentHostScheduledChat(automation.definition))) {
 			throw new Error('An automation cannot change its scheduled-chat purpose or existing conversation target.');
@@ -470,12 +484,12 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	async handleRemove(action: AutomationRemovedAction): Promise<void> {
-		await this.deleteAutomation(action.resource, true);
+	async handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void> {
+		await this.deleteAutomation(action.resource, true, [], undefined, precondition);
 	}
 
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string): Promise<readonly string[]> {
-		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId));
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId, precondition));
 		await this._enqueueMutation(() => this._customizations.collectGarbage(this._requireCatalog().entries));
 		return prepared ?? this._runHistoryDeletion(resource);
 	}
@@ -491,7 +505,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		});
 	}
 
-	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined): Promise<readonly string[] | undefined> {
+	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<readonly string[] | undefined> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === resource);
 		if (!existing) {
@@ -517,6 +531,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			if (requestId) {
 				requestIds.add(requestId);
 			}
+			await precondition?.(existing, [...sessions.keys()]);
 			if (sessions.size !== current.sessions.length || requestIds.size !== this._historyDeletionRequestIds(current).length) {
 				const deletions = new Map(this._historyDeletions);
 				const { requestId: _legacyRequestId, ...stored } = current;
@@ -532,8 +547,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 		const automation = this._historyOwner(existing, deleteHistory ? 'deleting' : 'retained');
 		const deletions = new Map(this._historyDeletions);
+		const sessions = new Map<string, { session: string; provider?: string }>();
 		if (deleteHistory) {
-			const sessions = new Map<string, { session: string; provider?: string }>();
 			for (const run of getAgentHostScheduledChat(existing.definition)?.conversation ? [] : runs) {
 				for (const session of new Set([...run.sessions, ...(run.primarySession ? [run.primarySession] : [])])) {
 					sessions.set(session, { session, provider: this._runProviders.get(run.resource) });
@@ -544,6 +559,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					sessions.set(session.toString(), { session: session.toString() });
 				}
 			}
+		}
+		await precondition?.(existing, [...sessions.keys()]);
+		if (deleteHistory) {
 			deletions.set(resource, {
 				automation: resource,
 				...(requestId ? { requestIds: [requestId] } : {}),
@@ -764,8 +782,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return { items: [] };
 	}
 
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
-		const created = await this._enqueueMutation(() => this._createManualRun(params));
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		const created = await this._enqueueMutation(() => this._createManualRun(params, precondition));
 		if (created.definition) {
 			void this._startRun(created.run, created.definition);
 		}
@@ -875,6 +893,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(historyDeletionReceipts.size > 0 ? { historyDeletionReceipts: [...historyDeletionReceipts.values()] } : {}),
 			...(sessionShapes.size > 0 ? { sessionShapes: Object.fromEntries(sessionShapes) } : {}),
 		});
+		this._hasScheduledWork.set(hasScheduledWork(catalog, runs), undefined);
 		this._runProviders = nextRunProviders;
 		this._sessionShapes = sessionShapes;
 		this._sessionCreations = new Map(sessionCreations);
@@ -1138,7 +1157,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	private async _createManualRun(params: RunAutomationParams): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
+	private async _createManualRun(params: RunAutomationParams, precondition: AutomationOperationPrecondition | undefined): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
 		const catalog = this._requireAvailableCatalog();
 		if (params.requestId.trim().length === 0) {
 			throw new Error('Automation run requestId must not be empty.');
@@ -1159,6 +1178,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		if (!automation) {
 			throw new Error(`Automation not found: ${params.automation}`);
 		}
+		await precondition?.(automation, []);
 		this._requireOperation(automation, AutomationOperation.Run);
 		const oneTimeRun = getAgentHostOneTimeRun(automation);
 		if (oneTimeRun) {
@@ -1226,6 +1246,13 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				throw new Error(`Automation not found: ${initialRun.automation}`);
 			}
 			definition = entry.definition;
+			// A relay client's grants still bound its schedules; manual runs were checked when requested.
+			if (initialRun.origin.kind !== AutomationRunOriginKind.Manual && usesAgentHostRelayWorkspaceGrants(entry)) {
+				const rejection = await this._clientConnections.getRelayAutomationRejection(definition);
+				if (rejection) {
+					throw new Error(`Scheduled run was not started: ${rejection}`);
+				}
+			}
 			const conversation = getAgentHostScheduledChat(definition)?.conversation;
 			if (conversation) {
 				if (!this._execution.supportsExistingConversation || !this._execution.prepareConversation) {
@@ -2164,6 +2191,15 @@ function withRunWindow(automation: AutomationEntry, allRuns: ReadonlyMap<string,
 		runs,
 		runsNextCursor: terminal.length > terminalLimit ? String(terminalLimit) : undefined,
 	};
+}
+
+/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps any admitted run until it finishes. */
+function hasScheduledWork(catalog: AutomationState | undefined, runs: ReadonlyMap<string, AutomationRunState>): boolean {
+	return !!catalog && (catalog.entries.some(automation => automation.definition.enabled
+		&& automation.operations.includes(AutomationOperation.Run)
+		&& automation.nextRunAt !== undefined
+		&& !isAutomationDisabledByCondition(automation, Date.parse(automation.nextRunAt)))
+		|| Iterable.some(runs.values(), run => !isTerminalLifecycle(run.lifecycle)));
 }
 
 function isTerminalLifecycle(lifecycle: AutomationRunLifecycle): lifecycle is Extract<AutomationRunLifecycle, { status: AutomationRunStatus.Completed | AutomationRunStatus.Failed | AutomationRunStatus.Cancelled }> {

@@ -51,6 +51,7 @@ class TestSettingRenderer extends AbstractSettingRenderer {
 					updateWorkspaceTrust() { },
 					updateSyncIgnored() { },
 					updateDefaultOverrideIndicator() { },
+					updateManagedDefaultIndicator() { },
 					updatePreviewIndicator() { },
 					updateAdvancedIndicator() { },
 				})
@@ -106,7 +107,7 @@ function createSettingElement(deprecationMessageSeverity: 'warning' | 'info'): S
 		new TestConfigurationService() as unknown as never,
 		false,
 		new class extends mock<IExperimentalSettingsService>() { override hasAssignment() { return false; } }(),
-		new class extends mock<IManagedSettingsPresentationService>() { override getValue() { return undefined; } }(),
+		new class extends mock<IManagedSettingsPresentationService>() { override getValue() { return undefined; } override getDefaultDescription() { return undefined; } }(),
 	);
 	element.inspectSelf = () => { };
 	return element;

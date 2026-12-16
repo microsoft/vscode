@@ -11,7 +11,7 @@ import { createDecorator } from '../../../instantiation/common/instantiation.js'
 import { ILogService } from '../../../log/common/log.js';
 import { CopilotApiError, ICopilotApiService } from '../shared/copilotApiService.js';
 import { buildForwardedChatError, encodeForwardedChatError } from '../shared/proxyChatError.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
+import type { JsonValue } from './protocol/generated/codexProtocol.js';
 import {
 	ILoopbackProxyHandle,
 	ILoopbackProxyRuntime,

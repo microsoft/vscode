@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { areNodesEqual } from '../util/previewNodeEquality';
 
 suite('markdown.previewNodeEquality', () => {

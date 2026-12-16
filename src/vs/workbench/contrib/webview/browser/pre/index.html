@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-97WXP4i2DCe9NvOvmdswZ6mW9H6FFmvxaldj0ljQcrs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-oEcqbZP+dKu4tos++MnToUo7/+xDtjdKLmde2eOmVhA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -211,9 +211,11 @@
 			}
 			::highlight(find-highlight) {
 				background-color: var(--vscode-editor-findMatchHighlightBackground);
+				color: var(--vscode-editor-findMatchHighlightForeground);
 			}
 			::highlight(current-find-highlight) {
 				background-color: var(--vscode-editor-findMatchBackground);
+				color: var(--vscode-editor-findMatchForeground);
 			}
 		}`;
 
@@ -782,18 +784,24 @@
 		let isHandlingScroll = false;
 
 		/**
-		 * @param {WheelEvent} event
+		 * @param {WheelEvent & { wheelDelta?: number; wheelDeltaX?: number; wheelDeltaY?: number }} event
 		 */
 		const handleWheel = (event) => {
 			if (isHandlingScroll) {
 				return;
 			}
 
+			// The legacy wheel deltas are in ticks of 120, which the host prefers over the pixel deltas, as for its own wheel events
 			hostMessaging.postMessage('did-scroll-wheel', {
+				shiftKey: event.shiftKey,
+				altKey: event.altKey,
 				deltaMode: event.deltaMode,
 				deltaX: event.deltaX,
 				deltaY: event.deltaY,
 				deltaZ: event.deltaZ,
+				wheelDelta: event.wheelDelta,
+				wheelDeltaX: event.wheelDeltaX,
+				wheelDeltaY: event.wheelDeltaY,
 				detail: event.detail,
 				type: event.type
 			});

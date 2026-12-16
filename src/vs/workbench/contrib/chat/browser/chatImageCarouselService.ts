@@ -16,6 +16,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IImageCarouselMarkUp } from '../../imageCarousel/browser/imageCarouselTypes.js';
+import { OPEN_IMAGE_CAROUSEL_COMMAND_ID } from '../../imageCarousel/browser/imageCarouselCommand.js';
 import type { IChatRequestVariableEntry } from '../common/attachments/chatVariableEntries.js';
 import { extractImagesFromChatRequest, extractImagesFromChatResponse, extractImagesFromChatVariables, getChatImageResourceComparisonKey, IChatExtractedImage } from '../common/chatImageExtraction.js';
 import { IChatSessionsService } from '../common/chatSessionsService.js';
@@ -312,8 +313,6 @@ export function buildSingleImageArgs(resource: URI, data: Uint8Array): ICarousel
 
 //#endregion
 
-const CAROUSEL_COMMAND = 'workbench.action.chat.openImageInCarousel';
-
 export class ChatImageCarouselService implements IChatImageCarouselService {
 
 	declare readonly _serviceBrand: undefined;
@@ -362,7 +361,7 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 		}
 
 		const args = buildCollectionArgs(sections, clickedGlobalIndex, options?.sessionResource ?? widget?.viewModel?.sessionResource ?? resource);
-		await this.commandService.executeCommand(CAROUSEL_COMMAND, args);
+		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args);
 	}
 
 	private async openSingleImage(resource: URI, data?: Uint8Array): Promise<void> {
@@ -372,7 +371,7 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 		}
 
 		const args = buildSingleImageArgs(resource, data);
-		await this.commandService.executeCommand(CAROUSEL_COMMAND, args);
+		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args);
 	}
 
 	/** Lets the user mark up the images of the input, which belong to the given attachments. */

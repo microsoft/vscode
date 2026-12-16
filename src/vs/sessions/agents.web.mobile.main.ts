@@ -187,6 +187,7 @@ import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js
 
 // Chat
 import '../workbench/contrib/chat/browser/chat.shared.contribution.js';
+import '../workbench/contrib/chat/browser/sessionObserver/sessionObserver.contribution.js';
 import '../workbench/contrib/mcp/browser/mcp.contribution.js';
 import '../workbench/contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import '../workbench/contrib/chat/browser/contextContrib/chatContext.contribution.js';
@@ -213,7 +214,6 @@ import '../workbench/contrib/inlineCompletions/browser/renameSymbolTrackerServic
 import '../workbench/contrib/onboarding/browser/onboarding.contribution.js';
 
 // Source control services (session changes are computed against git)
-import '../workbench/contrib/git/browser/git.contributions.js';
 import '../workbench/contrib/scm/browser/scm.service.contribution.js';
 
 // Links
@@ -278,12 +278,14 @@ import './contrib/aquarium/browser/aquarium.contribution.js';
 // Sessions list
 import './contrib/sessions/browser/sessions.contribution.js';
 
-// Coupling debt: sessions.contribution.ts registers the automations custom view,
-// whose contribution takes IAutomationService in its constructor.
+// Phone Automations uses the same provider catalogue and commands as the regular entry.
 import './contrib/automations/browser/automations.contribution.js';
 
 // Changes
 import './contrib/changes/browser/changes.contribution.js';
+
+// Next Action Prediction notifications open their session here
+import './contrib/sessionObserver/browser/sessionObserver.contribution.js';
 
 // Session file system provider (needed to read files for diffs)
 import './contrib/fileTreeView/browser/fileTreeView.contribution.js';

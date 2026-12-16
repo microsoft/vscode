@@ -192,10 +192,12 @@ suite('CanvasService', () => {
 		const model = upcastPartial<IBrowserViewModel>({ onWillDispose: Event.None, dispose: () => { } });
 		const observed: IBrowserViewModel[] = [];
 		let created = 0;
+		const colorSchemes: (string | undefined)[] = [];
 		const harness = createHarness({
 			browserService: upcastPartial<IBrowserViewWorkbenchService>({
-				createExternalBrowserView: async (_url, _source, _owner, onCreated) => {
+				createExternalBrowserView: async (_url, _source, _owner, onCreated, colorScheme) => {
 					created++;
+					colorSchemes.push(colorScheme);
 					await creation.p;
 					onCreated?.(model);
 					return loaded.p;
@@ -211,8 +213,8 @@ suite('CanvasService', () => {
 		const hostsAttachedWhileLoading = observed.length;
 		await loaded.complete(model);
 		const resolutions = await Promise.all([first, second]);
-		assert.deepStrictEqual({ created, hostsAttachedWhileLoading, sameModel: resolutions.every(result => result.model === model) }, {
-			created: 1, hostsAttachedWhileLoading: 2, sameModel: true,
+		assert.deepStrictEqual({ created, colorSchemes, hostsAttachedWhileLoading, sameModel: resolutions.every(result => result.model === model) }, {
+			created: 1, colorSchemes: ['theme'], hostsAttachedWhileLoading: 2, sameModel: true,
 		});
 	});
 
