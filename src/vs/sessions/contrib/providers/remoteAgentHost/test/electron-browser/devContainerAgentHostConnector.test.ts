@@ -607,9 +607,9 @@ suite('Dev Container Agent Host Connector', () => {
 		});
 	});
 
-	test('connects and reconnects the relay only while the folder is trusted', async () => {
+	test('connects only while the folder is trusted, also when the relay reconnects or connecting is cancelled meanwhile', async () => {
 		const connects: string[] = [];
-		let trusted = true;
+		let trust: () => Promise<boolean> = async () => true;
 		const service = new class extends mock<IDevContainerAgentHostMainService>() {
 			override readonly onDidOutput = Event.None;
 			override readonly onDidChangeSandboxSupport = Event.None;
@@ -655,7 +655,7 @@ suite('Dev Container Agent Host Connector', () => {
 			assignmentService,
 			new class extends mock<IWorkspaceTrustManagementService>() {
 				override async getUriTrustInfo(uri: URI): Promise<IWorkspaceTrustUriInfo> {
-					return { trusted, uri };
+					return { trusted: await trust(), uri };
 				}
 			}(),
 		));
@@ -666,18 +666,33 @@ suite('Dev Container Agent Host Connector', () => {
 		assert.ok(isClientTransport(first));
 		await first.connect();
 		// For example, in Manage Workspace Trust, while the session stays open.
-		trusted = false;
+		trust = async () => false;
 		const reconnected = store.add(target.transportFactory());
 		assert.ok(isClientTransport(reconnected));
-		const outcome = (error: unknown) => error instanceof NonReconnectableTransportError ? `nonReconnectable: ${error.message}` : String(error);
+		const outcome = (error: unknown) => isCancellationError(error) ? 'cancelled' : error instanceof NonReconnectableTransportError ? `nonReconnectable: ${error.message}` : String(error);
+		const reconnect = await reconnected.connect().then(() => 'connected', outcome);
+		const connect = await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None).then(() => 'connected', outcome);
+		const lookupStarted = new DeferredPromise<void>();
+		const lookup = new DeferredPromise<boolean>();
+		trust = () => {
+			lookupStarted.complete();
+			return lookup.p;
+		};
+		const tokenSource = store.add(new CancellationTokenSource());
+		const cancelling = connector.createConnection(workspaceUri, 'devcontainer:project', tokenSource.token).then(() => 'connected', outcome);
+		await lookupStarted.p;
+		tokenSource.cancel();
+		await lookup.complete(true);
 		assert.deepStrictEqual({
-			reconnect: await reconnected.connect().then(() => 'connected', outcome),
-			connect: await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None).then(() => 'connected', outcome),
-			// Neither starts the container, which could run the host's initializeCommand.
+			reconnect,
+			connect,
+			cancelled: await cancelling,
+			// None of them starts the container, which could run the host's initializeCommand.
 			connects: connects.length,
 		}, {
 			reconnect: 'nonReconnectable: Cannot connect to the Dev Container of \'project\' because its folder is not trusted.',
 			connect: 'nonReconnectable: Cannot connect to the Dev Container of \'project\' because its folder is not trusted.',
+			cancelled: 'cancelled',
 			connects: 1,
 		});
 	});

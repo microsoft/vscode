@@ -905,8 +905,12 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				// Connecting can run the folder's lifecycle commands on its host, e.g., initializeCommand. Checked right before every
 				// connection, including relay reconnects, since the folder's trust can be revoked after its sessions started.
 				// Environments have no folder, they start from a fixed image.
-				if (!environment && !(await this._workspaceTrustManagementService.getUriTrustInfo(workspaceUri)).trusted) {
-					throw new NonReconnectableTransportError(localize('devContainerAgentHost.untrustedFolder', "Cannot connect to the Dev Container of '{0}' because its folder is not trusted.", basename(workspaceUri)));
+				if (!environment) {
+					const trust = this._workspaceTrustManagementService.getUriTrustInfo(workspaceUri);
+					// Cancelling meanwhile must not start the container; relay reconnects outlive the initial connection's token.
+					if (!(await (reconnect ? trust : raceCancellationError(trust, token))).trusted) {
+						throw new NonReconnectableTransportError(localize('devContainerAgentHost.untrustedFolder', "Cannot connect to the Dev Container of '{0}' because its folder is not trusted.", basename(workspaceUri)));
+					}
 				}
 				// Docker is omitted for hosts that predate other engines.
 				const connected = await mainService.connect({ ...config, ...(persistUserState ? { persistUserState } : {}), ...(engine !== 'docker' ? { engine } : {}) });
