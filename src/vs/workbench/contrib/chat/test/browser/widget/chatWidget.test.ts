@@ -3760,6 +3760,22 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual(fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options?.fromInput, options?.metadata]), [['/models', false, undefined], ['Run the tests', true, draft.requestMetadata]]);
 	});
 
+	test('a steer the input no longer holds by the time it sends drops out of the send, not the send', async () => {
+		const fixture = createSubmissionWidget(undefined, 'Run tests now');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing(draft.id);
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		// Next Action Prediction turns off while a handler holds the submission.
+		fixture.chatSubmitRequestHandlerService.tryHandle.callsFake(async () => {
+			drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
+			return { outcome: ChatSubmitRequestOutcome.Continue };
+		});
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual(fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options?.metadata]), [['Run tests now', undefined]]);
+	});
+
 	test('invoking a Unicode prompt attaches its original file URI', async () => {
 		// allow-any-unicode-next-line
 		const name = '龩胤𬭳獫㰜〒６0D狛龫龨截茎疄盷㓝㏄ΩFe佨勵)エ㈱㑺惊龬㈨γ8傐𬨎';

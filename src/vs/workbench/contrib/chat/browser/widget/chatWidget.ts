@@ -4523,7 +4523,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const inputValue = isUserQuery ? this.getInput() : query.query;
 		// A command VS Code runs itself sends nothing to the agent, so it isn't the input's next submit and leaves its takes.
 		const runsHere = isUserQuery && this.parsedInput.parts.some(part => part instanceof ChatRequestSlashCommandPart);
-		const draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
+		let draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
 			: isUserQuery && !runsHere && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource) : undefined;
 		if (options.suggestedRequestId && (!draft || !isEqual(draft.session, this.viewModel.sessionResource) || draft.text !== inputValue)) {
 			return;
@@ -4778,6 +4778,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const modeInfo = resolveEditedRequestSelection(editedModeInfo, this.input.currentModeInfo);
 		const selectedModelRequestOptions = resolveEditedRequestSelection(editedModelRequestOptions, this.getSelectedModelRequestOptions());
 
+		// The input's own send goes out without a steer it no longer holds, as when Next Action Prediction turned off meanwhile.
+		if (draft && !options.suggestedRequestId && this.suggestedRequests?.editingSuggestedRequest(draft.session) !== draft) {
+			draft = undefined;
+		}
 		// A suggested request goes out once, also when the user sends it again while it is on its way, and only while it is
 		// still on offer or in the input: a discard, a withdrawal or another send of it in the meantime stops this one.
 		if (draft && (this._sendingSuggestedRequests?.has(draft.id) || (this.suggestedRequests?.getSuggestedRequest(draft.id) !== draft && this.suggestedRequests?.editingSuggestedRequest(draft.session) !== draft))) {
