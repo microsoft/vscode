@@ -124,7 +124,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		this.viewContainers.forEach(viewContainer => this.onDidRegisterViewContainer(viewContainer));
 
 		this._register(this.viewsRegistry.onViewsRegistered(views => this.onDidRegisterViews(views)));
-		this._register(this.viewsRegistry.onViewsDeregistered(({ views, viewContainer }) => this.onDidDeregisterViews(views, viewContainer)));
+		this._register(this.viewsRegistry.onViewsDeregistered(({ views, viewContainer, preserveViewLocations }) => this.onDidDeregisterViews(views, viewContainer, preserveViewLocations)));
 
 		this._register(this.viewsRegistry.onDidChangeContainer(({ views, from, to }) => this.onDidChangeDefaultContainer(views, from, to)));
 
@@ -200,7 +200,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 	}
 
-	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>): void {
+	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>, preserveViewLocations?: ReadonlySet<string>): void {
 		for (const [viewContainerId, views] of groupedViews.entries()) {
 			const viewContainer = this.getViewContainerById(viewContainerId);
 
@@ -209,7 +209,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 				continue;
 			}
 
-			this.removeViews(viewContainer, views);
+			this.removeViews(viewContainer, views, preserveViewLocations);
 		}
 	}
 
@@ -283,10 +283,10 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		return id.startsWith(ViewDescriptorService.COMMON_CONTAINER_ID_PREFIX);
 	}
 
-	private onDidDeregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer): void {
+	private onDidDeregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer, preserveViewLocations?: ReadonlySet<string>): void {
 		// When views are registered, we need to regroup them based on the customizations
 		const regroupedViews = this.regroupViews(viewContainer.id, views);
-		this.deregisterGroupedViews(regroupedViews);
+		this.deregisterGroupedViews(regroupedViews, preserveViewLocations);
 		this.contextKeyService.bufferChangeEvents(() => {
 			views.forEach(viewDescriptor => this.getOrCreateMovableViewContextKey(viewDescriptor).set(false));
 		});
@@ -1137,11 +1137,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}));
 	}
 
-	private removeViews(container: ViewContainer, views: IViewDescriptor[]): void {
+	private removeViews(container: ViewContainer, views: IViewDescriptor[], preserveViewLocations?: ReadonlySet<string>): void {
 		// Set view default location keys to false
 		this.contextKeyService.bufferChangeEvents(() => {
 			views.forEach(view => {
-				if (this.viewDescriptorsCustomLocations.get(view.id) === container.id) {
+				if (!preserveViewLocations?.has(view.id) && this.viewDescriptorsCustomLocations.get(view.id) === container.id) {
 					this.viewDescriptorsCustomLocations.delete(view.id);
 				}
 				this.getOrCreateDefaultViewLocationContextKey(view).set(false);

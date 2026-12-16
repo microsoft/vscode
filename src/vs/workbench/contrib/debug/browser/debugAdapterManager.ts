@@ -116,7 +116,31 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 	}
 
 	private registerListeners(): void {
-		debuggersExtPoint.setHandler((extensions, delta) => {
+		this._register(debuggersExtPoint.setHandler((extensions, delta) => {
+			const addDebugger = (extension: typeof extensions[number], rawAdapter: typeof extensions[number]['value'][number]) => {
+				const existing = this.getDebugger(rawAdapter.type);
+				if (existing) {
+					existing.merge(rawAdapter, extension.description);
+				} else {
+					const debuggerContribution = this.instantiationService.createInstance(Debugger, this, rawAdapter, extension.description);
+					debuggerContribution.when?.keys().forEach(key => this.debuggerWhenKeys.add(key));
+					this.debuggers.push(debuggerContribution);
+				}
+			};
+
+			const removedTypes = [...new Set(delta.removed.flatMap(removed => removed.value.map(rawAdapter => rawAdapter.type)).filter(type => type !== '*'))];
+			if (removedTypes.length) {
+				const isRemovedType = (type: string) => removedTypes.some(removedType => strings.equalsIgnoreCase(removedType, type));
+				this.debuggers = this.debuggers.filter(debuggerContribution => !isRemovedType(debuggerContribution.type));
+				extensions.forEach(extension => {
+					extension.value.forEach(rawAdapter => {
+						if (rawAdapter.type !== '*' && isRemovedType(rawAdapter.type)) {
+							addDebugger(extension, rawAdapter);
+						}
+					});
+				});
+			}
+
 			delta.added.forEach(added => {
 				added.value.forEach(rawAdapter => {
 					if (!rawAdapter.type || (typeof rawAdapter.type !== 'string')) {
@@ -124,37 +148,24 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 					}
 
 					if (rawAdapter.type !== '*') {
-						const existing = this.getDebugger(rawAdapter.type);
-						if (existing) {
-							existing.merge(rawAdapter, added.description);
-						} else {
-							const dbg = this.instantiationService.createInstance(Debugger, this, rawAdapter, added.description);
-							dbg.when?.keys().forEach(key => this.debuggerWhenKeys.add(key));
-							this.debuggers.push(dbg);
-						}
+						addDebugger(added, rawAdapter);
 					}
 				});
 			});
 
-			// take care of all wildcard contributions
 			extensions.forEach(extension => {
 				extension.value.forEach(rawAdapter => {
 					if (rawAdapter.type === '*') {
-						this.debuggers.forEach(dbg => dbg.merge(rawAdapter, extension.description));
+						this.debuggers.forEach(debuggerContribution => debuggerContribution.merge(rawAdapter, extension.description));
 					}
 				});
-			});
-
-			delta.removed.forEach(removed => {
-				const removedTypes = removed.value.map(rawAdapter => rawAdapter.type);
-				this.debuggers = this.debuggers.filter(d => removedTypes.indexOf(d.type) === -1);
 			});
 
 			this.updateDebugAdapterSchema();
 			this._onDidDebuggersExtPointRead.fire();
-		});
+		}));
 
-		breakpointsExtPoint.setHandler(extensions => {
+		this._register(breakpointsExtPoint.setHandler(extensions => {
 			const breakpointContributions = extensions.flatMap(ext => ext.value);
 			this.breakpointContributions = breakpointContributions.map(breakpoint => this.instantiationService.createInstance(Breakpoints, breakpoint));
 			this.breakpointWhenKeys.clear();
@@ -164,7 +175,7 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 				}
 			}
 			this._onDidChangeBreakpointSupport.fire();
-		});
+		}));
 	}
 
 	private updateTaskLabels() {

@@ -409,7 +409,7 @@ export interface IViewsRegistry {
 
 	readonly onViewsRegistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }[]>;
 
-	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }>;
+	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }>;
 
 	readonly onDidChangeContainer: Event<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }>;
 
@@ -417,7 +417,7 @@ export interface IViewsRegistry {
 
 	registerViews2(views: { views: IViewDescriptor[]; viewContainer: ViewContainer }[]): void;
 
-	deregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer): void;
+	deregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer, preserveViewLocations?: ReadonlySet<string>): void;
 
 	moveViews(views: IViewDescriptor[], viewContainer: ViewContainer): void;
 
@@ -447,8 +447,8 @@ class ViewsRegistry extends Disposable implements IViewsRegistry {
 	private readonly _onViewsRegistered = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }[]>());
 	readonly onViewsRegistered = this._onViewsRegistered.event;
 
-	private readonly _onViewsDeregistered: Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }> = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }>());
-	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }> = this._onViewsDeregistered.event;
+	private readonly _onViewsDeregistered: Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }> = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }>());
+	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }> = this._onViewsDeregistered.event;
 
 	private readonly _onDidChangeContainer: Emitter<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }> = this._register(new Emitter<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }>());
 	readonly onDidChangeContainer: Event<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }> = this._onDidChangeContainer.event;
@@ -469,10 +469,10 @@ class ViewsRegistry extends Disposable implements IViewsRegistry {
 		this._onViewsRegistered.fire(views);
 	}
 
-	deregisterViews(viewDescriptors: IViewDescriptor[], viewContainer: ViewContainer): void {
+	deregisterViews(viewDescriptors: IViewDescriptor[], viewContainer: ViewContainer, preserveViewLocations?: ReadonlySet<string>): void {
 		const views = this.removeViews(viewDescriptors, viewContainer);
 		if (views.length) {
-			this._onViewsDeregistered.fire({ views, viewContainer });
+			this._onViewsDeregistered.fire({ views, viewContainer, preserveViewLocations });
 		}
 	}
 
