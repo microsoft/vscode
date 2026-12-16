@@ -711,7 +711,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		}
 		this._logger.warn(`Client ID (${this._clientId}) was invalid, generating a new one.`);
 		try {
-			await this._generateNewClientId();
+			await this._registerNewClient();
 		} catch (err) {
 			this._logger.error(`Failed to generate a new client ID: ${err}`);
 		}
@@ -969,7 +969,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			return result;
 		} else if (isAuthorizationErrorResponse(result) && result.error === AuthorizationErrorType.InvalidClient) {
 			this._logger.warn(`Client ID (${this._clientId}) was invalid, generated a new one.`);
-			await this._generateNewClientId();
+			await this._registerNewClient();
 			throw new Error(`Client ID was invalid, generated a new one. Please try again.`);
 		}
 		throw new Error(`Invalid authorization token response: ${JSON.stringify(result)}`);
@@ -1045,6 +1045,15 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		} finally {
 			disposables.dispose();
 		}
+	}
+
+	/**
+	 * Gets a new client id for this provider. The tokens of a provider are stored per client id,
+	 * so the tokens that this window has are stored again for the new client id.
+	 */
+	protected async _registerNewClient(): Promise<void> {
+		await this._generateNewClientId();
+		await this._lock.withLock(() => this._tokenStore.update({ added: this._tokenStore.tokens, removed: [] }));
 	}
 
 	protected async _generateNewClientId(): Promise<void> {

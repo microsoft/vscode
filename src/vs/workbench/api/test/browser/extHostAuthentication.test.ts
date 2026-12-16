@@ -133,7 +133,14 @@ suite('DynamicAuthProvider', () => {
 	 * What the windows of one application share: the stored tokens of a provider, and its lock.
 	 */
 	interface ITestApplication {
+		/**
+		 * The stored tokens of the client id that every window starts with.
+		 */
 		tokens: IAuthorizationToken[];
+		/**
+		 * The stored tokens of other client ids. The tokens of a provider are stored per client id.
+		 */
+		readonly tokensOfOtherClients: Map<string, IAuthorizationToken[]>;
 		/**
 		 * Whether storing tokens fails from now on.
 		 */
@@ -146,7 +153,7 @@ suite('DynamicAuthProvider', () => {
 	}
 
 	function createApplication(tokens: IAuthorizationToken[]): ITestApplication {
-		return { tokens, failsToStore: false, lockQueue: disposables.add(new ExtensionLockQueue()) };
+		return { tokens, tokensOfOtherClients: new Map(), failsToStore: false, lockQueue: disposables.add(new ExtensionLockQueue()) };
 	}
 
 	/**
@@ -175,10 +182,10 @@ suite('DynamicAuthProvider', () => {
 			}
 		}();
 		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
-			// The tokens of another client id are another secret. Nothing is stored for one in these tests.
 			override $getSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string): Promise<IAuthorizationToken[] | undefined> => {
 				application.onDidReadTokens?.();
-				return clientId === 'client-id' ? application.tokens.map(token => ({ ...token })) : undefined;
+				const tokens = clientId === 'client-id' ? application.tokens : application.tokensOfOtherClients.get(clientId);
+				return tokens?.map(token => ({ ...token }));
 			};
 			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string, tokens: IAuthorizationToken[]): Promise<void> => {
 				await timeout(0); // the tokens are stored in another process
@@ -187,6 +194,8 @@ suite('DynamicAuthProvider', () => {
 				}
 				if (clientId === 'client-id') {
 					application.tokens = tokens;
+				} else {
+					application.tokensOfOtherClients.set(clientId, tokens);
 				}
 			};
 			// Never settles, so an abandoned authorization flow leaves no rejected promise behind.
@@ -478,6 +487,34 @@ suite('DynamicAuthProvider', () => {
 				generateNewClientIdCalls: 1,
 				storedWhenClientChanged: ['write'],
 				sessionsOfWindow: [['write']],
+			});
+		});
+
+		test('a window that got a new client id keeps its other sessions, and can remove one of them', async () => {
+			const application = createApplication([
+				expiredToken,
+				{ access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 },
+				{ access_token: accessToken(11), token_type: 'Bearer', scope: 'admin', created_at: 0 },
+			]);
+			const window = createProvider({
+				...servers.nonMicrosoft, resource, application,
+				fetcher: async () => new Response(JSON.stringify({ error: 'invalid_client' }), { status: 400, headers: { 'Content-Type': 'application/json' } }),
+			});
+			const admin = (await window.getSessions(['admin'], {}))[0];
+
+			await window.getSessions(['read'], {}); // the server rejects the client, the window gets a new client id
+			const afterNewClient = (await window.getSessions(undefined, {})).map(session => session.scopes[0]);
+			await window.removeSession(admin.id);
+			const afterRemove = (await window.getSessions(undefined, {})).map(session => session.scopes[0]);
+
+			assert.deepStrictEqual({
+				afterNewClient,
+				afterRemove,
+				storedForNewClient: application.tokensOfOtherClients.get('client-id-1')?.map(token => token.scope),
+			}, {
+				afterNewClient: ['write', 'admin'],
+				afterRemove: ['write'],
+				storedForNewClient: ['write'],
 			});
 		});
 

@@ -311,7 +311,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 						throw new CancellationError();
 					} else if (errorData.error === AuthorizationErrorType.InvalidClient) {
 						this._logger.warn(`Client ID (${this._clientId}) was invalid, generated a new one.`);
-						await this._generateNewClientId();
+						await this._registerNewClient();
 						throw new Error(`Client ID was invalid, generated a new one. Please try again.`);
 					} else {
 						throw new Error(`Token request failed: ${errorData.error_description || errorData.error || 'Unknown error'}`);
