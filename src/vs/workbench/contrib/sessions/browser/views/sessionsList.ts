@@ -11,6 +11,7 @@ import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMe
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
 import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
+import { SessionsListStateStorage } from './sessionsListStateStorage.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext, RENAME_SESSION_GROUP_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionListHeaderGuideColor, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
@@ -53,13 +54,12 @@ import { IContextMenuService, IContextViewService } from '../../../../../platfor
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
-import { getGitHubRepositoryId, parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
+import { parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { WorkbenchList, WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { IStyleOverride, defaultFindWidgetStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -73,7 +73,7 @@ import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWordingSettingId, getChatSessionArchivedSectionLabel, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { getChatCapabilities, getGitHubPullRequestRefs, getGitHubRepositoryOfUrl, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { getChatCapabilities, getGitHubPullRequestRefs, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
@@ -605,8 +605,6 @@ function getSessionGroupColors(): Pick<IAppearanceMenuOptions, 'palette' | 'othe
 export class SessionsList extends Disposable implements ISessionsList {
 	private readonly archiveDemand = this._register(new MutableDisposable());
 
-	private static readonly SECTION_COLLAPSE_STATE_KEY = 'sessionsListControl.sectionCollapseState';
-	private static readonly SESSION_COLLAPSE_STATE_KEY = 'sessionsListControl.sessionCollapseState';
 	private static readonly EXCLUDED_TYPES_KEY = 'sessionsListControl.excludedSessionTypes';
 	private static readonly EXCLUDED_STATUSES_KEY = 'sessionsListControl.excludedStatuses';
 	private static readonly EXCLUDE_ARCHIVED_KEY = 'sessionsListControl.excludeArchived';
@@ -614,13 +612,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private static readonly SHOW_EMPTY_GROUPS_KEY = 'sessionsListControl.showEmptyGroups';
 	private static readonly WORKSPACE_GROUP_CAPPED_KEY = 'sessionsListControl.workspaceGroupCapped';
 	private static readonly INBOX_AUTO_ADVANCE_EXPLAINED_KEY = 'sessionsListControl.inboxAutoAdvanceExplained';
-	/**
-	 * The user's last show more/show less choice per capped workspace section and
-	 * custom group: `true` lists every session, `false` caps the section.
-	 */
-	private static readonly SESSION_GROUP_EXPANSION_STATE_KEY = 'sessionsListControl.sessionGroupExpansionState';
-	/** Set once {@link SessionsList.migrateCloudSandboxRepositorySections} has run. */
-	private static readonly CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY = 'sessionsListControl.cloudSandboxRepositorySectionsMigrated';
 	private static readonly DEFAULT_SESSION_GROUP_LIMIT = 5;
 
 	/**
@@ -672,7 +663,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Whether the focused nested chat can move up or down through its provider, for the Move Up and Move Down keybindings. */
 	private readonly focusedChatCanMoveUpContext: IContextKey<boolean>;
 	private readonly focusedChatCanMoveDownContext: IContextKey<boolean>;
-	private readonly collapsedSessionResources: Set<string>;
+	private readonly stateStorage: SessionsListStateStorage;
 	/** Immutable snapshot of render-derived state from the last {@link update}. */
 	private _renderSnapshot: ISessionsListRenderSnapshot = EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT;
 	/**
@@ -1118,13 +1109,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._excludeArchivedIsDefault = storedExcludeArchived === undefined;
 		this._excludeArchived = storedExcludeArchived ?? this.excludesArchivedByDefault();
 		this.workspaceGroupCapped = this.storageService.getBoolean(SessionsList.WORKSPACE_GROUP_CAPPED_KEY, StorageScope.PROFILE, true);
-		this.collapsedSessionResources = this.loadCollapsedSessionResources();
+		this.stateStorage = new SessionsListStateStorage(this.storageService, sectionId => this._renderSnapshot.headerAliases.get(sectionId)?.state ?? []);
 		this.resettableStates = [
 			this.filters,
 			// `undefined` follows the archived filter's default setting.
 			resettableValue(() => this._excludeArchivedIsDefault ? undefined : this._excludeArchived, exclude => this.applyExcludeArchived(exclude), undefined),
 			resettableValue(() => this.workspaceGroupCapped, capped => this.applyWorkspaceGroupCapped(capped), true),
-			resettableValue(() => this.loadSessionGroupExpansion(), state => this.storeSessionGroupExpansion(state), new Map()),
+			resettableValue(() => this.stateStorage.loadSessionGroupExpansion(), state => this.stateStorage.storeSessionGroupExpansion(state), new Map()),
 			resettableValue(() => this.expandedMoreFolders, expanded => { this.expandedMoreFolders = expanded; }, false),
 		];
 
@@ -2048,13 +2039,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 				this.invalidateNestedStatusHeights(e.node);
 				this._groupRenderer.updateCollapseState(element, e.node.collapsed);
 				if (this.persistsCollapseState()) {
-					this.saveSectionCollapseState(getSessionGroupSectionId(element.group.id), e.node.collapsed);
+					this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(element.group.id), e.node.collapsed);
 				}
 			} else if (element && isSessionSection(element)) {
 				this.invalidateNestedStatusHeights(e.node);
 				sectionRenderer.updateCollapseState(element, e.node.collapsible, e.node.collapsed);
 				if (this.persistsCollapseState()) {
-					this.saveSectionCollapseState(element.collapseStateId ?? element.id, e.node.collapsed);
+					this.stateStorage.saveSectionCollapseState(element.collapseStateId ?? element.id, e.node.collapsed);
 				}
 				if (element.id === 'archived') {
 					this.updateArchiveDemand();
@@ -2069,7 +2060,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.syncCollapsedSessionIds(tx);
 				});
 				if (this.persistsCollapseState()) {
-					this.saveSessionCollapseState(element, e.node.collapsed);
+					this.stateStorage.saveSessionCollapseState(element.resource, e.node.collapsed);
 				}
 			}
 			this.updateStickyShowMore();
@@ -2506,9 +2497,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			highPrioritySessionIds: this._inboxHighPriorityIds.get(),
-			savedSectionCollapseState: new Map(Object.entries(this.readSectionCollapseState()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')),
-			collapsedSessionResources: this.collapsedSessionResources,
-			sessionGroupExpansion: this.loadSessionGroupExpansion(),
+			savedSectionCollapseState: this.stateStorage.loadSectionCollapseState(),
+			collapsedSessionResources: this.stateStorage.collapsedSessionResources,
+			sessionGroupExpansion: this.stateStorage.loadSessionGroupExpansion(),
 			hasFindPattern: this.hasFindPattern,
 			expandForSearch,
 			collapseStateToRestore,
@@ -2552,12 +2543,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.logFilteredSessions(result.filterTrace.unfiltered, result.filterTrace.filtered);
 		}
 		if (result.migratedCollapseStateKeys.length > 0) {
-			const state = this.readSectionCollapseState();
-			for (const migration of result.migratedCollapseStateKeys) {
-				delete state[migration.from];
-				state[migration.to] = migration.collapsed;
-			}
-			this.writeSectionCollapseState(state);
+			this.stateStorage.migrateSectionCollapseStateKeys(result.migratedCollapseStateKeys);
 		}
 		if (result.triggers.showArchivedByDefault) {
 			logSettingExperimentTrigger(this.telemetryService, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING);
@@ -2632,7 +2618,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (element.kind !== 'sessions') {
 			this.expandedMoreFolders = element.mode === 'more';
 		} else {
-			this.saveSessionGroupExpanded(element.stateId, element.mode === 'more');
+			this.stateStorage.saveSessionGroupExpanded(element.stateId, element.mode === 'more');
 		}
 		this.update();
 	}
@@ -2769,7 +2755,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				await this.commandService.executeCommand('sessionsView.manageAutomations');
 				break;
 			case CANVASES_SECTION_ID:
-				this.saveSectionCollapseState(section.id, !section.navigationCollapsed);
+				this.stateStorage.saveSectionCollapseState(section.id, !section.navigationCollapsed);
 				this.update();
 				break;
 			case CUSTOMIZATIONS_SECTION_ID:
@@ -4227,7 +4213,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Expands the parent of a group just created, and scrolls the group into view, with its inline name editor if it has one. */
 	private revealCreatedGroup(groupId: string, parentId: string | undefined): void {
 		if (parentId !== undefined) {
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
 			const parent = this.findTreeElement((element): element is ISessionGroupItem => isSessionGroupItem(element) && element.group.id === parentId);
 			if (parent) {
 				this.withProgrammaticCollapseChange(() => this.tree.expand(parent));
@@ -4653,7 +4639,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private applyHeaderDrop(headerId: string, groupId: string | undefined, drop: SessionHeaderDrop): void {
 		if (groupId !== undefined && this.isComparisonGroup(groupId)) {
 			if (drop.kind === 'into') {
-				this.saveSectionCollapseState(getSessionGroupSectionId(drop.groupId), false);
+				this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(drop.groupId), false);
 				this._sessionGroupsService.moveGroup(groupId, drop.groupId);
 			} else if (drop.kind === 'comparison') {
 				const mode = sortingToMode(this.options.sorting());
@@ -4677,7 +4663,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (groupId === undefined ? !this.canHoldSubgroups(parentId) : !this.canNestGroup(groupId, parentId)) {
 				return;
 			}
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
 		}
 		switch (drop.kind) {
 			case 'into':
@@ -5069,7 +5055,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			throw new Error(`"${parentId}" is not a custom group that can hold groups.`);
 		}
 		if (parentGroupId !== undefined) {
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentGroupId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentGroupId), false);
 		}
 		return this._sessionGroupsService.createGroup(name, [], parentGroupId);
 	}
@@ -5853,13 +5839,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// their tree identity across a grouping change, so the tree preserves their
 		// collapse state. Dropping it from storage would make them silently reopen
 		// on the next restart.
-		const state = this.readSectionCollapseState();
-		for (const sectionId of Object.keys(state)) {
-			if (isGroupingSpecificCollapseStateId(sectionId)) {
-				delete state[sectionId];
-			}
-		}
-		this.writeSectionCollapseState(state);
+		this.stateStorage.deleteSectionCollapseStates(isGroupingSpecificCollapseStateId);
 	}
 
 	// -- Pinning --
@@ -5890,8 +5870,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const key = this.getSectionGroupKey(headerId);
 		if (pinned) {
 			// Like a first pinned session, a first pinned header opens the Pinned section unless the user chose otherwise.
-			if (this.getSavedCollapseState('pinned') === undefined) {
-				this.saveSectionCollapseState('pinned', false);
+			if (this.stateStorage.getSavedCollapseState('pinned') === undefined) {
+				this.stateStorage.saveSectionCollapseState('pinned', false);
 			}
 			this._sessionsListModelService.pinSection(key);
 		} else {
@@ -6539,7 +6519,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 		} finally {
 			this.suspendCollapseStatePersistence = false;
 		}
-		this.saveBulkCollapseState(true);
+		const sectionIds: string[] = [];
+		const collectSections = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
+			const element = node.element;
+			if (element && isSessionGroupItem(element)) {
+				sectionIds.push(getSessionGroupSectionId(element.group.id));
+			} else if (element && isSessionSection(element) && !isShortcutSection(element.id)) {
+				sectionIds.push(element.collapseStateId ?? element.id);
+			}
+			for (const child of node.children) {
+				collectSections(child);
+			}
+		};
+		collectSections(this.tree.getNode());
+		this.stateStorage.saveBulkCollapseState(sectionIds, true);
 	}
 
 	// -- Search --
@@ -6718,63 +6711,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return !this.suspendCollapseStatePersistence && !this.searchCollapseSnapshot;
 	}
 
-	// -- Section collapse persistence --
-
-	private getSavedCollapseState(sectionId: string, legacySectionId?: string): boolean | undefined {
-		const raw = this.storageService.get(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state: Record<string, boolean> = JSON.parse(raw);
-				if (typeof state[sectionId] === 'boolean') {
-					return state[sectionId];
-				}
-				if (legacySectionId && typeof state[legacySectionId] === 'boolean') {
-					const collapsed = state[legacySectionId];
-					delete state[legacySectionId];
-					state[sectionId] = collapsed;
-					this.storageService.store(SessionsList.SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-					return collapsed;
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return undefined;
-	}
-
-	private readSectionCollapseState(): Record<string, boolean> {
-		const raw = this.storageService.get(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const parsed = JSON.parse(raw);
-				if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-					return parsed;
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return {};
-	}
-
-	private writeSectionCollapseState(state: Record<string, boolean>): void {
-		if (Object.keys(state).length === 0) {
-			this.storageService.remove(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	private saveSectionCollapseState(sectionId: string, collapsed: boolean): void {
-		const state = this.readSectionCollapseState();
-		state[sectionId] = collapsed;
-		// The section's own state replaces one under a former key, such as from before its workspace file was renamed
-		for (const alias of this._renderSnapshot.headerAliases.get(sectionId)?.state ?? []) {
-			delete state[alias];
-		}
-		this.writeSectionCollapseState(state);
-	}
-
 	/**
 	 * Keeps a newly pinned session visible. The Pinned section is hidden while
 	 * empty and defaults to collapsed, so the first pin would otherwise create a
@@ -6782,232 +6718,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 */
 	private expandPinnedSectionForNewPins(e: ISessionListModelChangeEvent): void {
 		const changedIds = new Set(e.changes.filter(change => change.kind === SessionListModelChangeKind.Pinned).map(change => change.sessionId));
-		if (changedIds.size === 0 || this.getSavedCollapseState('pinned') !== undefined) {
+		if (changedIds.size === 0 || this.stateStorage.getSavedCollapseState('pinned') !== undefined) {
 			return;
 		}
 		if (this._sessionsManagementService.getSessions().some(session => changedIds.has(session.sessionId) && this._sessionsListModelService.isSessionPinned(session))) {
-			this.saveSectionCollapseState('pinned', false);
+			this.stateStorage.saveSectionCollapseState('pinned', false);
 		}
-	}
-
-	private saveBulkCollapseState(collapsed: boolean): void {
-		// Merge so that sections and groups this tree does not currently render keep their state.
-		const state = this.readSectionCollapseState();
-		const collectSections = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
-			const element = node.element;
-			if (element && isSessionGroupItem(element)) {
-				state[getSessionGroupSectionId(element.group.id)] = collapsed;
-			} else if (element && isSessionSection(element) && !isShortcutSection(element.id)) {
-				state[element.collapseStateId ?? element.id] = collapsed;
-			}
-			for (const child of node.children) {
-				collectSections(child);
-			}
-		};
-		collectSections(this.tree.getNode());
-		this.writeSectionCollapseState(state);
-	}
-
-	private loadCollapsedSessionResources(): Set<string> {
-		const raw = this.storageService.get(SessionsList.SESSION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const resources = JSON.parse(raw);
-				if (Array.isArray(resources)) {
-					return new Set(resources.filter(resource => typeof resource === 'string'));
-				}
-			} catch {
-				// Ignore corrupt persisted state.
-			}
-		}
-		return new Set();
-	}
-
-	private saveSessionCollapseState(session: ISession, collapsed: boolean): void {
-		const resource = session.resource.toString();
-		const changed = collapsed
-			? !this.collapsedSessionResources.has(resource)
-			: this.collapsedSessionResources.delete(resource);
-		if (!changed) {
-			return;
-		}
-		if (collapsed) {
-			this.collapsedSessionResources.add(resource);
-		}
-		if (this.collapsedSessionResources.size === 0) {
-			this.storageService.remove(SessionsList.SESSION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SESSION_COLLAPSE_STATE_KEY, JSON.stringify([...this.collapsedSessionResources]), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	// -- Session group show more/show less persistence --
-
-	private loadSessionGroupExpansion(): Map<string, boolean> {
-		const raw = this.storageService.get(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state = JSON.parse(raw);
-				if (typeof state === 'object' && state !== null && !Array.isArray(state)) {
-					return new Map(Object.entries(state).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-				}
-			} catch {
-				// Ignore corrupt persisted state.
-			}
-		}
-		return new Map();
-	}
-
-	/** Records the choice by merging into the stored state, so choices saved by other windows are kept. */
-	private saveSessionGroupExpanded(stateId: string, expanded: boolean): void {
-		const state = this.loadSessionGroupExpansion();
-		state.set(stateId, expanded);
-		this.storeSessionGroupExpansion(state);
-	}
-
-	private storeSessionGroupExpansion(state: ReadonlyMap<string, boolean>): void {
-		if (state.size === 0) {
-			this.storageService.remove(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, JSON.stringify(Object.fromEntries(state)), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	// -- One-time state migration --
-
-	/**
-	 * Repository grouping showed cloud sandbox sessions in their workspace section until they joined
-	 * their repository's section. Once ever, this gives each such repository section the list state
-	 * recorded for that workspace section, unless the repository section has its own: its custom
-	 * group and position there, top-level position, icon and color, collapse state, and show
-	 * more/show less choice. Nothing is removed, as Workspace grouping still shows the workspace section.
-	 *
-	 * A Copilot cloud session's workspace section is named `<owner>/<repo>` like a cloud sandbox
-	 * session's, so state keyed by that name (position, icon and color) is adopted only for
-	 * repositories that state keyed unambiguously shows had cloud sandbox sessions: a custom group
-	 * placement in Repository grouping, or a collapse or show more/show less choice keyed by an
-	 * `https://github.com/<owner>/<repo>` workspace, which Copilot cloud sessions never have.
-	 */
-	// TODO@benibenj Remove after 2027-01-26, once profiles have run it.
-	static migrateCloudSandboxRepositorySections(storageService: IStorageService, sessionGroupsService: ISessionGroupsService, sessionSectionOrderService: ISessionSectionOrderService): void {
-		if (storageService.getBoolean(SessionsList.CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY, StorageScope.PROFILE, false)) {
-			return;
-		}
-		try {
-			// Workspace section ids, by the id of the repository section that adopts their state.
-			const workspaceSectionIds = new Map<string, Set<string>>();
-			const addWorkspaceSection = (repositorySectionId: string, workspaceSectionId: string) => {
-				let ids = workspaceSectionIds.get(repositorySectionId);
-				if (!ids) {
-					ids = new Set();
-					workspaceSectionIds.set(repositorySectionId, ids);
-				}
-				ids.add(workspaceSectionId);
-			};
-
-			for (const key of [SessionsList.SECTION_COLLAPSE_STATE_KEY, SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY]) {
-				const state = readStoredBooleans(storageService, key);
-				let changed = false;
-				for (const [stateId, value] of Object.entries(state)) {
-					const repository = stateId.startsWith('workspace:https:') ? getGitHubRepositoryOfUrl(URI.parse(stateId.slice('workspace:'.length))) : undefined;
-					if (!repository) {
-						continue;
-					}
-					const repositorySectionId = getRepositorySectionId({ owner: repository.owner, name: repository.repo });
-					// A cloud sandbox session's workspace section is named after the repository it names by URL.
-					addWorkspaceSection(repositorySectionId, `workspace:${repository.owner}/${repository.repo}`);
-					if (state[repositorySectionId] === undefined) {
-						state[repositorySectionId] = value;
-						changed = true;
-					}
-				}
-				if (changed) {
-					storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-				}
-			}
-
-			// Repository grouping placed a workspace section without a repository under `repository:workspace:<name>`.
-			const placements: { readonly key: string; readonly groupId: string; readonly repositorySectionId: string }[] = [];
-			for (const group of sessionGroupsService.getGroups()) {
-				for (const key of sessionGroupsService.getSectionIdsInGroup(group.id)) {
-					if (!key.startsWith(`${REPOSITORY_SECTION_PREFIX}workspace:`)) {
-						continue;
-					}
-					const workspaceSectionId = key.slice(REPOSITORY_SECTION_PREFIX.length);
-					const [owner, name] = getGitHubRepositoryId(workspaceSectionId.slice('workspace:'.length))?.split('/') ?? [];
-					if (owner && name) {
-						const repositorySectionId = getRepositorySectionId({ owner, name });
-						addWorkspaceSection(repositorySectionId, workspaceSectionId);
-						placements.push({ key, groupId: group.id, repositorySectionId });
-					}
-				}
-			}
-			for (const { key, groupId, repositorySectionId } of placements) {
-				// A promoted section was placed at the top level by the user, which `getGroupOfSection` does not record.
-				if (sessionGroupsService.getGroupOfSection(repositorySectionId) === undefined && !sessionSectionOrderService.isPromoted(repositorySectionId)) {
-					sessionGroupsService.moveSection(repositorySectionId, groupId, { siblingId: key, position: 'after' });
-				}
-			}
-
-			for (const [repositorySectionId, ids] of workspaceSectionIds) {
-				for (const workspaceSectionId of ids) {
-					sessionSectionOrderService.adoptPosition(workspaceSectionId, repositorySectionId);
-					const appearance = sessionGroupsService.getSectionAppearance(workspaceSectionId);
-					if (appearance && !sessionGroupsService.getSectionAppearance(repositorySectionId)) {
-						sessionGroupsService.setSectionIcon(repositorySectionId, appearance.icon);
-						sessionGroupsService.setSectionColor(repositorySectionId, appearance.color);
-					}
-				}
-			}
-		} finally {
-			storageService.store(SessionsList.CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
-		}
-	}
-
-	/**
-	 * Gives a section's collapse and show more state to its new id, such as the section a workspace lists under by name after
-	 * the workspace was renamed, unless the new id has a state of its own. The former id keeps its state with `keepFormer`.
-	 */
-	static adoptSectionState(storageService: IStorageService, formerId: string, id: string, keepFormer: boolean): void {
-		for (const key of [SessionsList.SECTION_COLLAPSE_STATE_KEY, SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY]) {
-			const state = readStoredBooleans(storageService, key);
-			const value = state[formerId];
-			if (value === undefined || (keepFormer && state[id] !== undefined)) {
-				continue;
-			}
-			state[id] ??= value;
-			if (!keepFormer) {
-				delete state[formerId];
-			}
-			storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-}
-
-/** A stored JSON record of booleans, without its other values. */
-function readStoredBooleans(storageService: IStorageService, key: string): Record<string, boolean> {
-	try {
-		const parsed = JSON.parse(storageService.get(key, StorageScope.PROFILE) ?? '{}');
-		if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-			return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-		}
-	} catch {
-		// Ignore corrupt persisted state.
-	}
-	return {};
-}
-
-/** Migrates persisted sessions list state at startup, before the list restores it. */
-export class SessionsListStateMigrationContribution implements IWorkbenchContribution {
-
-	static readonly ID = 'workbench.contrib.sessionsListStateMigration';
-
-	constructor(
-		@IStorageService storageService: IStorageService,
-		@ISessionGroupsService sessionGroupsService: ISessionGroupsService,
-		@ISessionSectionOrderService sessionSectionOrderService: ISessionSectionOrderService,
-	) {
-		SessionsList.migrateCloudSandboxRepositorySections(storageService, sessionGroupsService, sessionSectionOrderService);
 	}
 }
 

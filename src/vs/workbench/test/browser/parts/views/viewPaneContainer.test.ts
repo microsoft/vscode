@@ -6,17 +6,21 @@
 import assert from 'assert';
 import { spy } from 'sinon';
 import { $, addDisposableListener, append, Dimension, getActiveElement, isHTMLElement, isShadowRoot } from '../../../../../base/browser/dom.js';
-import { PaneView } from '../../../../../base/browser/ui/splitview/paneview.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
+import { Pane, PaneView } from '../../../../../base/browser/ui/splitview/paneview.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { Action } from '../../../../../base/common/actions.js';
+import { Action, toAction } from '../../../../../base/common/actions.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { OS } from '../../../../../base/common/platform.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
+import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -166,6 +170,61 @@ suite('ViewPaneContainer', () => {
 			{ menuBeyondPane: true, triggerVisible: true, scopedShortcutRan: true, focusRestored: true, escapeClosed: true, paneBlurred: false, outsideClosed: [true, true, true], otherPaneExpanded: true },
 		]);
 		assert.deepStrictEqual([underlyingMouseUp.callCount, underlyingContextMenu.callCount], [0, 0]);
+	});
+
+	test('stacked headers keep titles and split actions aligned and clickable below the sash', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const container = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => container.remove()));
+		container.style.cssText = 'position: fixed; top: 0; left: 0; width: 200px; height: 120px; z-index: 1000';
+		const paneView = store.add(new PaneView(container));
+		const runIcon = URI.file('/run.svg');
+		const run = instantiationService.createInstance(MenuItemAction, { id: 'run', title: 'Run', icon: { dark: runIcon, light: runIcon, tint: true } }, undefined, undefined, undefined, undefined);
+		const stopIcon = URI.file('/stop.png');
+		const stop = instantiationService.createInstance(MenuItemAction, { id: 'stop', title: 'Stop', icon: { dark: stopIcon, light: stopIcon } }, undefined, undefined, undefined, undefined);
+		const more = toAction({ id: 'more', label: 'More', run: () => { } });
+		class TestPane extends Pane {
+			protected renderHeader(header: HTMLElement): void {
+				append(header, $('h3.title')).textContent = 'Title';
+				const bar = this._register(new ActionBar(append(header, $('.actions.show-always')), {
+					actionViewItemProvider: action => action === run
+						? instantiationService.createInstance(DropdownWithPrimaryActionViewItem, run, more, [], '', undefined)
+						: instantiationService.createInstance(MenuEntryActionViewItem, stop, undefined)
+				}));
+				bar.push([run, stop]);
+			}
+			protected renderBody(): void { }
+			protected layoutBody(): void { }
+		}
+		const panes = Array.from({ length: 2 }, () => {
+			const pane = store.add(new TestPane({ title: 'Title', minimumBodySize: 10 }));
+			pane.render();
+			pane.style({ headerBorder: 'red', headerBackground: undefined, headerForeground: undefined, leftBorder: undefined, dropBackground: undefined });
+			paneView.addPane(pane, 60);
+			return pane;
+		});
+		paneView.layout(120, 200);
+
+		const bounds = (pane: TestPane) => {
+			const header = pane.draggableElement!;
+			const { top, height } = header.getBoundingClientRect();
+			const offsets = Array.from(header.querySelectorAll('.title, .action-label'), child => child.getBoundingClientRect().top - top);
+			return { height, offsets };
+		};
+		const header = panes[1].draggableElement!;
+		const firstSeparator = mainWindow.getComputedStyle(panes[0].draggableElement!, '::before');
+		const separator = mainWindow.getComputedStyle(header, '::before');
+		const bottomRow = header.getBoundingClientRect().bottom - 0.5;
+		const hits = Array.from(header.querySelectorAll('.action-label'), label => {
+			const { left, width } = label.getBoundingClientRect();
+			return mainWindow.document.elementFromPoint(left + width / 2, bottomRow) === label;
+		});
+		assert.deepStrictEqual({ first: firstSeparator.display, separator: [separator.borderTopWidth, separator.borderTopColor, separator.pointerEvents], hits }, {
+			first: 'none', separator: ['1px', 'rgb(255, 0, 0)', 'none'], hits: [true, true, true]
+		});
+		const expanded = panes.map(bounds);
+		panes.forEach(pane => pane.setExpanded(false));
+		assert.deepStrictEqual([expanded[1], bounds(panes[1])], [expanded[0], bounds(panes[0])]);
 	});
 
 	test('side bars use the full content height while panel bottom spacing remains unchanged', async () => {

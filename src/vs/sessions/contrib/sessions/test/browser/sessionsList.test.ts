@@ -111,6 +111,7 @@ import { ISessionChangeEvent, ISessionSearchResult, ISessionsProvider } from '..
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { migrateCloudSandboxRepositorySections } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListStateStorage.js';
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionSectionRenderer, SessionsAccessibilityProvider } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { computeReorderSortChanges, groupByDate, groupByEnvironment, groupByRepository, groupByWorkspace, groupSessionsForList, limitSessionsForList, QUICK_CHATS_SECTION_ID, sortSessions, getSessionGroupingSectionId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
@@ -6018,7 +6019,7 @@ suite('Sessions - SessionsList', () => {
 				getInFlightNewSessionRequests: () => [],
 				getSession: () => undefined,
 			}), orderService, agentsWindowEnvironment));
-			const migrate = () => SessionsList.migrateCloudSandboxRepositorySections(storageService, groupsService, orderService);
+			const migrate = () => migrateCloudSandboxRepositorySections(storageService, groupsService, orderService);
 
 			migrate();
 			const migrated = {

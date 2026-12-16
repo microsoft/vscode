@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { nullDocumentDiff } from '../../../../../../editor/common/diff/documentDiffProvider.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
-import { AgentSessionsModel, hasValidDiff } from '../../../browser/agentSessions/agentSessionsModel.js';
+import { AgentSessionsModel, getNonEmptyAgentChangesSummary } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { LocalAgentsSessionsController } from '../../../browser/agentSessions/localAgentSessionsController.js';
 import { IChatDetail, IChatService, ResponseModelState } from '../../../common/chatService/chatService.js';
 import { chatModelToChatDetail } from '../../../common/chatService/chatServiceImpl.js';
@@ -476,11 +476,11 @@ suite('LocalAgentsSessionsController', () => {
 				const afterFile = await updateDiff(1, ModifiedFileEntryState.Rejected, 0, 3);
 				const afterAll = await updateDiff(0, ModifiedFileEntryState.Rejected, 0, 0);
 
-				assert.deepStrictEqual({ initial, afterHunk, afterFile, hasDiff: hasValidDiff(afterAll) }, {
+				assert.deepStrictEqual({ initial, afterHunk, afterFile, afterAll: getNonEmptyAgentChangesSummary(afterAll) }, {
 					initial: { files: 2, insertions: 54, deletions: 9 },
 					afterHunk: { files: 2, insertions: 4, deletions: 4 },
 					afterFile: { files: 1, insertions: 4, deletions: 1 },
-					hasDiff: false,
+					afterAll: undefined,
 				});
 			});
 		});
@@ -502,9 +502,9 @@ suite('LocalAgentsSessionsController', () => {
 				mockChatService.setLiveSessionItems([await chatModelToChatDetail(model)]);
 				await sessions.resolve(localChatSessionType);
 
-				assert.deepStrictEqual({ unresolved, hasDiff: hasValidDiff(sessions.sessions[0].changes) }, {
+				assert.deepStrictEqual({ unresolved, resolved: getNonEmptyAgentChangesSummary(sessions.sessions[0].changes) }, {
 					unresolved: { files: 1, insertions: 54, deletions: 6 },
-					hasDiff: false,
+					resolved: undefined,
 				});
 			});
 		});
