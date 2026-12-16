@@ -5,7 +5,7 @@
 
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { BrowserViewColorScheme, IBrowserDeviceProfile, IBrowserViewColorScheme } from '../common/browserView.js';
+import { IBrowserDeviceProfile } from '../common/browserView.js';
 import { ILogService } from '../../log/common/log.js';
 import type { BrowserView } from './browserView.js';
 import { ICDPConnection } from '../common/cdp/types.js';
@@ -26,11 +26,8 @@ interface IEmulatedMedia {
 export class BrowserViewEmulator extends Disposable {
 
 	private _device: IBrowserDeviceProfile | undefined;
-	private _windowColorScheme: BrowserViewColorScheme = 'system';
-	private _isDarkColorTheme = false;
-	private _viewColorScheme: BrowserViewColorScheme | undefined;
-	private _colorSchemeOverride: BrowserViewColorScheme | undefined;
-	private _lastColorScheme: IBrowserViewColorScheme;
+	private _defaultColorScheme: 'light' | 'dark' | undefined;
+	private _colorSchemeOverride: 'light' | 'dark' | undefined;
 	private _externalMedia: IEmulatedMedia = {};
 	private _hasEmulatedMedia = false;
 	private _elementSelectionActive = false;
@@ -42,7 +39,7 @@ export class BrowserViewEmulator extends Disposable {
 	private readonly _onDidChange = this._register(new Emitter<IBrowserDeviceProfile | undefined>());
 	readonly onDidChange: Event<IBrowserDeviceProfile | undefined> = this._onDidChange.event;
 
-	private readonly _onDidChangeColorScheme = this._register(new Emitter<IBrowserViewColorScheme>());
+	private readonly _onDidChangeColorScheme = this._register(new Emitter<'light' | 'dark' | undefined>());
 	readonly onDidChangeColorScheme = this._onDidChangeColorScheme.event;
 
 	constructor(
@@ -60,11 +57,7 @@ export class BrowserViewEmulator extends Disposable {
 			this._reapply();
 			this._refreshMedia();
 		}));
-		this._register(this._nativeColorScheme.onDidChange(() => {
-			this._refreshMedia();
-			this._fireColorSchemeChange();
-		}));
-		this._lastColorScheme = this.colorScheme;
+		this._register(this._nativeColorScheme.onDidChange(() => this._refreshMedia()));
 
 		// Intercept external CDP emulation commands and fold them into the device profile and color scheme so there is a single source of truth.
 		this._register(this.browser.debugger.registerCommandInterceptor((method, params, session) => this._intercept(method, params, session)));
@@ -74,58 +67,23 @@ export class BrowserViewEmulator extends Disposable {
 		return this._device;
 	}
 
-	get colorScheme(): IBrowserViewColorScheme {
-		const defaultDark = this._isDark(this._viewColorScheme ?? this._windowColorScheme);
-		const dark = this._colorSchemeOverride === undefined ? defaultDark : this._isDark(this._colorSchemeOverride);
-		return { override: this._colorSchemeOverride, dark, defaultDark };
+	get colorScheme(): 'light' | 'dark' | undefined {
+		return this._colorSchemeOverride;
 	}
 
-	setWindowColorScheme(scheme: BrowserViewColorScheme, isDarkColorTheme: boolean): void {
-		this._windowColorScheme = scheme;
-		this._isDarkColorTheme = isDarkColorTheme;
-		if (this._fireColorSchemeChange()) {
-			this._refreshMedia();
-		}
-	}
-
-	get defaultColorScheme(): BrowserViewColorScheme | undefined {
-		return this._viewColorScheme;
-	}
-
-	/** Sets this view's default color scheme, which replaces the window's and which {@link setColorScheme} overrides. */
-	setDefaultColorScheme(scheme: BrowserViewColorScheme | undefined): void {
-		this._viewColorScheme = scheme;
-		if (this._fireColorSchemeChange()) {
-			this._refreshMedia();
-		}
+	/** Sets the scheme this view reports when it has no override; `undefined` follows the native theme. */
+	setDefaultColorScheme(scheme: 'light' | 'dark' | undefined): void {
+		this._defaultColorScheme = scheme;
+		this._refreshMedia();
 	}
 
 	/** Overrides this view's default color scheme, or follows it again when `undefined`. */
-	async setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void> {
-		this._colorSchemeOverride = scheme;
-		this._fireColorSchemeChange();
+	async setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void> {
+		if (scheme !== this._colorSchemeOverride) {
+			this._colorSchemeOverride = scheme;
+			this._onDidChangeColorScheme.fire(scheme);
+		}
 		await this._applyMedia();
-	}
-
-	private _isDark(scheme: BrowserViewColorScheme): boolean {
-		switch (scheme) {
-			case 'system': return this._nativeColorScheme.shouldUseDarkColors;
-			case 'theme': return this._isDarkColorTheme;
-			case 'dark': return true;
-			case 'light': return false;
-		}
-	}
-
-	/** Fires {@link onDidChangeColorScheme} if the state changed since it last fired, and returns whether it did. */
-	private _fireColorSchemeChange(): boolean {
-		const scheme = this.colorScheme;
-		const last = this._lastColorScheme;
-		if (scheme.override === last.override && scheme.dark === last.dark && scheme.defaultDark === last.defaultDark) {
-			return false;
-		}
-		this._lastColorScheme = scheme;
-		this._onDidChangeColorScheme.fire(scheme);
-		return true;
 	}
 
 	get emulatedScaleFactor(): number {
@@ -272,9 +230,9 @@ export class BrowserViewEmulator extends Disposable {
 		if (this._device) {
 			features.set('pointer', this._device.mobile ? 'coarse' : 'fine');
 		}
-		const { dark } = this.colorScheme;
-		if (dark !== this._nativeColorScheme.shouldUseDarkColors) {
-			features.set('prefers-color-scheme', dark ? 'dark' : 'light');
+		const scheme = this._colorSchemeOverride ?? this._defaultColorScheme;
+		if (scheme && (scheme === 'dark') !== this._nativeColorScheme.shouldUseDarkColors) {
+			features.set('prefers-color-scheme', scheme);
 		}
 		for (const { name, value } of this._externalMedia.features ?? []) {
 			features.set(name, value);
@@ -284,17 +242,11 @@ export class BrowserViewEmulator extends Disposable {
 		if (!hasEmulatedMedia && !this._hasEmulatedMedia) {
 			return;
 		}
+		await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', {
+			media,
+			features: Array.from(features, ([name, value]) => ({ name, value })),
+		});
 		this._hasEmulatedMedia = hasEmulatedMedia;
-		try {
-			await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', {
-				media,
-				features: Array.from(features, ([name, value]) => ({ name, value })),
-			});
-		} catch (error) {
-			// A failed clear may leave the old overrides in place.
-			this._hasEmulatedMedia = true;
-			throw error;
-		}
 	}
 
 	private async _setExternalMedia(params: IEmulatedMedia): Promise<object> {

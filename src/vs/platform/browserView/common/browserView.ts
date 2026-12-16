@@ -494,7 +494,8 @@ export interface IBrowserViewState {
 	elementSelectionState: IBrowserElementSelectionState;
 	isAreaSelectionActive: boolean;
 	device: IBrowserDeviceProfile | undefined;
-	colorScheme: IBrowserViewColorScheme;
+	/** The view's color scheme override, if any. */
+	colorScheme: 'light' | 'dark' | undefined;
 	audiences: IBrowserViewAudience[];
 }
 
@@ -724,12 +725,14 @@ export function isBrowserViewColorScheme(value: unknown): value is BrowserViewCo
 	return value === 'system' || value === 'theme' || value === 'light' || value === 'dark';
 }
 
-export interface IBrowserViewColorScheme {
-	readonly override: BrowserViewColorScheme | undefined;
-	/** The effective color scheme for the view. */
-	readonly dark: boolean;
-	/** The color scheme the view would use without an override. */
-	readonly defaultDark: boolean;
+/** The scheme a view reports for `scheme`, or `undefined` to follow the native theme. */
+export function resolveColorScheme(scheme: BrowserViewColorScheme | undefined, isDark: boolean): 'light' | 'dark' | undefined {
+	switch (scheme) {
+		case 'theme': return isDark ? 'dark' : 'light';
+		case 'light':
+		case 'dark': return scheme;
+		default: return undefined;
+	}
 }
 
 /**
@@ -755,7 +758,7 @@ export interface BrowserViewEventData {
 	onDidPickArea: IBrowserViewRect | undefined;
 	onDidChangeAreaSelectionActive: boolean;
 	onDidChangeDeviceEmulation: IBrowserDeviceProfile | undefined;
-	onDidChangeColorScheme: IBrowserViewColorScheme;
+	onDidChangeColorScheme: 'light' | 'dark' | undefined;
 	onDidChangeAudiences: IBrowserViewAudience[];
 	onDidRequestPermission: IBrowserViewPermissionRequestEvent;
 	onDidChangeDialog: IBrowserViewDialog | undefined;
@@ -961,7 +964,7 @@ export interface IBrowserViewService {
 	setDeviceEmulation(id: string, device: IBrowserDeviceProfile | undefined): Promise<void>;
 
 	/** Override the view's color scheme, or clear the override to follow the view's default. */
-	setColorScheme(id: string, scheme: BrowserViewColorScheme | undefined): Promise<void>;
+	setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void>;
 
 	/**
 	 * Trust a certificate for a given host in the browser view's session.

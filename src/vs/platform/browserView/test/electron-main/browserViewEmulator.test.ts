@@ -10,7 +10,6 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { IBrowserViewColorScheme } from '../../common/browserView.js';
 import type { BrowserView } from '../../electron-main/browserView.js';
 import type { BrowserViewDebugger, CDPCommandInterceptor } from '../../electron-main/browserViewDebugger.js';
 import { BrowserViewEmulator } from '../../electron-main/browserViewEmulator.js';
@@ -95,52 +94,31 @@ suite('BrowserViewEmulator', () => {
 		assert.deepStrictEqual(seen, [CUSTOM_UA, 'Mobile UA', CUSTOM_UA, DEFAULT_UA]);
 	});
 
-	test('an override takes precedence over the view default, then the window scheme', async () => {
-		const { emulator, setNativeDark, navigate, mediaCommands } = createEmulator();
-		const changes: IBrowserViewColorScheme[] = [];
+	test('an override wins over the default, and media is only sent when it differs from the native theme', async () => {
+		const { emulator, commands, navigate, setNativeDark } = createEmulator();
+		const changes: ('light' | 'dark' | undefined)[] = [];
 		disposables.add(emulator.onDidChangeColorScheme(scheme => changes.push(scheme)));
 
-		emulator.setWindowColorScheme('system', true);
-		emulator.setDefaultColorScheme('theme');
-		assert.deepStrictEqual(mediaCommands(), [], 'defer media emulation until the first navigation');
+		emulator.setDefaultColorScheme('dark');
 		navigate();
 		await emulator.setColorScheme('light');
-		await emulator.setColorScheme('system');
-		await emulator.setColorScheme(undefined);
-		emulator.setWindowColorScheme('system', false);
+		await emulator.setColorScheme('light');
 		emulator.setDefaultColorScheme(undefined);
+		await emulator.setColorScheme(undefined);
 		setNativeDark(true);
+		navigate();
+		emulator.setDefaultColorScheme('light');
+		await Promise.resolve();
 
-		assert.deepStrictEqual({ changes, media: mediaCommands() }, {
-			changes: [
-				{ override: undefined, dark: true, defaultDark: true },
-				{ override: 'light', dark: false, defaultDark: true },
-				{ override: 'system', dark: false, defaultDark: true },
-				{ override: undefined, dark: true, defaultDark: true },
-				{ override: undefined, dark: false, defaultDark: false },
-				{ override: undefined, dark: true, defaultDark: true },
-			],
-			media: [
-				{ media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
-				{ media: '', features: [] },
-				{ media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
-				{ media: '', features: [] },
+		assert.deepStrictEqual({ changes, override: emulator.colorScheme, commands }, {
+			changes: ['light', undefined],
+			override: undefined,
+			commands: [
+				{ method: 'Emulation.setEmulatedMedia', params: { media: '', features: [{ name: 'prefers-color-scheme', value: 'dark' }] } },
+				{ method: 'Emulation.setEmulatedMedia', params: { media: '', features: [] } },
+				{ method: 'Emulation.setEmulatedMedia', params: { media: '', features: [{ name: 'prefers-color-scheme', value: 'light' }] } },
 			],
 		});
-	});
-
-	test('keeps the debugger idle when the effective scheme matches the native theme', async () => {
-		const { emulator, commands, navigate, setNativeDark } = createEmulator();
-		navigate();
-		emulator.setWindowColorScheme('light', true);
-		await emulator.setColorScheme('light');
-		emulator.setWindowColorScheme('theme', false);
-		await emulator.setColorScheme(undefined);
-		emulator.setWindowColorScheme('system', false);
-		setNativeDark(true);
-		navigate();
-
-		assert.deepStrictEqual(commands, []);
 	});
 
 	test('combines mobile pointer and external media with the view color scheme', async () => {
@@ -153,16 +131,15 @@ suite('BrowserViewEmulator', () => {
 
 		await emulateMedia({ media: 'print', features: [dark, motion] });
 		const external = emulator.colorScheme;
-		emulator.setWindowColorScheme('light', true);
 		await emulateMedia({ media: 'print', features: [motion] });
 		const cleared = emulator.colorScheme;
 		await emulateMedia({ features: [dark] });
 		await emulateMedia({ features: [{ ...dark, value: '' }] });
 
 		assert.deepStrictEqual({ external, cleared, final: emulator.colorScheme, media: mediaCommands() }, {
-			external: { override: 'dark', dark: true, defaultDark: false },
-			cleared: { override: undefined, dark: false, defaultDark: false },
-			final: { override: undefined, dark: false, defaultDark: false },
+			external: 'dark',
+			cleared: undefined,
+			final: undefined,
 			media: [
 				{ media: '', features: [pointer] },
 				{ media: 'print', features: [pointer, dark, motion] },

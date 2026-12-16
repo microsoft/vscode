@@ -42,10 +42,10 @@ const CONTEXT_BROWSER_EMULATION_IS_MOBILE = new RawContextKey<boolean>(
 	localize('browser.emulationIsMobile', "Whether the browser emulation is in mobile mode")
 );
 
-const CONTEXT_BROWSER_EMULATION_IS_DARK = new RawContextKey<boolean>(
-	'browserEmulationIsDark',
+const CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME = new RawContextKey<boolean>(
+	'browserEmulationHasColorScheme',
 	false,
-	localize('browser.emulationIsDark', "Whether the Integrated Browser tab prefers a dark color scheme")
+	localize('browser.emulationHasColorScheme', "Whether the Integrated Browser tab emulates a color scheme")
 );
 
 const CONTEXT_BROWSER_EMULATION_HAS_USER_AGENT = new RawContextKey<boolean>(
@@ -343,7 +343,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 	private readonly _toolbar: BrowserEmulationToolbar;
 	private readonly _toolbarVisible: IContextKey<boolean>;
 	private readonly _isMobile: IContextKey<boolean>;
-	private readonly _isDark: IContextKey<boolean>;
+	private readonly _hasColorScheme: IContextKey<boolean>;
 	private readonly _hasUserAgent: IContextKey<boolean>;
 
 	/** Committed renderer-side scale; undefined = auto-fit. Not persisted in the device model (rides on the layout call). */
@@ -365,7 +365,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		super(editor);
 		this._toolbarVisible = CONTEXT_BROWSER_EMULATION_TOOLBAR_VISIBLE.bindTo(contextKeyService);
 		this._isMobile = CONTEXT_BROWSER_EMULATION_IS_MOBILE.bindTo(contextKeyService);
-		this._isDark = CONTEXT_BROWSER_EMULATION_IS_DARK.bindTo(contextKeyService);
+		this._hasColorScheme = CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME.bindTo(contextKeyService);
 		this._hasUserAgent = CONTEXT_BROWSER_EMULATION_HAS_USER_AGENT.bindTo(contextKeyService);
 
 		const actionsContainer = $('.browser-emulation-toolbar-actions');
@@ -455,8 +455,8 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 	protected override onModelAttached(model: IBrowserViewModel, store: DisposableStore): void {
 		this._toolbar.refresh();
 		this._syncContextKeys(model.device);
-		this._isDark.set(model.colorScheme.dark);
-		store.add(model.onDidChangeColorScheme(scheme => this._isDark.set(scheme.dark)));
+		this._hasColorScheme.set(!!model.colorScheme);
+		store.add(model.onDidChangeColorScheme(scheme => this._hasColorScheme.set(!!scheme)));
 		this._updateSashState();
 		this._setToolbarVisible(!!model.device);
 		store.add(model.onDidChangeDevice(device => {
@@ -482,7 +482,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		this._scale = undefined;
 		this._toolbar.refresh();
 		this._syncContextKeys(undefined);
-		this._isDark.reset();
+		this._hasColorScheme.reset();
 		this._setToolbarVisible(false);
 	}
 
@@ -586,15 +586,13 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		void model.setDevice({ ...(device ?? {}), mobile: !device?.mobile });
 	}
 
-	/** Flip the tab's color scheme; flipping back to the view's default clears the override. */
-	toggleColorScheme(): void {
-		const model = this.editor.model;
-		if (!model) {
-			return;
-		}
-		const { dark, defaultDark } = model.colorScheme;
-		const next = !dark;
-		void model.setColorScheme(next === defaultDark ? undefined : next ? 'dark' : 'light');
+	get colorScheme(): 'light' | 'dark' | undefined {
+		return this.editor.model?.colorScheme;
+	}
+
+	/** Override the tab's color scheme, or follow the view's default again when `undefined`. */
+	setColorScheme(scheme: 'light' | 'dark' | undefined): void {
+		void this.editor.model?.setColorScheme(scheme);
 	}
 
 	// -- Internal helpers ---------------------------------------------------
@@ -799,33 +797,53 @@ MenuRegistry.appendMenuItem(MenuId.BrowserEmulationToolbar, {
 	order: 20,
 });
 
-class ToggleBrowserDarkColorSchemeAction extends Action2 {
-	static readonly ID = 'workbench.action.browser.toggleDarkColorScheme';
+class SetBrowserColorSchemeAction extends Action2 {
+	static readonly ID = 'workbench.action.browser.setColorScheme';
 
 	constructor() {
 		super({
-			id: ToggleBrowserDarkColorSchemeAction.ID,
-			title: localize2('browser.toggleDarkColorScheme', "Toggle Dark Color Scheme"),
+			id: SetBrowserColorSchemeAction.ID,
+			title: localize2('browser.setColorScheme', "Emulate Color Scheme..."),
 			category: BrowserActionCategory,
 			icon: Codicon.colorMode,
 			f1: true,
-			toggled: CONTEXT_BROWSER_EMULATION_IS_DARK,
+			toggled: CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME,
 			precondition: BROWSER_EDITOR_ACTIVE,
 		});
 	}
 
-	override run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): void {
-		if (browserEditor instanceof BrowserEditor) {
-			browserEditor.getContribution(BrowserEditorEmulationSupport)?.toggleColorScheme();
+	override async run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): Promise<void> {
+		if (!(browserEditor instanceof BrowserEditor)) {
+			return;
+		}
+		const support = browserEditor.getContribution(BrowserEditorEmulationSupport);
+		if (!support) {
+			return;
+		}
+		const quickInputService = accessor.get(IQuickInputService);
+		const current = support.colorScheme;
+		type SchemeItem = IQuickPickItem & { scheme: 'light' | 'dark' | undefined };
+		const schemes: SchemeItem[] = [
+			{ scheme: undefined, label: localize('browser.colorScheme.pick.default', "Default") },
+			{ scheme: 'light', label: localize('browser.colorScheme.pick.light', "Light") },
+			{ scheme: 'dark', label: localize('browser.colorScheme.pick.dark', "Dark") },
+		];
+		const items = schemes.map(item => ({ ...item, description: item.scheme === current ? localize('browser.colorScheme.pick.current', "Current") : undefined }));
+		const picked = await quickInputService.pick(items, {
+			placeHolder: localize('browser.colorScheme.pick.placeholder', "Select the color scheme this tab reports to pages"),
+			activeItem: items.find(item => item.scheme === current),
+		});
+		if (picked) {
+			support.setColorScheme(picked.scheme);
 		}
 	}
 }
 MenuRegistry.appendMenuItem(MenuId.BrowserEmulationToolbar, {
 	command: {
-		id: ToggleBrowserDarkColorSchemeAction.ID,
-		title: localize('browser.emulationToolbar.darkColorScheme', "Dark Color Scheme"),
+		id: SetBrowserColorSchemeAction.ID,
+		title: localize('browser.emulationToolbar.colorScheme', "Emulate Color Scheme..."),
 		icon: Codicon.colorMode,
-		toggled: CONTEXT_BROWSER_EMULATION_IS_DARK,
+		toggled: CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME,
 	},
 	order: 30,
 });
@@ -977,5 +995,5 @@ registerAction2(ToggleBrowserEmulationAction);
 registerAction2(PickBrowserDevicePresetAction);
 registerAction2(SetBrowserUserAgentAction);
 registerAction2(ToggleBrowserMobileEmulationAction);
-registerAction2(ToggleBrowserDarkColorSchemeAction);
+registerAction2(SetBrowserColorSchemeAction);
 registerAction2(ResetBrowserEmulationAction);

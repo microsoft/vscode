@@ -60,7 +60,6 @@ import {
 	IBrowserViewState,
 	IBrowserDeviceProfile,
 	BrowserViewColorScheme,
-	IBrowserViewColorScheme,
 	IBrowserViewPermissionRequestEvent,
 	IBrowserElementSelectionState,
 	isBrowserViewStorageScopeShareableWithAgent,
@@ -594,7 +593,8 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly elementSelectionState: IBrowserElementSelectionState;
 	readonly isAreaSelectionActive: boolean;
 	readonly device: IBrowserDeviceProfile | undefined;
-	readonly colorScheme: IBrowserViewColorScheme;
+	/** The tab's color scheme override, if any. */
+	readonly colorScheme: 'light' | 'dark' | undefined;
 
 	readonly onDidChangeSharingState: Event<BrowserViewSharingState>;
 	readonly onDidChangeZoom: Event<void>;
@@ -617,7 +617,7 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly onDidPickArea: Event<IBrowserViewRect | undefined>;
 	readonly onDidChangeAreaSelectionActive: Event<boolean>;
 	readonly onDidChangeDevice: Event<IBrowserDeviceProfile | undefined>;
-	readonly onDidChangeColorScheme: Event<IBrowserViewColorScheme>;
+	readonly onDidChangeColorScheme: Event<'light' | 'dark' | undefined>;
 	readonly onDidRequestPermission: Event<IBrowserViewPermissionRequestEvent>;
 	readonly onDidChangeDialog: Event<IBrowserViewDialog | undefined>;
 	readonly onDidRequestOpenExternal: Event<string>;
@@ -652,7 +652,7 @@ export interface IBrowserViewModel extends IDisposable {
 	setElementComments(update: IBrowserElementCommentsUpdate): Promise<void>;
 	toggleAreaSelection(enabled?: boolean): Promise<void>;
 	setDevice(device: IBrowserDeviceProfile | undefined): Promise<void>;
-	setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void>;
+	setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void>;
 }
 
 export type BrowserViewEventEmitters = { [K in keyof BrowserViewEventData]: Emitter<BrowserViewEventData[K]> };
@@ -710,7 +710,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	private _elementSelectionState: IBrowserElementSelectionState = { active: false, options: {} };
 	private _isAreaSelectionActive: boolean = false;
 	private _device: IBrowserDeviceProfile | undefined;
-	private _colorScheme: IBrowserViewColorScheme;
+	private _colorScheme: 'light' | 'dark' | undefined;
 
 	readonly history = this._register(new BrowserHistoryStore());
 	readonly permissions = this._register(new BrowserPermissionStore());
@@ -953,7 +953,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	get elementSelectionState(): IBrowserElementSelectionState { return this._elementSelectionState; }
 	get isAreaSelectionActive(): boolean { return this._isAreaSelectionActive; }
 	get device(): IBrowserDeviceProfile | undefined { return this._device; }
-	get colorScheme(): IBrowserViewColorScheme { return this._colorScheme; }
+	get colorScheme(): 'light' | 'dark' | undefined { return this._colorScheme; }
 
 	async layout(bounds: IBrowserViewBounds): Promise<void> {
 		return this.browserViewService.layout(this.id, bounds);
@@ -1132,7 +1132,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 		return this.browserViewService.setDeviceEmulation(this.id, device);
 	}
 
-	async setColorScheme(scheme: BrowserViewColorScheme | undefined): Promise<void> {
+	async setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void> {
 		return this.browserViewService.setColorScheme(this.id, scheme);
 	}
 

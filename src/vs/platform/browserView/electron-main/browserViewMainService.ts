@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, resolveColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
@@ -313,7 +313,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).emulator.setDevice(device);
 	}
 
-	async setColorScheme(id: string, scheme: BrowserViewColorScheme | undefined): Promise<void> {
+	async setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void> {
 		return this._getBrowserView(id).emulator.setColorScheme(scheme);
 	}
 
@@ -388,7 +388,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					view.emulator.setBaseUserAgent(config.userAgent);
 				}
 				if (didColorSchemeChange) {
-					view.emulator.setWindowColorScheme(config.colorScheme ?? 'system', !!config.isDarkColorTheme);
+					view.emulator.setDefaultColorScheme(resolveColorScheme(view.defaultColorScheme ?? config.colorScheme, !!config.isDarkColorTheme));
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -466,7 +466,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 					owner: childOwner,
 					session: browserSession.id,
 					presentation,
-					colorScheme: this.browserViews.get(id)?.emulator.defaultColorScheme,
+					colorScheme,
 					// Chromium owns navigation for an existing popup; loading again replaces its initial document.
 					initialUrl: electronOptions?.webContents ? undefined : url || undefined
 				}, editorOptions, electronOptions);
@@ -482,8 +482,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.userAgent) {
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
-		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme ?? 'system', !!windowConfiguration?.isDarkColorTheme);
-		view.emulator.setDefaultColorScheme(colorScheme);
+		view.defaultColorScheme = colorScheme;
+		view.emulator.setDefaultColorScheme(resolveColorScheme(colorScheme ?? windowConfiguration?.colorScheme, !!windowConfiguration?.isDarkColorTheme));
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);

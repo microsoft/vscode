@@ -42,7 +42,7 @@ suite('BrowserViewModel', () => {
 		elementSelectionState: { active: false, options: {} },
 		isAreaSelectionActive: false,
 		device: undefined,
-		colorScheme: { override: undefined, dark: false, defaultDark: false },
+		colorScheme: undefined,
 		audiences: [],
 	};
 

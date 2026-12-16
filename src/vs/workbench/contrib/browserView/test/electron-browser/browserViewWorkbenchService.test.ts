@@ -134,7 +134,7 @@ suite('BrowserViewWorkbenchService', () => {
 				session: { scope: BrowserViewStorageScope.Global }, storageKeys: {},
 				permissions: { origins: {} }, browserZoomIndex: browserZoomDefaultIndex,
 				elementSelectionState: { active: false, options: {} },
-				isAreaSelectionActive: false, device: undefined, colorScheme: { override: undefined, dark: false, defaultDark: false }, audiences: [],
+				isAreaSelectionActive: false, device: undefined, colorScheme: undefined, audiences: [],
 			}
 		};
 	}
