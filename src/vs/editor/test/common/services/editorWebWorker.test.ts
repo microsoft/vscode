@@ -12,6 +12,7 @@ import { Position } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
 import { TextEdit } from '../../../common/languages.js';
 import { LegacyLinesDiffComputer } from '../../../common/diff/legacyLinesDiffComputer.js';
+import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import { StringEdit } from '../../../common/core/edits/stringEdit.js';
 import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffComputer.js';
 import { DiffBackend } from '../../../common/diff/documentDiffProvider.js';
@@ -74,12 +75,10 @@ suite('EditorWebWorker', () => {
 		test(`raw string diffs preserve unchanged inline text and timeout status (${hitTimeout})`, async () => {
 			const original = 'beforezafter';
 			const modified = 'BEFOREzAFTER';
-			const { computer } = await getPackageDiffComputer();
-			if (hitTimeout) {
-				const raw = computer.computeDiff(original, modified, { mode: 'raw' });
-				const stub = sinon.stub(computer, 'computeDiff').returns({ ...raw, hitTimeout });
-				store.add(toDisposable(() => stub.restore()));
-			}
+			const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 500, computeMoves: false };
+			const raw = new DefaultLinesDiffComputer().computeDiffWithRawChanges([original], [modified], options);
+			const stub = sinon.stub(DefaultLinesDiffComputer.prototype, 'computeDiffWithRawChanges').returns({ ...raw, diff: { ...raw.diff, hitTimeout } });
+			store.add(toDisposable(() => stub.restore()));
 
 			const result = await worker.$computeStringDiff(original, modified, { maxComputationTimeMs: 500, computeRawChanges: true }, 'advanced');
 

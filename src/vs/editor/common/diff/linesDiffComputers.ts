@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { LegacyLinesDiffComputer } from './legacyLinesDiffComputer.js';
+import { DefaultLinesDiffComputer } from './defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import { DiffBackend } from './documentDiffProvider.js';
 import { getExternalLinesDiffComputer } from './externalLinesDiffComputer.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff } from './linesDiffComputer.js';
@@ -11,6 +12,11 @@ import { LinesDiffWithFallbackComputer, resolveLinesDiffComputerWithFallback } f
 
 export const linesDiffComputers = {
 	getLegacy: () => new LegacyLinesDiffComputer(),
+	/**
+	 * The built-in algorithm. Only for raw character changes (`computeDiffWithRawChanges`), which stay on it
+	 * until their move to `@vscode/diff` has graduated. Everything else uses `@vscode/diff`.
+	 */
+	getDefault: () => new DefaultLinesDiffComputer(),
 	/** The TypeScript backend of `@vscode/diff`. Rejects only if the package cannot be loaded. */
 	getPackageTs: () => getExternalLinesDiffComputer(false),
 	/** The wasm backend of `@vscode/diff`. Rejects if wasm cannot be loaded, e.g. with a CSP without `wasm-unsafe-eval`. */

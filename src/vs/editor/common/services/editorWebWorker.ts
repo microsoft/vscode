@@ -23,7 +23,7 @@ import { UnicodeTextModelHighlighter, UnicodeHighlighterOptions } from './unicod
 import { DiffComputer, IChange } from '../diff/legacyLinesDiffComputer.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions } from '../diff/linesDiffComputer.js';
 import { DetailedLineRangeMapping, lineRangeMappingToChange } from '../diff/rangeMapping.js';
-import { computeLinesDiff, resolveLinesDiffBackend } from '../diff/linesDiffComputers.js';
+import { computeLinesDiff, linesDiffComputers, resolveLinesDiffBackend } from '../diff/linesDiffComputers.js';
 import { DiffBackend, IDocumentDiffProviderOptions } from '../diff/documentDiffProvider.js';
 import { ILinesDiffWithFallback, resolveLinesDiffComputerWithFallback } from '../diff/linesDiffWithFallback.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../base/common/errors.js';
@@ -31,8 +31,8 @@ import { computeDefaultDocumentColors } from '../languages/defaultDocumentColors
 import { FindSectionHeaderOptions, SectionHeader, findSectionHeaders } from './findSectionHeaders.js';
 import { IRawModelData, IWorkerTextModelSyncChannelServer } from './textModelSync/textModelSync.protocol.js';
 import { ICommonModel, WorkerTextModelSyncServer } from './textModelSync/textModelSync.impl.js';
-import { ISerializedStringEdit, StringEdit, StringReplacement } from '../core/edits/stringEdit.js';
-import { OffsetRange } from '../core/ranges/offsetRange.js';
+import { ISerializedStringEdit, StringEdit } from '../core/edits/stringEdit.js';
+import { TextEdit as CoreTextEdit } from '../core/edits/textEdit.js';
 import { StringText } from '../core/text/abstractText.js';
 import { ensureDependenciesAreSet } from '../core/text/positionToOffset.js';
 import { computePackageStringDiff, DiffTimingRecorder, DiffTimings, IDiffAlgorithmOptions, IDiffTiming, IResolvedPackageDiffComputer, IStringDiffChange, noPackageDiffComputer } from './diffTiming.js';
@@ -688,15 +688,6 @@ export async function computeStringDiff(original: string, modified: string, opti
 
 /** @internal */
 export async function computeStringDiffWithMetadata(original: string, modified: string, options: IStringDiffOptions, algorithm: DiffAlgorithmName, resolve: (backend: DiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer> = resolveLinesDiffBackend): Promise<IStringEditFromDiff> {
-	if (options.computeRawChanges) {
-		if (algorithm !== 'advanced') {
-			throw new BugIndicatingError('Raw character changes require the advanced diff algorithm.');
-		}
-		const { computer } = await getPackageDiffComputer();
-		const result = computer.computeDiff(original, modified, { mode: 'raw', maxComputationTimeMs: options.maxComputationTimeMs });
-		const edit = StringEdit.create(result.edits.replacements.map(r => new StringReplacement(new OffsetRange(r.range.start, r.range.endExclusive), r.newText)));
-		return { edit, isCoarse: result.hitTimeout };
-	}
 	ensureDependenciesAreSet();
 
 	const originalText = new StringText(original);
@@ -705,6 +696,15 @@ export async function computeStringDiffWithMetadata(original: string, modified: 
 	const modifiedLines = modifiedText.getLines();
 
 	const diffOptions: ILinesDiffComputerOptions = { ignoreTrimWhitespace: false, maxComputationTimeMs: options.maxComputationTimeMs, computeMoves: false, extendToSubwords: false };
+	if (options.computeRawChanges) {
+		if (algorithm !== 'advanced') {
+			throw new BugIndicatingError('Raw character changes require the built-in advanced diff algorithm.');
+		}
+		const result = linesDiffComputers.getDefault().computeDiffWithRawChanges(originalLines, modifiedLines, diffOptions);
+		const edit = originalText.getTransformer().getStringEdit(new CoreTextEdit(result.rawChanges.map(change => change.toTextEdit(modifiedText))));
+		return { edit, isCoarse: result.diff.hitTimeout };
+	}
+
 	const computeDiff = await resolveLinesDiffComputerWithFallback(algorithm, resolve);
 	const { result } = computeDiff(originalLines, modifiedLines, diffOptions, false);
 

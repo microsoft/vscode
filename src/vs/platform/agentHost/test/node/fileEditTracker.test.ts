@@ -37,10 +37,9 @@ import { IEditSurvivalReporterFactory, NullEditSurvivalReporterFactory, type IEd
 import { FileEditTracker } from '../../node/shared/fileEditTracker.js';
 import { IEditArcReporterLaunchParams, IEditArcReporterService, NullEditArcReporterService } from '../../node/shared/editArcReporter.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
-import { computeDiffCounts, loadDiffPackage } from '../../node/diffWorkerMain.js';
+import { computeDiffCounts } from '../../node/diffWorkerMain.js';
 
 suite('FileEditTracker', () => {
-	suiteSetup(() => loadDiffPackage());
 
 	const disposables = new DisposableStore();
 	let fileService: FileService;
