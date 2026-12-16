@@ -560,7 +560,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	/** Whether the Sessions list is hidden only because the side pane opened, so it shows again when the side pane closes. */
 	private _sidebarHiddenForSidePane = false;
 	private _updatingSidebarForSidePane = false;
-	/** Whether the side pane is closed only because the user showed the Sessions list, so it reopens when the list hides again. */
+	/**
+	 * Whether the side pane is closed only because the Sessions list took its place, as the user showed the list or
+	 * closing the side pane showed it, so it reopens when the list hides again.
+	 */
 	private _sidePaneHiddenForSidebar = false;
 	private _togglingSessionsList = false;
 	protected readonly _defaultSidePaneState: ISidePaneState = { editor: true, auxiliaryBar: true };
@@ -3014,6 +3017,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		this._sidebarHiddenForSidePane = false;
 		this._setSideBarHiddenForSidePane(false);
+		// While linked, the Sessions list took the side pane's place, so hiding it reopens the side pane.
+		this._sidePaneHiddenForSidebar = this._isSessionsListLinkedToSidePane();
 		status(localize('sessionsListShownForClosedSidePane', "Sessions list shown"));
 	}
 

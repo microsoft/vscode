@@ -1640,7 +1640,7 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('toggling the Sessions list closes the side pane and reopens only a side pane that showing it closed', () => {
+	test('toggling the Sessions list closes the side pane and reopens only a side pane that the list took the place of', () => {
 		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
 		const savedMarkers: boolean[] = [];
 		Object.assign(host, { _savePartVisibility: () => savedMarkers.push(Reflect.get(host, '_sidebarHiddenForSidePane')) });
@@ -1652,16 +1652,28 @@ suite('Sessions - Workbench', () => {
 		const shown = state();
 		toggles.push(toggleSessionsList.call(host));
 		const hidden = { ...state(), persistedHiddenForSidePane: savedMarkers.at(-1) };
+		// Closing the side pane shows the Sessions list in its place.
 		toggleSidePane.call(host);
 		const sidePaneClosed = state();
 		toggles.push(toggleSessionsList.call(host));
+		// A Sessions list that shows beside a closed side pane on its own hides on its own.
+		const unlinked = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: false });
+		toggleSessionsList.call(unlinked);
 
-		assert.deepStrictEqual({ toggles, shown, hidden, sidePaneClosed, hiddenWithSidePaneClosed: state() }, {
+		assert.deepStrictEqual({
+			toggles,
+			shown,
+			hidden,
+			sidePaneClosed,
+			hiddenAfterSidePaneClosed: state(),
+			hiddenOnItsOwn: { sessionsList: unlinked.partVisibility.sidebar, editor: unlinked.partVisibility.editor },
+		}, {
 			toggles: [true, false, false],
 			shown: { sessionsList: true, editor: false },
 			hidden: { sessionsList: false, editor: true, persistedHiddenForSidePane: true },
 			sidePaneClosed: { sessionsList: true, editor: false },
-			hiddenWithSidePaneClosed: { sessionsList: false, editor: false },
+			hiddenAfterSidePaneClosed: { sessionsList: false, editor: true },
+			hiddenOnItsOwn: { sessionsList: false, editor: false },
 		});
 	});
 
