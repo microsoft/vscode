@@ -9,6 +9,10 @@ import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { hash } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap } from '../../../../../../base/common/lifecycle.js';
+import { equals } from '../../../../../../base/common/objects.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
+import { localize } from '../../../../../../nls.js';
 import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
@@ -18,7 +22,7 @@ import { ANTHROPIC_BYOK_ENDPOINT, GEMINI_BYOK_ENDPOINT, getGeminiByokModelId, ge
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MAX_BYOK_ENDPOINTS_MODELS, getByokEndpointsCredentialResource, getByokEndpointsDefinitionKey, getByokModelSourceId, isByokModelSourceId, parseByokModelSourceId, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointModel, type IByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { resolveAzureModelUrl } from '../../../../../../platform/agentHost/common/customEndpointUrl.js';
 import { resolveDefaultReasoningEffort } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
-import { ModelSourceAuthRequiredReason, ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ModelSourceAuthRequiredReason, ModelSourceRetentionPolicy, ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -29,10 +33,11 @@ import { logSettingExperimentTrigger } from '../../../../../../platform/telemetr
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
-import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
+import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
 import { ChatEntitlement, ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { getLanguageModelSecretStorageKey, getModelContextWindowTotal, ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
+import { getModelGatewayGroup, type IModelGateway, isPublicHttpsUrl, MODEL_GATEWAY_VENDOR, ModelGatewaysSettingId, readModelGateways } from '../../../common/modelGateway.js';
 import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
 import { IAgentHostModelSourceStatusService, type ByokModelUnavailableReason } from './agentHostModelSourceStatusService.js';
 
@@ -57,6 +62,7 @@ export interface IByokModelSource {
 	readonly accountId: string | undefined;
 	/** For a group without a key that signs in instead: the Microsoft account whose token is its credential. */
 	readonly microsoftAccount?: AuthenticationSessionAccount;
+	readonly gateway?: { readonly config: IModelGateway; readonly account: AuthenticationSessionAccount; readonly replaces?: string };
 	/** The language model identifiers of {@link definition}'s models, by model id. */
 	readonly modelIdentifiers: ReadonlyMap<string, string>;
 }
@@ -485,45 +491,15 @@ function signsInWithMicrosoft(group: ILanguageModelsProviderGroup): boolean {
 	return group.apiKey === undefined && byokVendorModelSources.some(candidate => candidate.vendor === group.vendor && candidate.signsInWithoutKey);
 }
 
-/**
- * Whether `baseUrl` is an https URL on a public name or address, rather than a
- * plain http URL or one on a loopback, private, link-local or single-label host.
- */
-export function isPublicHttpsUrl(baseUrl: string): boolean {
-	let url: URL;
-	try {
-		url = new URL(baseUrl);
-	} catch {
-		return false;
-	}
-	if (url.protocol !== 'https:') {
-		return false;
-	}
-	const host = url.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
-	if (host.includes(':')) {
-		return !(host === '::' || host === '::1' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith('::ffff:'));
-	}
-	const ipv4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
-	if (ipv4) {
-		const first = Number(ipv4[1]);
-		const second = Number(ipv4[2]);
-		return !(first === 0 || first === 10 || first === 127 || (first === 100 && second >= 64 && second <= 127) || (first === 169 && second === 254) || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168));
-	}
-	return host.includes('.') && !/(^|\.)(localhost|local|internal|home\.arpa)$/.test(host);
-}
-
 // #endregion
 
 /** The provider and scope of the tokens the Copilot extension's Azure provider signs in with when a group has no key. */
 const MICROSOFT_AUTHENTICATION_PROVIDER = 'microsoft';
 const AZURE_COGNITIVE_SERVICES_SCOPE = 'https://cognitiveservices.azure.com/.default';
-/** How long before a Microsoft access token expires the host stops using it. */
-const MICROSOFT_TOKEN_EXPIRY_MARGIN_SECONDS = 120;
-/** The lease of a token whose expiry can't be read: shorter than any token the Microsoft provider returns is still valid for. */
-const MICROSOFT_TOKEN_FALLBACK_LEASE_SECONDS = 240;
+const TOKEN_EXPIRY_MARGIN_SECONDS = 120;
+const TOKEN_FALLBACK_LEASE_SECONDS = 240;
 
-/** For how many seconds the host may use a Microsoft access token: until shortly before its `exp` claim. */
-function getMicrosoftAccessTokenLease(accessToken: string): number {
+function tokenLifetime(accessToken: string): number | undefined {
 	let exp: unknown;
 	try {
 		// Reading a property of any other JSON value gives `undefined`.
@@ -533,9 +509,19 @@ function getMicrosoftAccessTokenLease(accessToken: string): number {
 		exp = undefined;
 	}
 	if (typeof exp !== 'number' || !Number.isFinite(exp)) {
-		return MICROSOFT_TOKEN_FALLBACK_LEASE_SECONDS;
+		return undefined;
 	}
-	return Math.max(30, Math.floor(exp - Date.now() / 1000) - MICROSOFT_TOKEN_EXPIRY_MARGIN_SECONDS);
+	return Math.floor(exp - Date.now() / 1000);
+}
+
+function sessionCredential(session: AuthenticationSession): IModelSourceCredential | undefined {
+	if (!session.accessToken) {
+		return undefined;
+	}
+	const lifetime = session.expiresAfter === undefined ? tokenLifetime(session.accessToken) : Math.floor(session.expiresAfter / 1000);
+	const expiresIn = lifetime === undefined ? TOKEN_FALLBACK_LEASE_SECONDS
+		: lifetime - Math.min(TOKEN_EXPIRY_MARGIN_SECONDS, Math.floor(lifetime / 4));
+	return Number.isSafeInteger(expiresIn) && expiresIn > 0 ? { token: session.accessToken, expiresIn } : undefined;
 }
 
 /** A key for a provider group, unique across vendors. */
@@ -596,6 +582,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	/** For each relayed connection, a listener that updates it when it can or can no longer seal model source keys. */
 	private readonly _relayCapabilities = this._register(new DisposableMap<IAgentConnection>());
 	private _sources: readonly IByokModelSource[] = [];
+	private readonly _gateways = new Map<IAgentConnection, Map<string, IByokModelSource>>();
 	private _configurationReady = false;
 	/** The `accountId` of each configured group's key, by {@link groupKey}. */
 	private readonly _accountIds = new Map<string, string | undefined>();
@@ -656,6 +643,33 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			Event.filter(this._authenticationService.onDidChangeSessions, ({ providerId, event }) => providerId === MICROSOFT_AUTHENTICATION_PROVIDER && !!(event.added?.length || event.removed?.length)),
 			Event.filter(this._authenticationExtensionsService.onDidChangeAccountPreference, ({ providerId }) => providerId === MICROSOFT_AUTHENTICATION_PROVIDER),
 		)(() => this._updateMicrosoftAccount()));
+		this._register(this._authenticationService.onDidChangeSessions(({ providerId, event }) => {
+			for (const [connection, sources] of this._gateways) {
+				for (const [name, source] of sources) {
+					const gateway = source.gateway;
+					if (gateway?.config.providerId === providerId && event.removed?.some(session => session.account.id === gateway.account.id)) {
+						this.disconnectGateway(connection, name);
+					}
+				}
+			}
+		}));
+		this._register(this._configurationService.onDidChangeConfiguration(event => {
+			if (this._gateways.size && event.affectsConfiguration(ModelGatewaysSettingId)) {
+				let gateways: readonly IModelGateway[] = [];
+				try {
+					gateways = this.getGateways();
+				} catch (error) {
+					this._logService.warn('[AgentHostModelSourceRegistrar] Invalid model gateway configuration', toErrorMessage(error));
+				}
+				for (const [connection, sources] of this._gateways) {
+					for (const [name, source] of sources) {
+						if (!gateways.some(gateway => equals(gateway, source.gateway?.config))) {
+							this.disconnectGateway(connection, name);
+						}
+					}
+				}
+			}
+		}));
 		this._register(this._connectionsService.onDidChangeConnections(() => this._updateConnections()));
 		this._languageModelsConfigurationService.whenReady.then(() => {
 			this._configurationReady = true;
@@ -663,6 +677,72 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			this._updateMicrosoftAccount();
 		});
 		this._update();
+	}
+
+	getGateways(): readonly IModelGateway[] {
+		const setting = this._configurationService.inspect<unknown>(ModelGatewaysSettingId);
+		return readModelGateways(setting.applicationValue ?? setting.userLocalValue ?? []);
+	}
+
+	isGatewayConnected(connection: IAgentConnection, name: string): boolean {
+		return this._gateways.get(connection)?.has(name) === true;
+	}
+
+	/** Approval is specific to this connection, the chosen account and the complete local definition. */
+	async connectGateway(connection: IAgentConnection, config: IModelGateway): Promise<void> {
+		const previous = this._gateways.get(connection)?.get(config.name);
+		const checkCurrent = () => {
+			if (this._store.isDisposed || !areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService)
+				|| !this._connections.has(connection) || !acceptsModelSourceFormat(connection, BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT)
+				|| this._gateways.get(connection)?.get(config.name) !== previous || !this.getGateways().some(candidate => equals(candidate, config))) {
+				throw new Error(localize('modelGateway.changed', "The model gateway configuration or agent host is no longer available. Check your settings and try again."));
+			}
+		};
+		checkCurrent();
+		if (this._chatEntitlementService.entitlement !== ChatEntitlement.Unknown && !this._languageModelsService.hasResolvedVendor(CUSTOM_ENDPOINT_BYOK_VENDOR)) {
+			await this._languageModelsService.selectLanguageModels({ vendor: CUSTOM_ENDPOINT_BYOK_VENDOR });
+			if (!this._languageModelsService.hasResolvedVendor(CUSTOM_ENDPOINT_BYOK_VENDOR)) {
+				throw new Error(localize('modelGateway.disabled', "Custom models are unavailable for this account."));
+			}
+		}
+		const { providerId, clientId, scopes, definition } = config;
+		const authorizationServer = URI.parse(config.authorizationServer);
+		if (await this._authenticationService.getOrActivateProviderIdForServer(authorizationServer) !== providerId) {
+			throw new Error(localize('modelGateway.provider', "No matching authentication provider is available for this gateway's authorization server."));
+		}
+		checkCurrent();
+		const session = await this._authenticationService.createSession(providerId, scopes, { clientId, authorizationServer, activateImmediate: true });
+		if (!sessionCredential(session) || !scopes.every(scope => session.scopes.includes(scope))) {
+			throw new Error(localize('modelGateway.session', "Sign-in did not grant the requested model permissions."));
+		}
+		checkCurrent();
+		const group = getModelGatewayGroup(config, session.account.id);
+		if (previous && previous.group !== group) {
+			this.disconnectGateway(connection, config.name);
+		}
+		let sources = this._gateways.get(connection);
+		if (!sources) {
+			sources = new Map();
+			this._gateways.set(connection, sources);
+		}
+		sources.set(config.name, {
+			vendor: MODEL_GATEWAY_VENDOR, group, definition, definitionKey: getByokEndpointsDefinitionKey(definition),
+			accountId: generateUuid(), modelIdentifiers: new Map(),
+			gateway: { config, account: session.account, replaces: previous?.accountId },
+		});
+		this._updateConnections();
+	}
+
+	disconnectGateway(connection: IAgentConnection, name: string): void {
+		const sources = this._gateways.get(connection);
+		const source = sources?.get(name);
+		if (sources && source) {
+			sources.delete(name);
+			if (!sources.size) {
+				this._gateways.delete(connection);
+			}
+			this._updateConnections(new Set(), { connection, source });
+		}
 	}
 
 	private _update(): void {
@@ -735,11 +815,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		}
 	}
 
-	private _updateConnections(removedGroups: ReadonlySet<string> = new Set()): void {
+	private _updateConnections(removedGroups: ReadonlySet<string> = new Set(), disconnected?: { connection: IAgentConnection; source: IByokModelSource }): void {
 		const live = new Set(this._connectionsService.connections.flatMap(info => info.connection ? [info.connection] : []));
 		for (const connection of [...this._connections.keys()]) {
 			if (!live.has(connection)) {
 				this._connections.deleteAndDispose(connection);
+				this._gateways.delete(connection);
 			}
 		}
 		for (const connection of [...this._relayCapabilities.keys()]) {
@@ -763,18 +844,31 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			if (!registrar) {
 				registrar = new ByokConnectionModelSourceRegistrar(connection, {
 					resolveCredential: source => this._resolveCredential(source),
-					wasReplaced: (source, accountId) => this._replacedAccountIds.get(groupKey(source.vendor, source.group))?.has(accountId) === true,
+					wasReplaced: (source, accountId) => source.gateway ? source.gateway.replaces === accountId : this._replacedAccountIds.get(groupKey(source.vendor, source.group))?.has(accountId) === true,
 					onDidChangeServedModels: () => this._publishServedModels(),
 				}, this._logService);
 				this._connections.set(connection, registrar);
 			}
 			const isLocal = kind === AgentHostClientConnectionKind.Local;
 			this._logExperimentTrigger(isLocal);
+			const sources = isLocal ? this._sources : getRemoteSources(this._sources);
+			const gateways = this._gateways.get(connection);
+			const removed = new Set(removedGroups);
+			if (disconnected?.connection === connection) {
+				removed.add(groupKey(disconnected.source.vendor, disconnected.source.group));
+			}
+			if (gateways && !areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService)) {
+				for (const gateway of gateways.values()) {
+					removed.add(groupKey(gateway.vendor, gateway.group));
+				}
+				gateways.clear();
+				this._gateways.delete(connection);
+			}
 			registrar.update({
-				sources: isLocal ? this._sources : getRemoteSources(this._sources),
+				sources: gateways?.size ? [...sources, ...gateways.values()] : sources,
 				// When this installation's policy or setting turns off, its windows withdraw what they left on the local host.
 				removeAll: isLocal && !allowed,
-				...(removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
+				...(removed.size ? { isRemoved: id => isRemovedGroup(id, removed) } : {}),
 			});
 		}
 		this._publishServedModels();
@@ -910,6 +1004,16 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 
 	/** The group's current API key, or its Microsoft account's token, if the window may still deliver it. */
 	private async _resolveCredential(source: IByokModelSource): Promise<IModelSourceCredential | undefined> {
+		if (source.gateway) {
+			const { account, config: { providerId, clientId, authorizationServer, scopes } } = source.gateway;
+			const sessions = await this._authenticationService.getSessions(providerId, scopes, { account, clientId, authorizationServer: URI.parse(authorizationServer), silent: true }, true);
+			const session = sessions.find(candidate => candidate.account.id === account.id && scopes.every(scope => candidate.scopes.includes(scope)));
+			const credential = session && sessionCredential(session);
+			if (!credential) {
+				this._logService.warn('[AgentHostModelSourceRegistrar] Model gateway sign-in unavailable. The current lease will expire unless renewed.');
+			}
+			return credential;
+		}
 		if (!this._sources.some(candidate => candidate.vendor === source.vendor && candidate.group === source.group)) {
 			return undefined;
 		}
@@ -927,8 +1031,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	/** The account's current Azure access token, never asking the user to sign in. */
 	private async _getMicrosoftToken(account: AuthenticationSessionAccount): Promise<IModelSourceCredential | undefined> {
 		const sessions = await this._authenticationService.getSessions(MICROSOFT_AUTHENTICATION_PROVIDER, [AZURE_COGNITIVE_SERVICES_SCOPE], { account, silent: true }, true);
-		const token = sessions.find(session => session.account.id === account.id)?.accessToken;
-		return token ? { token, expiresIn: getMicrosoftAccessTokenLease(token) } : undefined;
+		const session = sessions.find(session => session.account.id === account.id);
+		return session && sessionCredential(session);
 	}
 }
 
@@ -971,7 +1075,8 @@ const byokModelSourceFormat: IModelSourceFormat<IByokModelSource> = {
 	logName: 'BYOK provider group',
 	getId: (provider, source) => getByokModelSourceId(provider, source),
 	ownsId: isByokModelSourceId,
-	getDisplayName: source => source.group,
+	getDisplayName: source => source.gateway?.config.name ?? source.group,
+	getRetention: source => source.gateway ? ModelSourceRetentionPolicy.ContributingClient : undefined,
 	getDefinition: source => source.definition,
 	getDefinitionKey: source => source.definitionKey,
 	getHostDefinitionKey: definition => {
@@ -987,7 +1092,7 @@ const byokModelSourceFormat: IModelSourceFormat<IByokModelSource> = {
 class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<IByokModelSource> {
 
 	/** The delivery of each source's key in progress, until it is sent or given up. */
-	private readonly _delivering = new Map<string, object>();
+	private readonly _delivering = new Map<string, { readonly accountId: string | undefined }>();
 	/** The renewal of each source's credential that the host holds as a lease, before the lease ends. */
 	private readonly _renewals = this._register(new DisposableMap<string>());
 	private _servedModels: ReadonlySet<string> = new Set();
@@ -1025,6 +1130,10 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 	}
 
 	protected override _onDidFindRegistered(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>): void {
+		const pending = this._delivering.get(existing.id);
+		if (pending && entry.source.gateway && pending.accountId !== entry.source.accountId) {
+			this._stopDelivering(existing.id);
+		}
 		this._deliverCredential(existing, entry);
 	}
 
@@ -1106,7 +1215,7 @@ class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<
 		if (resource === undefined || this._delivering.has(existing.id) || !wanted(existing) || !this._canSendKey(existing, entry)) {
 			return;
 		}
-		const delivery = {};
+		const delivery = { accountId: source.accountId };
 		this._delivering.set(existing.id, delivery);
 		this._renewals.deleteAndDispose(existing.id);
 		const isCurrent = () => !this._store.isDisposed && this._delivering.get(existing.id) === delivery;

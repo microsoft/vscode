@@ -24,6 +24,7 @@ import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHo
 import { readAgentModelGroupId, readAgentModelSourceId } from '../../../../../../platform/agentHost/common/agentModelSource.js';
 import { parseByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
+import { MODEL_GATEWAY_VENDOR } from '../../../common/modelGateway.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
@@ -254,6 +255,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 						// undifferentiated bucket. Presentation-only; routing stays by vendor.
 						...(modelGroup ? { modelGroup } : {}),
 						...(byokModelIdentifier !== undefined && { byokModelIdentifier }),
+						...(modelGroup?.id === MODEL_GATEWAY_VENDOR && m.modelSourceId && { isBYOK: true }),
 						capabilities: {
 							vision: m.supportsVision ?? known?.capabilities?.vision ?? false,
 							toolCalling: true,

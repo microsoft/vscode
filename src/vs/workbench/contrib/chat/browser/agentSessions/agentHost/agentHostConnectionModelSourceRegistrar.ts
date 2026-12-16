@@ -32,6 +32,7 @@ export interface IModelSourceFormat<TSource> {
 	 */
 	ownsId(id: string): boolean;
 	getDisplayName(source: TSource): string;
+	getRetention?(source: TSource): ModelSourceRetentionPolicy | undefined;
 	getDefinition(source: TSource): Record<string, unknown>;
 	/** Identifies {@link getDefinition}, to compare it with a host's copy. */
 	getDefinitionKey(source: TSource): string;
@@ -318,7 +319,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 						provider: agent.provider,
 						displayName: this._format.getDisplayName(source),
 						registration: { format, definition: this._format.getDefinition(source) },
-						retention,
+						retention: this._format.getRetention?.(source) ?? retention,
 					},
 				});
 			}
