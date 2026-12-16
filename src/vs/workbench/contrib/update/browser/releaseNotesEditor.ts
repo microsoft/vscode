@@ -164,14 +164,14 @@ export class ReleaseNotesManager extends Disposable {
 		return URI.parse('https://code.visualstudio.com/raw');
 	}
 
-	public async show(version: string, useCurrentFile: boolean, source: ReleaseNotesSource = 'other'): Promise<boolean> {
+	public async show(version: string, useCurrentFile: boolean, source: ReleaseNotesSource = 'other', highlightsVideo?: Promise<boolean | undefined>): Promise<boolean> {
 		const context: { tryouts?: ReleaseNotesTryouts } = {};
 		const telemetry = useCurrentFile ? undefined : this._instantiationService.createInstance(ReleaseNotesTelemetry, version, this._productService.quality, source, {
 			now: () => performance.now(),
 			getTryout: index => context.tryouts?.getTelemetryState(index),
 		});
 		try {
-			const result = await this.showContent(version, useCurrentFile, telemetry, context);
+			const result = await this.showContent(version, useCurrentFile, telemetry, context, highlightsVideo);
 			telemetry?.opened(result ? 'rendered' : 'superseded');
 			if (!result) {
 				telemetry?.dispose();
@@ -184,7 +184,7 @@ export class ReleaseNotesManager extends Disposable {
 		}
 	}
 
-	private async showContent(version: string, useCurrentFile: boolean, telemetry: ReleaseNotesTelemetry | undefined, context: { tryouts?: ReleaseNotesTryouts }): Promise<boolean> {
+	private async showContent(version: string, useCurrentFile: boolean, telemetry: ReleaseNotesTelemetry | undefined, context: { tryouts?: ReleaseNotesTryouts }, highlightsVideo: Promise<boolean | undefined> | undefined): Promise<boolean> {
 		const request = ++this._showRequest;
 		this._pendingDocument.clear();
 		const releaseNotes = await this.loadReleaseNotes(version, useCurrentFile);
@@ -193,6 +193,8 @@ export class ReleaseNotesManager extends Disposable {
 			telemetry.failureStage = 'render';
 		}
 		const base = await this.getBase(useCurrentFile);
+		// Wait before the staleness check so a superseded opening never renders or logs a trigger.
+		const treatment = highlightsVideo && !this.hasExplicitHighlightsVideo() ? await highlightsVideo : undefined;
 		if (request !== this._showRequest || this._store.isDisposed) {
 			return false;
 		}
@@ -202,7 +204,7 @@ export class ReleaseNotesManager extends Disposable {
 		const codeBlocks: IReleaseNotesCodeBlock[] = [];
 		let html: string;
 		try {
-			html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/', isPreview: useCurrentFile }, tryouts, codeBlocks, telemetry);
+			html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/', isPreview: useCurrentFile, treatment }, tryouts, codeBlocks, telemetry);
 		} catch (error) {
 			if (this._pendingDocument.value === tryouts) {
 				this._pendingDocument.clear();
@@ -500,15 +502,20 @@ export class ReleaseNotesManager extends Disposable {
 		return uri;
 	}
 
-	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
+	private hasExplicitHighlightsVideo(): boolean {
+		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
+		return isConfigured(preference) || preference.policyValue !== undefined || preference.memoryValue !== undefined;
+	}
+
+	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean; treatment?: boolean }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
 		const nonce = generateUuid();
 
 		const supported = !isWeb && !this._environmentService.isSessionsWindow;
-		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
+		const explicit = this.hasExplicitHighlightsVideo();
 		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, tryouts, codeBlocks, telemetry, fileContent.mediaBaseUrl, {
-			enabled: supported && this._configurationService.getValue<boolean>(highlightsVideoSetting) === true,
+			enabled: supported && ((explicit ? undefined : fileContent.treatment) ?? this._configurationService.getValue<boolean>(highlightsVideoSetting)) === true,
 			onDidResolve: available => {
-				if (available && supported && !fileContent.isPreview && !isConfigured(preference) && preference.policyValue === undefined && preference.memoryValue === undefined) {
+				if (available && supported && !fileContent.isPreview && !explicit) {
 					logSettingExperimentTrigger(this._telemetryService, highlightsVideoSetting);
 				}
 			},
