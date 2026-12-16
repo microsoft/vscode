@@ -273,12 +273,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			if (!success) {
 				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
-				// Turning it on starts the runtime's prediction without the reported sessions, or the input sent before then.
+				// Turning it on starts the runtime's prediction without the reported sessions, or the input sent before then. The
+				// input reaches the runtime before the update counts as applied, so a suggestion waiting for the update follows it.
 				void this._reportSessions();
 				if (nextActionPrediction.enabled) {
-					for (const { clientId, box, text, focused } of [...this._inputs.values()]) {
-						this._sendInput(clientId, box, text, focused);
-					}
+					await Promise.all([...this._inputs.values()].map(({ clientId, box, text, focused }) => this._sendInput(clientId, box, text, focused)));
 				}
 			}
 			return success;
@@ -484,7 +483,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): void {
+	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): Promise<unknown> {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
@@ -506,6 +505,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		const sent = this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 		this._inputSent = this._inputSent.then(() => sent);
+		return sent;
 	}
 
 	settleRequest(runtimeRequestId: string | undefined): void {
