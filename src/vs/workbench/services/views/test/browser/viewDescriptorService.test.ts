@@ -20,6 +20,8 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { compare } from '../../../../../base/common/strings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { ViewsSubMenu } from '../../../../browser/parts/views/viewPaneContainer.js';
 
 const ViewsRegistry = Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsRegistry);
 const ViewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.ViewContainersRegistry);
@@ -987,6 +989,24 @@ suite('ViewDescriptorService', () => {
 			own: { sideBar: ownViewStates, missing: missingViewStates, shown: [] },
 			sharedAgain: { sideBar: sharedViewStates, missing: undefined, shown: ['view1'] },
 		});
+	});
+
+	test('the menus that toggle the views of a view container follow the order of the views as the window\'s own state of the views applies, also when it only orders them, and as the window gives it up', async function () {
+		ViewsRegistry.registerViews(['firstView', 'secondView'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true })), sidebarContainer);
+		const testObject = aViewDescriptorService();
+		// The view descriptor service registers the menus once the extensions are registered
+		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		const menuOrder = () => MenuRegistry.getMenuItems(ViewsSubMenu).filter(isIMenuItem)
+			.filter(({ command }) => command.id === 'firstView.toggleVisibility' || command.id === 'secondView.toggleVisibility')
+			.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+			.map(({ command }) => command.id.split('.')[0]);
+		const shared = menuOrder();
+
+		testObject.setWindowViewStates({ [sidebarContainer.id]: { global: [{ id: 'firstView', isHidden: false, order: 1 }, { id: 'secondView', isHidden: false, order: 0 }], workspace: {} } });
+		const own = menuOrder();
+		testObject.setWindowViewStates(undefined);
+
+		assert.deepStrictEqual({ shared, own, sharedAgain: menuOrder() }, { shared: ['firstView', 'secondView'], own: ['secondView', 'firstView'], sharedAgain: ['firstView', 'secondView'] });
 	});
 
 	test('a window that starts with its own view locations keeps the locations of views whose view container it does not have, which are in their default view container, also of a view that is registered later, as the view container of a named layout can be of an extension that is disabled', function () {

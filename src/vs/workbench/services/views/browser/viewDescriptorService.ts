@@ -1029,7 +1029,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			viewContainerModel.onDidChangeActiveViewDescriptors,
 			viewContainerModel.onDidAddVisibleViewDescriptors,
 			viewContainerModel.onDidRemoveVisibleViewDescriptors,
-			viewContainerModel.onDidMoveVisibleViewDescriptors
+			viewContainerModel.onDidMoveVisibleViewDescriptors,
+			// The views can get another order as a stored state of them applies, such as when the window switches named layouts
+			viewContainerModel.onDidChangeVisibleViewDescriptorStates
 		)(e => {
 			this.viewsVisibilityActionDisposables.deleteAndDispose(viewContainer);
 			this.viewsVisibilityActionDisposables.set(viewContainer, this.registerViewsVisibilityActionsForContainer(viewContainerModel));
