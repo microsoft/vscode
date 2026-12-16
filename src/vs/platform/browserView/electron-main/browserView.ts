@@ -30,7 +30,7 @@ import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
 import { URI } from '../../../base/common/uri.js';
 import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler, Sequencer } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
 
 enum NewPageLocation {
@@ -75,6 +75,8 @@ export class BrowserView extends Disposable {
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _isDisposed = false;
+	private readonly _frameCaptureCommands = new Sequencer();
+	private _capturingFrames = false;
 	private _audiences: readonly IBrowserViewAudience[] = [];
 
 	private _wantsVisibility = false;
@@ -180,12 +182,6 @@ export class BrowserView extends Disposable {
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
 		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
-		this._updateBackgroundThrottling();
-		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
-		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
-		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
-		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
-		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
 		if (this.session.network) {
 			this._view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 		}
@@ -275,6 +271,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
+		this._registerRenderThrottling();
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -804,6 +801,16 @@ export class BrowserView extends Disposable {
 		}
 	}
 
+	private _registerRenderThrottling(): void {
+		this._updateBackgroundThrottling();
+		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
+		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
+		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
+		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
+		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
+		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
+	}
+
 	/**
 	 * Views shared with agents must keep rendering while hidden so that rAF-based
 	 * automation (e.g. Playwright's stability checks) doesn't stall. Other views stay throttled.
@@ -811,6 +818,36 @@ export class BrowserView extends Disposable {
 	private _updateBackgroundThrottling(): void {
 		const sharedWithAgent = this._owner.type === 'agent' || this._audiences.some(audience => audience.type === 'agent');
 		this._view.webContents.setBackgroundThrottling(!sharedWithAgent);
+	}
+
+	/**
+	 * Viz throttles a hidden view's frames because they are never drawn, even with background throttling
+	 * disabled. While automation acts on a hidden view, a tiny screencast on the private debugger session
+	 * keeps its frames drawn. Frames are never acknowledged, which bounds JPEG delivery to a few frames.
+	 * Disposing the debugger destroys that session, which also stops the screencast.
+	 */
+	private _updateFrameCapture(): Promise<void> {
+		return this._frameCaptureCommands.queue(async () => {
+			if (this._isDisposed) {
+				return;
+			}
+			const capture = this.debugger.isAutomationActive && !this._view.getVisible();
+			if (capture === this._capturingFrames) {
+				return;
+			}
+			try {
+				if (capture) {
+					await this.debugger.sendCommand('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32 });
+				} else {
+					await this.debugger.sendCommand('Page.stopScreencast');
+				}
+				this._capturingFrames = capture;
+			} catch (error) {
+				if (!this._isDisposed) {
+					this.logService.warn(`Browser view failed to ${capture ? 'start' : 'stop'} frame capture`, error);
+				}
+			}
+		});
 	}
 
 	setAudiences(audiences: readonly IBrowserViewAudience[]): void {
@@ -863,6 +900,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
+			void this._updateFrameCapture();
 		}
 	}
 
@@ -900,6 +938,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
+		void this._updateFrameCapture();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 

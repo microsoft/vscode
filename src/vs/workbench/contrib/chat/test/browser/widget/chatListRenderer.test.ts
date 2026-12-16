@@ -59,7 +59,7 @@ import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js'
 import { buildAgentSessionLinkPresentation } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { ILinkPresentationService } from '../../../../../../platform/dataChannel/common/dataChannel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { TestMenuService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestContextMenuService, TestMenuService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestFileService } from '../../../../../test/common/workbenchTestServices.js';
 import { IViewDescriptorService } from '../../../../../common/views.js';
 import { ChatDropdownPillActionViewItem } from '../../../../../browser/chatDropdownPill.js';
@@ -3714,6 +3714,7 @@ suite('ChatListRenderer', () => {
 			['--vscode-chat-font-size-body-xs', '0.846em'],
 			['--vscode-chat-requestBorder', 'rgba(255, 255, 255, 0.1)'],
 			['--vscode-descriptionForeground', '#8c8c8c'],
+			['--chat-pill-height', '18px'],
 		]) {
 			container.style.setProperty(token, value);
 		}
@@ -17061,7 +17062,7 @@ suite('ChatListRenderer', () => {
 					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
 					context.configurationService.setUserConfiguration('chat.tools.terminal.enableAutoApprove', true);
 					let menuActions: readonly IAction[] = [];
-					context.instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+					context.instantiationService.stub(IContextMenuService, new class extends TestContextMenuService {
 						override showContextMenu(delegate: Parameters<IContextMenuService['showContextMenu']>[0]): void {
 							assert.ok(delegate.getActions);
 							menuActions = delegate.getActions();
@@ -17172,7 +17173,7 @@ suite('ChatListRenderer', () => {
 					const context = createConfirmationRenderer();
 					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
 					let menuActions: readonly IAction[] = [];
-					context.instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+					context.instantiationService.stub(IContextMenuService, new class extends TestContextMenuService {
 						override showContextMenu(delegate: Parameters<IContextMenuService['showContextMenu']>[0]): void {
 							assert.ok(delegate.getActions);
 							menuActions = delegate.getActions();

@@ -210,14 +210,14 @@ function getSessionRowRankedStatus(session: ISession, reader: IReader, config: I
 		return undefined;
 	}
 	const ownCategory = getSessionOwnStatusCategory(session, reader, nested.mainChatFailingCI.read(reader));
-	const includeNested = nested.isCollapsed(session, reader)
+	const includeNested = ownCategory === NestedStatusCategory.Idle && nested.isCollapsed(session, reader)
 		&& (!isTitleOnlySession(session, reader, config) || (config.compact() && config.getComparisonAttemptLabel?.(session) === undefined));
 	const summary = includeNested
 		? getNestedStatusSummary(nested.eligibleChats(session, reader), reader, nested.isAcknowledged, nested.failingCIChatResources.read(reader))
 		: undefined;
 	const top = summary?.ranked[0];
-	if (top && top.category !== NestedStatusCategory.Idle && top.category <= ownCategory) {
-		return { category: top.category, count: (summary?.counts.get(top.category) ?? 0) + (ownCategory === top.category ? 1 : 0), includesNested: true };
+	if (top && top.category !== NestedStatusCategory.Idle) {
+		return { category: top.category, count: summary?.counts.get(top.category) ?? 0, includesNested: true };
 	}
 	return {
 		category: ownCategory,

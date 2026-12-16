@@ -294,6 +294,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
 			chatSessionsService: upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }),
@@ -1402,6 +1403,7 @@ suite('ChatWidget', () => {
 			location: { value: ChatAgentLocation.Chat },
 			viewContext: { value: {} },
 			viewOptions: { value: {} },
+			optimisticInputProgress: { value: constObservable(undefined) },
 			instantiationService: { value: instantiationService },
 			chatPasteTargetService: { value: { registerTarget: () => Disposable.None } },
 			chatAgentService: { value: { onDidChangeAgents: onDidChangeAgents.event } },
@@ -3154,6 +3156,38 @@ suite('ChatWidget - acceptInput submission', () => {
 		} finally {
 			await paste.complete(true);
 		}
+	});
+
+	test('an optimistic submission is acknowledged once sent, while a queued one keeps its draft until it settles', async () => {
+		// A queued submission may run where it reports no outcome, such as in an agent host.
+		const events: string[] = [];
+		const run = async (name: string, queuedOutcome?: (fixture: ReturnType<typeof createSubmissionWidget>) => ChatSendResult) => {
+			const fixture = createSubmissionWidget(undefined, '/fork prompt');
+			const queued = new DeferredPromise<ChatSendResult>();
+			fixture.chatService.sendRequest.resolves(queuedOutcome ? { kind: 'queued', deferred: queued.p } : fixture.sent);
+			Object.defineProperties(fixture.widget, {
+				_captureOptimisticInput: { value: () => ({ sessionResource: fixture.original.model.sessionResource, progressLabel: 'Forking', acknowledge: () => { }, complete: () => { }, dispose: () => events.push(`${name}: release draft`) }) },
+				_trackOptimisticInput: { value: () => { events.push(`${name}: acknowledge`); return toDisposable(() => events.push(`${name}: end progress`)); } },
+			});
+			const sending = fixture.widget.acceptInput();
+			if (queuedOutcome) {
+				await timeout(0);
+				events.push(`${name}: dispatched`);
+				await queued.complete(queuedOutcome(fixture));
+			}
+			await sending;
+			await timeout(0);
+		};
+
+		await run('sent');
+		await run('queued, then dropped', () => ({ kind: 'rejected', reason: 'removed from the queue' }));
+		await run('queued, then sent', fixture => fixture.sent);
+
+		assert.deepStrictEqual(events, [
+			'sent: acknowledge', 'sent: release draft', 'sent: end progress',
+			'queued, then dropped: dispatched', 'queued, then dropped: release draft',
+			'queued, then sent: dispatched', 'queued, then sent: release draft',
+		]);
 	});
 
 	for (const phase of ['save', 'attachments'] as const) {
