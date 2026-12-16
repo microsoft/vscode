@@ -87,6 +87,12 @@ export class ChatEditingTextModelChangeService extends Disposable {
 	private readonly _diffInfo = observableValue<IDocumentDiff>(this, nullDocumentDiff);
 	private readonly _diffOriginalVersionId = observableValue<number | undefined>(this, undefined);
 	private readonly _diffModifiedVersionId = observableValue<number | undefined>(this, undefined);
+	private readonly _isDiffOfEmptyOriginal = observableValue<boolean>(this, false);
+	/**
+	 * Whether the original document was empty when {@link diffInfo} was computed.
+	 * Such a document has no lines, though the diff maps the one empty line of its text model.
+	 */
+	public readonly isDiffOfEmptyOriginal: IObservable<boolean> = this._isDiffOfEmptyOriginal;
 	public get diffInfo(): IObservable<IDocumentDiff2> {
 		return derived(r => {
 			const value = this._diffInfo.read(r);
@@ -343,6 +349,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		this._originalToModifiedEdit = StringEdit.empty;
 		transaction(tx => {
 			this._diffInfo.set(nullDocumentDiff, tx);
+			this._isDiffOfEmptyOriginal.set(false, tx);
 			this._diffOriginalVersionId.set(undefined, tx);
 			this._diffModifiedVersionId.set(undefined, tx);
 		});
@@ -501,6 +508,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		if (this.state.get() !== ModifiedFileEntryState.Modified) {
 			transaction(tx => {
 				this._diffInfo.set(nullDocumentDiff, tx);
+				this._isDiffOfEmptyOriginal.set(false, tx);
 				this._diffOriginalVersionId.set(undefined, tx);
 				this._diffModifiedVersionId.set(undefined, tx);
 			});
@@ -531,6 +539,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 			const diff2 = diff ?? nullDocumentDiff;
 			transaction(tx => {
 				this._diffInfo.set(diff2, tx);
+				this._isDiffOfEmptyOriginal.set(this.originalModel.getValueLength() === 0, tx);
 				this._diffOriginalVersionId.set(snapshotVersionNow, tx);
 				this._diffModifiedVersionId.set(docVersionNow, tx);
 			});

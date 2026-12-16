@@ -76,7 +76,11 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		});
 	}
 	get linesRemoved() {
-		return this._textModelChangeService.diffInfo.map(diff => {
+		return this._textModelChangeService.diffInfo.map((diff, reader) => {
+			if (this._textModelChangeService.isDiffOfEmptyOriginal.read(reader)) {
+				// An empty document has no lines to remove, as for a file that was created.
+				return 0;
+			}
 			let removed = 0;
 			for (const c of diff.changes) {
 				removed += Math.max(0, c.original.endLineNumberExclusive - c.original.startLineNumber);
