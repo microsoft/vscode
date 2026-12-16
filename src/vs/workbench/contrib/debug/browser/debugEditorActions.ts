@@ -5,6 +5,7 @@
 
 import { getDomNodePagePosition } from '../../../../base/browser/dom.js';
 import { toAction } from '../../../../base/common/actions.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -23,10 +24,12 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { IListService } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ActiveEditorContext, PanelFocusContext } from '../../../common/contextkeys.js';
+import { resolveCommandsContext } from '../../../browser/parts/editor/editorCommandsContext.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { openBreakpointSource } from './breakpointsView.js';
 import { DisassemblyView, IDisassembledInstructionEntry } from './disassemblyView.js';
@@ -34,6 +37,7 @@ import { Repl } from './repl.js';
 import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXCEPTION_WIDGET_VISIBLE, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_IN_DEBUG_MODE, CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, DISASSEMBLY_VIEW_ID, EDITOR_CONTRIBUTION_ID, IBreakpointEditorContribution, IDebugConfiguration, IDebugEditorContribution, IDebugService, REPL_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
 import { getEvaluatableExpressionAtPosition } from '../common/debugUtils.js';
 import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { DEBUG_COMMAND_CATEGORY, TOGGLE_BREAKPOINT_ID } from '../../../../workbench/contrib/debug/browser/debugCommands.js';
@@ -654,14 +658,17 @@ class GoToDisassemblyAddressAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const view = accessor.get(IEditorService).activeEditorPane;
+	async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		const editorService = accessor.get(IEditorService);
+		const resolvedContext = resolveCommandsContext(args, editorService, accessor.get(IEditorGroupsService), accessor.get(IListService));
+		const view = resolvedContext.groupedEditors[0]?.group.activeEditorPane ?? editorService.activeEditorPane;
 		if (!(view instanceof DisassemblyView)) {
 			return;
 		}
 
 		const inputDisposables = new DisposableStore();
 		const input = inputDisposables.add(accessor.get(IQuickInputService).createInputBox());
+		const cancellationTokenSource = inputDisposables.add(new CancellationTokenSource());
 		const notificationService = accessor.get(INotificationService);
 		let hidden = false;
 		let submitting = false;
@@ -687,7 +694,11 @@ class GoToDisassemblyAddressAction extends Action2 {
 			submitting = true;
 			input.busy = true;
 			try {
-				if (await view.goToInstructionAndOffset(address, 0, true)) {
+				const navigated = await view.goToInstructionAndOffset(address, 0, true, cancellationTokenSource.token);
+				if (hidden) {
+					return;
+				}
+				if (navigated) {
 					input.hide();
 				} else {
 					input.validationMessage = nls.localize('disassemblyAddressUnavailable', "The debug adapter did not return instructions for this address.");
@@ -703,6 +714,7 @@ class GoToDisassemblyAddressAction extends Action2 {
 		}));
 		inputDisposables.add(input.onDidHide(() => {
 			hidden = true;
+			cancellationTokenSource.cancel();
 			inputDisposables.dispose();
 		}));
 		input.show();
