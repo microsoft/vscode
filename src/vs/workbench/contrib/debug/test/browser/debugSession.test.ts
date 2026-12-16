@@ -209,6 +209,18 @@ suite('DebugSession - continued events', () => {
 
 		assert.strictEqual(session.getStoppedDetails(), undefined);
 	});
+
+	test('clears the stopped state when restarted with a restart request', async () => {
+		const { session, adapter } = createSession();
+		adapter.sendEventBody('capabilities', { capabilities: { supportsRestartRequest: true } });
+		const stopped = Event.toPromise(session.onDidChangeState);
+		adapter.sendEventBody('stopped', { reason: 'breakpoint', threadId: 1 });
+		await stopped;
+
+		await session.restart();
+
+		assert.deepStrictEqual([session.getStoppedDetails(), session.getAllThreads()], [undefined, []]);
+	});
 });
 
 suite('DebugSession - exception breakpoints', () => {

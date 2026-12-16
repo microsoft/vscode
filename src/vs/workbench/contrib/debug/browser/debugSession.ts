@@ -481,6 +481,10 @@ export class DebugSession implements IDebugSession {
 		if (this._options.lifecycleManagedByParent && this.parentSession) {
 			await this.parentSession.restart();
 		} else {
+			// The debuggee restarts in place, so its threads and stopped state become stale #156842
+			this.stoppedDetails = [];
+			this.model.clearThreads(this.getId(), true);
+			this._onDidChangeState.fire();
 			await this.raw.restart({ arguments: this.configuration });
 		}
 	}
