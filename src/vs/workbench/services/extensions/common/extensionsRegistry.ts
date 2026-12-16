@@ -75,29 +75,27 @@ export interface IExtensionPoint<T> {
 
 export class ExtensionPointUserDelta<T> {
 
-	private static _toSet<T>(arr: readonly IExtensionPointUser<T>[]): ExtensionIdentifierSet {
-		const result = new ExtensionIdentifierSet();
-		for (let i = 0, len = arr.length; i < len; i++) {
-			result.add(arr[i].description.identifier);
+	/**
+	 * Computes the delta between two sets of users. An updated extension (same identifier, new
+	 * description) is removed in the first delta and added again in a second one, so handlers
+	 * drop its old contributions before adding the new ones.
+	 */
+	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[]): [ExtensionPointUserDelta<T>, ExtensionPointUserDelta<T>?] {
+		const previousSet = new Set(previous?.map(user => user.description));
+		const currentSet = new Set(current.map(user => user.description));
+
+		const added = current.filter(user => !previousSet.has(user.description));
+		const removed = (previous ?? []).filter(user => !currentSet.has(user.description));
+
+		const removedIds = new ExtensionIdentifierSet(removed.map(user => user.description.identifier));
+		const updated = added.filter(user => removedIds.has(user.description.identifier));
+		if (!updated.length) {
+			return [new ExtensionPointUserDelta<T>(added, removed)];
 		}
-		return result;
-	}
-
-	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[]): ExtensionPointUserDelta<T> {
-		if (!previous || !previous.length) {
-			return new ExtensionPointUserDelta<T>(current, []);
-		}
-		if (!current || !current.length) {
-			return new ExtensionPointUserDelta<T>([], previous);
-		}
-
-		const previousSet = this._toSet(previous);
-		const currentSet = this._toSet(current);
-
-		const added = current.filter(user => !previousSet.has(user.description.identifier));
-		const removed = previous.filter(user => !currentSet.has(user.description.identifier));
-
-		return new ExtensionPointUserDelta<T>(added, removed);
+		return [
+			new ExtensionPointUserDelta<T>(added.filter(user => !updated.includes(user)), removed),
+			new ExtensionPointUserDelta<T>(updated, []),
+		];
 	}
 
 	constructor(
@@ -140,7 +138,13 @@ export class ExtensionPoint<T> implements IExtensionPoint<T> {
 	}
 
 	acceptUsers(users: IExtensionPointUser<T>[]): void {
-		this._delta = ExtensionPointUserDelta.compute(this._users, users);
+		const [delta, readded] = ExtensionPointUserDelta.compute(this._users, users);
+		if (readded) {
+			this._users = users.filter(user => !readded.added.includes(user));
+			this._delta = delta;
+			this._handle();
+		}
+		this._delta = readded ?? delta;
 		this._users = users;
 		this._handle();
 	}
