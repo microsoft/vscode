@@ -91,6 +91,13 @@ export class ChatSuggestedRequestService extends Disposable implements IChatSugg
 		return [...this.editing.values()];
 	}
 
+	restoreEditing(draft: IChatSuggestedRequest): void {
+		if (!this.editing.has(draft.session) && !this.byId.has(draft.id)) {
+			this.editing.set(draft.session, draft);
+			this._onDidChangeSuggestedRequests.fire(draft.session);
+		}
+	}
+
 	endTakes(session: URI): void {
 		const held = this.editing.get(session);
 		if (held) {

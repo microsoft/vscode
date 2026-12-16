@@ -19,7 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequest, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { IChatWidgetContrib } from '../widget/chatWidget.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
@@ -600,7 +600,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 }
 
-/** Saves with a composer's input whether it holds a take, so that a reloaded window holds it again. */
+/** Saves with a composer's input the take it holds, a reply or a steer it edits, so that a reloaded window holds it again. */
 export class ChatInputSuggestionTakeContrib extends Disposable implements IChatWidgetContrib {
 	static readonly ID = 'chatInputSuggestionTake';
 	readonly id = ChatInputSuggestionTakeContrib.ID;
@@ -608,19 +608,30 @@ export class ChatInputSuggestionTakeContrib extends Disposable implements IChatW
 	constructor(
 		private readonly widget: IChatWidget,
 		@IChatInputSuggestionService private readonly suggestions: IChatInputSuggestionService,
+		@IChatSuggestedRequestService private readonly suggestedRequests: IChatSuggestedRequestService,
 	) {
 		super();
 	}
 
 	getInputState(contrib: Record<string, unknown>): void {
 		const session = this.widget.input.boundSessionResource;
-		contrib[ChatInputSuggestionTakeContrib.ID] = session && this.suggestions.holdsTake(session) ? true : undefined;
+		const held = session && this.suggestedRequests.editingSuggestedRequest(session);
+		if (held) {
+			const { session: _session, ...steer } = held;
+			contrib[ChatInputSuggestionTakeContrib.ID] = { steer };
+		} else {
+			contrib[ChatInputSuggestionTakeContrib.ID] = session && this.suggestions.holdsTake(session) ? true : undefined;
+		}
 	}
 
 	setInputState(contrib: Readonly<Record<string, unknown>>): void {
 		const session = this.widget.input.boundSessionResource;
-		if (session && contrib[ChatInputSuggestionTakeContrib.ID] === true) {
+		const saved = contrib[ChatInputSuggestionTakeContrib.ID];
+		const steer = (saved as { readonly steer?: Omit<IChatSuggestedRequest, 'session'> } | undefined)?.steer;
+		if (session && saved === true) {
 			this.suggestions.restoreTake(session);
+		} else if (session && typeof steer?.id === 'string' && typeof steer.text === 'string') {
+			this.suggestedRequests.restoreEditing({ ...steer, session });
 		}
 	}
 }

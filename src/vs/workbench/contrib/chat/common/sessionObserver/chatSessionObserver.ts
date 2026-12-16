@@ -188,6 +188,8 @@ export interface IChatSuggestedRequestService {
 	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined;
 	/** The suggested requests every session is editing. */
 	editingSuggestedRequests(): readonly IChatSuggestedRequest[];
+	/** Holds again the suggested request a session's input was editing when it was saved, unless the session holds a newer one. */
+	restoreEditing(draft: IChatSuggestedRequest): void;
 	/** Ends, without credit, what the session's inputs took, as a command does that sends the input to another chat. */
 	endTakes(session: URI): void;
 	readonly onDidEndTakes: Event<URI>;
