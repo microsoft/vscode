@@ -13,9 +13,9 @@ import { IConfigurationChangeEvent } from '../../../../../platform/configuration
 import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IProgressService, Progress } from '../../../../../platform/progress/common/progress.js';
-import { TimelineActionRunner, TimelineExcludeSources, TimelineKeyboardNavigationLabelProvider, TimelinePane, TimelinePaneCommands, TimelineTreeRenderer } from '../../browser/timelinePane.js';
+import { TimelineActionRunner, TimelineKeyboardNavigationLabelProvider, TimelinePane, TimelinePaneCommands, TimelineTreeRenderer } from '../../browser/timelinePane.js';
 import { Event } from '../../../../../base/common/event.js';
-import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
@@ -333,20 +333,21 @@ suite('TimelinePane', () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
 		const menuService = store.add(new MenuService(NullCommandService, new MockKeybindingService(), storageService));
-		const sources = ['timelineDemo', 'timelineDemo.failure', 'failure', 'other"timelineDemo'].map(id => ({ id, label: id }));
+		const sources = ['timelineDemo', 'timelineDemo.failure', 'failure', 'other"timelineDemo', '[', 'other', ','].map(id => ({ id, label: id }));
+		storageService.store('timeline.excludeSources', ['timelineDemo.failure', 'other"timelineDemo'], StorageScope.PROFILE, StorageTarget.USER);
 		store.add(new TimelinePaneCommands(
 			upcastPartial<TimelinePane>({ id: 'timeline' }),
 			upcastPartial<ITimelineService>({ onDidChangeProviders: Event.None, getSources: () => sources }),
 			storageService, contextKeyService, menuService,
 		));
 
-		TimelineExcludeSources.bindTo(contextKeyService).set(JSON.stringify(['timelineDemo.failure', 'other"timelineDemo']));
-		const actions = menuService.getMenuActions(MenuId.TimelineFilterSubMenu, contextKeyService).flatMap(([, actions]) => actions);
-		assert.deepStrictEqual(Object.fromEntries(actions.map(action => [action.label, action.checked])), {
-			timelineDemo: true,
-			'timelineDemo.failure': false,
-			failure: true,
-			'other"timelineDemo': false,
+		const unchecked = () => menuService.getMenuActions(MenuId.TimelineFilterSubMenu, contextKeyService)
+			.flatMap(([, actions]) => actions.filter(action => !action.checked).map(action => action.label)).sort();
+		const initial = unchecked();
+		storageService.store('timeline.excludeSources', ['[', 'other'], StorageScope.PROFILE, StorageTarget.USER);
+		assert.deepStrictEqual({ initial, updated: unchecked() }, {
+			initial: ['other"timelineDemo', 'timelineDemo.failure'],
+			updated: ['[', 'other'],
 		});
 	});
 
@@ -355,7 +356,7 @@ suite('TimelinePane', () => {
 		const commands = store.add(new TimelinePaneCommands(
 			upcastPartial<TimelinePane>({ id: 'timeline' }),
 			upcastPartial<ITimelineService>({ onDidChangeProviders: Event.None, getSources: () => [] }),
-			upcastPartial<IStorageService>({ get: () => '[]' }),
+			store.add(new InMemoryStorageService()),
 			upcastPartial<IContextKeyService>({ createOverlay: overlay => { overlays.push(Object.fromEntries(overlay)); return upcastPartial<IContextKeyService>({}); } }),
 			upcastPartial<IMenuService>({ getMenuActions: () => [] }),
 		));
