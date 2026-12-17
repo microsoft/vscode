@@ -424,7 +424,7 @@ export class CanvasService extends Disposable implements ICanvasService {
 			} else {
 				model.dispose();
 			}
-		}).then(model => {
+		}, 'theme').then(model => {
 			if (isCurrent()) {
 				presentation.model = model;
 				presentation.modelSource = source;

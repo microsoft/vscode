@@ -3,7 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+export { NextActionPredictionSuggestCapability, supportsNextActionPredictionSuggest } from './vscode/agentNextActionPredictionMeta.js';
+
 export const NextActionSuggestionIdMetaKey = 'copilot.nextActionSuggestionId';
+export const NextActionSuggestionIdenticalMetaKey = 'copilot.nextActionSuggestionIdentical';
 
 export interface INextActionSuggestionTake {
 	readonly id: string;
@@ -11,13 +14,14 @@ export interface INextActionSuggestionTake {
 
 export function readNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined): INextActionSuggestionTake | undefined {
 	const id = meta?.[NextActionSuggestionIdMetaKey];
-	return typeof id === 'string' && id ? { id } : undefined;
+	// An older window marks a message that only matches the suggestion, untaken: that is the user's own.
+	return typeof id === 'string' && id && meta?.[NextActionSuggestionIdenticalMetaKey] !== true ? { id } : undefined;
 }
 
 export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined, take: INextActionSuggestionTake | undefined): Record<string, unknown> | undefined {
-	const { [NextActionSuggestionIdMetaKey]: id, ...rest } = meta ?? {};
+	const { [NextActionSuggestionIdMetaKey]: id, [NextActionSuggestionIdenticalMetaKey]: identical, ...rest } = meta ?? {};
 	if (!take) {
-		if (id === undefined) {
+		if (id === undefined && identical === undefined) {
 			return meta ? { ...meta } : undefined;
 		}
 		return Object.keys(rest).length ? rest : undefined;

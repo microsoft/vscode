@@ -15,7 +15,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { BrowserViewCommandId, BrowserViewEvent, BrowserViewPresentation, BrowserViewStorageScope, browserZoomDefaultIndex, IBrowserViewCreateOptions, IBrowserViewInfo, IBrowserViewNetwork, IBrowserViewWindowConfiguration, serializeBrowserViewInfo } from '../../../../../platform/browserView/common/browserView.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ITunnelProxyInfo } from '../../../../../platform/tunnel/common/tunnelProxy.js';
 import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
@@ -31,7 +31,10 @@ import { reviveBrowserEditorViewState } from '../../common/browserEditorInput.js
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IBrowserViewNetworkResolver, IBrowserViewWorkbenchService } from '../../common/browserView.js';
 import { IBrowserZoomService } from '../../common/browserZoomService.js';
-import { BrowserViewWorkbenchService } from '../../electron-browser/browserViewWorkbenchService.js';
+import { BrowserColorSchemeSettingId, BrowserViewWorkbenchService } from '../../electron-browser/browserViewWorkbenchService.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP, USE_MODAL_EDITOR_SETTING } from '../../../../services/editor/common/editorService.js';
@@ -131,10 +134,29 @@ suite('BrowserViewWorkbenchService', () => {
 				session: { scope: BrowserViewStorageScope.Global }, storageKeys: {},
 				permissions: { origins: {} }, browserZoomIndex: browserZoomDefaultIndex,
 				elementSelectionState: { active: false, options: {} },
-				isAreaSelectionActive: false, device: undefined, audiences: [],
+				isAreaSelectionActive: false, device: undefined, colorScheme: undefined, audiences: [],
 			}
 		};
 	}
+
+	test('publishes the window color scheme and whether the theme is dark', async () => {
+		const { windowConfigurations, configurationService, instantiationService } = createService();
+		const themeService = instantiationService.get(IThemeService);
+		assert.ok(themeService instanceof TestThemeService);
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_LIGHT));
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		for (const scheme of ['theme', 'light', 'unknown']) {
+			await configurationService.setUserConfiguration(BrowserColorSchemeSettingId, scheme);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([BrowserColorSchemeSettingId]),
+				change: { keys: [BrowserColorSchemeSettingId], overrides: [] },
+				affectsConfiguration: key => key === BrowserColorSchemeSettingId,
+			});
+		}
+
+		assert.deepStrictEqual(windowConfigurations.map(config => `${config.colorScheme}:${config.isDarkColorTheme}`), ['system:true', 'system:false', 'system:true', 'theme:true', 'light:true', 'system:true']);
+	});
 
 	test('without a configured placement, opens in the active group of the window the open was requested from, not of the window that appears to have focus', async () => {
 		const group = (id: number) => upcastPartial<IEditorGroup>({ id, editors: [] });

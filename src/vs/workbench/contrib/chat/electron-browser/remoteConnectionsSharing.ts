@@ -10,17 +10,20 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
-import { getConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
+import { getConnectionDiagnosticError, IConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { ConnectionTelemetryErrorClassification, getConnectionTelemetryError, IConnectionTelemetryError, toConnectionTelemetryError } from '../../../../platform/agentHost/common/connectionTelemetry.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { isGitHubEnvironmentsHostPolicyDenied, type GitHubEnvironmentsHostPolicyState } from '../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
+import { parseMissionControlErrorCode } from '../../../../platform/github/common/missionControl/missionControlError.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { promptToRenameRemoteTunnel, validateRemoteTunnelName } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 
 export const TUNNEL_ACCESS_DOCS_URL = 'https://aka.ms/vscode-agent-tunnel-access';
@@ -61,8 +64,8 @@ export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnec
 /** Offers Dev Tunnel as a connection method next to GitHub Environment, otherwise sharing is a switch, see {@link RemoteConnectionsSharing.usesSharingSwitch}. */
 export const RemoteConnectionsOfferDevTunnelSettingId = 'chat.remoteConnections.offerDevTunnel';
 
-/** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
-export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
+/** Whether GitHub Environments can be chosen, is shown disabled by organization policy or because the account has no GitHub Copilot plan, or is not offered. */
+export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'copilotRequired' | 'unavailable';
 
 /** Where the connection method is chosen: the Agents window title bar, the chat input, the Remote Environments editor, or to continue a session on the web or in GitHub Mobile. */
 export type RemoteConnectionsSource = 'titleBar' | 'chatInput' | 'remotesEditor' | 'continueOn';
@@ -77,6 +80,8 @@ export type RemoteConnectionsFailureReason = GitHubEnvironmentSharingFailureReas
 export interface IRemoteConnectionsToggleFailure extends IConnectionTelemetryError {
 	readonly failureReason: RemoteConnectionsFailureReason;
 	readonly fileErrorCode?: FileSystemProviderErrorCode;
+	/** An allowlisted error code that GitHub's Mission Control API reported, or `other`. */
+	readonly missionControlErrorCode?: string;
 }
 
 /** The outcome of toggling sharing: `canceled` when sign-in was canceled, a failure when an error was reported, otherwise `completed`. */
@@ -87,17 +92,27 @@ export function getRemoteConnectionsToggleFailure(error: unknown, fallbackReason
 		return {
 			failureReason: error.reason,
 			...getConnectionTelemetryError(error.diagnostic),
+			...getMissionControlErrorCode(error.diagnostic),
 			...(error.fileErrorCode === undefined ? {} : { fileErrorCode: error.fileErrorCode }),
 		};
 	}
-	return { failureReason: fallbackReason, ...getConnectionTelemetryError(getConnectionDiagnosticError(error)) };
+	const diagnostic = getConnectionDiagnosticError(error);
+	return { failureReason: fallbackReason, ...getConnectionTelemetryError(diagnostic), ...getMissionControlErrorCode(diagnostic) };
 }
 
 const remoteConnectionsFailureReasons: Record<RemoteConnectionsFailureReason, true> = {
 	unavailable: true, nonGitHubAccount: true, accountUnavailable: true, signInRequired: true, multipleAccounts: true, accountMismatch: true, signInFailed: true,
-	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, policyDisabled: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
+	fileSystemRoot: true, projectFolder: true, ownerMismatch: true, policyDisabled: true, copilotRequired: true, connection: true, canceled: true, settingsUpdate: true, stopDevTunnel: true, devTunnel: true, unknown: true,
 };
 const fileSystemProviderErrorCodes = new Set<unknown>(Object.values(FileSystemProviderErrorCode));
+/** Mission Control error codes reported as they are, others are reported as `other`. */
+const missionControlErrorCodes = new Set<unknown>([
+	'forbidden', 'resource_access_denied', 'actor_blocked', 'issuance_denied', 'environment_provisioning_forbidden', 'environment_connection_forbidden',
+	'unauthenticated', 'authentication_required', 'token_required',
+	'not_found', 'session_not_found', 'task_not_found', 'environment_not_found',
+	'feature_disabled', 'rate_limit_exceeded', 'bad_request', 'validation_failed', 'invalid_request', 'session_id_conflict', 'internal_error', 'service_unavailable',
+	'other',
+]);
 
 function isRemoteConnectionsFailureReason(value: unknown): value is RemoteConnectionsFailureReason {
 	return typeof value === 'string' && Object.hasOwn(remoteConnectionsFailureReasons, value);
@@ -107,19 +122,36 @@ function isFileSystemProviderErrorCode(value: unknown): value is FileSystemProvi
 	return fileSystemProviderErrorCodes.has(value);
 }
 
+function toMissionControlErrorCode(value: unknown): string | undefined {
+	return typeof value !== 'string' ? undefined : missionControlErrorCodes.has(value) ? value : 'other';
+}
+
+/** Reads the first Mission Control error code in the bounded cause chain, skipping protocol, Node.js and categorized codes. */
+function getMissionControlErrorCode(error: IConnectionDiagnosticError | undefined): Pick<IRemoteConnectionsToggleFailure, 'missionControlErrorCode'> {
+	for (let current = error, depth = 0; current && depth < 3; current = current.cause, depth++) {
+		const missionControlErrorCode = toMissionControlErrorCode(parseMissionControlErrorCode(current.code));
+		if (missionControlErrorCode) {
+			return { missionControlErrorCode };
+		}
+	}
+	return {};
+}
+
 /** Copies only allowlisted values from a failed toggle result, so telemetry never receives anything else the command returned. */
 function toRemoteConnectionsToggleFailure(result: unknown): IRemoteConnectionsToggleFailure | undefined {
 	if (typeof result !== 'object' || result === null) {
 		return undefined;
 	}
-	const failure: { readonly failureReason?: unknown; readonly fileErrorCode?: unknown; readonly errorCategory?: unknown; readonly errorCode?: unknown; readonly statusCode?: unknown } = result;
+	const failure: { readonly failureReason?: unknown; readonly fileErrorCode?: unknown; readonly missionControlErrorCode?: unknown; readonly errorCategory?: unknown; readonly errorCode?: unknown; readonly statusCode?: unknown } = result;
 	if (failure.failureReason === undefined) {
 		return undefined;
 	}
+	const missionControlErrorCode = toMissionControlErrorCode(failure.missionControlErrorCode);
 	return {
 		failureReason: isRemoteConnectionsFailureReason(failure.failureReason) ? failure.failureReason : 'unknown',
 		...toConnectionTelemetryError(failure),
 		...(isFileSystemProviderErrorCode(failure.fileErrorCode) ? { fileErrorCode: failure.fileErrorCode } : {}),
+		...(missionControlErrorCode ? { missionControlErrorCode } : {}),
 	};
 }
 
@@ -164,6 +196,7 @@ type RemoteConnectionsSelectMethodEvent = IConnectionTelemetryError & {
 	gitHubEnvironments: GitHubEnvironmentsAvailability;
 	failureReason?: RemoteConnectionsFailureReason;
 	fileErrorCode?: FileSystemProviderErrorCode;
+	missionControlErrorCode?: string;
 };
 
 type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClassification & {
@@ -172,9 +205,10 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };
 	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, disabled by settings or policy, or failed, including a start that completed without sharing.' };
-	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, or unavailable.' };
-	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
+	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, copilotRequired (the account has no GitHub Copilot plan), or unavailable.' };
+	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, copilotRequired, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
 	fileErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted file system error code, e.g. NoPermissions or Unknown, when a file system root or project folder to share could not be read.' };
+	missionControlErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted error code that GitHub reported when registering or connecting the GitHub environment failed, e.g. forbidden or feature_disabled, or other. Never error text.' };
 	owner: 'chrmarti';
 	comment: 'Tracks how users choose how this computer is shared for remote connections, whether sharing is on afterwards, and why choices failed, to compare the entry points.';
 };
@@ -193,6 +227,9 @@ export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvai
 			? localize('remoteConnections.githubEnvironment.requireSSOUnsatisfied', "Requires an account in an organization approved by your administrator to enable GitHub Environments.")
 			: localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.");
 	}
+	if (availability === 'copilotRequired') {
+		return localize('remoteConnections.githubEnvironment.copilotRequired', "Requires GitHub Copilot. Set up Copilot to enable GitHub Environments, or use Dev Tunnels.");
+	}
 	return localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
@@ -201,6 +238,11 @@ export function getSharingSwitchDetail(method: RemoteConnectionsMethod): string 
 	return method === 'devTunnel'
 		? localize('remoteConnections.switch.devTunnelDetail', "Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.")
 		: localize('remoteConnections.switch.githubEnvironmentDetail', "Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.");
+}
+
+/** Sets up GitHub Copilot without revealing the Chat view, so GitHub Environments can be chosen where it is {@link GitHubEnvironmentsAvailability copilotRequired}. */
+export async function setUpCopilot(commandService: ICommandService): Promise<void> {
+	await commandService.executeCommand('workbench.action.chat.triggerSetup', undefined, { disableChatViewReveal: true });
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -388,6 +430,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@IMissionControlAvailabilityService private readonly _availabilityService: IMissionControlAvailabilityService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 	) {
 		super();
 
@@ -410,6 +453,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			this._availabilityService.hostPolicy.read(reader);
+			this._chatEntitlementService.entitlementObs.read(reader);
 			this._missionControlSharingService.nextToDevTunnel.read(reader);
 			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
@@ -476,7 +520,13 @@ export class RemoteConnectionsSharing extends Disposable {
 			|| isGitHubEnvironmentsHostPolicyDenied(this.gitHubEnvironmentsHostPolicy)) {
 			return 'policyDisabled';
 		}
-		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
+		if (this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true) {
+			return 'unavailable';
+		}
+		// GitHub only registers environments for accounts with a Copilot plan. One that is already shared or being shared stays chosen.
+		return this._chatEntitlementService.entitlement === ChatEntitlement.Available && this._missionControlSharingService.state.get() === 'disabled'
+			? 'copilotRequired'
+			: 'enabled';
 	}
 
 	/**
@@ -571,8 +621,11 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
-		if (method === 'githubEnvironment' && this.gitHubEnvironmentsAvailability !== 'enabled') {
-			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
+		const gitHubEnvironments = this.gitHubEnvironmentsAvailability;
+		if (method === 'githubEnvironment' && gitHubEnvironments !== 'enabled') {
+			this._notificationService.error(new Error(gitHubEnvironments === 'copilotRequired'
+				? localize('remoteConnections.githubEnvironment.copilotRequiredError', "Sharing through GitHub Environments requires GitHub Copilot. Set up Copilot or use a Dev Tunnel.")
+				: localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
 			return { result: 'disabled' };
 		}
 		if (method === 'off') {
@@ -703,7 +756,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			if (method === 'githubEnvironment') {
 				const name = await this._quickInputService.input({
 					title: localize('remoteConnections.rename', "Change Sharing Name"),
-					prompt: localize('remoteConnections.renamePrompt', "Enter the sharing name other devices will see."),
+					prompt: localize('remoteConnections.renamePrompt', "Enter the name your other devices will see."),
 					value: currentName,
 					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});

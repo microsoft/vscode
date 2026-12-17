@@ -497,7 +497,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const paneCount = this.panes.length;
 
 						if (viewsToMove.length > 0) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, ViewVisibilityState.Preserve, 'dnd');
 						}
 
 						if (paneCount > 0) {
@@ -976,14 +976,17 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const dropData = e.dragAndDropData.getData();
 						const viewsToMove: IViewDescriptor[] = [];
 						let anchorView: IViewDescriptor | undefined;
+						let visibilityState: ViewVisibilityState | undefined;
 
 						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
 							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-							const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+							const containerModel = this.viewDescriptorService.getViewContainerModel(container);
+							const allViews = containerModel.allViewDescriptors;
 
 							if (allViews.length > 0 && !allViews.some(v => !v.canMoveView)) {
 								viewsToMove.push(...allViews);
-								anchorView = allViews[0];
+								anchorView = allViews.find(v => containerModel.isVisible(v.id)) ?? allViews[0];
+								visibilityState = ViewVisibilityState.Preserve;
 							}
 						} else if (dropData.type === 'view') {
 							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
@@ -998,7 +1001,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						}
 
 						if (viewsToMove) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, visibilityState, 'dnd');
 						}
 
 						if (anchorView) {

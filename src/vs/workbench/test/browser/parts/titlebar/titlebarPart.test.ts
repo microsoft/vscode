@@ -227,6 +227,38 @@ suite('TitlebarPart colors', () => {
 		});
 	});
 
+	test('uses the command center inactive foreground for its labels and search icon', () => {
+		const workbench = append(document.body, $('.monaco-workbench'));
+		workbench.style.setProperty('--vscode-titleBar-inactiveForeground', '#112233');
+		workbench.style.setProperty('--vscode-commandCenter-inactiveForeground', '#445566');
+		store.add(toDisposable(() => workbench.remove()));
+
+		const titlebar = append(workbench, $('.part.titlebar.inactive'));
+		const container = append(titlebar, $('.titlebar-container.has-center'));
+		const titlebarCenter = append(container, $('.titlebar-center'));
+		const windowTitle = append(titlebarCenter, $('.window-title'));
+		const commandCenter = append(windowTitle, $('.command-center'));
+		const toolbar = append(commandCenter, $('.monaco-toolbar'));
+		const actionBar = append(toolbar, $('.monaco-action-bar'));
+		const actions = append(actionBar, $('ul.actions-container'));
+		const action = append(actions, $('li.action-item'));
+		const actionLabel = append(action, $('.action-label'));
+		const center = append(actions, $('li.action-item.command-center-center'));
+		const quickPick = append(center, $('.action-item.command-center-quick-pick'));
+		const searchLabel = append(quickPick, $('.search-label'));
+		const searchIcon = append(quickPick, $('.search-icon.codicon.codicon-search'));
+
+		assert.deepStrictEqual({
+			searchLabel: mainWindow.getComputedStyle(searchLabel).color,
+			actionLabel: mainWindow.getComputedStyle(actionLabel).color,
+			searchIcon: mainWindow.getComputedStyle(searchIcon).color,
+		}, {
+			searchLabel: 'rgb(68, 85, 102)',
+			actionLabel: 'rgb(68, 85, 102)',
+			searchIcon: 'rgb(68, 85, 102)',
+		});
+	});
+
 	test('updates inactive title bar opacity from menubar focus state', () => {
 		const workbench = mainWindow.document.createElement('div');
 		workbench.className = 'monaco-workbench';

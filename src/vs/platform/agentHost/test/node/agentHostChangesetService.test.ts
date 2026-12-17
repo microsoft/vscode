@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { constObservable } from '../../../../base/common/observable.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -23,7 +24,8 @@ import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common
 import { toAgentWorkspaceContinuationMessageMeta } from '../../common/meta/agentWorkspaceContinuationMeta.js';
 import { ActionEnvelope, ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { ChangesetFileStatus, ChangesetStatus, ChatOriginKind, FileEditKind, MessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, type ISessionFileDiff, type ISessionGitState } from '../../common/state/sessionState.js';
+import { ChangesetFileStatus, ChangesetOperationTargetKind, ChangesetStatus, ChatOriginKind, FileEditKind, MessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, type ISessionFileDiff, type ISessionGitState } from '../../common/state/sessionState.js';
+import { AgentHostAcceptChangesOperationHandler } from '../../node/agentHostAcceptChangesOperationHandler.js';
 import { AgentHostChangesetService } from '../../node/agentHostChangesetService.js';
 import { AgentHostChangesetSubscriptionService } from '../../node/agentHostChangesetSubscriptionService.js';
 import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
@@ -1502,6 +1504,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		git: IAgentHostGitService;
 		checkpoint: IAgentHostCheckpointService;
 		db?: ISessionDatabase;
+		diffService?: TestDiffComputeService;
 		log?: RecordingLogService;
 		telemetry?: ITelemetryService;
 		review?: IAgentHostReviewService;
@@ -1523,7 +1526,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		// The production diff-count worker runs an ESM module in a raw
 		// worker_thread, which the unit-test harness cannot load, so substitute
 		// the shared synchronous in-process computer via the factory seam.
-		const diffService = new TestDiffComputeService();
+		const diffService = options.diffService ?? new TestDiffComputeService();
 		class TestableChangesetService extends TestAgentHostChangesetService {
 			protected override _createDiffComputeService() {
 				return diffService;
@@ -2949,6 +2952,58 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			],
 			unsubscribedChat: undefined,
 		});
+	});
+
+	test('keeping 100 files does not recompute the other Working Set diffs', async () => {
+		const db = new TestSessionDatabase();
+		const fileCount = 100;
+		for (let i = 0; i < fileCount; i++) {
+			db.addEdit({
+				turnId: 'turn-1', toolCallId: `tc-${i}`, filePath: `/repo/file-${i}.txt`, kind: FileEditKind.Edit,
+				addedLines: undefined, removedLines: undefined, beforeContent: encodeString('before'), afterContent: encodeString('after'),
+			});
+		}
+		const workingSet = buildWorkingSetChangesetUri(sessionStr);
+		const diffService = new TestDiffComputeService();
+		const { svc, stateManager, log } = build({ workingDirectories: ['file:///repo'], git: createNoopGitService(), checkpoint: NULL_CHECKPOINT_SERVICE, db, diffService, subscriptions: [workingSet] });
+		const handler = new AgentHostAcceptChangesOperationHandler(log, stateManager, svc, diffService);
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		const shownFiles = stateManager.getChangesetState(workingSet)!.files;
+		const remainingCounts: (number | undefined)[] = [];
+		for (const file of shownFiles) {
+			await handler.invoke({
+				channel: workingSet,
+				operationId: AgentHostAcceptChangesOperationHandler.OPERATION_ACCEPT_CHANGES,
+				target: { kind: ChangesetOperationTargetKind.Resource, resource: file.id, nonce: file.nonce },
+			}, CancellationToken.None);
+			await waitForChangesetReady(stateManager, workingSet);
+			remainingCounts.push(stateManager.getChangesetState(workingSet)?.files.length);
+		}
+
+		assert.deepStrictEqual({ remainingCounts, diffComputations: diffService.callCount }, {
+			remainingCounts: Array.from({ length: fileCount }, (_, i) => fileCount - i - 1),
+			diffComputations: fileCount,
+		});
+	});
+
+	test('a queued Working Set acceptance refresh does not swallow a full refresh', async () => {
+		const db = new TestSessionDatabase();
+		const acceptedPath = '/repo/accepted.txt';
+		db.addEdit({ turnId: 'turn-1', toolCallId: 'tc1', filePath: acceptedPath, kind: FileEditKind.Edit, addedLines: undefined, removedLines: undefined, beforeContent: encodeString('before'), afterContent: encodeString('after') });
+		const workingSet = buildWorkingSetChangesetUri(sessionStr);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git: createNoopGitService(), checkpoint: NULL_CHECKPOINT_SERVICE, db, subscriptions: [workingSet] });
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		db.addEdit(createFileEditAcceptRecord('turn-1', acceptedPath, encodeString('after')));
+		svc.onFileEditsAccepted(buildDefaultChatUri(sessionStr), URI.file(acceptedPath));
+		db.addEdit({ turnId: 'turn-2', toolCallId: 'tc2', filePath: '/repo/new.txt', kind: FileEditKind.Create, addedLines: undefined, removedLines: undefined, afterContent: encodeString('new') });
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		assert.deepStrictEqual(stateManager.getChangesetState(workingSet)?.files.map(file => file.id), [URI.file('/repo/new.txt').toString()]);
 	});
 
 	test('a subscribed Working Set follows each edit while a turn runs, publishing file nonces and marking the ones an agent is writing', async () => {
@@ -4942,6 +4997,32 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 				files: stateManager.getChangesetState(originalBranchChangeset)?.files,
 				replacementState: stateManager.getChangesetState(branchChangeset(stateManager)),
 			}, { changes: oldSummary, persisted: oldSummary, files: [], replacementState: undefined });
+		});
+
+		test('switching to worktree isolation during a branch diff publishes its counts even when the turn end reuses it', async () => {
+			const diffStarted = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const { git, calls } = createCountingBranchGitService({ fingerprint: 'tree-1', diffStarted, holdFirstDiff: release.p });
+			const workingDirectories = ['file:///repo'];
+			const { svc, stateManager } = build({ workingDirectories, isolation: 'folder', git, checkpoint: NULL_CHECKPOINT_SERVICE });
+			const owner = buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(workingDirectories));
+
+			svc.refreshBranchChangeset(sessionStr);
+			await diffStarted.p;
+			stateManager.dispatchServerAction(sessionStr, { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.Isolation]: 'worktree' } });
+			await release.complete();
+			await svc.whenStaticComputed(owner, 'branch');
+			const beforeTurnEnd = stateManager.getSessionSummary(sessionStr)?.changes;
+			svc.onTurnComplete(buildDefaultChatUri(sessionStr), 'turn-1');
+			await svc.whenStaticComputed(owner, 'branch');
+			await svc.whenStaticComputed(sessionStr, 'session');
+
+			const expected = { additions: 1, deletions: 0, files: 1 };
+			assert.deepStrictEqual({
+				beforeTurnEnd,
+				afterTurnEnd: stateManager.getSessionSummary(sessionStr)?.changes,
+				diffs: calls.filter(call => call === 'computeSessionFileDiffs').length,
+			}, { beforeTurnEnd: expected, afterTurnEnd: expected, diffs: 1 });
 		});
 
 		for (const transition of ['restored', 'changed', 'roundtrip']) {
