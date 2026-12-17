@@ -42,7 +42,7 @@ suite('Sessions - Layout edge tabs', () => {
 		};
 		const describe = (tab: ILayoutEdgeTab | undefined) => tab ? `${tab.edge ? 'edge' : 'boundary'}: ${tab.segments.map(describeSegment).join(', ')}` : 'none';
 		const tabs = (state: Partial<ILayoutEdgeTabsState>) => {
-			const { left, right } = getLayoutEdgeTabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneMaximized: false, sidePaneWidth: undefined, sidePaneReopensWithEditor: true, linked: false, sessionsListHiddenForSidePane: false, sidePaneHiddenForSessionsList: false, ...state });
+			const { left, right } = getLayoutEdgeTabs({ sessionsListVisible: true, sidePaneVisible: false, sidePaneMaximized: false, sidePaneWidth: undefined, sidePaneOpensAtEitherWidth: true, linked: false, sessionsListHiddenForSidePane: false, sidePaneHiddenForSessionsList: false, ...state });
 			return { left: describe(left), right: describe(right) };
 		};
 		const sidePane = { sessionsListVisible: false, sidePaneVisible: true, linked: true } as const;
@@ -51,7 +51,7 @@ suite('Sessions - Layout edge tabs', () => {
 			sessionsListAndChat: tabs({}),
 			sessionsListAndChatLinked: tabs({ linked: true }),
 			sessionsListInPlaceOfSidePane: tabs({ linked: true, sidePaneHiddenForSessionsList: true }),
-			closedWithoutEditor: tabs({ linked: true, sidePaneReopensWithEditor: false }),
+			closedWithoutStops: tabs({ linked: true, sidePaneOpensAtEitherWidth: false }),
 			wideSidePaneInPlaceOfSessionsList: tabs({ ...sidePane, sidePaneWidth: 'wide', sessionsListHiddenForSidePane: true }),
 			narrowSidePaneInPlaceOfSessionsList: tabs({ ...sidePane, sidePaneWidth: 'narrow', sessionsListHiddenForSidePane: true }),
 			sidePaneWithSessionsListHiddenByUser: tabs({ ...sidePane, sidePaneWidth: 'wide' }),
@@ -61,8 +61,8 @@ suite('Sessions - Layout edge tabs', () => {
 			sessionsListAndChat: { left: 'boundary: hideSessionsList', right: 'edge: openNarrowSidePanel, openWideSidePanel (double)' },
 			sessionsListAndChatLinked: { left: 'boundary: hideSessionsList', right: 'edge: openNarrowSidePanel (linked), openWideSidePanel (double, linked)' },
 			sessionsListInPlaceOfSidePane: { left: 'boundary: hideSessionsList (linked)', right: 'edge: openNarrowSidePanel (linked), openWideSidePanel (double, linked)' },
-			// Without editor content, the side pane reopens at the width of its Details, which has no stops.
-			closedWithoutEditor: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel (linked)' },
+			// Without editor content, or without room for the two widths, the side pane reopens without stops.
+			closedWithoutStops: { left: 'boundary: hideSessionsList', right: 'edge: openSidePanel (linked)' },
 			wideSidePaneInPlaceOfSessionsList: { left: 'edge: showSessionsList (linked)', right: 'boundary: widenChat, closeSidePanel (double, linked)' },
 			narrowSidePaneInPlaceOfSessionsList: { left: 'edge: showSessionsList (linked)', right: 'boundary: widenSidePanel, closeSidePanel (linked)' },
 			// Closing the side pane leaves a Sessions list hidden that the user hid.
@@ -87,7 +87,7 @@ suite('Sessions - Layout edge tabs', () => {
 			[Parts.EDITOR_PART, createPart(700, 300)],
 			[Parts.AUXILIARYBAR_PART, createPart(850, 150)],
 		]);
-		const state = { sessionsListVisible: true, sidePaneVisible: true, sidePaneMaximized: false, sidePaneWidth: 'wide' as SidePaneWidth | undefined, sidePaneReopensWithEditor: true };
+		const state = { sessionsListVisible: true, sidePaneVisible: true, sidePaneMaximized: false, sidePaneWidth: 'wide' as SidePaneWidth | undefined, sidePaneOpensAtEitherWidth: true };
 		const calls: string[] = [];
 		const resizeObservers = new Set<TestResizeObserver>();
 		class TestResizeObserver implements ResizeObserver {
@@ -125,7 +125,7 @@ suite('Sessions - Layout edge tabs', () => {
 			override isSidePaneVisible(): boolean { return state.sidePaneVisible; }
 			override getSidePaneWidth(): SidePaneWidth | undefined { return state.sidePaneWidth; }
 			override setSidePaneWidth(width: SidePaneWidth): void { calls.push(`setSidePaneWidth ${width}`); }
-			override isSidePaneReopeningWithEditor(): boolean { return state.sidePaneReopensWithEditor; }
+			override canOpenSidePaneAtEitherWidth(): boolean { return state.sidePaneOpensAtEitherWidth; }
 			override isEditorMaximized(): boolean { return state.sidePaneMaximized; }
 			override isSessionsListHiddenForSidePane(): boolean { return false; }
 			override isSidePaneHiddenForSessionsList(): boolean { return false; }
@@ -275,7 +275,7 @@ suite('Sessions - Layout edge tabs', () => {
 		tabs.layout();
 		await clickSegment(0);
 		await clickSegment(1);
-		state.sidePaneReopensWithEditor = false;
+		state.sidePaneOpensAtEitherWidth = false;
 		tabs.layout();
 		await clickSegment(0);
 
@@ -290,7 +290,7 @@ suite('Sessions - Layout edge tabs', () => {
 			// Open Wide Side Panel
 			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
 			'setSidePaneWidth wide',
-			// Open Side Panel, which reopens without editor content
+			// Open Side Panel, which reopens without stops
 			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
 		]);
 	});

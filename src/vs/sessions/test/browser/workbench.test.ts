@@ -177,7 +177,7 @@ suite('Sessions - Workbench', () => {
 	const toggleSecondarySideBarDesktop = DesktopWorkbench.prototype.toggleSecondarySideBar as (this: ITestWorkbench) => void;
 	const isSecondarySideBarVisibleDesktop = DesktopWorkbench.prototype.isSecondarySideBarVisible as (this: ITestWorkbench) => boolean;
 	const toggleSidePane = DesktopWorkbench.prototype.toggleSidePane as (this: ITestWorkbench, options?: ISidePaneToggleOptions) => boolean;
-	const isSidePaneReopeningWithEditor = Workbench.prototype.isSidePaneReopeningWithEditor as (this: ITestWorkbench) => boolean;
+	const canOpenSidePaneAtEitherWidth = DesktopWorkbench.prototype.canOpenSidePaneAtEitherWidth as (this: ITestWorkbench) => boolean;
 	const setAutoHideSessionsList = Workbench.prototype.setAutoHideSessionsList as (this: ITestWorkbench, enabled: boolean) => void;
 	const toggleSessionsList = Workbench.prototype.toggleSessionsList as (this: ITestWorkbench) => boolean;
 	const getSidePaneWidth = DesktopWorkbench.prototype.getSidePaneWidth as (this: ITestWorkbench) => SidePaneWidth | undefined;
@@ -1043,16 +1043,30 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('a closed side pane reopens with editor content only if it showed editor content when it closed', () => {
-		const withEditor = createHost({ single: true, partVisibility: { editor: true, auxiliaryBar: true } });
-		const detailsOnly = createHost({ single: true, partVisibility: { editor: false, auxiliaryBar: true } });
+	test('a closed side pane can open at either width only with editor content and room for both widths', () => {
+		const closed = (host: ITestWorkbench) => {
+			toggleSidePane.call(host);
+			return canOpenSidePaneAtEitherWidth.call(host);
+		};
+		const withEditor = (sessionsWidth: number) => createHost({ single: true, sideBarWidth: 280, sessionsWidth, editorWidth: 620, partVisibility: { sidebar: true, editor: true, auxiliaryBar: false } });
+		const linked = (host: ITestWorkbench) => {
+			Object.assign(host, { restored: true });
+			setAutoHideSessionsList.call(host, true);
+			return host;
+		};
 
-		toggleSidePane.call(withEditor);
-		toggleSidePane.call(detailsOnly);
-
-		assert.deepStrictEqual({ withEditor: isSidePaneReopeningWithEditor.call(withEditor), detailsOnly: isSidePaneReopeningWithEditor.call(detailsOnly) }, {
-			withEditor: true,
+		// A narrow side pane gets 30% of the width it shares with the chat, at least 420px, and the chat as much beside a wide one.
+		assert.deepStrictEqual({
+			roomForBoth: closed(withEditor(1000)),
+			detailsOnly: closed(createHost({ single: true, sessionsWidth: 1000, partVisibility: { sidebar: true, editor: false, auxiliaryBar: true } })),
+			tooNarrow: closed(withEditor(800)),
+			// Opening the side pane hides the Sessions list, whose 280px make room for both.
+			roomFromSessionsList: closed(linked(withEditor(800))),
+		}, {
+			roomForBoth: true,
 			detailsOnly: false,
+			tooNarrow: false,
+			roomFromSessionsList: true,
 		});
 	});
 

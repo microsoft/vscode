@@ -261,10 +261,11 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	setSidePaneWidth(width: SidePaneWidth): void;
 
 	/**
-	 * Whether toggling the closed side pane reopens editor content, which has two widths, because it showed editor
-	 * content when it closed. Session layouts can still change what shows once it opens.
+	 * Whether opening the closed side pane can give it either width of {@link getSidePaneWidth}: it closed showing editor
+	 * content, and the two widths fit the width that it will share with the chat. Session layouts can still change what
+	 * shows once it opens.
 	 */
-	isSidePaneReopeningWithEditor(): boolean;
+	canOpenSidePaneAtEitherWidth(): boolean;
 
 	captureSidePaneComposition(): ISidePaneState;
 
@@ -2759,8 +2760,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 	}
 
-	isSidePaneReopeningWithEditor(): boolean {
-		return (this._sidePaneStateBeforeHide ?? this._defaultSidePaneState).editor;
+	/** The parts that toggling the closed side pane reopens. */
+	protected _getSidePaneReopenState(): ISidePaneState {
+		return this._sidePaneStateBeforeHide ?? this._defaultSidePaneState;
 	}
 
 	captureSidePaneComposition(): ISidePaneState {
@@ -3034,7 +3036,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	/** Whether toggling the Sessions list and opening the side pane hide each other, as `sessions.sidePane.autoHideSessionsList` sets. */
-	private _isSessionsListLinkedToSidePane(): boolean {
+	protected _isSessionsListLinkedToSidePane(): boolean {
 		return this._autoHideSessionsList
 			&& this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop
 			&& this.isRestored()
@@ -3107,6 +3109,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	setSidePaneWidth(_width: SidePaneWidth): void { }
+
+	canOpenSidePaneAtEitherWidth(): boolean {
+		return false;
+	}
 
 	/**
 	 * Sizes the editor part when it is first revealed from a hidden state, so it

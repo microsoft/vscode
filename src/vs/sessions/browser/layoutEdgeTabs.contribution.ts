@@ -51,8 +51,8 @@ export interface ILayoutEdgeTabsState {
 	readonly sidePaneVisible: boolean;
 	readonly sidePaneMaximized: boolean;
 	readonly sidePaneWidth: SidePaneWidth | undefined;
-	/** Whether the closed side pane reopens with editor content, which has the two widths. */
-	readonly sidePaneReopensWithEditor: boolean;
+	/** Whether opening the closed side pane can give it either of the two widths, as it reopens with editor content that fits them. */
+	readonly sidePaneOpensAtEitherWidth: boolean;
 	/** Whether opening the side pane hides the Sessions list, as `sessions.sidePane.autoHideSessionsList` sets. */
 	readonly linked: boolean;
 	/** Whether the Sessions list is hidden only because the side pane opened, so closing the side pane shows it again. */
@@ -90,8 +90,8 @@ export interface ILayoutEdgeTabs {
  * the side pane is wide, the right one, where it is narrow, and the right edge of the window, where it is closed. Its
  * tab offers the two stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to
  * the last one. While the side pane shows no editor content or the two widths do not fit, the boundary can only move
- * to the edge, and a closed side pane that reopens without editor content only opens. The title of the side pane's
- * editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
+ * to the edge, and back from it: a closed side pane that would reopen that way only opens. The title of the side
+ * pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
 	const close = (double: boolean): ILayoutEdgeTabSegment => ({ action: LayoutEdgeTabAction.CloseSidePanel, double, linked: state.sessionsListHiddenForSidePane });
@@ -110,7 +110,7 @@ export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs 
 			left,
 			right: {
 				edge: true,
-				segments: state.sidePaneReopensWithEditor
+				segments: state.sidePaneOpensAtEitherWidth
 					? [
 						{ action: LayoutEdgeTabAction.OpenNarrowSidePanel, double: false, linked },
 						{ action: LayoutEdgeTabAction.OpenWideSidePanel, double: true, linked },
@@ -343,7 +343,7 @@ export class LayoutEdgeTabs extends Disposable {
 			sidePaneVisible: layoutService.isSidePaneVisible(),
 			sidePaneMaximized,
 			sidePaneWidth: layoutService.getSidePaneWidth(),
-			sidePaneReopensWithEditor: layoutService.isSidePaneReopeningWithEditor(),
+			sidePaneOpensAtEitherWidth: layoutService.canOpenSidePaneAtEitherWidth(),
 			linked: this.configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true,
 			sessionsListHiddenForSidePane: layoutService.isSessionsListHiddenForSidePane(),
 			sidePaneHiddenForSessionsList: layoutService.isSidePaneHiddenForSessionsList(),
