@@ -4099,7 +4099,7 @@ export class LanguageModelDataPart implements vscode.LanguageModelDataPart2 {
 		return new LanguageModelDataPart(data, mimeType);
 	}
 
-	static json(value: object, mime: string = 'text/x-json'): vscode.LanguageModelDataPart {
+	static json(value: object, mime: string = 'application/json'): vscode.LanguageModelDataPart {
 		const rawStr = JSON.stringify(value, undefined, '\t');
 		return new LanguageModelDataPart(VSBuffer.fromString(rawStr).buffer, mime);
 	}
