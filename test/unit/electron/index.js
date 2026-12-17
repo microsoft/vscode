@@ -614,7 +614,7 @@ app.on('ready', async () => {
 			remote: { proxy: undefined },
 			history: { add() { } },
 		};
-		const view = new BrowserView('frame-capture-test', { windowId: win.id }, { type: 'agent', sessionId: 'test' }, undefined, browserSession,
+		const view = new BrowserView('frame-capture-test', { windowId: win.id }, { type: 'agent', sessionId: 'test' }, undefined, browserSession, undefined,
 			() => { throw new Error('Not supported'); }, () => { }, undefined,
 			{ getWindowById: () => codeWindow }, {}, new NullLogService(), NullTelemetryService);
 		/** @type {unknown[]} */

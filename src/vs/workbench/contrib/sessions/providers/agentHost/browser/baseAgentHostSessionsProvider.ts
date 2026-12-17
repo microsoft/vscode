@@ -98,7 +98,7 @@ import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSe
 import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { AgentHostBackgroundShellOutputs } from '../../../../chat/browser/agentSessions/agentHost/agentHostBackgroundShells.js';
 import { IChatWidgetService } from '../../../../chat/browser/chat.js';
-import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js';
+import { AgentHostCanvas, getAgentHostCanvasDefinitionsChangedEvent } from '../../../../canvases/common/agentHostCanvas.js';
 import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agentHostCanvasConsent.js';
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
@@ -1133,6 +1133,7 @@ interface IChatOutputObs {
 	readonly lastTurnChanges: IObservable<readonly ISessionTurnFileChange[]>;
 	readonly customizations: IObservable<readonly ISessionChatCustomization[]>;
 	readonly canvases: IObservable<readonly ISessionCanvas[] | undefined>;
+	readonly onDidChangeCanvasDefinitions: Event<void>;
 	readonly observeCanvases: () => IDisposable;
 	/** Keeps the chat's changesets observed while no window shows its session. */
 	readonly observeChanges: () => IDisposable;
@@ -1291,6 +1292,7 @@ class AdditionalChat extends Disposable {
 			lastTurnChanges: output?.lastTurnChanges,
 			customizations: output?.customizations,
 			canvases: output?.canvases,
+			onDidChangeCanvasDefinitions: output?.onDidChangeCanvasDefinitions,
 			observeCanvases: output?.observeCanvases,
 			observeChanges: output?.observeChanges,
 			backgroundShells,
@@ -3470,7 +3472,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		});
 	}
 
-	private _createChatCanvases(chatUri?: URI): Required<Pick<IChat, 'canvases' | 'observeCanvases'>> {
+	private _createChatCanvases(chatUri?: URI): Required<Pick<IChat, 'canvases' | 'onDidChangeCanvasDefinitions' | 'observeCanvases'>> {
 		const { subscribed, observe } = this._createObservedSubscriptionGate();
 		const sessionStateObs = createActiveSessionSubscriptionObs<SessionState>(
 			this._options, subscribed, StateComponents.Session, constObservable(this.backendUri),
@@ -3480,13 +3482,27 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const resource = state && !(state instanceof Error) ? state.defaultChat : undefined;
 			return resource ? URI.parse(resource) : undefined;
 		});
-		const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
-			this._options,
-			subscribed,
-			StateComponents.Chat,
-			chatUriObs,
-		);
-		const canvases = derived(this, reader => {
+		const chatSubscriptionObs = derived<IAgentSubscription<ChatState> | undefined>(this, reader => {
+			const connection = this._options.getConnection(reader);
+			if (!connection || !subscribed.read(reader)) {
+				return undefined;
+			}
+			const resource = chatUriObs.read(reader);
+			if (!resource) {
+				return undefined;
+			}
+			return reader.store.add(connection.getSubscription(StateComponents.Chat, resource, 'AgentHostChatCanvases')).object;
+		});
+		const chatStateObs = derived<IObservable<ChatState | Error | undefined | null>>(this, reader => {
+			const subscription = chatSubscriptionObs.read(reader);
+			return subscription
+				? observableFromEvent(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => subscription.value)
+				: constObservable(null);
+		});
+		const canvases = derivedOpts<ChatState['canvases']>({
+			owner: this,
+			equalsFn: (a, b) => a === b || (!!a && !!b && arrayEquals(a, b, (first, second) => first.resource === second.resource)),
+		}, reader => {
 			const chatState = chatStateObs.read(reader).read(reader);
 			return !chatState || chatState instanceof Error ? undefined : chatState.canvases ?? [];
 		});
@@ -3501,13 +3517,30 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 					state && !(state instanceof Error) ? state : undefined);
 			});
 		}, canvas => canvas.resource);
+		const definitionsChangedSignal = derived<IObservable<void> | undefined>(this, reader => {
+			const subscription = chatSubscriptionObs.read(reader);
+			return subscription ? observableSignalFromEvent(this, getAgentHostCanvasDefinitionsChangedEvent(subscription)) : undefined;
+		});
+		// Emit on every registry action, snapshot, or subscription activation, but never on deactivation/disconnect.
+		const definitionsChanged = derivedOpts<number | undefined>({
+			owner: this,
+			equalsFn: (_previous, next) => next === undefined,
+		}, reader => {
+			const signal = definitionsChangedSignal.read(reader);
+			signal?.read(reader);
+			return signal ? 0 : undefined;
+		});
 		return {
-			canvases: derived(reader => {
+			canvases: derivedOpts<readonly ISessionCanvas[] | undefined>({
+				owner: this,
+				equalsFn: (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((canvas, index) => canvas === b[index])),
+			}, reader => {
 				if (canvases.read(reader) === undefined) {
 					return undefined;
 				}
 				return canvasStates.read(reader).map(canvas => canvas.read(reader));
 			}),
+			onDidChangeCanvasDefinitions: Event.fromObservableLight(definitionsChanged),
 			observeCanvases: observe,
 		};
 	}

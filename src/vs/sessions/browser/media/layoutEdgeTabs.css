@@ -1,0 +1,87 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Just above the sashes of the workbench grid (35); below hovers, menus, Quick Input, notifications and dialogs. */
+.monaco-workbench .sessions-layout-edge-tabs {
+	position: absolute;
+	inset: 0;
+	z-index: 36;
+	pointer-events: none;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs.hidden,
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab.hidden {
+	display: none;
+}
+
+/* The pill around the vertical toolbar of a tab. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab {
+	position: absolute;
+	width: 14px;
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-agentsPanel-background);
+	box-shadow: 0 1px 3px var(--vscode-widget-shadow);
+	pointer-events: auto;
+}
+
+/* A block, so that no line box adds space below the last segment. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .monaco-action-bar.vertical .actions-container {
+	display: block;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item + .action-item {
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label {
+	position: relative;
+	justify-content: center;
+	width: auto;
+	height: 20px;
+	padding: 0;
+	border-radius: 0;
+	font-size: var(--vscode-codiconFontSize-compact);
+	color: var(--vscode-icon-foreground);
+}
+
+/* Round only the outer corners of a split tab's segments. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item:first-child .action-label {
+	border-top-left-radius: var(--vscode-cornerRadius-circle);
+	border-top-right-radius: var(--vscode-cornerRadius-circle);
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item:last-child .action-label {
+	border-bottom-left-radius: var(--vscode-cornerRadius-circle);
+	border-bottom-right-radius: var(--vscode-cornerRadius-circle);
+}
+
+/* The workbench styles the hover of horizontal toolbars only. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-item .action-label:active {
+	background-color: var(--vscode-toolbar-activeBackground);
+}
+
+/* An arrow to a bar: the bar stands for the window edge that the boundary moves to. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge::after {
+	content: '';
+	position: absolute;
+	top: 6px;
+	bottom: 6px;
+	width: var(--vscode-strokeThickness);
+	background-color: currentColor;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.left::after {
+	left: 1px;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.right::after {
+	right: 1px;
+}
