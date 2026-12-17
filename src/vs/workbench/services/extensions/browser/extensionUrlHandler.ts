@@ -168,10 +168,6 @@ class ExtensionUrlHandler implements IExtensionUrlHandler, IURLHandler {
 			// The extension is not yet activated, so let's check if it is installed and enabled
 			const extension = await this.extensionService.getExtension(extensionId);
 			extensionInstalled = !!extension;
-			if (!extension && !overrideHandler) {
-				await this.handleUnhandledURL(uri, extensionId, options);
-				return true;
-			}
 			extensionDisplayName = extension?.displayName ?? extensionId;
 		} else {
 			extensionDisplayName = initialHandler.extensionDisplayName;

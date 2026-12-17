@@ -8,6 +8,7 @@ import * as sinon from 'sinon';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommand } from '../../../../../platform/commands/common/commands.js';
+import { IConfirmation } from '../../../../../platform/dialogs/common/dialogs.js';
 import { MANAGE_EXTENSION_COMMAND_ID } from '../../../../../platform/extensions/common/extensions.js';
 import { getSingletonServiceDescriptors } from '../../../../../platform/instantiation/common/extensions.js';
 import { IOpenURLOptions, IURLHandler } from '../../../../../platform/url/common/url.js';
@@ -86,6 +87,47 @@ suite('ExtensionUrlHandler', () => {
 			handled: true,
 			confirmCallCount: 0,
 			overrideCallCount: 1,
+		});
+	});
+
+	async function openUntrustedMissingExtension(confirmed: boolean): Promise<{ handled: boolean; events: string[]; justificationIncludesUri: boolean; errors: string[] }> {
+		sinon.stub(CommandsRegistry, 'getCommand').callsFake((id: string): ICommand | undefined => id === 'workbench.extensions.installExtension' ? { id, handler: () => { } } : undefined);
+		const events: string[] = [];
+		const uri = URI.parse('vscode-insiders://example.not-installed/pwn?proof=HA');
+		const confirm = sinon.stub().callsFake(async (confirmation: IConfirmation) => {
+			events.push(confirmation.checkbox ? 'consent' : 'reload');
+			return { confirmed: !!confirmation.checkbox && confirmed, checkboxChecked: false };
+		});
+		const handler = createHandler(confirm, false);
+		let justificationIncludesUri = false;
+		Reflect.set(handler, 'commandService', {
+			executeCommand: async (id: string, extensionId: string, options?: { justification?: { reason: string } }) => {
+				events.push(`${id}(${extensionId})`);
+				justificationIncludesUri = options?.justification?.reason.includes(uri.toString()) ?? false;
+			}
+		});
+		const error = sinon.stub();
+		Reflect.set(handler, 'notificationService', { error });
+
+		const handled = await handler.handleURL(uri);
+		return { handled, events, justificationIncludesUri, errors: error.args.map(([e]) => e instanceof Error ? e.message : String(e)) };
+	}
+
+	test('untrusted URI for a missing extension does not install without consent', async () => {
+		assert.deepStrictEqual(await openUntrustedMissingExtension(false), {
+			handled: true,
+			events: ['consent'],
+			justificationIncludesUri: false,
+			errors: []
+		});
+	});
+
+	test('untrusted URI for a missing extension installs only after consent', async () => {
+		assert.deepStrictEqual(await openUntrustedMissingExtension(true), {
+			handled: true,
+			events: ['consent', 'workbench.extensions.installExtension(example.not-installed)', 'reload'],
+			justificationIncludesUri: true,
+			errors: []
 		});
 	});
 
