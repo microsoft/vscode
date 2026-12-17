@@ -6503,10 +6503,12 @@ export class CodexAgent extends Disposable implements IAgent {
 		// callers that rely on restored metadata.
 		// A snapshot without local folders (none, or only folders of other schemes)
 		// still replaces the previous one: the session falls back to its own cwd,
-		// as a chat created without local folders does.
+		// as a chat created without local folders does. Keep that cwd-only set
+		// explicit so a pending thread/start or resume cannot restore the roots
+		// it reports, which this snapshot removed.
 		if (workingDirectories) {
 			session.workingDirectories = workingDirectories.length === 0
-				? undefined
+				? (session.workingDirectory ? [session.workingDirectory] : undefined)
 				: workingDirectories.length > 1
 				? distinctWorkingDirectories([
 					session.workingDirectory ?? workingDirectories[0],

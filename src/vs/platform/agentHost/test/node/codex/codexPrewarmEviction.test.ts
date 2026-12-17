@@ -4246,6 +4246,45 @@ suite('CodexAgent prewarm eviction', () => {
 		}
 	});
 
+	test('a send without local workspace folders during a multi-root prewarm does not restore the previous roots', async () => {
+		const agent = await createAgent(disposables);
+		const peer = disposables.add(createTestPeer());
+		agent['_connection'] = {
+			kind: 'ready',
+			client: new CodexAppServerClient(peer.transport),
+			usageSource: 'github',
+			child: { kill: () => true },
+		} as never;
+		agent['_refreshSkillHookCustomizations'] = async () => { };
+		const repoA = URI.file('/repo-a');
+		const repoB = URI.file('/repo-b');
+		const virtual = URI.from({ scheme: 'abap', authority: 'repotree-v1', path: '/example' });
+
+		try {
+			const created = await createSession(agent, { workingDirectories: [repoA, repoB], model: { id: COPILOT_TEST_MODEL } });
+			const start = await readNextRequest(peer.outbound);
+
+			// Send while the prewarm's thread/start is still pending, then answer it with the old roots.
+			const send = agent.chats.sendMessage(URI.parse(buildDefaultChatUri(created.session)), 'first', [virtual], undefined, 'turn-1');
+			peer.push({ id: start.id, result: { thread: { id: 'thread' }, runtimeWorkspaceRoots: [repoA.fsPath, repoB.fsPath] } });
+			const turn = await readNextRequest(peer.outbound);
+			peer.push({ id: turn.id, result: {} });
+			await send;
+
+			assert.deepStrictEqual({
+				prewarmRoots: start.params.runtimeWorkspaceRoots,
+				method: turn.method,
+				turnRoots: turn.params.runtimeWorkspaceRoots,
+			}, {
+				prewarmRoots: [repoA.fsPath, repoB.fsPath],
+				method: 'turn/start',
+				turnRoots: [repoA.fsPath],
+			});
+		} finally {
+			peer.exit();
+		}
+	});
+
 	test('reducing a multi-root workspace to one folder preserves additional writable directories', async () => {
 		const additionalDirectory = URI.file('/manual-write').fsPath;
 		const sessionUri = AgentSession.uri('codex', 'single-root');
