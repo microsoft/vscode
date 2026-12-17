@@ -510,6 +510,10 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	const provider = disposables.add(instantiationService.createInstance(providerCtor, config));
 	if (!overrides?.noConnection) {
 		provider.setConnection(connection, overrides?.defaultDirectory);
+		if (overrides?.devContainerLifecycle) {
+			// Like the Dev Container service, which reports the connected status with each connection.
+			provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		}
 	}
 	return provider;
 }
@@ -5218,6 +5222,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const attemptsBeforeRetry = attempts;
 		await timeout(1);
 		assert.deepStrictEqual({ blockedAttempts, attemptsBeforeRetry, attempts }, { blockedAttempts: 1, attemptsBeforeRetry: 1, attempts: 2 });
+	}));
+
+	test('does not count a Dev Container as idle while its connection is lost', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		let stops = 0;
+		const provider = createProvider(disposables, connection, {
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => { stops++; return true; },
+				remove: async () => true,
+			},
+		});
+		await timeout(4 * 60 * 1000);
+		// A lost connection keeps the provider's connection; stopping would have to reach the unreachable host.
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		await timeout(60 * 60 * 1000);
+		const stopsWhileDisconnected = stops;
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		await timeout(5 * 60 * 1000 - 1);
+		const stopsBeforeDeadline = stops;
+		await timeout(1);
+		assert.deepStrictEqual({ stopsWhileDisconnected, stopsBeforeDeadline, stops }, { stopsWhileDisconnected: 0, stopsBeforeDeadline: 0, stops: 1 });
 	}));
 
 	test('stops an empty container five minutes after its only draft is discarded', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
