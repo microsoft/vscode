@@ -512,6 +512,8 @@ export class ModelRoutersWidget extends Disposable {
 				multipleSelectionSupport: false,
 				setRowLineHeight: false,
 				horizontalScrolling: false,
+				// At either end of the routers the wheel scrolls the page, which a short page needs to reach what is above them.
+				alwaysConsumeMouseWheel: false,
 				openOnSingleClick: false,
 				identityProvider: { getId: entry => entry.type === 'router' ? entry.item.id : `${entry.item.id}/${entry.index}` },
 				accessibilityProvider: {
