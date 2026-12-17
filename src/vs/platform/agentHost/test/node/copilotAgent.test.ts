@@ -6427,14 +6427,9 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('a send arriving while a peer\'s runtime is released waits for the release, then resumes the peer', async () => {
-			const fixture = await createAnchorFixture(false);
-			afterTest(() => fixture.dispose());
-			const { agent, f2 } = fixture;
-			const peer = await fixture.createPeer('peer-f2', f2);
-			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+		/** Starts releasing `peer`'s runtime and holds the release while its SDK session disconnects. */
+		async function startBlockedRelease(fixture: Awaited<ReturnType<typeof createAnchorFixture>>, peer: URI) {
 			const sdk = fixture.sdkSession(peer);
-			const launchesBefore = fixture.launches.length;
 			const disconnectStarted = new DeferredPromise<void>();
 			const disconnecting = new DeferredPromise<void>();
 			const disconnect = stub(sdk, 'disconnect').callsFake(async () => {
@@ -6442,13 +6437,23 @@ suite('CopilotAgent', () => {
 				await disconnecting.p;
 			});
 			disposables.add(toDisposable(() => disconnect.restore()));
-
-			const release = agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
+			const release = fixture.agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
 			await disconnectStarted.p;
+			return { sdk, release, finishDisconnect: () => disconnecting.complete() };
+		}
+
+		test('a send arriving while a peer\'s runtime is released waits for the release, then resumes the peer', async () => {
+			const fixture = await createAnchorFixture(false);
+			afterTest(() => fixture.dispose());
+			const { agent, f2 } = fixture;
+			const peer = await fixture.createPeer('peer-f2', f2);
+			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const launchesBefore = fixture.launches.length;
+			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
 			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
 			await timeout(10);
 			const sendsWhileDisconnecting = sdk.sendCalls;
-			disconnecting.complete();
+			finishDisconnect();
 			await release;
 			await send;
 
@@ -6458,6 +6463,45 @@ suite('CopilotAgent', () => {
 				resumed: fixture.launches.slice(launchesBefore).map(launch => launch.sdkSessionId),
 				live: getPeerChatStub(agent, peer) !== undefined,
 			}, { sendsWhileDisconnecting: 1, sends: 2, resumed: [sdk.sessionId], live: true });
+		});
+
+		test('deleting a peer while a send waits for its runtime\'s release runs the send first instead of deadlocking', async () => {
+			const fixture = await createAnchorFixture(false);
+			afterTest(() => fixture.dispose());
+			const { agent, client, f2 } = fixture;
+			const peer = await fixture.createPeer('peer-f2', f2);
+			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
+			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
+			await timeout(10);
+			const dispose = agent.chats.disposeChat(peer, fixture.context(peer));
+			await timeout(10);
+			finishDisconnect();
+			await Promise.all([release, send, dispose]);
+
+			assert.deepStrictEqual({ sends: sdk.sendCalls, deleted: client.deletedSessionIds, live: getPeerChatStub(agent, peer) !== undefined }, { sends: 2, deleted: [sdk.sessionId], live: false });
+		});
+
+		test('stopping a send that waits for its peer\'s runtime release drops it without waiting for the disconnect', async () => {
+			const fixture = await createAnchorFixture(false);
+			afterTest(() => fixture.dispose());
+			const { agent, f2 } = fixture;
+			const peer = await fixture.createPeer('peer-f2', f2);
+			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const launchesBefore = fixture.launches.length;
+			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
+			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
+			await timeout(10);
+			await agent.chats.abort(peer, fixture.context(peer));
+			await send;
+			finishDisconnect();
+			await release;
+
+			assert.deepStrictEqual({
+				sends: sdk.sendCalls,
+				resumed: fixture.launches.slice(launchesBefore).map(launch => launch.sdkSessionId),
+				live: getPeerChatStub(agent, peer) !== undefined,
+			}, { sends: 1, resumed: [], live: false });
 		});
 
 		test('a peer\'s folder-only MCP server still appears in the session\'s list (MCP runtime state is published by every chat)', async () => {
