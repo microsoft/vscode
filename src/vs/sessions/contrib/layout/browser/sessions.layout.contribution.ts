@@ -13,6 +13,7 @@ import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopLayoutController } from './desktopLayoutController.js';
 import { LayoutEdgeTabsWebviewPointerContribution } from './layoutEdgeTabsWebviewPointer.js';
+import { LayoutTelemetryContribution } from './layoutTelemetry.js';
 import { localize } from '../../../../nls.js';
 import { ConfigurationScope, Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import product from '../../../../platform/product/common/product.js';
@@ -74,6 +75,7 @@ export class SessionsSidePaneLayoutContribution extends Disposable implements IW
 
 registerWorkbenchContribution2(SessionsSidePaneLayoutContribution.ID, SessionsSidePaneLayoutContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(LayoutEdgeTabsWebviewPointerContribution.ID, LayoutEdgeTabsWebviewPointerContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(LayoutTelemetryContribution.ID, LayoutTelemetryContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
 	id: 'sessions',
