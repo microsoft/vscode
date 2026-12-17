@@ -218,7 +218,6 @@ export class CellTitleToolbarPart extends CellOverlayPart {
 		let dropdownIsVisible = false;
 		let deferredUpdate: (() => void) | undefined;
 
-		this.updateActions(toolbar, model);
 		const onMenuChanged = () => {
 			model.actions = getCellToolbarActions(model.titleMenu);
 			model.deleteActions = getCellToolbarActions(model.deleteMenu);
@@ -229,6 +228,9 @@ export class CellTitleToolbarPart extends CellOverlayPart {
 
 			this.updateActions(toolbar, model);
 		};
+		// Menus only track context key changes once they have a listener, so the actions computed in
+		// `prepareRenderCell` can be stale by now, e.g. before the cell's `notebookCellType` was set.
+		onMenuChanged();
 		this._register(model.titleMenu.onDidChange(onMenuChanged));
 		this._register(model.deleteMenu.onDidChange(onMenuChanged));
 		this._rootClassDelegate.toggle('cell-toolbar-dropdown-active', false);
