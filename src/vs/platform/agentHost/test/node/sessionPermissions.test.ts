@@ -668,7 +668,7 @@ suite('SessionPermissionManager', () => {
 			requiredLabels: permissions.createToolReadyAction(required, chat, 'turn').options?.map(option => option.label),
 			// A sub-command that defaults approve gets an exact rule only: a prefix rule would also allow the forms defaults deny, such as `find -delete`.
 			defaultsOnly: optionIds({ ...required, shellCommand: 'find . -name x' }),
-			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name *.log' }),
+			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name "*.log"' }),
 			// Only the redirect keeps this command from approval, and no saved shell rule can change that.
 			redirected: optionIds({ ...required, shellCommand: 'echo hello > out.txt' }),
 		};
@@ -2094,7 +2094,7 @@ suite('SessionPermissionManager', () => {
 
 	test('CMD delayed-expansion redirect destinations require confirmation', async () => {
 		const delayedExpansion = shellEvent('echo hi >!APPDATA!\\outside.txt', 'bash');
-		const literalExclamation = shellEvent('echo hi >important!.txt', 'bash');
+		const literalExclamation = shellEvent('echo hi >important!', 'bash');
 		assert.deepStrictEqual({
 			delayedApproval: await permissions.getAutoApproval(delayedExpansion, sessionUri),
 			literalApproval: await permissions.getAutoApproval(literalExclamation, sessionUri),
