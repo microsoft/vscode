@@ -5,14 +5,16 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { Emitter } from '../../../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationInspectOverrides, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IInputOptions, IQuickInputService } from '../../../../../../../platform/quickinput/common/quickInput.js';
+import { IInputOptions, IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, QuickInputHideReason } from '../../../../../../../platform/quickinput/common/quickInput.js';
 import { IUrlApprovalSettings } from '../../../../../../../platform/url/common/urlApprovalPatterns.js';
 import { IPreferencesService } from '../../../../../../services/preferences/common/preferences.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
+import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { ChatUrlFetchingConfirmationContribution } from '../../../../common/tools/builtinTools/chatUrlFetchingConfirmation.js';
 
 suite('ChatUrlFetchingConfirmationContribution', () => {
@@ -140,6 +142,64 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 			});
 		});
 	}
+
+	test('writes approvals to user settings when the workspace value is filtered out', async () => {
+		let userValue: Record<string, boolean | IUrlApprovalSettings> = { 'user.example': true, 'other.example': true };
+		const filteredWorkspaceValue = { 'user.example': false, 'workspace.example': true };
+		const writes: { target: unknown; approvals: unknown }[] = [];
+		const configurationService = new TestConfigurationService();
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		sinon.stub(configurationService, 'getValue').callsFake(() => userValue);
+		sinon.stub(configurationService, 'inspect').callsFake((_key: string, overrides?: IConfigurationInspectOverrides) => ({
+			value: userValue,
+			userValue,
+			workspaceValue: overrides?.includeFilteredWorkspaceSettings === false ? undefined : filteredWorkspaceValue,
+		}));
+		sinon.stub(configurationService, 'updateValue').callsFake(async (_key: string, value: unknown, target?: unknown) => {
+			writes.push({ target, approvals: value });
+			userValue = value as Record<string, boolean | IUrlApprovalSettings>;
+		});
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
+		const item = contribution.getManageActions().find(item => item.label === 'user.example')!;
+		await item.onDidTriggerItemButton!(item.buttons![0]);
+		await contribution.reset();
+
+		assert.deepStrictEqual(writes, [
+			{ target: ConfigurationTarget.USER, approvals: { 'other.example': true } },
+			{ target: ConfigurationTarget.USER, approvals: {} },
+		]);
+	});
+
+	test('dismissing the URL approval tree without changes writes nothing', async () => {
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.AutoApprovedUrls]: { 'user.example': true } });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const update = sinon.stub(configurationService, 'updateValue').resolves();
+		const onDidHide = store.add(new Emitter<IQuickInputHideEvent>());
+		let itemTree: IQuickTreeItem[] = [];
+		const quickTree: Partial<IQuickTree<IQuickTreeItem>> = {
+			get itemTree() { return itemTree; },
+			setItemTree: items => { itemTree = items; },
+			onDidAccept: store.add(new Emitter<void>()).event,
+			onDidHide: onDidHide.event,
+			show: () => { },
+			hide: () => { },
+			dispose: () => { },
+		};
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IQuickInputService, { createQuickTree: <T extends IQuickTreeItem>() => quickTree as IQuickTree<T> });
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => ['https://unapproved.example/page']);
+		const moreOptions = contribution.getPreConfirmActions({ toolId: 'fetch', source: ToolDataSource.Internal, parameters: {} }).at(-1)!;
+		const result = moreOptions.select();
+		onDidHide.fire({ reason: QuickInputHideReason.Other });
+
+		assert.deepStrictEqual({ approved: await result, writes: update.callCount }, { approved: false, writes: 0 });
+	});
 
 	test('adding an existing default URL pattern preserves response approval', async () => {
 		const defaultValue = { 'default.example': true, 'response.example': { approveResponse: true } };
