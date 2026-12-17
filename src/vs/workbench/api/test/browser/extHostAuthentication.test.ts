@@ -61,6 +61,24 @@ suite('TokenStore', () => {
 			[[], ['menu:read', 'orders:create'], ['read', 'write']]
 		);
 	});
+
+	test('a changed token replaces the stored token with the same access token, and is not added when it is not stored', async () => {
+		let stored: IAuthorizationToken[] = [{ access_token: 'stored', token_type: 'Bearer', created_at: 0 }];
+		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
+			override $getSessionsForDynamicAuthProvider = async () => stored;
+			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, _clientId: string, tokens: IAuthorizationToken[]): Promise<void> => { stored = tokens; };
+		}();
+		const store = disposables.add(new TokenStore('provider', proxy, stored, new NullLogger()));
+
+		await store.update('client', {
+			added: [], removed: [], changed: [
+				{ access_token: 'stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 },
+				{ access_token: 'not stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 },
+			]
+		});
+
+		assert.deepStrictEqual(stored, [{ access_token: 'stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 }]);
+	});
 });
 
 suite('DynamicAuthProvider', () => {
@@ -638,6 +656,45 @@ suite('DynamicAuthProvider', () => {
 			});
 		}
 
+		for (const other of ['does nothing', 'refreshes', 'removes the session'] as const) {
+			test(`a window that loses the lock during a refresh request that then fails stores nothing (another window ${other})`, async () => {
+				const application = createApplication([expiredToken]);
+				const server = new RotatingServer();
+				const sent = new DeferredPromise<void>();
+				const failure = new DeferredPromise<void>();
+				// The request of the first window never reaches the server, and fails late
+				const failsLate: typeof fetch = async () => {
+					sent.complete();
+					await failure.p;
+					throw new TypeError('fetch failed');
+				};
+				const remote = createRemoteTestExtensionLocks(application.lockQueue);
+				const first = createProvider({ ...servers.nonMicrosoft, resource, application, extensionLocks: remote.extensionLocks, fetcher: failsLate });
+				const second = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+				const [session] = await second.getSessions(undefined, {});
+
+				const refreshed = first.getSessions(['read'], silent);
+				await sent.p;
+				remote.loseConnection();
+				if (other === 'refreshes') {
+					await second.getSessions(['read'], silent);
+				} else if (other === 'removes the session') {
+					await second.removeSession(session.id);
+				}
+				const storedMeanwhile = application.tokens;
+				failure.complete();
+				await refreshed;
+
+				assert.deepStrictEqual({
+					storedMeanwhile: storedMeanwhile.map(token => token.refresh_token),
+					isUnchanged: application.tokens === storedMeanwhile,
+				}, {
+					storedMeanwhile: { 'does nothing': ['refresh-0'], 'refreshes': ['refresh-1'], 'removes the session': [] }[other],
+					isUnchanged: true,
+				});
+			});
+		}
+
 		test('a window that loses the lock before it uses a refresh token does not use it', async () => {
 			const application = createApplication([expiredToken]);
 			const server = new RotatingServer();
@@ -742,6 +799,16 @@ suite('DynamicAuthProvider', () => {
 				storedRefreshTokens: ['refresh-1'],
 			});
 		}));
+
+		test('a token whose refresh failed at a time later than now is refreshed at once: the clock was set back', async () => {
+			const application = createApplication([{ ...expiredToken, refresh_failed_at: Date.now() + 3600 * 1000 }]);
+			const server = new RotatingServer();
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+
+			const sessions = await window.getSessions(['read'], silent);
+
+			assert.deepStrictEqual(sessions.map(session => session.accessToken), [accessToken(1)]);
+		});
 
 		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
 			const application = createApplication([
