@@ -7,6 +7,7 @@ import * as DOM from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { alert } from '../../../../base/browser/ui/aria/aria.js';
 import { Delayer } from '../../../../base/common/async.js';
+import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -16,6 +17,7 @@ import './media/searchEditor.css';
 import { ICodeEditorWidgetOptions } from '../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { Range } from '../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../editor/common/model.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { ICodeEditorViewState } from '../../../../editor/common/editorCommon.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -29,7 +31,7 @@ import { IContextViewService } from '../../../../platform/contextview/browser/co
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { IEditorProgressService, LongRunningOperation } from '../../../../platform/progress/common/progress.js';
+import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { inputBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
@@ -49,7 +51,7 @@ import type { SearchEditorInput } from './searchEditorInput.js';
 import { serializeSearchResultForEditor } from './searchEditorSerialization.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IPatternInfo, ISearchComplete, ISearchConfigurationProperties, ITextQuery, SearchSortOrder } from '../../../services/search/common/search.js';
+import { IPatternInfo, ISearchConfigurationProperties, ITextQuery, SearchSortOrder } from '../../../services/search/common/search.js';
 import { searchDetailsIcon } from '../../search/browser/searchIcons.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -69,6 +71,7 @@ import { ISearchResult } from '../../search/browser/searchTreeModel/searchTreeCo
 const RESULT_LINE_REGEX = /^(\s+)(\d+)(: |  )(\s*)(.*)$/;
 const FILE_LINE_REGEX = /^(\S.*):$/;
 const DEFAULT_QUERY_EDITOR_LAYOUT_OFFSET = 28;
+const SEARCH_PROGRESS_DELAY = 500;
 
 type SearchEditorViewState = ICodeEditorViewState & { focused: 'input' | 'editor' };
 
@@ -91,13 +94,11 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 	private runSearchDelayer = this._register(new Delayer(0));
 	private pauseSearching: boolean = false;
 	private showingIncludesExcludes: boolean = false;
-	private searchOperation: LongRunningOperation;
+	private readonly searchProgressDeadlines = new WeakMap<Promise<unknown>, number>();
 	private searchHistoryDelayer: Delayer<void>;
 	private readonly messageDisposables: DisposableStore;
 	private readonly inputDisposables = this._register(new DisposableStore());
 	private container: HTMLElement;
-	private searchModel: SearchModelImpl;
-	private ongoingOperations: number = 0;
 	private updatingModelForSearch: boolean = false;
 
 	constructor(
@@ -113,7 +114,7 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		@ICommandService private readonly commandService: ICommandService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IEditorProgressService progressService: IEditorProgressService,
+		@IEditorProgressService private readonly progressService: IEditorProgressService,
 		@ITextResourceConfigurationService textResourceService: ITextResourceConfigurationService,
 		@IEditorGroupsService editorGroupService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
@@ -125,12 +126,9 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		super(SearchEditor.ID, group, telemetryService, instantiationService, storageService, textResourceService, themeService, editorService, editorGroupService, fileService);
 		this.container = DOM.$('.search-editor');
 
-		this.searchOperation = this._register(new LongRunningOperation(progressService));
 		this._register(this.messageDisposables = new DisposableStore());
 
 		this.searchHistoryDelayer = this._register(new Delayer<void>(2000));
-
-		this.searchModel = this._register(this.instantiationService.createInstance(SearchModelImpl));
 	}
 
 	protected override createEditor(parent: HTMLElement) {
@@ -512,9 +510,11 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		}
 
 		if (!this.pauseSearching) {
+			const input = this.getInput();
 			await this.runSearchDelayer.trigger(async () => {
+				if (input !== this.getInput()) { return; }
 				this.toggleRunAgainMessage(false);
-				await this.doRunSearch();
+				if (!await this.doRunSearch()) { return; }
 				if (options.resetCursor) {
 					this.searchResultEditor.setPosition(new Position(1, 1));
 					this.searchResultEditor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
@@ -548,10 +548,9 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 	}
 
 	private async doRunSearch() {
-		this.searchModel.cancelSearch(true);
-
 		const startInput = this.getInput();
 		if (!startInput) { return; }
+		startInput.model.cancelSearch();
 
 		this.searchHistoryDelayer.trigger(() => {
 			this.queryEditorWidget.searchInput?.onSearchSubmit();
@@ -570,12 +569,16 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 			isWordMatch: config.matchWholeWord,
 		};
 
+		const folderResources = this.contextService.getWorkspace().folders;
+		const queryBuilder = this.instantiationService.createInstance(QueryBuilder);
+
 		const options: ITextQueryBuilderOptions = {
 			_reason: 'searchEditor',
 			extraFileResources: this.instantiationService.invokeFunction(getOutOfWorkspaceEditorResources),
 			maxResults: this.searchConfig.maxResults ?? undefined,
 			disregardIgnoreFiles: !config.useExcludeSettingsAndIgnoreFiles || undefined,
 			disregardExcludeSettings: !config.useExcludeSettingsAndIgnoreFiles || undefined,
+			ignoreGlobCase: queryBuilder.ignoreGlobCaseForResources(folderResources.map(folder => folder.uri)) || undefined,
 			excludePattern: [{ pattern: config.filesToExclude }],
 			includePattern: config.filesToInclude,
 			onlyOpenEditors: config.onlyOpenEditors,
@@ -594,66 +597,79 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 			}
 		};
 
-		const folderResources = this.contextService.getWorkspace().folders;
 		let query: ITextQuery;
 		try {
-			const queryBuilder = this.instantiationService.createInstance(QueryBuilder);
 			query = queryBuilder.text(content, folderResources.map(folder => folder.uri), options);
 		}
 		catch (err) {
 			return;
 		}
 
-		this.searchOperation.start(500);
-		this.ongoingOperations++;
-
-		const { configurationModel } = await startInput.resolveModels();
+		const { configurationModel, resultsModel } = await startInput.resolveModels();
+		if (startInput.isDisposed()) { return; }
 		configurationModel.updateConfig(config);
-		const result = this.searchModel.search(query);
-		startInput.ongoingSearchOperation = result.asyncResults.finally(() => {
-			this.ongoingOperations--;
-			if (this.ongoingOperations === 0) {
-				this.searchOperation.stop();
+		const operation = startInput.model.startSearch(async token => {
+			const model = this.instantiationService.createInstance(SearchModelImpl);
+			try {
+				const complete = await model.search(query, undefined, token).asyncResults;
+				CancellationToken.throwIfCanceled(token);
+				const sortOrder = this.searchConfig.sortOrder;
+				if (sortOrder === SearchSortOrder.Modified) {
+					await this.retrieveFileStats(model.searchResult);
+					CancellationToken.throwIfCanceled(token);
+				}
+				const labelFormatter = (uri: URI): string => this.labelService.getUriLabel(uri, { relative: true });
+				const { text, matchRanges } = serializeSearchResultForEditor(model.searchResult, config.filesToInclude, config.filesToExclude, config.contextLines, labelFormatter, sortOrder, complete.limitHit);
+				return { config, text, matchRanges, messages: complete.messages };
+			} finally {
+				model.dispose();
 			}
 		});
 
-		const searchOperation = await startInput.ongoingSearchOperation;
-		await this.onSearchComplete(searchOperation, config, startInput);
+		this.searchProgressDeadlines.set(operation, Date.now() + SEARCH_PROGRESS_DELAY);
+		if (this.getInput() === startInput) {
+			this.progressService.showWhile(operation, SEARCH_PROGRESS_DELAY);
+		}
+		try {
+			return await this.onSearchComplete(startInput, resultsModel);
+		} finally {
+			this.searchProgressDeadlines.delete(operation);
+		}
 	}
 
-	private async onSearchComplete(searchOperation: ISearchComplete, startConfig: SearchConfiguration, startInput: SearchEditorInput) {
-		const input = this.getInput();
-		if (!input ||
-			input !== startInput ||
-			JSON.stringify(startConfig) !== JSON.stringify(this.readConfigFromWidget())) {
-			return;
+	private async onSearchComplete(input: SearchEditorInput, resultsModel: ITextModel) {
+		const operation = input.model.ongoingSearchOperation;
+		if (!operation) { return false; }
+		let results;
+		try {
+			results = await operation;
+		} catch (error) {
+			if (input.model.ongoingSearchOperation === operation) {
+				input.model.ongoingSearchOperation = undefined;
+				if (!isCancellationError(error)) { throw error; }
+			}
+			return false;
+		}
+		if (input !== this.getInput() || input.model.ongoingSearchOperation !== operation ||
+			JSON.stringify(results.config) !== JSON.stringify(this.readConfigFromWidget())) {
+			return false;
 		}
 
-		input.ongoingSearchOperation = undefined;
-
-		const sortOrder = this.searchConfig.sortOrder;
-		if (sortOrder === SearchSortOrder.Modified) {
-			await this.retrieveFileStats(this.searchModel.searchResult);
-		}
-
+		input.model.ongoingSearchOperation = undefined;
 		const controller = ReferencesController.get(this.searchResultEditor);
 		controller?.closeWidget(false);
-		const labelFormatter = (uri: URI): string => this.labelService.getUriLabel(uri, { relative: true });
-		const results = serializeSearchResultForEditor(this.searchModel.searchResult, startConfig.filesToInclude, startConfig.filesToExclude, startConfig.contextLines, labelFormatter, sortOrder, searchOperation?.limitHit);
-		const { resultsModel } = await input.resolveModels();
 		this.updatingModelForSearch = true;
 		this.modelService.updateModel(resultsModel, results.text);
 		this.updatingModelForSearch = false;
 
-		if (searchOperation && searchOperation.messages) {
-			for (const message of searchOperation.messages) {
-				this.addMessage(message);
-			}
+		for (const message of results.messages) {
+			this.addMessage(message);
 		}
 		this.reLayout();
 
 		input.setDirty(!input.hasCapability(EditorInputCapabilities.Untitled));
 		input.setMatchRanges(results.matchRanges);
+		return true;
 	}
 
 	private addMessage(message: TextSearchCompleteMessage) {
@@ -734,7 +750,7 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 		this.searchResultEditor.setModel(resultsModel);
 		this.pauseSearching = true;
 
-		this.toggleRunAgainMessage(!newInput.ongoingSearchOperation && resultsModel.getLineCount() === 1 && resultsModel.getValueLength() === 0 && configurationModel.config.query !== '');
+		this.toggleRunAgainMessage(!newInput.model.ongoingSearchOperation && resultsModel.getLineCount() === 1 && resultsModel.getValueLength() === 0 && configurationModel.config.query !== '');
 
 		this.setSearchConfig(configurationModel.config);
 
@@ -754,12 +770,16 @@ export class SearchEditor extends AbstractTextCodeEditor<SearchEditorViewState> 
 
 		this.pauseSearching = false;
 
-		if (newInput.ongoingSearchOperation) {
-			const existingConfig = this.readConfigFromWidget();
-			newInput.ongoingSearchOperation.then(complete => {
-				this.onSearchComplete(complete, existingConfig, newInput);
-			});
+		const operation = newInput.model.ongoingSearchOperation;
+		if (operation) {
+			const deadline = this.searchProgressDeadlines.get(operation);
+			if (deadline !== undefined) {
+				// The group resets progress on tab changes. The running search still handles its own results.
+				this.progressService.showWhile(operation, Math.max(0, deadline - Date.now()));
+				return;
+			}
 		}
+		this.onSearchComplete(newInput, resultsModel).catch(onUnexpectedError);
 	}
 
 	override clearInput(): void {

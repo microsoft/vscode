@@ -118,8 +118,8 @@ export interface IChatWindowsRestorationHost {
 
 /**
  * Opens the chat windows that were open when the window last closed, once the provider registers. They stay stored while
- * restoring is pending and while the provider does not restore, such as while chat windows are disabled or AI features
- * are hidden, so that they open again once they can. A chat that is gone is not restored, and is forgotten.
+ * restoring is pending and while the provider does not restore, such as while AI features are hidden, so that they open
+ * again once they can. A chat that is gone is not restored, and is forgotten.
  */
 export class ChatWindowsRestoration extends Disposable {
 

@@ -10,7 +10,7 @@ import { ContextKeyExpression } from '../../../../../platform/contextkey/common/
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IProgress } from '../../../../../platform/progress/common/progress.js';
 import { IChatMessage } from '../languageModels.js';
-import { IChatFollowup, IChatProgress, IChatResponseProgressFileTreeData, IChatSendRequestOptions } from '../chatService/chatService.js';
+import { IChatFollowup, IChatProgress, IChatSendRequestOptions } from '../chatService/chatService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { ChatAgentLocation, ChatModeKind } from '../constants.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -58,6 +58,43 @@ export interface IChatSlashData {
 	 * list. These are UI templates, not separately executable commands.
 	 */
 	completionVariants?: readonly IChatSlashCommandCompletionVariant[];
+
+	/**
+	 * Lets a silent command whose work settles later, such as in another chat,
+	 * acknowledge its submission at once. See {@link IChatSlashCommandOptimisticInput}.
+	 */
+	optimisticInput?: IChatSlashCommandOptimisticInput;
+}
+
+/**
+ * How a composer submission of a slash command is acknowledged before the
+ * command settles: the composer clears as soon as the submission is accepted,
+ * and shows {@link progressLabel} while the command runs. If the command
+ * throws, the draft returns to the composer, unless the user has typed a new
+ * one or a later submission from the same chat was acknowledged since. A
+ * command that completes, including one whose outcome is unknown, keeps the
+ * draft cleared.
+ *
+ * Only a silent command reports its outcome this way. While its chat is busy,
+ * an `executeImmediately` or `executeDuringRequest` command runs at once;
+ * otherwise its submission waits in the queue with its draft, unacknowledged.
+ */
+export interface IChatSlashCommandOptimisticInput {
+	/** Shown in the composer, and announced, while the command runs, for example "Forking conversation…". */
+	readonly progressLabel: string;
+	/**
+	 * Whether a submission is acknowledged this way, given its chat and the text after the command.
+	 * Defaults to every submission. Read {@link IChatSlashCommandOptimisticSubmission.argument} only when needed.
+	 */
+	readonly appliesTo?: (submission: IChatSlashCommandOptimisticSubmission) => boolean;
+}
+
+/** A composer submission of a command with {@link IChatSlashData.optimisticInput}. */
+export interface IChatSlashCommandOptimisticSubmission {
+	/** The chat the command is submitted in. */
+	readonly sessionResource: URI;
+	/** The draft's text after the command, including the whitespace that separates them. */
+	readonly argument: string;
 }
 
 export interface IChatSlashCommandCompletionVariant {
@@ -73,9 +110,6 @@ export interface IChatSlashCommandExecutionContext {
 	readonly input: string;
 }
 
-export interface IChatSlashFragment {
-	content: string | { treeData: IChatResponseProgressFileTreeData };
-}
 /**
  * A silent immediate command may retain ownership of its source draft while
  * an asynchronous action completes. The action must restore or clear that

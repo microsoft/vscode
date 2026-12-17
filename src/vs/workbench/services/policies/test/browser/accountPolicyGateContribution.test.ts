@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { IDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -52,7 +53,7 @@ class TestAccountPolicyGateService extends mock<IAccountPolicyGateService>() {
 }
 
 class TestDefaultAccountService extends mock<IDefaultAccountService>() {
-	override readonly currentDefaultAccount = null;
+	override currentDefaultAccount: IDefaultAccount | null = null;
 	readonly refreshOptions: (IDefaultAccountRefreshOptions | undefined)[] = [];
 
 	private _managedSettingsCompatibilityError: IManagedSettingsCompatibilityError | null = null;
@@ -169,67 +170,71 @@ suite('AccountPolicyGateContribution', () => {
 		});
 	});
 
-	test('shows policy resolution notification only after freshness remains pending for five seconds', async () => {
-		const clock = sinon.useFakeTimers();
-		const gateService = disposables.add(new TestAccountPolicyGateService({
+	test('shows policy resolution notification only after freshness remains pending for five seconds', () => {
+		const pendingGateInfo: IAccountPolicyGateInfo = {
 			state: AccountPolicyGateState.Restricted,
 			reason: AccountPolicyGateUnsatisfiedReason.ManagedSettingsRefresh,
 			managedSettingsFreshness: {
 				state: ManagedSettingsFreshnessState.Pending,
 				source: 'server',
 			},
-		}));
-		const notificationService = new TestNotificationService();
-		const notificationPromptSpy = sinon.spy(notificationService, 'prompt');
+		};
+		const store = disposables.add(new DisposableStore());
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const gateService = store.add(new TestAccountPolicyGateService(pendingGateInfo));
+			const notificationService = new TestNotificationService();
+			const notificationPromptSpy = sinon.spy(notificationService, 'prompt');
 
-		disposables.add(new AccountPolicyGateContribution(
-			gateService,
-			new MockContextKeyService(),
-			new TestChatEntitlementService(),
-			disposables.add(new TestDefaultAccountService()),
-			new NullLogService(),
-			notificationService,
-			new TestDialogService(),
-			new class extends mock<ICommandService>() { }(),
-			new class extends mock<IOpenerService>() { }(),
-			new class extends mock<IProductService>() { override readonly nameShort = 'Code'; }(),
-			disposables.add(new InMemoryStorageService()),
-			NullTelemetryService,
-			new NullManagedSettingsService(),
-		));
+			store.add(new AccountPolicyGateContribution(
+				gateService,
+				new MockContextKeyService(),
+				new TestChatEntitlementService(),
+				store.add(new TestDefaultAccountService()),
+				new NullLogService(),
+				notificationService,
+				new TestDialogService(),
+				new class extends mock<ICommandService>() { }(),
+				new class extends mock<IOpenerService>() { }(),
+				new class extends mock<IProductService>() { override readonly nameShort = 'Code'; }(),
+				store.add(new InMemoryStorageService()),
+				NullTelemetryService,
+				new NullManagedSettingsService(),
+			));
 
-		assert.strictEqual(notificationPromptSpy.callCount, 0);
-		await clock.tickAsync(4999);
-		assert.strictEqual(notificationPromptSpy.callCount, 0);
-		await clock.tickAsync(1);
-		const pendingNotification = notificationPromptSpy.firstCall;
+			assert.strictEqual(notificationPromptSpy.callCount, 0);
+			// Advance synchronously so native callbacks cannot use the fake clearTimeout.
+			clock.tick(4999);
+			assert.strictEqual(notificationPromptSpy.callCount, 0);
+			clock.tick(1);
+			const pendingNotification = notificationPromptSpy.firstCall;
 
-		gateService.setGateInfo({ state: AccountPolicyGateState.Satisfied });
-		gateService.setGateInfo({
-			state: AccountPolicyGateState.Restricted,
-			reason: AccountPolicyGateUnsatisfiedReason.ManagedSettingsRefresh,
-			managedSettingsFreshness: {
-				state: ManagedSettingsFreshnessState.Pending,
-				source: 'server',
-			},
-		});
-		await clock.tickAsync(4999);
-		gateService.setGateInfo({ state: AccountPolicyGateState.Satisfied });
-		await clock.tickAsync(1);
+			gateService.setGateInfo({ state: AccountPolicyGateState.Satisfied });
+			gateService.setGateInfo(pendingGateInfo);
+			clock.tick(4999);
+			gateService.setGateInfo({ state: AccountPolicyGateState.Satisfied });
+			clock.tick(1);
 
-		assert.deepStrictEqual({
-			callCount: notificationPromptSpy.callCount,
-			severity: pendingNotification.args[0],
-			message: pendingNotification.args[1],
-			actions: pendingNotification.args[2],
-			options: pendingNotification.args[3],
-		}, {
-			callCount: 1,
-			severity: Severity.Info,
-			message: 'Code is resolving your organization\'s policy. AI features will remain unavailable until this completes.',
-			actions: [],
-			options: { sticky: true },
-		});
+			assert.deepStrictEqual({
+				callCount: notificationPromptSpy.callCount,
+				severity: pendingNotification.args[0],
+				message: pendingNotification.args[1],
+				actions: pendingNotification.args[2],
+				options: pendingNotification.args[3],
+			}, {
+				callCount: 1,
+				severity: Severity.Info,
+				message: 'Code is resolving your organization\'s policy. AI features will remain unavailable until this completes.',
+				actions: [],
+				options: { sticky: true },
+			});
+		} finally {
+			try {
+				store.dispose();
+			} finally {
+				clock.restore();
+			}
+		}
 	});
 
 	test('shows one failure-specific dialog for each blocked freshness episode', async () => {
@@ -344,16 +349,16 @@ suite('AccountPolicyGateContribution', () => {
 		assert.match(promptStub.getCall(5).args[0].message, /requires Code to refresh managed settings whenever it starts or reloads\.\n\nAn error prevented the required policy/);
 	});
 
-	test('offers the organization support page in the approved-account notification when one is configured', async () => {
-		const clock = sinon.useFakeTimers();
+	test('offers the organization support page in the approved-account notification when one is configured', () => {
 		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
-		const actionLabels = async (supportUrl: string | undefined) => {
+		const actionLabels = (supportUrl: string | undefined) => {
 			const notificationService = new TestNotificationService();
 			const notificationPromptSpy = sinon.spy(notificationService, 'prompt');
 			const opened: { target: string; openExternal: boolean | undefined }[] = [];
-			const store = new DisposableStore();
+			const store = disposables.add(new DisposableStore());
+			const gateService = store.add(new TestAccountPolicyGateService());
 			store.add(new AccountPolicyGateContribution(
-				store.add(new TestAccountPolicyGateService(restricted)),
+				gateService,
 				new MockContextKeyService(),
 				new TestChatEntitlementService(),
 				store.add(new TestDefaultAccountService()),
@@ -371,16 +376,16 @@ suite('AccountPolicyGateContribution', () => {
 					override getManagedSettingValue(key: string) { return key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? supportUrl : undefined; }
 				}(),
 			));
-			await clock.tickAsync(5000);
+			gateService.setGateInfo(restricted);
 			const actions = notificationPromptSpy.firstCall.args[2];
 			actions.find(action => action.label === 'Contact Admin')?.run();
 			store.dispose();
 			return { labels: actions.map(action => action.label), opened };
 		};
 		assert.deepStrictEqual({
-			withoutUrl: await actionLabels(undefined),
-			invalidUrl: await actionLabels('file:///etc/passwd'),
-			withUrl: await actionLabels('https://example.com/copilot-help'),
+			withoutUrl: actionLabels(undefined),
+			invalidUrl: actionLabels('file:///etc/passwd'),
+			withUrl: actionLabels('https://example.com/copilot-help'),
 		}, {
 			withoutUrl: { labels: ['Sign In', 'Learn More'], opened: [] },
 			invalidUrl: { labels: ['Sign In', 'Learn More'], opened: [] },
@@ -388,9 +393,50 @@ suite('AccountPolicyGateContribution', () => {
 		});
 	});
 
-	test('refreshes the open notification when the support URL changes, without undoing a dismissal', async () => {
-		const clock = sinon.useFakeTimers();
+	test('names the linked GitHub account in the approved-account notification and keeps its dismissal for the Microsoft account', () => {
 		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
+		const microsoftAccount: IDefaultAccount = { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, accountName: 'alex@contoso.com', sessionId: 'microsoft-session', enterprise: false };
+		const gateService = disposables.add(new TestAccountPolicyGateService());
+		const defaultAccountService = disposables.add(new TestDefaultAccountService());
+		defaultAccountService.currentDefaultAccount = { ...microsoftAccount, linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'alex_contoso', sessionId: 'github-session', enterprise: false } };
+		const notificationService = new TestNotificationService();
+		const dismissals: (() => void)[] = [];
+		const prompt = sinon.stub(notificationService, 'prompt').callsFake(() => {
+			const onDidClose = disposables.add(new Emitter<void>());
+			dismissals.push(() => onDidClose.fire());
+			return new class extends NoOpNotification {
+				override readonly onDidClose = onDidClose.event;
+			}();
+		});
+		disposables.add(new AccountPolicyGateContribution(
+			gateService,
+			new MockContextKeyService(),
+			new TestChatEntitlementService(),
+			defaultAccountService,
+			new NullLogService(),
+			notificationService,
+			new TestDialogService(),
+			new class extends mock<ICommandService>() { }(),
+			new class extends mock<IOpenerService>() { }(),
+			new class extends mock<IProductService>() { override readonly nameShort = 'Code'; }(),
+			disposables.add(new InMemoryStorageService()),
+			NullTelemetryService,
+			new NullManagedSettingsService(),
+		));
+		gateService.setGateInfo(restricted);
+		dismissals[0]();
+		// The link goes while the Microsoft account stays: a dismissal keyed by the Microsoft account shows nothing again.
+		defaultAccountService.currentDefaultAccount = microsoftAccount;
+		gateService.setGateInfo(restricted);
+
+		assert.deepStrictEqual(prompt.getCalls().map(call => call.args[1]), [
+			'Your administrator restricts AI features to GitHub accounts in the following organizations: example-org. The account "alex_contoso" is not a member of any of these.',
+		]);
+	});
+
+	test('refreshes the open notification when the support URL changes, without undoing a dismissal', () => {
+		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
+		const gateService = disposables.add(new TestAccountPolicyGateService());
 		let supportUrl: string | undefined;
 		const managedSettingsChange = disposables.add(new Emitter<void>());
 		const notificationService = new TestNotificationService();
@@ -405,7 +451,7 @@ suite('AccountPolicyGateContribution', () => {
 			}();
 		});
 		disposables.add(new AccountPolicyGateContribution(
-			disposables.add(new TestAccountPolicyGateService(restricted)),
+			gateService,
 			new MockContextKeyService(),
 			new TestChatEntitlementService(),
 			disposables.add(new TestDefaultAccountService()),
@@ -422,7 +468,7 @@ suite('AccountPolicyGateContribution', () => {
 				override getManagedSettingValue(key: string) { return key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? supportUrl : undefined; }
 			}(),
 		));
-		await clock.tickAsync(5000);
+		gateService.setGateInfo(restricted);
 		supportUrl = 'https://example.com/copilot-help';
 		managedSettingsChange.fire();
 		managedSettingsChange.fire();

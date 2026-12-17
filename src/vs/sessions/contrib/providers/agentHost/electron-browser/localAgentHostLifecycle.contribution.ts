@@ -5,10 +5,13 @@
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
+import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INativeHostService } from '../../../../../platform/native/common/native.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
-import { confirmSessionShutdown, getEffectiveSessionShutdownReason } from '../../../../../workbench/contrib/chat/electron-browser/chatLifecycle.js';
+import { confirmSessionShutdown, getEffectiveSessionShutdownReason, willLocalAgentHostResumeWorkingChats } from '../../../../../workbench/contrib/chat/electron-browser/chatLifecycle.js';
+import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/electron-browser/environmentService.js';
 import { ILifecycleService, ShutdownReason } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
@@ -29,31 +32,39 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 		@INativeHostService private readonly nativeHostService: INativeHostService,
 		@INativeWorkbenchEnvironmentService private readonly environmentService: INativeWorkbenchEnvironmentService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IAgentHostService private readonly agentHostService: IAgentHostService,
+		@IChatService private readonly chatService: IChatService,
 	) {
 		super();
 
 		this._register(lifecycleService.onBeforeShutdown(event => {
-			event.veto(this.shouldVetoShutdown(event.reason), 'veto.sessions.localAgentHost');
+			event.veto(this.shouldVetoShutdown(event.reason, event.willRestart === true), 'veto.sessions.localAgentHost');
 		}));
 	}
 
-	private hasActiveSession(): boolean {
-		if (this.sessionsManagementService.getInFlightNewSessionRequests().some(session => session.providerId === LOCAL_AGENT_HOST_PROVIDER_ID)) {
-			return true;
-		}
+	private hasInFlightNewSession(): boolean {
+		return this.sessionsManagementService.getInFlightNewSessionRequests().some(session => session.providerId === LOCAL_AGENT_HOST_PROVIDER_ID);
+	}
 
+	private hasActiveSession(): boolean {
 		const provider = this.sessionsProvidersService.getProvider(LOCAL_AGENT_HOST_PROVIDER_ID);
 		return provider?.getSessions().some(session => !session.isArchived.get() && isActiveSessionStatus(session.status.get())) === true;
 	}
 
-	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {
+	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean): Promise<boolean> {
 		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
 
 		const windowCount = reason === ShutdownReason.CLOSE ? await this.nativeHostService.getWindowCount() : 0;
 		const effectiveReason = getEffectiveSessionShutdownReason(reason, windowCount, isMacintosh);
-		if (effectiveReason !== ShutdownReason.QUIT || !this.hasActiveSession()) {
+		const hasNewSession = this.hasInFlightNewSession();
+		if (effectiveReason !== ShutdownReason.QUIT || (!hasNewSession && !this.hasActiveSession())) {
+			return false;
+		}
+		// A new session is not on the Agent Host yet, so the Agent Host cannot continue it.
+		if (!hasNewSession && await willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, this.chatService.getInFlightRequests(), willRestart)) {
 			return false;
 		}
 

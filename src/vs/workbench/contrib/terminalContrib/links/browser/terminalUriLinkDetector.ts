@@ -5,11 +5,11 @@
 
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ILinkComputerTarget, LinkComputer } from '../../../../../editor/common/languages/linkComputer.js';
+import { LinkComputer } from '../../../../../editor/common/languages/linkComputer.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ITerminalLinkDetector, ITerminalLinkResolver, ITerminalSimpleLink, TerminalBuiltinLinkType } from './links.js';
-import { convertLinkRangeToBuffer, getXtermLineContent } from './terminalLinkHelpers.js';
+import { TerminalLinkLine } from './terminalLinkHelpers.js';
 import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
 import { ITerminalProcessManager } from '../../../terminal/common/terminal.js';
 import type { IBufferLine, Terminal } from '@xterm/xterm';
@@ -40,16 +40,16 @@ export class TerminalUriLinkDetector implements ITerminalLinkDetector {
 	) {
 	}
 
-	async detect(lines: IBufferLine[], startLine: number, endLine: number): Promise<ITerminalSimpleLink[]> {
+	async detect(lines: IBufferLine[], startLine: number): Promise<ITerminalSimpleLink[]> {
 		const links: ITerminalSimpleLink[] = [];
 
-		const linkComputerTarget = new TerminalLinkAdapter(this.xterm, startLine, endLine);
-		const computedLinks = LinkComputer.computeLinks(linkComputerTarget);
+		const linkLine = new TerminalLinkLine(lines, this.xterm.cols, startLine);
+		const computedLinks = LinkComputer.computeLinks({ getLineCount: () => 1, getLineContent: () => linkLine.text });
 
 		let resolvedLinkCount = 0;
 		this._logService.trace('terminalUriLinkDetector#detect computedLinks', computedLinks);
 		for (const computedLink of computedLinks) {
-			const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, computedLink.range, startLine);
+			const bufferRange = linkLine.getBufferRange(computedLink.range);
 
 			// Check if the link is within the mouse position
 			const uri = computedLink.url
@@ -124,21 +124,5 @@ export class TerminalUriLinkDetector implements ITerminalLinkDetector {
 
 	private _excludeLineAndColSuffix(path: string): string {
 		return path.replace(/:\d+(:\d+)?$/, '');
-	}
-}
-
-class TerminalLinkAdapter implements ILinkComputerTarget {
-	constructor(
-		private _xterm: Terminal,
-		private _lineStart: number,
-		private _lineEnd: number
-	) { }
-
-	getLineCount(): number {
-		return 1;
-	}
-
-	getLineContent(): string {
-		return getXtermLineContent(this._xterm.buffer.active, this._lineStart, this._lineEnd, this._xterm.cols);
 	}
 }

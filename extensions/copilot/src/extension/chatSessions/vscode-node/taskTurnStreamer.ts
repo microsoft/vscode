@@ -388,7 +388,7 @@ export class TaskTurnStreamer {
 
 	private async _fetchEvents(taskId: string): Promise<readonly AgentTaskSessionEvent[]> {
 		try {
-			return await this._backend.fetchTaskEvents(taskId);
+			return (await this._backend.fetchTaskEvents(taskId)).events;
 		} catch (e) {
 			this._logService.warn(`[TaskTurnStreamer] fetchTaskEvents failed for ${taskId}: ${e}`);
 			return [];

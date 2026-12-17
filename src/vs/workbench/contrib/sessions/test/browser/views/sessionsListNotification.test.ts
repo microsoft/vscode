@@ -8,6 +8,7 @@ import * as DOM from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -22,7 +23,10 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
 import { AccessibilityVerbositySettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
-import { ISessionsListNotice, SessionsListNotification } from '../../../browser/views/sessionsListNotification.js';
+import { SessionsListNotification } from '../../../browser/views/sessionsListNotification.js';
+import { ISessionsListNotice } from '../../../browser/sessionsListUndoService.js';
+import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 
 suite('Sessions - List notification', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -58,6 +62,140 @@ suite('Sessions - List notification', () => {
 		return { container, focusTarget, notification, errors, element, undoButton };
 	}
 
+	function setupWithMotion() {
+		return setup(instantiationService => instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+			override isMotionReduced(): boolean { return false; }
+		}));
+	}
+
+	test('slides and fades in and out while closing logically before its inert presentation disappears', async () => {
+		const test = setupWithMotion();
+		let closed = 0;
+		let undone = 0;
+		const handle = test.notification.show({ ...notice('1 marked done', async () => { undone++; }), onDidClose: () => closed++ });
+		const element = test.element()!;
+		const entrance = element.getAnimations()[0];
+		entrance.pause();
+		entrance.currentTime = 0;
+		const enteringStart = element.getBoundingClientRect();
+		entrance.currentTime = 75;
+		const enteringMiddle = element.getBoundingClientRect();
+		const enteringOpacity = Number(mainWindow.getComputedStyle(element).opacity);
+		entrance.finish();
+		const settled = element.getBoundingClientRect();
+		focus(test.undoButton());
+		handle.close();
+		handle.update('Too late');
+		test.undoButton().click();
+		const exit = element.getAnimations()[0];
+		exit.pause();
+		exit.currentTime = 50;
+		const leavingMiddle = element.getBoundingClientRect();
+		const leavingOpacity = Number(mainWindow.getComputedStyle(element).opacity);
+		exit.currentTime = 100;
+		const leavingEnd = element.getBoundingClientRect();
+		const closing = {
+			closed, undone, inert: element.inert, connected: element.isConnected,
+			focusRestored: DOM.getActiveElement() === test.focusTarget,
+			help: test.notification.getAccessibilityHelp(),
+			message: element.querySelector('.sessions-list-notification-label')?.textContent,
+		};
+		const finished = new DeferredPromise<void>();
+		store.add(DOM.addDisposableListener(exit, 'finish', () => finished.complete()));
+		exit.finish();
+		await finished.p;
+		assert.deepStrictEqual({
+			entering: enteringOpacity > 0 && enteringOpacity < 1 && enteringStart.top > enteringMiddle.top && enteringMiddle.top > settled.top,
+			leaving: leavingOpacity > 0 && leavingOpacity < 1 && settled.top < leavingMiddle.top && leavingMiddle.top < leavingEnd.top,
+			stableSizeAndHorizontalPosition: [enteringStart, enteringMiddle, leavingMiddle, leavingEnd].every(rect => rect.left === settled.left && rect.width === settled.width && rect.height === settled.height),
+			closing, removed: !element.isConnected,
+		}, {
+			entering: true, leaving: true, stableSizeAndHorizontalPosition: true,
+			closing: { closed: 1, undone: 0, inert: true, connected: true, focusRestored: true, help: undefined, message: '1 marked done' },
+			removed: true,
+		});
+	});
+
+	test('replacement cancels the previous fade without overlapping notices or removing the new notice', async () => {
+		const test = setupWithMotion();
+		const first = test.notification.show(notice('First'));
+		const oldElement = test.element()!;
+		first.close();
+		const exit = oldElement.getAnimations()[0];
+		exit.finish();
+		test.notification.show(notice('Second'));
+		await timeout(0);
+		assert.deepStrictEqual({
+			oldRemoved: !oldElement.isConnected,
+			oldAnimations: oldElement.getAnimations().length,
+			count: test.container.querySelectorAll('.sessions-list-notification').length,
+			message: test.element()?.querySelector('.sessions-list-notification-label')?.textContent,
+			inert: test.element()?.inert,
+		}, { oldRemoved: true, oldAnimations: 0, count: 1, message: 'Second', inert: false });
+	});
+
+	test('reduced motion skips both fades and removes the notice immediately', () => {
+		const test = setup();
+		const handle = test.notification.show(notice('1 marked done'));
+		const element = test.element()!;
+		const animations = element.getAnimations().length;
+		const transform = mainWindow.getComputedStyle(element).transform;
+		handle.close();
+		assert.deepStrictEqual({ animations, transform, connected: element.isConnected }, { animations: 0, transform: 'none', connected: false });
+	});
+
+	test('dismissal during arrival continues from the current opacity and position', () => {
+		const test = setupWithMotion();
+		const handle = test.notification.show(notice('1 marked done'));
+		const element = test.element()!;
+		const entrance = element.getAnimations()[0];
+		entrance.pause();
+		entrance.currentTime = 50;
+		const before = { opacity: Number(mainWindow.getComputedStyle(element).opacity), top: element.getBoundingClientRect().top };
+		handle.close();
+		const exit = element.getAnimations()[0];
+		exit.pause();
+		exit.currentTime = 0;
+		const after = { opacity: Number(mainWindow.getComputedStyle(element).opacity), top: element.getBoundingClientRect().top };
+		assert.deepStrictEqual({
+			opacityContinuous: before.opacity > 0 && before.opacity < 1 && Math.abs(before.opacity - after.opacity) < 0.001,
+			positionContinuous: Math.abs(before.top - after.top) < 0.1,
+		}, { opacityContinuous: true, positionContinuous: true });
+	});
+
+	test('enabling reduced motion finishes an active fade immediately', () => {
+		const changed = store.add(new Emitter<void>());
+		let reduced = false;
+		const test = setup(instantiationService => instantiationService.stub(IAccessibilityService, new class extends TestAccessibilityService {
+			override onDidChangeReducedMotion = changed.event;
+			override isMotionReduced(): boolean { return reduced; }
+		}));
+		test.notification.show(notice('First'));
+		const first = test.element()!;
+		reduced = true;
+		changed.fire();
+		const entranceAnimations = first.getAnimations().length;
+		const entranceTransform = mainWindow.getComputedStyle(first).transform;
+		reduced = false;
+		const handle = test.notification.show(notice('Second'));
+		const second = test.element()!;
+		handle.close();
+		reduced = true;
+		changed.fire();
+		assert.deepStrictEqual({ entranceAnimations, entranceTransform, removed: !second.isConnected, exitAnimations: second.getAnimations().length }, {
+			entranceAnimations: 0, entranceTransform: 'none', removed: true, exitAnimations: 0,
+		});
+	});
+
+	test('disposal cancels an unfinished exit and removes its presentation immediately', () => {
+		const test = setupWithMotion();
+		const handle = test.notification.show(notice('1 marked done'));
+		const element = test.element()!;
+		handle.close();
+		test.notification.dispose();
+		assert.deepStrictEqual({ connected: element.isConnected, animations: element.getAnimations().length }, { connected: false, animations: 0 });
+	});
+
 	test('shows a single-line message with secondary Undo, close, and a ten-second countdown', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const test = setup();
 		test.notification.show(notice('3 marked done'));
@@ -85,6 +223,20 @@ suite('Sessions - List notification', () => {
 		assert.ok(test.element());
 		await timeout(1);
 		assert.strictEqual(test.element(), null);
+	}));
+
+	test('pauses the countdown while its view is hidden, so Undo does not run out unseen, and resumes with the remaining time', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const test = setup();
+		test.notification.show(notice('1 deleted'));
+		await timeout(4000);
+		test.notification.setVisible(false);
+		await timeout(60_000);
+		const whileHidden = { shown: !!test.element(), progress: test.container.querySelector<HTMLElement>('.sessions-list-notification-progress')?.style.animationPlayState };
+		test.notification.setVisible(true);
+		await timeout(5999);
+		const beforeExpiry = !!test.element();
+		await timeout(1);
+		assert.deepStrictEqual({ whileHidden, beforeExpiry, expired: !test.element() }, { whileHidden: { shown: true, progress: 'paused' }, beforeExpiry: true, expired: true });
 	}));
 
 	test('countdown stays clear of the banner corners and shrinks without scaling its rounded ends', () => {
@@ -416,5 +568,29 @@ suite('Sessions - List notification', () => {
 		test.notification.dispose();
 		await timeout(10000);
 		assert.strictEqual(test.element(), null);
+	}));
+
+	test('updating a notice shows the new message and restarts its countdown, and closing it reports once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const test = setup();
+		let closed = 0;
+		const handle = test.notification.show({ ...notice('1 marked done'), onDidClose: () => closed++ });
+		await timeout(6000);
+		const firstBar = test.container.querySelector('.sessions-list-notification-progress');
+		handle.update('3 marked done');
+		const updated = {
+			label: test.container.querySelector('.sessions-list-notification-label')?.textContent,
+			undoLabel: test.undoButton().getAttribute('aria-label'),
+			barRestarted: test.container.querySelector('.sessions-list-notification-progress') !== firstBar,
+		};
+		await timeout(9999);
+		const shownBeforeExpiry = !!test.element();
+		await timeout(1);
+		handle.close();
+		assert.deepStrictEqual({ updated, shownBeforeExpiry, expired: !test.element(), closed }, {
+			updated: { label: '3 marked done', undoLabel: 'Undo: 3 marked done', barRestarted: true },
+			shownBeforeExpiry: true,
+			expired: true,
+			closed: 1,
+		});
 	}));
 });
