@@ -54,7 +54,8 @@ export class NativeBuiltinToolsContribution extends Disposable implements IWorkb
 					canSelectFiles: false,
 					canSelectMany: false,
 				});
-				return result?.[0];
+				// Read targets are checked by their resolved location, so store the picked folder the same way.
+				return result?.[0] && await fileService.realpath(result[0], { strict: true }).catch(() => undefined);
 			}
 		);
 		this._register(externalPathConfirmation);
