@@ -27,6 +27,7 @@ import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '.
 import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../../workbench/services/layout/browser/layoutService.js';
 import { getLayoutEdgeTabs, ILayoutEdgeTab, ILayoutEdgeTabsState, LayoutEdgeTabs } from '../../browser/layoutEdgeTabs.contribution.js';
+import { ILayoutEdgeTabsService, LayoutEdgeTabsService } from '../../browser/layoutEdgeTabsService.js';
 import { ViewportClass } from '../../browser/layoutPolicy.js';
 import { IAgentWorkbenchLayoutService, SidePaneWidth } from '../../browser/workbench.js';
 
@@ -137,12 +138,15 @@ suite('Sessions - Layout edge tabs', () => {
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
 		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
+		const layoutEdgeTabsService = new LayoutEdgeTabsService();
+		instantiationService.stub(ILayoutEdgeTabsService, layoutEdgeTabsService);
 		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container, TestResizeObserver));
 		const [leftTab, rightTab] = container.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab');
-		return { tabs, parts, state, calls, configurationService, leftTab, rightTab, resize };
+		return { tabs, container, parts, state, calls, configurationService, layoutEdgeTabsService, leftTab, rightTab, resize };
 	}
 
 	const segmentSelector = '.action-label';
+	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
 	test('places each tab on its boundary of the chat, or at an edge of the chat while the part beyond it is hidden, at the chosen position', async () => {
 		const { tabs, parts, state, configurationService, leftTab, rightTab } = createTabs();
@@ -203,6 +207,43 @@ suite('Sessions - Layout edge tabs', () => {
 		});
 	});
 
+	test('keeps clear of the controls at the edges of the chat, below them or above them where the boundary leaves no room below', async () => {
+		const { container, layoutEdgeTabsService, leftTab, resize } = createTabs();
+		// A turn switcher centered on the transcript at the left edge of the chat, like the one of the prompt timeline.
+		const transcript = append(container, $('div'));
+		transcript.style.cssText = 'position: absolute; left: 281px; top: 40px; width: 300px; height: 560px;';
+		const turnSwitcher = append(transcript, $('div'));
+		turnSwitcher.style.cssText = 'position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 16px; height: 60px;';
+		const placedAfterResize = async (target: HTMLElement) => {
+			resize(target);
+			await nextFrame();
+			return leftTab.style.top;
+		};
+
+		const registration = layoutEdgeTabsService.keepClearOf(turnSwitcher);
+		await nextFrame();
+		const below = leftTab.style.top;
+		// The transcript, which positions the turn switcher, takes the lower half of the chat.
+		Object.assign(transcript.style, { top: '300px', height: '300px' });
+		const movedAway = await placedAfterResize(transcript);
+		turnSwitcher.style.height = '280px';
+		const above = await placedAfterResize(turnSwitcher);
+		turnSwitcher.style.display = 'none';
+		const hidden = await placedAfterResize(turnSwitcher);
+		turnSwitcher.style.display = '';
+		registration.dispose();
+		await nextFrame();
+
+		// The tab in the middle of the Sessions list boundary spans 273px to 287px and 310px to 330px.
+		assert.deepStrictEqual({ below, movedAway, above, hidden, unregistered: leftTab.style.top }, {
+			below: '358px',
+			movedAway: '310px',
+			above: '282px',
+			hidden: '310px',
+			unregistered: '310px',
+		});
+	});
+
 	test('runs the layout command of each segment', async () => {
 		const { tabs, state, calls, rightTab } = createTabs();
 		const clickSegment = async (index: number) => {
@@ -230,7 +271,6 @@ suite('Sessions - Layout edge tabs', () => {
 	test('updates the swap when the Details docked beside the side pane content resize', async () => {
 		const { state, parts, rightTab, resize } = createTabs();
 		const segments = () => [...rightTab.querySelectorAll(segmentSelector)].map(segment => segment.getAttribute('aria-label'));
-		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
 		const before = segments();
 		// Wider Details leave no room for the two widths, without resizing the side pane.

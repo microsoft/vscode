@@ -10,7 +10,7 @@ import { createInstantHoverDelegate } from '../../base/browser/ui/hover/hoverDel
 import { mainWindow } from '../../base/browser/window.js';
 import { IAction, toAction } from '../../base/common/actions.js';
 import { Codicon } from '../../base/common/codicons.js';
-import { Disposable, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { clamp } from '../../base/common/numbers.js';
 import { autorun } from '../../base/common/observable.js';
 import { ThemeIcon } from '../../base/common/themables.js';
@@ -27,6 +27,7 @@ import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SES
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
+import { ILayoutEdgeTabsService } from './layoutEdgeTabsService.js';
 import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions, SidePaneWidth } from './workbench.js';
 
 const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the left."));
@@ -162,10 +163,39 @@ interface IVerticalExtent {
 	readonly bottom: number;
 }
 
+/** Space between a tab and a control that it keeps clear of. */
+const KEEP_CLEAR_GAP = 8;
+
+/**
+ * Moves a tab at `top` along its boundary out of the controls that overlap it: below them, or above them where the
+ * boundary leaves no room below.
+ */
+function keepClear(top: number, height: number, left: number, right: number, extent: IVerticalExtent, controls: readonly DOMRect[]): number {
+	const overlapping = controls.filter(control => control.left < right && left < control.right).sort((a, b) => a.top - b.top);
+	const overlaps = (tabTop: number, control: DOMRect) => tabTop < control.bottom + KEEP_CLEAR_GAP && control.top - KEEP_CLEAR_GAP < tabTop + height;
+	let below = top;
+	for (const control of overlapping) {
+		if (overlaps(below, control)) {
+			below = control.bottom + KEEP_CLEAR_GAP;
+		}
+	}
+	if (below + height <= extent.bottom) {
+		return below;
+	}
+	let above = top;
+	for (const control of overlapping.reverse()) {
+		if (overlaps(above, control)) {
+			above = control.top - KEEP_CLEAR_GAP - height;
+		}
+	}
+	return above >= extent.top ? above : top;
+}
+
 /**
  * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
  * pane, swap the widths of the chat and the side pane, and maximize and restore the side pane. They are pointer
- * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is.
+ * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
+ * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher.
  */
 export class LayoutEdgeTabs extends Disposable {
 
@@ -180,6 +210,7 @@ export class LayoutEdgeTabs extends Disposable {
 	private readonly leftToolBar: WorkbenchToolBar;
 	private readonly rightToolBar: WorkbenchToolBar;
 	private readonly scheduledLayout = this._register(new MutableDisposable());
+	private readonly keptClearObservations = this._register(new DisposableMap<HTMLElement>());
 	private renderedTabs: string | undefined;
 
 	constructor(
@@ -190,6 +221,7 @@ export class LayoutEdgeTabs extends Disposable {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@ILayoutEdgeTabsService private readonly layoutEdgeTabsService: ILayoutEdgeTabsService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
@@ -235,6 +267,27 @@ export class LayoutEdgeTabs extends Disposable {
 				this._register(resizeObserver.observe(partContainer));
 			}
 		}
+		// The controls that the tabs keep clear of move with the content of the chat without laying out the window,
+		// such as a turn switcher that grows with the prompts and stays centered on the transcript as the input grows.
+		this._register(autorun(reader => {
+			const keptClear = layoutEdgeTabsService.keptClear.read(reader);
+			for (const element of [...this.keptClearObservations.keys()]) {
+				if (!keptClear.has(element)) {
+					this.keptClearObservations.deleteAndDispose(element);
+				}
+			}
+			for (const element of keptClear) {
+				if (!this.keptClearObservations.has(element)) {
+					const observations = new DisposableStore();
+					observations.add(resizeObserver.observe(element));
+					if (element.parentElement) {
+						observations.add(resizeObserver.observe(element.parentElement));
+					}
+					this.keptClearObservations.set(element, observations);
+				}
+			}
+			scheduleLayout();
+		}));
 
 		this.layout();
 	}
@@ -254,15 +307,16 @@ export class LayoutEdgeTabs extends Disposable {
 
 		const origin = this.container.getBoundingClientRect();
 		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
+		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()].map(element => element.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
 		if (!tabs.left) {
 			this.leftTab.classList.add('hidden');
-			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position);
+			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position, keptClear);
 			return;
 		}
 		const sidebar = tabs.left.edge ? undefined : this.getPartRect(Parts.SIDEBAR_PART);
 		const editor = tabs.right.edge ? undefined : this.getPartRect(Parts.EDITOR_PART);
-		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, position);
-		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, position);
+		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, position, keptClear);
+		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, position, keptClear);
 	}
 
 	private scheduleLayout(): void {
@@ -330,7 +384,7 @@ export class LayoutEdgeTabs extends Disposable {
 		return linkDescription ? localize('layoutEdgeTab.linkedTooltip', "{0}\n{1}", title, linkDescription) : title;
 	}
 
-	private place(tab: HTMLElement, x: number, extent: IVerticalExtent | undefined, origin: DOMRect, position: LayoutEdgeTabsPosition): void {
+	private place(tab: HTMLElement, x: number, extent: IVerticalExtent | undefined, origin: DOMRect, position: LayoutEdgeTabsPosition, keptClear: readonly DOMRect[]): void {
 		tab.classList.remove('hidden');
 		const width = tab.offsetWidth;
 		const height = tab.offsetHeight;
@@ -350,7 +404,9 @@ export class LayoutEdgeTabs extends Disposable {
 				top = extent.top + (extent.bottom - extent.top - height) / 2;
 		}
 		top = clamp(top, extent.top, extent.bottom - height);
-		tab.style.left = `${Math.round(clamp(x - width / 2, origin.left, origin.right - width) - origin.left)}px`;
+		const left = clamp(x - width / 2, origin.left, origin.right - width);
+		top = keepClear(top, height, left, left + width, extent, keptClear);
+		tab.style.left = `${Math.round(left - origin.left)}px`;
 		tab.style.top = `${Math.round(top - origin.top)}px`;
 	}
 
