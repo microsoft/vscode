@@ -32976,9 +32976,10 @@ suite('CopilotAgent', () => {
 			const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/copilot-sync-scratch-`));
 			afterTest(() => fs.rm(userHome.fsPath, { recursive: true, force: true }));
 			const sharedIdentity: boolean[] = [];
-			for (const { enabled, workspace, workingDirectories } of [
+			for (const { enabled, workspace, workingDirectories, telemetryLevel = TelemetryLevel.USAGE } of [
 				{ enabled: false, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
 				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')], telemetryLevel: TelemetryLevel.NONE },
 				{ enabled: true, workspace: null, workingDirectories: [URI.file('/workspace')] },
 				{ enabled: false, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
 				{ enabled: true, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
@@ -32988,6 +32989,7 @@ suite('CopilotAgent', () => {
 					copilotClient: new TestCopilotClient([]),
 					userHome,
 					sessionDataService: disposables.add(new TestSessionDataService()),
+					telemetryService: disposables.add(TelemetryService.createWithLevel({ telemetryLevel, appenders: [] }, TEST_PRODUCT_SERVICE)),
 					rootConfig: { [CopilotCliConfigKey.SessionSyncEnabled]: enabled },
 				});
 				afterTest(() => disposeAgent(agent));
@@ -32997,7 +32999,7 @@ suite('CopilotAgent', () => {
 				});
 				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
 			}
-			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, true, false]);
+			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, false, true, false]);
 		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {
