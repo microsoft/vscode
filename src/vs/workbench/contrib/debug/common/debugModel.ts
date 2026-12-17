@@ -1826,16 +1826,10 @@ export class DebugModel extends Disposable implements IDebugModel {
 		});
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
-		const removedByDedup = this.sortAndDeDup();
+		const removed = this.sortAndDeDup();
 
 		if (fireEvent) {
-			const droppedIds = new Set(removedByDedup.map(bp => bp.getId()));
-			const added = droppedIds.size === 0 ? newBreakpoints : newBreakpoints.filter(bp => !droppedIds.has(bp.getId()));
-			this._onDidChangeBreakpoints.fire({
-				added,
-				removed: removedByDedup.length > 0 ? removedByDedup : undefined,
-				sessionOnly: false
-			});
+			this._onDidChangeBreakpoints.fire({ added: newBreakpoints.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 		}
 
 		return newBreakpoints;
@@ -1871,14 +1865,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
 			breakpoint.move(extUri.joinPath(target, relativePath));
 		}
-		this.sortAndDeDup();
-		const changed = moved.filter(bp => this.breakpoints.includes(bp));
-		const removed = before.filter(bp => !this.breakpoints.includes(bp));
-		this._onDidChangeBreakpoints.fire({ changed, removed: removed.length ? removed : undefined, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: moved.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
-		const updated: IBreakpoint[] = [];
+		const updated: Breakpoint[] = [];
 		this.breakpoints.forEach(bp => {
 			const bpData = data.get(bp.getId());
 			if (bpData) {
@@ -1886,14 +1878,8 @@ export class DebugModel extends Disposable implements IDebugModel {
 				updated.push(bp);
 			}
 		});
-		const removedByDedup = this.sortAndDeDup();
-		const droppedIds = new Set(removedByDedup.map(bp => bp.getId()));
-		const changed = droppedIds.size === 0 ? updated : updated.filter(bp => !droppedIds.has(bp.getId()));
-		this._onDidChangeBreakpoints.fire({
-			changed,
-			removed: removedByDedup.length > 0 ? removedByDedup : undefined,
-			sessionOnly: false
-		});
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: updated.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	setBreakpointSessionData(sessionId: string, capabilites: DebugProtocol.Capabilities, data: Map<string, DebugProtocol.Breakpoint> | undefined): void {
@@ -1993,12 +1979,11 @@ export class DebugModel extends Disposable implements IDebugModel {
 	}
 
 	/**
-	 * Sorts breakpoints and removes duplicates (same uri / lineNumber / column).
-	 * @returns the breakpoints that were dropped by deduplication, so that callers
-	 *          can surface them as removed in the `onDidChangeBreakpoints` event.
+	 * Sorts breakpoints and removes duplicates at the same location.
+	 * @returns the breakpoints that were removed as duplicates
 	 */
 	private sortAndDeDup(): Breakpoint[] {
-		this.breakpoints = this.breakpoints.sort((first, second) => {
+		const before = this.breakpoints.sort((first, second) => {
 			if (first.uri.toString() !== second.uri.toString()) {
 				return resources.basenameOrAuthority(first.uri).localeCompare(resources.basenameOrAuthority(second.uri));
 			}
@@ -2011,20 +1996,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 			return first.lineNumber - second.lineNumber;
 		});
-		const seen = new Set<string>();
-		const kept: Breakpoint[] = [];
-		const removed: Breakpoint[] = [];
-		for (const bp of this.breakpoints) {
-			const key = `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`;
-			if (seen.has(key)) {
-				removed.push(bp);
-			} else {
-				seen.add(key);
-				kept.push(bp);
-			}
-		}
-		this.breakpoints = kept;
-		return removed;
+		this.breakpoints = distinct(before, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		const kept = new Set(this.breakpoints);
+		return before.filter(bp => !kept.has(bp));
 	}
 
 	setEnablement(element: IEnablement, enable: boolean): void {
