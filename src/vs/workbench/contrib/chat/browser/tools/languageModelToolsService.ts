@@ -1504,7 +1504,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			return reason;
 		}
 
-		const config = this._configurationService.inspect<boolean | Record<string, boolean>>(ChatConfiguration.GlobalAutoApprove);
+		const config = this._configurationService.inspect<boolean | Record<string, boolean>>(ChatConfiguration.GlobalAutoApprove, { includeFilteredWorkspaceSettings: false });
 
 		// If we know the tool runs at a global level, only consider the global config.
 		// If we know the tool runs at a workspace level, use those specific settings when appropriate.
