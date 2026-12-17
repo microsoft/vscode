@@ -17,9 +17,9 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { createWorkbenchDialogOptions } from '../../../../browser/parts/dialogs/dialog.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 
-// Campaign-tagged like github.com's own GitHub Mobile store links, so the stores attribute installs to this dialog.
-const APP_STORE_URL = 'https://apps.apple.com/app/apple-store/id1477376905?ct=vscode-continue-on-mobile&mt=8&pt=524675';
-const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=com.github.android&referrer=utm_campaign%3Dvscode-continue-on-mobile%26utm_medium%3Ddesktop%26utm_source%3Dvscode';
+// Redirect to the GitHub Mobile store pages, tagged with a campaign so the stores attribute installs to this dialog.
+const APP_STORE_URL = 'https://aka.ms/vscode-continue-on-mobile-ios';
+const GOOGLE_PLAY_URL = 'https://aka.ms/vscode-continue-on-mobile-android';
 
 /** The light modules around the symbol that scanners need to find it. */
 const QUIET_ZONE_MODULES = 4;
@@ -94,8 +94,7 @@ export class ContinueOnPhoneDialog extends Disposable {
 		const link = append(container, $<HTMLAnchorElement>('a', { href }, label));
 		this._register(addDisposableListener(link, EventType.CLICK, e => {
 			e.preventDefault();
-			// The string is opened as is: a parsed URI would decode the store links' encoded referrer.
-			this._openerService.open(href, { openExternal: true });
+			this._openerService.open(URI.parse(href), { openExternal: true });
 		}));
 	}
 }
