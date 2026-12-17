@@ -11,6 +11,7 @@ import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, Ru
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
+import { arrayEquals, equalsIfDefined } from '../../../../../../base/common/equals.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { detectImageMimeType } from '../../../../../../base/common/image.js';
@@ -829,8 +830,6 @@ function snapshotInvocationToAdopt(opts: IObserveTurnOptions, toolCallId: string
 // Chat session
 // =============================================================================
 
-const emptyCanvasReferences: readonly CanvasReference[] = [];
-
 type HistoryWindowChange = 'page' | 'window' | 'metadata';
 
 class AgentHostChatSession extends Disposable implements IChatSession {
@@ -1012,9 +1011,12 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		this.setStateSubscriptions(sessionSubscription, chatSubscription);
 		if (canvases) {
 			const presentationChat = derived(this, reader => this._disposed.read(reader) ? undefined : this._chatState.read(reader).read(reader));
-			const references = derived<readonly CanvasReference[] | undefined>(this, reader => {
+			const references = derivedOpts<readonly CanvasReference[] | undefined>({
+				owner: this,
+				equalsFn: (first, second) => equalsIfDefined(first, second, (a, b) => arrayEquals(a, b, (left, right) => left.resource === right.resource)),
+			}, reader => {
 				const chat = presentationChat.read(reader);
-				return chat?.canvases ?? (chat ? emptyCanvasReferences : undefined);
+				return chat ? (chat.canvases ?? []) : undefined;
 			});
 			const owner = derivedOpts<ICanvasOwner | undefined>({ owner: this, equalsFn: (first, second) => first === second || (!!first && !!second && isCanvasOwner(first, second)) }, reader => {
 				const session = this._sessionState.read(reader).read(reader);
