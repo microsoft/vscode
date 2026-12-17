@@ -63,7 +63,6 @@ export class ChatGettingStartedContribution extends Disposable implements IWorkb
 
 	private async onDidInstallChat() {
 
-		// Open Chat view
 		this.chatWidgetService.revealWidget();
 
 		// Only do this once

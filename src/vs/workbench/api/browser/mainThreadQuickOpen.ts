@@ -53,7 +53,7 @@ export class MainThreadQuickOpen implements MainThreadQuickOpenShape {
 		}
 	}
 
-	$show(instance: number, options: IPickOptions<TransferQuickPickItem>, token: CancellationToken): Promise<number | number[] | undefined> {
+	async $show(instance: number, options: IPickOptions<TransferQuickPickItem>, token: CancellationToken): Promise<number | number[] | undefined> {
 		const contents = new Promise<TransferQuickPickItemOrSeparator[]>((resolve, reject) => {
 			this._items[instance] = { resolve, reject };
 		});
@@ -67,20 +67,23 @@ export class MainThreadQuickOpen implements MainThreadQuickOpenShape {
 			}
 		};
 
-		if (options.canPickMany) {
-			return this._quickInputService.pick(contents, options as { canPickMany: true }, token).then(items => {
+		try {
+			if (options.canPickMany) {
+				const items = await this._quickInputService.pick(contents, options as { canPickMany: true }, token);
 				if (items) {
 					return items.map(item => item.handle);
 				}
 				return undefined;
-			});
-		} else {
-			return this._quickInputService.pick(contents, options, token).then(item => {
+			} else {
+				const item = await this._quickInputService.pick(contents, options, token);
 				if (item) {
 					return item.handle;
 				}
 				return undefined;
-			});
+			}
+		} finally {
+			// Closing before items arrive must also release the pending contents.
+			delete this._items[instance];
 		}
 	}
 
@@ -159,7 +162,13 @@ export class MainThreadQuickOpen implements MainThreadQuickOpenShape {
 					this._proxy.$onDidChangeSelection(sessionId, items.map(item => (item as TransferQuickPickItem).handle));
 				}));
 				store.add(quickPick.onDidTriggerItemButton((e) => {
-					this._proxy.$onDidTriggerItemButton(sessionId, (e.item as TransferQuickPickItem).handle, (e.button as TransferQuickInputButton).handle);
+					const transferButton = e.button as TransferQuickInputButton;
+					this._proxy.$onDidTriggerItemButton(
+						sessionId,
+						(e.item as TransferQuickPickItem).handle,
+						transferButton.handle,
+						transferButton.toggle?.checked
+					);
 				}));
 			}
 

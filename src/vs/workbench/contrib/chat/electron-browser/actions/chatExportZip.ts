@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Schemas } from '../../../../../base/common/network.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -19,11 +19,10 @@ import { IChatWidgetService } from '../../browser/chat.js';
 import { captureRepoInfo } from '../../browser/chatRepoInfo.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatService } from '../../common/chatService/chatService.js';
-import { ChatConfiguration } from '../../common/constants.js';
 import { ISCMService } from '../../../scm/common/scm.js';
 
 export function registerChatExportZipAction() {
-	registerAction2(class ExportChatAsZipAction extends Action2 {
+	return registerAction2(class ExportChatAsZipAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.exportAsZip',
@@ -42,19 +41,17 @@ export function registerChatExportZipAction() {
 			const notificationService = accessor.get(INotificationService);
 			const scmService = accessor.get(ISCMService);
 			const fileService = accessor.get(IFileService);
-			const configurationService = accessor.get(IConfigurationService);
-
-			const repoInfoEnabled = configurationService.getValue<boolean>(ChatConfiguration.RepoInfoEnabled) ?? true;
 
 			const widget = widgetService.lastFocusedWidget;
 			if (!widget || !widget.viewModel) {
 				return;
 			}
 
-			const defaultUri = joinPath(await fileDialogService.defaultFilePath(), 'chat.zip');
+			const defaultUri = joinPath(await fileDialogService.defaultFilePath(Schemas.file), 'chat.zip');
 			const result = await fileDialogService.showSaveDialog({
 				defaultUri,
-				filters: [{ name: 'Zip Archive', extensions: ['zip'] }]
+				filters: [{ name: 'Zip Archive', extensions: ['zip'] }],
+				availableFileSystems: [Schemas.file],
 			});
 
 			if (!result) {
@@ -83,36 +80,32 @@ export function registerChatExportZipAction() {
 					});
 				}
 
-				if (repoInfoEnabled) {
-					const currentRepoData = await captureRepoInfo(scmService, fileService);
-					if (currentRepoData) {
-						files.push({
-							path: 'chat.repo.end.json',
-							contents: JSON.stringify(currentRepoData, undefined, 2)
-						});
-					}
+				const currentRepoData = await captureRepoInfo(scmService, fileService);
+				if (currentRepoData) {
+					files.push({
+						path: 'chat.repo.end.json',
+						contents: JSON.stringify(currentRepoData, undefined, 2)
+					});
+				}
 
-					if (!model.repoData && !currentRepoData) {
-						notificationService.notify({
-							severity: Severity.Warning,
-							message: localize('chatExportZip.noRepoData', "Exported chat without repository context. No Git repository was detected.")
-						});
-					}
+				if (!model.repoData && !currentRepoData) {
+					notificationService.notify({
+						severity: Severity.Warning,
+						message: localize('chatExportZip.noRepoData', "Exported chat without repository context. No Git repository was detected.")
+					});
 				}
 			} else {
-				if (repoInfoEnabled) {
-					const currentRepoData = await captureRepoInfo(scmService, fileService);
-					if (currentRepoData) {
-						files.push({
-							path: 'chat.repo.begin.json',
-							contents: JSON.stringify(currentRepoData, undefined, 2)
-						});
-					} else {
-						notificationService.notify({
-							severity: Severity.Warning,
-							message: localize('chatExportZip.noRepoData', "Exported chat without repository context. No Git repository was detected.")
-						});
-					}
+				const currentRepoData = await captureRepoInfo(scmService, fileService);
+				if (currentRepoData) {
+					files.push({
+						path: 'chat.repo.begin.json',
+						contents: JSON.stringify(currentRepoData, undefined, 2)
+					});
+				} else {
+					notificationService.notify({
+						severity: Severity.Warning,
+						message: localize('chatExportZip.noRepoData', "Exported chat without repository context. No Git repository was detected.")
+					});
 				}
 			}
 

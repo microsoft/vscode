@@ -11,7 +11,7 @@ import { AbstractIdleValue, IntervalTimer, TimeoutTimer, _runWhenIdle, IdleDeadl
 import { BugIndicatingError, onUnexpectedError } from '../common/errors.js';
 import * as event from '../common/event.js';
 import { KeyCode } from '../common/keyCodes.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, markAsSingleton, MutableDisposable, toDisposable } from '../common/lifecycle.js';
 import { RemoteAuthorities } from '../common/network.js';
 import * as platform from '../common/platform.js';
 import { URI } from '../common/uri.js';
@@ -26,6 +26,9 @@ export interface IRegisteredCodeWindow {
 }
 
 //# region Multi-Window Support Utilities
+
+/** The registered window that received focus last, for {@link getActiveDocument}. */
+let lastFocusedWindowId: number | undefined;
 
 export const {
 	registerWindow,
@@ -45,6 +48,8 @@ export const {
 	ensureCodeWindow(mainWindow, 1);
 	const mainWindowRegistration = { window: mainWindow, disposables: new DisposableStore() };
 	windows.set(mainWindow.vscodeWindowId, mainWindowRegistration);
+	// The main window lives as long as this module, before which `addDisposableListener` cannot be used yet.
+	mainWindow.addEventListener('focus', () => lastFocusedWindowId = mainWindow.vscodeWindowId);
 
 	const onDidRegisterWindow = new event.Emitter<IRegisteredCodeWindow>();
 	const onDidUnregisterWindow = new event.Emitter<CodeWindow>();
@@ -84,6 +89,14 @@ export const {
 				onWillUnregisterWindow.fire(window);
 			}));
 
+			disposables.add(addDisposableListener(window, EventType.FOCUS, () => {
+				lastFocusedWindowId = window.vscodeWindowId;
+			}));
+			// A window can take focus as it opens, before it registers, and then has no focus event to come.
+			if (window.document.hasFocus()) {
+				lastFocusedWindowId = window.vscodeWindowId;
+			}
+
 			onDidRegisterWindow.fire(registeredWindow);
 
 			return disposables;
@@ -120,6 +133,98 @@ export const {
 		}
 	};
 })();
+
+//#endregion
+
+//#region External Focus Tracking
+
+/**
+ * Information about external focus state, including the associated window.
+ */
+export interface IExternalFocusInfo {
+	readonly hasFocus: boolean;
+	readonly window?: CodeWindow;
+}
+
+/**
+ * A function that checks if a component outside the normal DOM tree has focus.
+ * Returns focus info including which window the component is associated with.
+ */
+export type ExternalFocusChecker = () => IExternalFocusInfo;
+
+/**
+ * A registry for functions that check if a component outside the normal DOM tree has focus.
+ * This is used to extend the concept of "window has focus" to include things like
+ * Electron WebContentsViews (browser views) that exist outside the workbench DOM.
+ */
+const externalFocusCheckers = new Set<ExternalFocusChecker>();
+
+/**
+ * Register a function that checks if a component outside the DOM has focus.
+ * This allows `hasExternalFocus` to detect when focus is in components like browser views,
+ * and `getExternalFocusWindow` to determine which window the focused component belongs to.
+ *
+ * @param checker A function that returns focus info for the component
+ * @returns A disposable to unregister the checker
+ */
+export function registerExternalFocusChecker(checker: ExternalFocusChecker): IDisposable {
+	externalFocusCheckers.add(checker);
+
+	return toDisposable(() => {
+		externalFocusCheckers.delete(checker);
+	});
+}
+
+/**
+ * Check if any registered external component has focus.
+ * This is used to extend focus detection beyond the normal DOM to include
+ * components like Electron WebContentsViews.
+ *
+ * @returns true if any registered external component has focus
+ */
+export function hasExternalFocus(): boolean {
+	for (const checker of externalFocusCheckers) {
+		if (checker().hasFocus) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Get the window associated with a focused external component.
+ * This is used to determine which window should receive UI like dialogs
+ * when an external component (like a browser view) has focus.
+ *
+ * @returns The window of the focused external component, or undefined if none
+ */
+export function getExternalFocusWindow(): CodeWindow | undefined {
+	for (const checker of externalFocusCheckers) {
+		const info = checker();
+		if (info.hasFocus && info.window) {
+			return info.window;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Check if the application has focus in any window, either via the normal DOM or via an
+ * external component like a browser view (which exists outside the document tree).
+ *
+ * @returns true if the application owns the current focus
+ */
+export function hasAppFocus(): boolean {
+	for (const { window } of getWindows()) {
+		if (window.document.hasFocus()) {
+			return true;
+		}
+	}
+	if (hasExternalFocus()) {
+		return true;
+	}
+	return false;
+}
 
 //#endregion
 
@@ -353,7 +458,22 @@ class AnimationFrameQueueItem implements IDisposable {
 	 */
 	const inAnimationFrameRunner = new Map<number /* window ID */, boolean>();
 
+	markAsSingleton(onDidUnregisterWindow(({ vscodeWindowId }) => {
+		// A callback can close its window while the current queue is being processed.
+		const currentQueue = CURRENT_QUEUE.get(vscodeWindowId);
+		if (currentQueue) {
+			currentQueue.length = 0;
+		}
+		NEXT_QUEUE.delete(vscodeWindowId);
+		CURRENT_QUEUE.delete(vscodeWindowId);
+		animFrameRequested.delete(vscodeWindowId);
+		inAnimationFrameRunner.delete(vscodeWindowId);
+	}));
+
 	const animationFrameRunner = (targetWindowId: number) => {
+		if (!animFrameRequested.has(targetWindowId)) {
+			return;
+		}
 		animFrameRequested.set(targetWindowId, false);
 
 		const currentQueue = NEXT_QUEUE.get(targetWindowId) ?? [];
@@ -366,7 +486,9 @@ class AnimationFrameQueueItem implements IDisposable {
 			const top = currentQueue.shift()!;
 			top.execute();
 		}
-		inAnimationFrameRunner.set(targetWindowId, false);
+		if (inAnimationFrameRunner.has(targetWindowId)) {
+			inAnimationFrameRunner.set(targetWindowId, false);
+		}
 	};
 
 	scheduleAtNextAnimationFrame = (targetWindow: Window, runner: () => void, priority: number = 0) => {
@@ -411,6 +533,57 @@ export function measure(targetWindow: Window, callback: () => void): IDisposable
 
 export function modify(targetWindow: Window, callback: () => void): IDisposable {
 	return scheduleAtNextAnimationFrame(targetWindow, callback, -10000 /* must be late */);
+}
+
+/**
+ * A scheduler that coalesces multiple `schedule()` calls into a single callback
+ * at the next animation frame. Similar to `RunOnceScheduler` but uses animation frames
+ * instead of timeouts.
+ */
+export class AnimationFrameScheduler implements IDisposable {
+
+	private readonly runner: () => void;
+	private readonly node: Node;
+	private readonly pendingRunner = new MutableDisposable<IDisposable>();
+
+	constructor(node: Node, runner: () => void) {
+		this.node = node;
+		this.runner = runner;
+	}
+
+	dispose(): void {
+		this.pendingRunner.dispose();
+	}
+
+	/**
+	 * Cancel the currently scheduled runner (if any).
+	 */
+	cancel(): void {
+		this.pendingRunner.clear();
+	}
+
+	/**
+	 * Schedule the runner to execute at the next animation frame.
+	 * If already scheduled, this is a no-op (the existing schedule is kept).
+	 * If currently in an animation frame, the runner will execute immediately.
+	 */
+	schedule(): void {
+		if (this.pendingRunner.value) {
+			return; // Already scheduled
+		}
+
+		this.pendingRunner.value = runAtThisOrScheduleAtNextAnimationFrame(getWindow(this.node), () => {
+			this.pendingRunner.clear();
+			this.runner();
+		});
+	}
+
+	/**
+	 * Returns true if a runner is scheduled.
+	 */
+	isScheduled(): boolean {
+		return this.pendingRunner.value !== undefined;
+	}
 }
 
 /**
@@ -695,36 +868,112 @@ export function getDomNodePagePosition(domNode: HTMLElement): IDomNodePagePositi
 }
 
 /**
- * Returns whether the element is in the bottom right quarter of the container.
- *
- * @param element the element to check for being in the bottom right quarter
- * @param container the container to check against
- * @returns true if the element is in the bottom right quarter of the container
- */
-export function isElementInBottomRightQuarter(element: HTMLElement, container: HTMLElement): boolean {
-	const position = getDomNodePagePosition(element);
-	const clientArea = getClientArea(container);
-
-	return position.left > clientArea.width / 2 && position.top > clientArea.height / 2;
-}
-
-/**
  * Returns the effective zoom on a given element before window zoom level is applied
  */
 export function getDomNodeZoomLevel(domNode: HTMLElement): number {
 	let testElement: HTMLElement | null = domNode;
-	let zoom = 1.0;
-	do {
-		// eslint-disable-next-line local/code-no-any-casts
-		const elementZoomLevel = (getComputedStyle(testElement) as any).zoom;
-		if (elementZoomLevel !== null && elementZoomLevel !== undefined && elementZoomLevel !== '1') {
-			zoom *= elementZoomLevel;
+	let zoom = 1;
+	const targetWindow = getWindow(domNode);
+	while (testElement !== null) {
+		const elementZoomLevel = targetWindow.getComputedStyle(testElement).getPropertyValue('zoom');
+		if (elementZoomLevel !== '' && elementZoomLevel !== '1') {
+			const value = Number(elementZoomLevel);
+			if (!isNaN(value) && value > 0) {
+				zoom *= value;
+			}
 		}
 
-		testElement = testElement.parentElement;
-	} while (testElement !== null && testElement !== testElement.ownerDocument.documentElement);
+		if (testElement.parentElement) {
+			testElement = testElement.parentElement;
+		} else {
+			const root = testElement.getRootNode();
+			testElement = isShadowRoot(root) && isHTMLElement(root.host) ? root.host : null;
+		}
+	}
 
 	return zoom;
+}
+
+/**
+ * How {@link alignToDevicePixels} rounds each axis: `'start'` rounds up or to the left, `'end'` down
+ * or to the right, `'nearest'` (the default) to the nearest device pixel, and `'none'` leaves the
+ * axis unchanged. `'nearestEnd'` moves the element so that its far edge, which Chromium paints at
+ * the start plus the size rounded to device pixels, lands on the device pixel nearest to it. Like
+ * `'nearest'` for the near edge, that is where Chromium paints the edge of an element ending at the
+ * same position, so an element meeting another one keeps meeting it.
+ */
+export type DevicePixelRounding = 'start' | 'end' | 'nearest' | 'nearestEnd' | 'none';
+
+export interface IDevicePixelAlignment {
+	readonly horizontal?: DevicePixelRounding;
+	readonly vertical?: DevicePixelRounding;
+}
+
+/**
+ * Moves an element positioned with inline pixel insets so that its border box starts on a whole
+ * device pixel. Chromium paints a transformed (e.g. scaling) element from a pixel-snapped offset,
+ * but its untransformed content at the exact fractional offset, so content that animates a scale
+ * at a fractional device position can jump by a device pixel when the animation ends.
+ *
+ * Horizontally, `left` is adjusted when it is a pixel value, otherwise `right` when that is;
+ * vertically the same applies to `top` and `bottom`. Other insets are left unchanged. Offsets
+ * within Chromium's layout precision (positions are floored to 1/64 device pixel) are ignored, so
+ * repeated calls are stable.
+ */
+export function alignToDevicePixels(element: HTMLElement, direction: IDevicePixelAlignment = {}): void {
+	const targetWindow = getWindow(element);
+	const devicePixelRatio = targetWindow.devicePixelRatio;
+	const zoom = getDomNodeZoomLevel(element);
+	const rect = element.getBoundingClientRect();
+	alignInset(element, 'left', 'right', getDevicePixelAlignmentOffset(rect.left, devicePixelRatio, direction.horizontal, rect.width) / zoom);
+	alignInset(element, 'top', 'bottom', getDevicePixelAlignmentOffset(rect.top, devicePixelRatio, direction.vertical, rect.height) / zoom);
+}
+
+/**
+ * Returns how far, in CSS pixels, to move a client position so that it lands on a whole device
+ * pixel, rounding as {@link alignToDevicePixels} does. `size` is the rendered size of the element.
+ * `'nearestEnd'` moves the element so that its far edge paints at the device pixel nearest to `end`,
+ * by default where that edge is rendered. Offsets within Chromium's layout precision are returned as
+ * 0, and without an `end`, `'nearestEnd'` leaves a position already on a whole device pixel in place,
+ * so repeated calls on a measured element are stable.
+ */
+export function getDevicePixelAlignmentOffset(position: number, devicePixelRatio: number, rounding: DevicePixelRounding = 'nearest', size = 0, end?: number): number {
+	if (rounding === 'none') {
+		return 0;
+	}
+	// Chromium floors positions to 1/64 device pixel, so a whole device pixel can only be reached to within that. Above a ratio of 1,
+	// the 1/64 CSS pixel already allowed is at least that. The small margin absorbs float32 client rects.
+	const tolerance = Math.max(devicePixelRatio, 1) / 64 * 1.05;
+	const device = position * devicePixelRatio;
+	// An aligned start already paints the far edge its rounded size further on. Recomputing that edge from a start floored just short of
+	// its device pixel can round it a device pixel earlier, and so move an aligned element again. An explicit `end` is not read back, so
+	// it is always targeted.
+	if (rounding === 'nearestEnd' && end === undefined && Math.abs(Math.round(device) - device) <= tolerance) {
+		return 0;
+	}
+	let target: number;
+	switch (rounding) {
+		case 'start': target = Math.floor(device + tolerance); break;
+		case 'end': target = Math.ceil(device - tolerance); break;
+		case 'nearestEnd': target = Math.round((end ?? position + size) * devicePixelRatio) - Math.round(size * devicePixelRatio); break;
+		default: target = Math.round(device); break;
+	}
+	return Math.abs(target - device) <= tolerance ? 0 : (target - device) / devicePixelRatio;
+}
+
+function alignInset(element: HTMLElement, start: 'left' | 'top', end: 'right' | 'bottom', offset: number): void {
+	if (offset === 0) {
+		return;
+	}
+	const startValue = element.style[start];
+	if (startValue.endsWith('px')) {
+		element.style[start] = `${parseFloat(startValue) + offset}px`;
+		return;
+	}
+	const endValue = element.style[end];
+	if (endValue.endsWith('px')) {
+		element.style[end] = `${parseFloat(endValue) - offset}px`;
+	}
 }
 
 
@@ -799,7 +1048,7 @@ export function setParentFlowTo(fromChildElement: HTMLElement, toParentElement: 
 function getParentFlowToElement(node: HTMLElement): HTMLElement | null {
 	const flowToParentId = node.dataset[parentFlowToDataKey];
 	if (typeof flowToParentId === 'string') {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		return node.ownerDocument.getElementById(flowToParentId);
 	}
 	return null;
@@ -829,9 +1078,9 @@ export function isAncestorUsingFlowTo(testChild: Node, testAncestor: Node): bool
 	return false;
 }
 
-export function findParentWithClass(node: HTMLElement, clazz: string, stopAtClazzOrNode?: string | HTMLElement): HTMLElement | null {
+export function findParentWithClass(node: HTMLElement, clazz: string | readonly string[], stopAtClazzOrNode?: string | HTMLElement): HTMLElement | null {
 	while (node && node.nodeType === node.ELEMENT_NODE) {
-		if (node.classList.contains(clazz)) {
+		if (typeof clazz === 'string' ? node.classList.contains(clazz) : clazz.every(candidate => node.classList.contains(candidate))) {
 			return node;
 		}
 
@@ -853,7 +1102,7 @@ export function findParentWithClass(node: HTMLElement, clazz: string, stopAtClaz
 	return null;
 }
 
-export function hasParentWithClass(node: HTMLElement, clazz: string, stopAtClazzOrNode?: string | HTMLElement): boolean {
+export function hasParentWithClass(node: HTMLElement, clazz: string | readonly string[], stopAtClazzOrNode?: string | HTMLElement): boolean {
 	return !!findParentWithClass(node, clazz, stopAtClazzOrNode);
 }
 
@@ -879,12 +1128,11 @@ export function getShadowRoot(domNode: Node): ShadowRoot | null {
 }
 
 /**
- * Returns the active element across all child windows
- * based on document focus. Falls back to the main
- * window if no window has focus.
+ * Returns the active element in the given document, including inside shadow roots.
+ * Without a document, uses the focused window or falls back to the main window.
  */
-export function getActiveElement(): Element | null {
-	let result = getActiveDocument().activeElement;
+export function getActiveElement(targetDocument = getActiveDocument()): Element | null {
+	let result = targetDocument.activeElement;
 
 	while (result?.shadowRoot) {
 		result = result.shadowRoot.activeElement;
@@ -920,16 +1168,28 @@ export function isActiveDocument(element: Element): boolean {
 
 /**
  * Returns the active document across main and child windows.
- * Prefers the window with focus, otherwise falls back to
- * the main windows document.
+ * Prefers the window with focus (including external components like browser views),
+ * otherwise falls back to the main windows document.
  */
 export function getActiveDocument(): Document {
 	if (getWindowsCount() <= 1) {
 		return mainWindow.document;
 	}
 
-	const documents = Array.from(getWindows()).map(({ window }) => window.document);
-	return documents.find(doc => doc.hasFocus()) ?? mainWindow.document;
+	const focusedWindows = Array.from(getWindows(), ({ window }) => window).filter(window => window.document.hasFocus());
+	if (focusedWindows.length) {
+		// A window can take focus without the window focused before it losing focus, such as a panel on macOS, so that
+		// both report focus. The one focused last is then the active one.
+		return (focusedWindows.find(window => window.vscodeWindowId === lastFocusedWindowId) ?? focusedWindows[0]).document;
+	}
+
+	// Check if an external component (like browser view) has focus
+	const externalWindow = getExternalFocusWindow();
+	if (externalWindow) {
+		return externalWindow.document;
+	}
+
+	return mainWindow.document;
 }
 
 /**
@@ -1010,62 +1270,62 @@ function createHeadElement<K extends keyof HTMLElementTagNameMap>(tagName: K, co
 }
 
 export function isHTMLElement(e: unknown): e is HTMLElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLElement || e instanceof getWindow(e as Node).HTMLElement;
 }
 
 export function isHTMLAnchorElement(e: unknown): e is HTMLAnchorElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLAnchorElement || e instanceof getWindow(e as Node).HTMLAnchorElement;
 }
 
 export function isHTMLSpanElement(e: unknown): e is HTMLSpanElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLSpanElement || e instanceof getWindow(e as Node).HTMLSpanElement;
 }
 
 export function isHTMLTextAreaElement(e: unknown): e is HTMLTextAreaElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLTextAreaElement || e instanceof getWindow(e as Node).HTMLTextAreaElement;
 }
 
 export function isHTMLInputElement(e: unknown): e is HTMLInputElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLInputElement || e instanceof getWindow(e as Node).HTMLInputElement;
 }
 
 export function isHTMLButtonElement(e: unknown): e is HTMLButtonElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLButtonElement || e instanceof getWindow(e as Node).HTMLButtonElement;
 }
 
 export function isHTMLDivElement(e: unknown): e is HTMLDivElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof HTMLDivElement || e instanceof getWindow(e as Node).HTMLDivElement;
 }
 
 export function isSVGElement(e: unknown): e is SVGElement {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof SVGElement || e instanceof getWindow(e as Node).SVGElement;
 }
 
 export function isMouseEvent(e: unknown): e is MouseEvent {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof MouseEvent || e instanceof getWindow(e as UIEvent).MouseEvent;
 }
 
 export function isKeyboardEvent(e: unknown): e is KeyboardEvent {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof KeyboardEvent || e instanceof getWindow(e as UIEvent).KeyboardEvent;
 }
 
 export function isPointerEvent(e: unknown): e is PointerEvent {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof PointerEvent || e instanceof getWindow(e as UIEvent).PointerEvent;
 }
 
 export function isDragEvent(e: unknown): e is DragEvent {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	return e instanceof DragEvent || e instanceof getWindow(e as UIEvent).DragEvent;
 }
 
@@ -1497,6 +1757,85 @@ export function windowOpenPopup(url: string): void {
 	);
 }
 
+let reservedExternalWindow: Window | undefined;
+
+function isUsable(candidate: Window | undefined): candidate is Window {
+	return !!candidate && !candidate.closed;
+}
+
+/**
+ * Opens a blank window now, for a later {@link windowOpenWithSuccess} to navigate.
+ *
+ * Browsers only allow `window.open` while a click's user activation is still live.
+ * Sign-in shows a dialog, activates an extension and fetches an authorization URL
+ * first, so by then the gesture has expired and the window is refused — fatal in an
+ * installed web app (PWA), where there is no tab to fall back to.
+ *
+ * Callers must consume or {@link releaseReservedWindowForExternalOpen} the
+ * reservation, or a blank window is left covering the app.
+ *
+ * @param targetWindow the window that was clicked; activation belongs to it.
+ * @param placeholder already-translated text, since `vs/base` cannot localize.
+ */
+export function reserveWindowForExternalOpen(targetWindow: Window = mainWindow, placeholder?: string): void {
+	if (isUsable(reservedExternalWindow)) {
+		return;
+	}
+
+	reservedExternalWindow = targetWindow.open() ?? undefined;
+	if (!isUsable(reservedExternalWindow)) {
+		reservedExternalWindow = undefined;
+		return;
+	}
+
+	if (placeholder) {
+		showMessageInWindow(reservedExternalWindow, placeholder);
+	}
+}
+
+/** Uses `textContent` so the message cannot inject markup. */
+function showMessageInWindow(target: Window, message: string): void {
+	try {
+		const doc = target.document;
+		doc.title = message; // otherwise announced as `about:blank`
+		doc.documentElement.style.cssText = 'color-scheme:light dark';
+		doc.body.style.cssText = 'margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:Canvas;color:CanvasText;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif';
+		doc.body.textContent = message;
+	} catch {
+		// the window may already have navigated
+	}
+}
+
+function takeReservedWindowForExternalOpen(): Window | undefined {
+	const reserved = reservedExternalWindow;
+	reservedExternalWindow = undefined;
+	return isUsable(reserved) ? reserved : undefined;
+}
+
+/**
+ * Closes an unused reservation.
+ *
+ * @param fallbackMessage shown if the window refuses to close — an in-app browser
+ * view on iOS may ignore `close()`, and a blank window covering the app is worse
+ * than the problem this solves.
+ */
+export function releaseReservedWindowForExternalOpen(fallbackMessage?: string): void {
+	const reserved = takeReservedWindowForExternalOpen();
+	if (!reserved) {
+		return;
+	}
+
+	try {
+		reserved.close();
+	} catch {
+		// the window may already have navigated
+	}
+
+	if (!reserved.closed && fallbackMessage) {
+		showMessageInWindow(reserved, fallbackMessage);
+	}
+}
+
 /**
  * Attempts to open a window and returns whether it succeeded. This technique is
  * not appropriate in certain contexts, like for example when the JS context is
@@ -1510,10 +1849,11 @@ export function windowOpenPopup(url: string): void {
  * @param url the url to open
  * @param noOpener whether or not to set the {@link window.opener} to null. You should leave the default
  * (true) unless you trust the url that is being opened.
+ * @param targetWindow the window to open from when no window was reserved.
  * @returns boolean indicating if the {@link window.open} call succeeded
  */
-export function windowOpenWithSuccess(url: string, noOpener = true): boolean {
-	const newTab = mainWindow.open();
+export function windowOpenWithSuccess(url: string, noOpener = true, targetWindow: Window = mainWindow): boolean {
+	const newTab = takeReservedWindowForExternalOpen() ?? targetWindow.open();
 	if (newTab) {
 		if (noOpener) {
 			// see `windowOpenNoOpener` for details on why this is important
@@ -1568,61 +1908,25 @@ export function triggerDownload(dataOrUri: Uint8Array | URI, name: string): void
 	setTimeout(() => anchor.remove());
 }
 
-export function triggerUpload(): Promise<FileList | undefined> {
-	return new Promise<FileList | undefined>(resolve => {
-
-		// In order to upload to the browser, create a
-		// input element of type `file` and click it
-		// to gather the selected files
-		const activeWindow = getActiveWindow();
-		const input = document.createElement('input');
-		activeWindow.document.body.appendChild(input);
-		input.type = 'file';
-		input.multiple = true;
-
-		// Resolve once the input event has fired once
-		event.Event.once(event.Event.fromDOMEventEmitter(input, 'input'))(() => {
-			resolve(input.files ?? undefined);
-		});
-
-		input.click();
-
-		// Ensure to remove the element from DOM eventually
-		setTimeout(() => input.remove());
-	});
-}
-
-export interface INotification extends IDisposable {
-	readonly onClick: event.Event<void>;
-}
-
-function sanitizeNotificationText(text: string): string {
-	return text.replace(/`/g, '\''); // convert backticks to single quotes
-}
-
-export async function triggerNotification(message: string, options?: { detail?: string; sticky?: boolean }): Promise<INotification | undefined> {
-	const permission = await Notification.requestPermission();
-	if (permission !== 'granted') {
-		return;
+export async function triggerUpload(accept?: string): Promise<FileList | undefined> {
+	const input = $<HTMLInputElement>('input', { type: 'file', multiple: true });
+	input.hidden = true;
+	if (accept) {
+		input.accept = accept;
 	}
+	getActiveWindow().document.body.appendChild(input);
+	const store = new DisposableStore();
+	store.add(toDisposable(() => input.remove()));
 
-	const disposables = new DisposableStore();
-
-	const notification = new Notification(sanitizeNotificationText(message), {
-		body: options?.detail ? sanitizeNotificationText(options.detail) : undefined,
-		requireInteraction: options?.sticky,
-	});
-
-	const onClick = new event.Emitter<void>();
-	disposables.add(addDisposableListener(notification, 'click', () => onClick.fire()));
-	disposables.add(addDisposableListener(notification, 'close', () => disposables.dispose()));
-
-	disposables.add(toDisposable(() => notification.close()));
-
-	return {
-		onClick: onClick.event,
-		dispose: () => disposables.dispose()
-	};
+	try {
+		return await new Promise<FileList | undefined>(resolve => {
+			store.add(addDisposableListener(input, 'change', () => resolve(input.files ?? undefined)));
+			store.add(addDisposableListener(input, 'cancel', () => resolve(undefined)));
+			input.click();
+		});
+	} finally {
+		store.dispose();
+	}
 }
 
 export enum DetectedFullscreenMode {
@@ -1698,12 +2002,19 @@ export interface IModifierKeyStatus {
 	metaKey: boolean;
 	lastKeyPressed?: ModifierKey;
 	lastKeyReleased?: ModifierKey;
+	/**
+	 * The keyboard event that caused the change. Only available while
+	 * listeners of {@link ModifierKeyEmitter} are notified.
+	 */
 	event?: KeyboardEvent;
 }
 
 export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 
-	private readonly _subscriptions = new DisposableStore();
+	// This emitter is a lazily created singleton (see `getInstance`) that is allowed
+	// to outlive the test that happens to create it first. `Emitter` itself is not
+	// tracked, so the store has to be marked to keep it out of leak detection.
+	private readonly _subscriptions = markAsSingleton(new DisposableStore());
 	private _keyStatus: IModifierKeyStatus;
 	private static instance: ModifierKeyEmitter | undefined;
 
@@ -1753,8 +2064,7 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 			this._keyStatus.shiftKey = e.shiftKey;
 
 			if (this._keyStatus.lastKeyPressed) {
-				this._keyStatus.event = e;
-				this.fire(this._keyStatus);
+				this.fireWithEvent(e);
 			}
 		}, true));
 
@@ -1785,8 +2095,7 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 			this._keyStatus.shiftKey = e.shiftKey;
 
 			if (this._keyStatus.lastKeyReleased) {
-				this._keyStatus.event = e;
-				this.fire(this._keyStatus);
+				this.fireWithEvent(e);
 			}
 		}, true));
 
@@ -1811,6 +2120,21 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 
 	get keyStatus(): IModifierKeyStatus {
 		return this._keyStatus;
+	}
+
+	/**
+	 * The keyboard event is only exposed while listeners are notified. Holding on to it
+	 * would retain its target and event path, e.g. the DOM of an editor that was detached
+	 * after the key press (#146841).
+	 */
+	private fireWithEvent(e: KeyboardEvent): void {
+		const keyStatus = this._keyStatus;
+		keyStatus.event = e;
+		try {
+			this.fire(keyStatus);
+		} finally {
+			keyStatus.event = undefined;
+		}
 	}
 
 	get isModifierPressed(): boolean {
@@ -1888,6 +2212,12 @@ export class DragAndDropObserver extends Disposable {
 		this.registerListeners();
 	}
 
+	/** Resets tracking when a nested drop target consumes the end of a drag. */
+	reset(): void {
+		this.counter = 0;
+		this.dragStartTime = 0;
+	}
+
 	private registerListeners(): void {
 		if (this.callbacks.onDragStart) {
 			this._register(addDisposableListener(this.element, EventType.DRAG_START, (e: DragEvent) => {
@@ -1925,19 +2255,152 @@ export class DragAndDropObserver extends Disposable {
 		}));
 
 		this._register(addDisposableListener(this.element, EventType.DRAG_END, (e: DragEvent) => {
-			this.counter = 0;
-			this.dragStartTime = 0;
-
+			this.reset();
 			this.callbacks.onDragEnd?.(e);
 		}));
 
 		this._register(addDisposableListener(this.element, EventType.DROP, (e: DragEvent) => {
-			this.counter = 0;
-			this.dragStartTime = 0;
-
+			this.reset();
 			this.callbacks.onDrop?.(e);
 		}));
 	}
+}
+
+/**
+ * A wrapper around `ResizeObserver` that is disposable.
+ *
+ * Behavior is intentionally identical to using `new ResizeObserver(callback)`
+ * directly: the user-supplied callback runs synchronously inside the
+ * browser's resize-observation phase, with the entries the browser delivered.
+ * The wrapper adds three things on top:
+ *
+ * 1. Lifetime management: `dispose()` disconnects the underlying observer.
+ * 2. Auxiliary-window support: pass `targetWindow` so the observer is
+ *    constructed in the realm of the element being observed.
+ * 3. Context for the
+ *    `ResizeObserver loop completed with undelivered notifications` warning:
+ *    each instance carries a stable `name`, and just before invoking the user
+ *    callback we add that name to a bounded, per-window set that is cleared
+ *    at the next animation frame. The warning is delivered as a stackless
+ *    `ErrorEvent` on `window` after callbacks run, so error telemetry can
+ *    include the wrapped observers that recently ran in that window (see
+ *    {@link getRecentDisposableResizeObserverContextForLoopError}). This is
+ *    delivery context, not causal attribution: the browser does not expose
+ *    which observer or skipped target caused the warning.
+ *
+ * @param name Stable identifier used in loop-warning context. Prefer one that
+ * survives minification and refactors (e.g. the consumer class + purpose)
+ * since callstacks change across releases.
+ * @param callback Invoked synchronously when the browser delivers resize
+ * notifications, with the same entries the native `ResizeObserver` would
+ * have delivered.
+ * @param targetWindow The window whose `ResizeObserver` constructor should
+ * be used. Defaults to `mainWindow`. Pass the containing window when
+ * creating an observer for elements that live in an auxiliary window.
+ * @param options Optional configuration. `resizeObserverCtor` is a test
+ * seam that defaults to `targetWindow.ResizeObserver`.
+ */
+export class DisposableResizeObserver extends Disposable {
+
+	private readonly observer: ResizeObserver;
+	readonly name: string;
+
+	constructor(
+		name: string,
+		callback: ResizeObserverCallback,
+		targetWindow: CodeWindow = mainWindow,
+		options?: { resizeObserverCtor?: typeof ResizeObserver },
+	) {
+		super();
+		this.name = name;
+		const ctor = options?.resizeObserverCtor ?? targetWindow.ResizeObserver;
+		this.observer = new ctor((entries: ResizeObserverEntry[], observer) => {
+			recordDisposableResizeObserverInvocation(targetWindow, this.name);
+			try {
+				callback(entries, observer);
+			} catch (e) {
+				onUnexpectedError(e);
+			}
+		});
+		this._register(toDisposable(() => this.observer.disconnect()));
+	}
+
+	observe(target: Element, options?: ResizeObserverOptions): IDisposable {
+		this.observer.observe(target, options);
+		return toDisposable(() => this.observer.unobserve(target));
+	}
+}
+
+/**
+ * Keep the context bounded so a large delivery phase cannot create an
+ * unbounded telemetry value. Names are static component identifiers, and are
+ * sorted when read so equivalent phases share a stable bucket.
+ */
+const maxRecentDisposableResizeObservers = 8;
+
+/**
+ * Wrapped observers that ran recently in one window. This is deliberately
+ * scoped by window because auxiliary windows have independent documents and
+ * resize-observation delivery loops.
+ */
+interface IRecentDisposableResizeObserverContext {
+	readonly names: Set<string>;
+	overflow: boolean;
+}
+
+const recentDisposableResizeObserverContexts = new WeakMap<CodeWindow, IRecentDisposableResizeObserverContext>();
+
+function recordDisposableResizeObserverInvocation(targetWindow: CodeWindow, name: string): void {
+	let context = recentDisposableResizeObserverContexts.get(targetWindow);
+	if (!context) {
+		context = { names: new Set(), overflow: false };
+		recentDisposableResizeObserverContexts.set(targetWindow, context);
+
+		// ResizeObserver callbacks and the synthetic loop error are delivered
+		// after requestAnimationFrame callbacks in the rendering update. A
+		// request made here therefore clears this context at the next frame,
+		// after telemetry has observed any warning from the current update.
+		targetWindow.requestAnimationFrame(() => recentDisposableResizeObserverContexts.delete(targetWindow));
+	}
+
+	if (context.names.has(name)) {
+		return;
+	}
+	if (context.names.size < maxRecentDisposableResizeObservers) {
+		context.names.add(name);
+	} else {
+		context.overflow = true;
+		const largestName = Array.from(context.names).sort().at(-1)!;
+		if (name < largestName) {
+			context.names.delete(largestName);
+			context.names.add(name);
+		}
+	}
+}
+
+/**
+ * If `message` looks like the ResizeObserver loop warning, return a stable
+ * context string containing the wrapped observers that ran recently in
+ * `targetWindow`. The names are delivery context only; the browser does not
+ * expose the observer or skipped target that caused the warning. Returns
+ * `undefined` for unrelated messages or when no wrapped observer has fired.
+ */
+export function getRecentDisposableResizeObserverContextForLoopError(
+	message: string | undefined | null,
+	targetWindow: CodeWindow = mainWindow,
+): string | undefined {
+	if (typeof message !== 'string' || !message.includes('ResizeObserver loop')) {
+		return undefined;
+	}
+	const context = recentDisposableResizeObserverContexts.get(targetWindow);
+	if (!context) {
+		return undefined;
+	}
+	const names = Array.from(context.names).sort();
+	if (context.overflow) {
+		names.push('<overflow>');
+	}
+	return `[ResizeObserverLoopContext(${names.join(',')})] ${message}`;
 }
 
 type HTMLElementAttributeKeys<T> = Partial<{ [K in keyof T]: T[K] extends Function ? never : T[K] extends object ? HTMLElementAttributeKeys<T[K]> : T[K] }>;
@@ -2631,3 +3094,33 @@ function setOrRemoveAttribute(element: HTMLOrSVGElement, key: string, value: unk
 type ElementAttributeKeys<T> = Partial<{
 	[K in keyof T]: T[K] extends Function ? never : T[K] extends object ? ElementAttributeKeys<T[K]> : Value<number | T[K] | undefined | null>;
 }>;
+
+/**
+ * A custom element that fires callbacks when connected to or disconnected from the DOM.
+ * Useful for tracking whether a template or component is currently mounted, especially
+ * with iframes/webviews that are sensitive to movement.
+ *
+ * @example
+ * ```ts
+ * const observer = document.createElement('connection-observer') as ConnectionObserverElement;
+ * observer.onDidConnect = () => console.log('mounted');
+ * observer.onDidDisconnect = () => console.log('unmounted');
+ * container.appendChild(observer);
+ * ```
+ */
+export class ConnectionObserverElement extends HTMLElement {
+	public onDidConnect?: () => void;
+	public onDidDisconnect?: () => void;
+
+	disconnectedCallback() {
+		this.onDidDisconnect?.();
+	}
+
+	connectedCallback() {
+		this.onDidConnect?.();
+	}
+}
+
+if (!customElements.get('connection-observer')) {
+	customElements.define('connection-observer', ConnectionObserverElement);
+}

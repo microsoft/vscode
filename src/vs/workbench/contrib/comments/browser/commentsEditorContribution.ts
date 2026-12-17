@@ -27,7 +27,7 @@ import { CommentCommandId } from '../common/commentCommandIds.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { CommentsInputContentProvider } from './commentsInputContentProvider.js';
 import { AccessibleViewProviderId } from '../../../../platform/accessibility/browser/accessibleView.js';
-import { CommentWidgetFocus } from './commentThreadZoneWidget.js';
+import { CommentWidgetFocus } from './commentThreadEditorWidget.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { CommentThread, CommentThreadCollapsibleState, CommentThreadState } from '../../../../editor/common/languages.js';
 
@@ -235,6 +235,11 @@ registerAction2(class extends Action2 {
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CommentContextKeys.WorkspaceHasCommenting
+			}, {
+				id: MenuId.CommentGlyphContext,
+				when: CommentContextKeys.WorkspaceHasCommenting,
+				group: 'inline',
+				order: 3
 			}]
 		});
 	}
@@ -354,6 +359,11 @@ registerAction2(class extends Action2 {
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CommentContextKeys.WorkspaceHasCommenting
+			}, {
+				id: MenuId.CommentGlyphContext,
+				when: CommentContextKeys.WorkspaceHasCommenting,
+				group: 'inline',
+				order: 1
 			}]
 		});
 	}
@@ -378,6 +388,11 @@ registerAction2(class extends Action2 {
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CommentContextKeys.WorkspaceHasCommenting
+			}, {
+				id: MenuId.CommentGlyphContext,
+				when: CommentContextKeys.WorkspaceHasCommenting,
+				group: 'inline',
+				order: 2
 			}]
 		});
 	}
@@ -435,6 +450,8 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	handler: async (accessor, args) => {
 		const activeCodeEditor = accessor.get(ICodeEditorService).getFocusedCodeEditor();
 		const keybindingService = accessor.get(IKeybindingService);
+		const notificationService = accessor.get(INotificationService);
+		const commentService = accessor.get(ICommentService);
 		// Unfortunate, but collapsing the comment thread might cause a dialog to show
 		// If we don't wait for the key up here, then the dialog will consume it and immediately close
 		await keybindingService.enableKeybindingHoldMode(CommentCommandId.Hide);
@@ -445,8 +462,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 			if (!controller) {
 				return;
 			}
-			const notificationService = accessor.get(INotificationService);
-			const commentService = accessor.get(ICommentService);
+
 			let error = false;
 			try {
 				const activeComment = commentService.lastActiveCommentcontroller?.activeComment;
@@ -460,6 +476,27 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 			}
 			if (error) {
 				notificationService.error(nls.localize('comments.focusCommand.error', "The cursor must be on a line with a comment to focus the comment"));
+			}
+		}
+	}
+});
+
+KeybindingsRegistry.registerCommandAndKeybindingRule({
+	id: CommentCommandId.CollapseVisible,
+	weight: KeybindingWeight.EditorContrib,
+	primary: KeyMod.CtrlCmd | KeyCode.Escape,
+	win: { primary: KeyMod.Alt | KeyCode.Backspace },
+	when: ContextKeyExpr.and(EditorContextKeys.focus, CommentContextKeys.commentWidgetVisible),
+	handler: async (accessor, args) => {
+		const activeCodeEditor = accessor.get(ICodeEditorService).getFocusedCodeEditor();
+		const keybindingService = accessor.get(IKeybindingService);
+		// Unfortunate, but collapsing the comment thread might cause a dialog to show
+		// If we don't wait for the key up here, then the dialog will consume it and immediately close
+		await keybindingService.enableKeybindingHoldMode(CommentCommandId.CollapseVisible);
+		if (activeCodeEditor) {
+			const controller = CommentController.get(activeCodeEditor);
+			if (controller) {
+				await controller.collapseVisibleComments();
 			}
 		}
 	}

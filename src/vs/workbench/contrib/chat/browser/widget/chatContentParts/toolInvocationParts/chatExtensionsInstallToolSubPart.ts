@@ -18,7 +18,7 @@ import { CancelChatActionId } from '../../../actions/chatExecuteActions.js';
 import { AcceptToolConfirmationActionId } from '../../../actions/chatToolActions.js';
 import { IChatWidgetService } from '../../../chat.js';
 import { ChatConfirmationWidget, IChatConfirmationButton } from '../chatConfirmationWidget.js';
-import { IChatContentPartRenderContext } from '../chatContentParts.js';
+import { focusChatInput, IChatContentPartRenderContext } from '../chatContentParts.js';
 import { ChatExtensionsContentPart } from '../chatExtensionsContentPart.js';
 import { BaseChatToolInvocationSubPart } from './chatToolInvocationSubPart.js';
 
@@ -52,7 +52,6 @@ export class ExtensionsInstallConfirmationWidgetSubPart extends BaseChatToolInvo
 		const extensionsContent = toolInvocation.toolSpecificData;
 		this.domNode = dom.$('');
 		const chatExtensionsContentPart = this._register(instantiationService.createInstance(ChatExtensionsContentPart, extensionsContent));
-		this._register(chatExtensionsContentPart.onDidChangeHeight(() => this._onDidChangeHeight.fire()));
 		dom.append(this.domNode, chatExtensionsContentPart.domNode);
 
 		const state = toolInvocation.state.get();
@@ -74,7 +73,7 @@ export class ExtensionsInstallConfirmationWidgetSubPart extends BaseChatToolInvo
 				},
 				{
 					label: cancelLabel,
-					data: { type: ToolConfirmKind.Denied },
+					data: { type: ToolConfirmKind.Denied, source: 'user' },
 					isSecondary: true,
 					tooltip: cancelTooltip
 				}
@@ -90,11 +89,13 @@ export class ExtensionsInstallConfirmationWidgetSubPart extends BaseChatToolInvo
 				}
 			));
 			this._confirmWidget = confirmWidget;
-			this._register(confirmWidget.onDidChangeHeight(() => this._onDidChangeHeight.fire()));
+			this.primaryAction = () => confirmWidget.runPrimaryAction();
 			dom.append(this.domNode, confirmWidget.domNode);
-			this._register(confirmWidget.onDidClick(button => {
+			this._register(confirmWidget.onDidClick(({ button, isTouchClick }) => {
 				IChatToolInvocation.confirmWith(toolInvocation, button.data);
-				chatWidgetService.getWidgetBySessionResource(context.element.sessionResource)?.focusInput();
+				if (!isTouchClick) {
+					focusChatInput(context, chatWidgetService);
+				}
 			}));
 			const hasToolConfirmationKey = ChatContextKeys.Editing.hasToolConfirmation.bindTo(contextKeyService);
 			hasToolConfirmationKey.set(true);

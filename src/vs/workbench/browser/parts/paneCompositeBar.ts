@@ -6,12 +6,13 @@
 import { localize } from '../../../nls.js';
 import { ActionsOrientation } from '../../../base/browser/ui/actionbar/actionbar.js';
 import { IActivityService } from '../../services/activity/common/activity.js';
-import { IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, LayoutSettings, Parts } from '../../services/layout/browser/layoutService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
-import { IDisposable, DisposableStore, Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
+import { IDisposable, DisposableStore, Disposable, DisposableMap, combinedDisposable } from '../../../base/common/lifecycle.js';
 import { IColorTheme } from '../../../platform/theme/common/themeService.js';
 import { CompositeBar, ICompositeBarItem, CompositeDragAndDrop } from './compositeBar.js';
 import { Dimension, isMouseEvent } from '../../../base/browser/dom.js';
+import { mainWindow } from '../../../base/browser/window.js';
 import { createCSSRule } from '../../../base/browser/domStylesheets.js';
 import { asCSSUrl } from '../../../base/browser/cssValue.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
@@ -31,6 +32,9 @@ import { GestureEvent } from '../../../base/browser/touch.js';
 import { IPaneCompositePart } from './paneCompositePart.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IViewsService } from '../../services/views/common/viewsService.js';
+import { RunOnceScheduler } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
+import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 
 interface IPlaceholderViewContainer {
 	readonly id: string;
@@ -69,6 +73,10 @@ interface ICachedViewContainer {
 
 export interface IPaneCompositeBarOptions {
 	readonly partContainerClass: string;
+	/**
+	 * The key that stores the pinned view containers of the bar for the profile, or for the workspace while the window has its own
+	 * (see {@link setWindowPinnedViewContainers}). Bars of the same part share it.
+	 */
 	readonly pinnedViewContainersKey: string;
 	readonly placeholderViewContainersKey: string;
 	readonly viewContainersWorkspaceStateKey: string;
@@ -82,21 +90,67 @@ export interface IPaneCompositeBarOptions {
 	readonly preventLoopNavigation?: boolean;
 	readonly activityHoverOptions: IActivityHoverOptions;
 	readonly fillExtraContextMenuActions: (actions: IAction[], e?: MouseEvent | GestureEvent) => void;
+	readonly transformContextMenuActionsForComposite?: (actions: IAction[], compositeId: string) => IAction[];
 	readonly colors: (theme: IColorTheme) => ICompositeBarColors;
+}
+
+/**
+ * Returns the stored pinned view containers of the bars that store them under a key: those of the window while it has its own,
+ * which it keeps for its workspace, and else those of the profile, which the windows of the profile share.
+ */
+function getStoredPinnedViewContainersValue(storageService: IStorageService, key: string): string {
+	return storageService.get(key, StorageScope.WORKSPACE) ?? storageService.get(key, StorageScope.PROFILE, '[]');
+}
+
+/**
+ * Returns the view containers of the bars that store their pinned view containers under a key, in their order, with whether they are pinned.
+ */
+export function getPinnedViewContainers(storageService: IStorageService, key: string): IPinnedViewContainerState[] {
+	const pinnedViewContainers: IPinnedViewContainer[] = JSON.parse(getStoredPinnedViewContainersValue(storageService, key));
+	return pinnedViewContainers.map(({ id, pinned, order }) => order === undefined ? { id, pinned } : { id, pinned, order });
+}
+
+/**
+ * Returns an event that fires when the pinned view containers of the bars that store them under a key change: those of the window or
+ * those of the profile, in this or in another window.
+ */
+export function onDidChangePinnedViewContainers(storageService: IStorageService, key: string, disposables: DisposableStore): Event<void> {
+	return Event.any(
+		Event.signal(storageService.onDidChangeValue(StorageScope.PROFILE, key, disposables)),
+		Event.signal(storageService.onDidChangeValue(StorageScope.WORKSPACE, key, disposables)),
+	);
+}
+
+/**
+ * Gives the window its own pinned view containers for the bars that store theirs under a key, or with `undefined`, makes them share
+ * those of the profile again. The bars follow, as they follow each change of the stored value.
+ */
+export function setWindowPinnedViewContainers(storageService: IStorageService, key: string, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+	if (!pinnedViewContainers) {
+		storageService.remove(key, StorageScope.WORKSPACE);
+		return;
+	}
+
+	// Keeps what the stored value knows about the visibility of the view containers, as the bars do when they store it
+	const stored: IPinnedViewContainer[] = JSON.parse(getStoredPinnedViewContainersValue(storageService, key));
+	const value: IPinnedViewContainer[] = pinnedViewContainers.map(({ id, pinned, order }) => ({ id, pinned, visible: Boolean(stored.find(viewContainer => viewContainer.id === id)?.visible), order }));
+	storageService.store(key, JSON.stringify(value), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 }
 
 export class PaneCompositeBar extends Disposable {
 
 	private readonly viewContainerDisposables = this._register(new DisposableMap<string, IDisposable>());
-	private readonly location: ViewContainerLocation;
 
 	private readonly compositeBar: CompositeBar;
 	readonly dndHandler: ICompositeDragAndDrop;
-	private readonly compositeActions = new Map<string, { activityAction: ViewContainerActivityAction; pinnedAction: ToggleCompositePinnedAction; badgeAction: ToggleCompositeBadgeAction }>();
+	private readonly compositeActions = this._register(new DisposableMap<string, { activityAction: ViewContainerActivityAction; pinnedAction: ToggleCompositePinnedAction; badgeAction: ToggleCompositeBadgeAction; dispose: () => void }>());
 
 	private hasExtensionsRegistered: boolean = false;
+	private dimension: Dimension | undefined;
+	private needsSizeRecompute = false;
 
 	constructor(
+		private readonly location: ViewContainerLocation,
 		protected readonly options: IPaneCompositeBarOptions,
 		protected readonly part: Parts,
 		private readonly paneCompositePart: IPaneCompositePart,
@@ -108,12 +162,9 @@ export class PaneCompositeBar extends Disposable {
 		@IContextKeyService protected readonly contextKeyService: IContextKeyService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IWorkbenchLayoutService protected readonly layoutService: IWorkbenchLayoutService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
-
-		this.location = paneCompositePart.partId === Parts.PANEL_PART
-			? ViewContainerLocation.Panel : paneCompositePart.partId === Parts.AUXILIARYBAR_PART
-				? ViewContainerLocation.AuxiliaryBar : ViewContainerLocation.Sidebar;
 
 		this.dndHandler = new CompositeDragAndDrop(this.viewDescriptorService, this.location, this.options.orientation,
 			async (id: string, focus?: boolean) => { return await this.paneCompositePart.openPaneComposite(id, focus) ?? null; },
@@ -132,6 +183,19 @@ export class PaneCompositeBar extends Disposable {
 		this.compositeBar = this.createCompositeBar(cachedItems);
 		this.onDidRegisterViewContainers(this.getViewContainers());
 		this.registerListeners();
+
+		if (this.options.recomputeSizes) {
+			// Measure after the Modern UI contribution has applied the new tab geometry.
+			const recomputeSizes = this._register(new RunOnceScheduler(() => {
+				this.needsSizeRecompute = true;
+				this.recomputeSizesIfVisible();
+			}, 0));
+			this._register(configurationService.onDidChangeConfiguration(e => {
+				if (e.affectsConfiguration(LayoutSettings.MODERN_UI) || e.affectsConfiguration(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE)) {
+					recomputeSizes.schedule();
+				}
+			}));
+		}
 	}
 
 	private createCompositeBar(cachedItems: ICompositeBarItem[]) {
@@ -149,7 +213,10 @@ export class PaneCompositeBar extends Disposable {
 			getCompositeBadgeAction: compositeId => this.getCompositeActions(compositeId).badgeAction,
 			getOnCompositeClickAction: compositeId => this.getCompositeActions(compositeId).activityAction,
 			fillExtraContextMenuActions: (actions, e) => this.options.fillExtraContextMenuActions(actions, e),
-			getContextMenuActionsForComposite: compositeId => this.getContextMenuActionsForComposite(compositeId),
+			getContextMenuActionsForComposite: compositeId => {
+				const actions = this.getContextMenuActionsForComposite(compositeId);
+				return this.options.transformContextMenuActionsForComposite?.(actions, compositeId) ?? actions;
+			},
 			getDefaultCompositeId: () => this.viewDescriptorService.getDefaultViewContainer(this.location)?.id,
 			dndHandler: this.dndHandler,
 			compositeSize: this.options.compositeSize,
@@ -229,6 +296,11 @@ export class PaneCompositeBar extends Disposable {
 		this._register(this.paneCompositePart.onDidPaneCompositeOpen(e => this.onDidChangeViewContainerVisibility(e.getId(), true)));
 		this._register(this.paneCompositePart.onDidPaneCompositeClose(e => this.onDidChangeViewContainerVisibility(e.getId(), false)));
 
+		// Pinned view containers changed by another window, or the window got or gave up its own. Also followed before extensions
+		// are registered, so that the bar never saves the pinned view containers it read before
+		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.options.pinnedViewContainersKey, this._store)(() => this.updateCompositeBarItemsFromStorage(false)));
+		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, this.options.pinnedViewContainersKey, this._store)(() => this.onDidChangeWindowPinnedViewContainers()));
+
 		// Extension registration
 		this.extensionService.whenInstalledExtensionsRegistered().then(() => {
 			if (this._store.isDisposed) {
@@ -239,8 +311,18 @@ export class PaneCompositeBar extends Disposable {
 				this.updateCompositeBarItemsFromStorage(true);
 				this.saveCachedViewContainers();
 			}));
-			this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.options.pinnedViewContainersKey, this._store)(() => this.updateCompositeBarItemsFromStorage(false)));
 		});
+	}
+
+	private onDidChangeWindowPinnedViewContainers(): void {
+		this.updateCompositeBarItemsFromStorage(false);
+
+		// The bar stores the registered view containers that it shows and the pinned view containers that the window got do not have, so
+		// that what is stored is what the bar shows. Also when it showed them before, as the window gets the pinned view containers of the
+		// profile that another window stored without them. It does not for those of the profile, which such a window can store
+		if (this.hasExtensionsRegistered && this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+			this.saveCachedViewContainers();
+		}
 	}
 
 	private onDidChangeViewContainers(added: readonly { container: ViewContainer; location: ViewContainerLocation }[], removed: readonly { container: ViewContainer; location: ViewContainerLocation }[]) {
@@ -314,22 +396,25 @@ export class PaneCompositeBar extends Disposable {
 		let compositeActions = this.compositeActions.get(compositeId);
 		if (!compositeActions) {
 			const viewContainer = this.getViewContainer(compositeId);
+			let activityAction: ViewContainerActivityAction;
+			let pinnedAction: ToggleCompositePinnedAction;
+			let badgeAction: ToggleCompositeBadgeAction;
 			if (viewContainer) {
 				const viewContainerModel = this.viewDescriptorService.getViewContainerModel(viewContainer);
-				compositeActions = {
-					activityAction: this._register(this.instantiationService.createInstance(ViewContainerActivityAction, this.toCompositeBarActionItemFrom(viewContainerModel), this.part, this.paneCompositePart)),
-					pinnedAction: this._register(new ToggleCompositePinnedAction(this.toCompositeBarActionItemFrom(viewContainerModel), this.compositeBar)),
-					badgeAction: this._register(new ToggleCompositeBadgeAction(this.toCompositeBarActionItemFrom(viewContainerModel), this.compositeBar))
-				};
+				const actionItem = this.toCompositeBarActionItemFrom(viewContainerModel);
+				activityAction = this.instantiationService.createInstance(ViewContainerActivityAction, actionItem, this.part, this.paneCompositePart);
+				pinnedAction = new ToggleCompositePinnedAction(actionItem, this.compositeBar);
+				badgeAction = new ToggleCompositeBadgeAction(actionItem, this.compositeBar);
 			} else {
 				const cachedComposite = this.cachedViewContainers.filter(c => c.id === compositeId)[0];
-				compositeActions = {
-					activityAction: this._register(this.instantiationService.createInstance(PlaceHolderViewContainerActivityAction, this.toCompositeBarActionItem(compositeId, cachedComposite?.name ?? compositeId, cachedComposite?.icon, undefined), this.part, this.paneCompositePart)),
-					pinnedAction: this._register(new PlaceHolderToggleCompositePinnedAction(compositeId, this.compositeBar)),
-					badgeAction: this._register(new PlaceHolderToggleCompositeBadgeAction(compositeId, this.compositeBar))
-				};
+				const actionItem = this.toCompositeBarActionItem(compositeId, cachedComposite?.name ?? compositeId, cachedComposite?.icon, undefined);
+				activityAction = this.instantiationService.createInstance(PlaceHolderViewContainerActivityAction, actionItem, this.part, this.paneCompositePart);
+				pinnedAction = new PlaceHolderToggleCompositePinnedAction(compositeId, this.compositeBar);
+				badgeAction = new PlaceHolderToggleCompositeBadgeAction(compositeId, this.compositeBar);
 			}
 
+			const disposable = combinedDisposable(activityAction, pinnedAction, badgeAction);
+			compositeActions = { activityAction, pinnedAction, badgeAction, dispose: () => disposable.dispose() };
 			this.compositeActions.set(compositeId, compositeActions);
 		}
 
@@ -403,9 +488,9 @@ export class PaneCompositeBar extends Disposable {
 				classNames = [iconId, 'uri-icon'];
 				createCSSRule(iconClass, `
 				mask: ${cssUrl} no-repeat 50% 50%;
-				mask-size: ${this.options.iconSize}px;
+				mask-size: var(--activity-bar-icon-size, ${this.options.iconSize}px);
 				-webkit-mask: ${cssUrl} no-repeat 50% 50%;
-				-webkit-mask-size: ${this.options.iconSize}px;
+				-webkit-mask-size: var(--activity-bar-icon-size, ${this.options.iconSize}px);
 				mask-origin: padding;
 				-webkit-mask-origin: padding;
 			`);
@@ -471,9 +556,7 @@ export class PaneCompositeBar extends Disposable {
 
 		const compositeActions = this.compositeActions.get(compositeId);
 		if (compositeActions) {
-			compositeActions.activityAction.dispose();
-			compositeActions.pinnedAction.dispose();
-			this.compositeActions.delete(compositeId);
+			this.compositeActions.deleteAndDispose(compositeId);
 		}
 	}
 
@@ -482,9 +565,7 @@ export class PaneCompositeBar extends Disposable {
 
 		const compositeActions = this.compositeActions.get(compositeId);
 		if (compositeActions) {
-			compositeActions.activityAction.dispose();
-			compositeActions.pinnedAction.dispose();
-			this.compositeActions.delete(compositeId);
+			this.compositeActions.deleteAndDispose(compositeId);
 		}
 	}
 
@@ -516,7 +597,16 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	layout(width: number, height: number): void {
-		this.compositeBar.layout(new Dimension(width, height));
+		this.dimension = new Dimension(width, height);
+		this.compositeBar.layout(this.dimension);
+		this.recomputeSizesIfVisible();
+	}
+
+	private recomputeSizesIfVisible(): void {
+		if (this.needsSizeRecompute && this.dimension && this.dimension.width > 0 && this.dimension.height > 0 && this.layoutService.isVisible(this.part, mainWindow)) {
+			this.needsSizeRecompute = false;
+			this.compositeBar.recomputeSizes();
+		}
 	}
 
 	private getViewContainer(id: string): ViewContainer | undefined {
@@ -546,7 +636,10 @@ export class PaneCompositeBar extends Disposable {
 				name: cachedViewContainer.name,
 				order: cachedViewContainer.order,
 				pinned: cachedViewContainer.pinned,
-				visible: cachedViewContainer.visible && !!this.getViewContainer(cachedViewContainer.id),
+				// Until extensions are registered, the bar shows the view containers of extensions from the cache
+				visible: this.hasExtensionsRegistered
+					? cachedViewContainer.visible && !!this.getViewContainer(cachedViewContainer.id)
+					: !this.shouldBeHidden(cachedViewContainer.id, cachedViewContainer),
 			});
 		}
 
@@ -588,6 +681,11 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private saveCachedViewContainers(): void {
+		// The stored value can change before the bar learns about it. For example, storage applies all changes of another
+		// window before it reports them, so a view container that moved here is reported before the pinned view containers
+		// that the other window saved with it. The stored value wins, as for a change of the bar
+		this.updateCompositeBarItemsFromStorage(false);
+
 		const state: ICachedViewContainer[] = [];
 
 		const compositeItems = this.compositeBar.getCompositeBarItems();
@@ -610,7 +708,13 @@ export class PaneCompositeBar extends Disposable {
 					isBuiltin: !viewContainer.extensionId
 				});
 			} else {
-				state.push({ id: compositeItem.id, name: compositeItem.name, pinned: compositeItem.pinned, order: compositeItem.order, visible: false, isBuiltin: false });
+				// Until extensions are registered, a view container of an extension keeps what the cache knows about it.
+				// Otherwise the bar would hide it when it reads the saved state again, for example after another window
+				// changed the pinned view containers
+				const cachedViewContainer = this.hasExtensionsRegistered ? undefined : this.cachedViewContainers.find(({ id }) => id === compositeItem.id);
+				state.push(cachedViewContainer
+					? { ...cachedViewContainer, pinned: compositeItem.pinned, order: compositeItem.order }
+					: { id: compositeItem.id, name: compositeItem.name, pinned: compositeItem.pinned, order: compositeItem.order, visible: false, isBuiltin: false });
 			}
 		}
 
@@ -695,11 +799,16 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private getStoredPinnedViewContainersValue(): string {
-		return this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.PROFILE, '[]');
+		return getStoredPinnedViewContainersValue(this.storageService, this.options.pinnedViewContainersKey);
 	}
 
 	private setStoredPinnedViewContainersValue(value: string): void {
-		this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.PROFILE, StorageTarget.USER);
+		if (this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+			// The window has its own pinned view containers, which it does not share with the other windows of the profile
+			this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.store(this.options.pinnedViewContainersKey, value, StorageScope.PROFILE, StorageTarget.USER);
+		}
 	}
 
 	private getPlaceholderViewContainers(): IPlaceholderViewContainer[] {

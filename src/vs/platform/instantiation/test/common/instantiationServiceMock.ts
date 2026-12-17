@@ -23,11 +23,13 @@ export class TestInstantiationService extends InstantiationService implements ID
 	private readonly _classStubs: Map<Function, any> = new Map();
 	private readonly _parentTestService: TestInstantiationService | undefined;
 
-	constructor(private _serviceCollection: ServiceCollection = new ServiceCollection(), strict: boolean = false, parent?: TestInstantiationService, private _properDispose?: boolean) {
+	constructor(private _serviceCollection: ServiceCollection = new ServiceCollection(), strict: boolean = false, parent?: InstantiationService, private _properDispose?: boolean) {
 		super(_serviceCollection, strict, parent);
 
 		this._servciesMap = new Map<ServiceIdentifier<any>, any>();
-		this._parentTestService = parent;
+		if (parent instanceof TestInstantiationService) {
+			this._parentTestService = parent;
+		}
 	}
 
 	public get<T>(service: ServiceIdentifier<T>): T {
@@ -120,10 +122,10 @@ export class TestInstantiationService extends InstantiationService implements ID
 	private _getOrCreateService<T>(serviceMock: IServiceMock<T>, opts: SinonOptions, reset?: boolean): any {
 		const service: any = this._serviceCollection.get(serviceMock.id);
 		if (!reset && service) {
-			if (opts.mock && service['sinonOptions'] && !!service['sinonOptions'].mock) {
+			if (opts.mock && service.sinonOptions && !!service.sinonOptions.mock) {
 				return service;
 			}
-			if (opts.stub && service['sinonOptions'] && !!service['sinonOptions'].stub) {
+			if (opts.stub && service.sinonOptions && !!service.sinonOptions.stub) {
 				return service;
 			}
 		}
@@ -133,7 +135,7 @@ export class TestInstantiationService extends InstantiationService implements ID
 	private _createService(serviceMock: IServiceMock<any>, opts: SinonOptions): any {
 		serviceMock.service = serviceMock.service ? serviceMock.service : this._servciesMap.get(serviceMock.id);
 		const service = opts.mock ? sinon.mock(serviceMock.service) : this._createStub(serviceMock.service);
-		service['sinonOptions'] = opts;
+		service.sinonOptions = opts;
 		return service;
 	}
 

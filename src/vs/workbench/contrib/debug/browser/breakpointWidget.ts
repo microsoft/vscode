@@ -97,6 +97,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 	private context: Context;
 	private heightInPx: number | undefined;
 	private triggeredByBreakpointInput: IBreakpoint | undefined;
+	private availableBreakpoints: IBreakpoint[] = [];
 
 	constructor(editor: ICodeEditor, private lineNumber: number, private column: number | undefined, context: Context | undefined,
 		@IContextViewService private readonly contextViewService: IContextViewService,
@@ -139,6 +140,10 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		this.store.add(this.debugService.getModel().onDidChangeBreakpoints(e => {
 			if (this.breakpoint && e && e.removed && e.removed.indexOf(this.breakpoint) >= 0) {
 				this.dispose();
+			}
+			// Update the breakpoint list when in trigger point context
+			if (this.context === Context.TRIGGER_POINT && this.selectBreakpointBox) {
+				this.updateTriggerBreakpointList();
 			}
 		}));
 		this.store.add(this.codeEditorService.registerDecorationType('breakpoint-widget', DECORATION_KEY, {}));
@@ -213,6 +218,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 			{ text: nls.localize('triggeredBy', "Wait for Breakpoint") },
 		] satisfies ISelectOptionItem[], this.context, this.contextViewService, defaultSelectBoxStyles, { ariaLabel: nls.localize('breakpointType', 'Breakpoint Type'), useCustomDrawn: !hasNativeContextMenu(this._configurationService) }));
 		this.selectContainer = $('.breakpoint-select-container');
+		this.registerEscapeToClose(this.selectContainer);
 		selectBox.render(dom.append(container, this.selectContainer));
 		this.store.add(selectBox.onDidSelect(e => {
 			this.rememberInput();
@@ -239,6 +245,22 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		setTimeout(() => this.focusInput(), 150);
 	}
 
+	/**
+	 * The Escape editor command only fires while a text input has focus, so select boxes in the
+	 * widget need their own handler, otherwise the widget cannot be cancelled once they are focused.
+	*/
+	private registerEscapeToClose(element: HTMLElement): void {
+		this.store.add(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Escape)) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.close(false);
+			}
+		}));
+	}
+
+
 	private createModesInput(container: HTMLElement) {
 		const modes = this.debugService.getModel().getBreakpointModes('source');
 		if (modes.length <= 1) {
@@ -261,6 +283,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		}));
 
 		const modeWrapper = $('.select-mode-container');
+		this.registerEscapeToClose(modeWrapper);
 		const selectionWrapper = $('.select-box-container');
 		dom.append(modeWrapper, selectionWrapper);
 		sb.render(selectionWrapper);
@@ -268,43 +291,33 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 	}
 
 	private createTriggerBreakpointInput(container: HTMLElement) {
-		const breakpoints = this.debugService.getModel().getBreakpoints().filter(bp => bp !== this.breakpoint && !bp.logMessage);
-		const breakpointOptions: ISelectOptionItem[] = [
-			{ text: nls.localize('noTriggerByBreakpoint', 'None'), isDisabled: true },
-			...breakpoints.map(bp => ({
-				text: `${this.labelService.getUriLabel(bp.uri, { relative: true })}: ${bp.lineNumber}`,
-				description: nls.localize('triggerByLoading', 'Loading...')
-			})),
-		];
+		this.availableBreakpoints = this.debugService.getModel().getBreakpoints().filter(bp => bp !== this.breakpoint && !bp.logMessage);
+		const breakpointOptions = this.buildBreakpointOptions();
 
-		const index = breakpoints.findIndex((bp) => this.breakpoint?.triggeredBy === bp.getId());
-		for (const [i, bp] of breakpoints.entries()) {
-			this.textModelService.createModelReference(bp.uri).then(ref => {
-				try {
-					breakpointOptions[i + 1].description = ref.object.textEditorModel.getLineContent(bp.lineNumber).trim();
-				} finally {
-					ref.dispose();
-				}
-			}).catch(() => {
-				breakpointOptions[i + 1].description = nls.localize('noBpSource', 'Could not load source.');
-			});
+		const index = this.availableBreakpoints.findIndex(bp => this.breakpoint?.triggeredBy === bp.getId());
+
+		let selectedIndex = 0;
+
+		if (index !== -1) {
+			this.triggeredByBreakpointInput = this.availableBreakpoints[index];
+			selectedIndex = index + 1;
+		} else if (!this.breakpoint?.triggeredBy && this.availableBreakpoints.length > 0) {
+			this.triggeredByBreakpointInput = this.availableBreakpoints[0];
+			selectedIndex = 1;
+		} else {
+			this.triggeredByBreakpointInput = undefined;
 		}
 
-		const selectBreakpointBox = this.selectBreakpointBox = this.store.add(new SelectBox(breakpointOptions, index + 1, this.contextViewService, defaultSelectBoxStyles, { ariaLabel: nls.localize('selectBreakpoint', 'Select breakpoint'), useCustomDrawn: !hasNativeContextMenu(this._configurationService) }));
+		const selectBreakpointBox = this.selectBreakpointBox = this.store.add(new SelectBox(breakpointOptions, selectedIndex, this.contextViewService, defaultSelectBoxStyles, { ariaLabel: nls.localize('selectBreakpoint', 'Select breakpoint'), useCustomDrawn: !hasNativeContextMenu(this._configurationService) }));
 		this.store.add(selectBreakpointBox.onDidSelect(e => {
 			if (e.index === 0) {
 				this.triggeredByBreakpointInput = undefined;
 			} else {
-				this.triggeredByBreakpointInput = breakpoints[e.index - 1];
+				this.triggeredByBreakpointInput = this.availableBreakpoints[e.index - 1];
 			}
 		}));
 		this.selectBreakpointContainer = $('.select-breakpoint-container');
-		this.store.add(dom.addDisposableListener(this.selectBreakpointContainer, dom.EventType.KEY_DOWN, e => {
-			const event = new StandardKeyboardEvent(e);
-			if (event.equals(KeyCode.Escape)) {
-				this.close(false);
-			}
-		}));
+		this.registerEscapeToClose(this.selectBreakpointContainer);
 
 		const selectionWrapper = $('.select-box-container');
 		dom.append(this.selectBreakpointContainer, selectionWrapper);
@@ -318,10 +331,57 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		this.store.add(closeButton);
 	}
 
+	private buildBreakpointOptions(): ISelectOptionItem[] {
+		const breakpointOptions: ISelectOptionItem[] = [
+			{ text: nls.localize('noTriggerByBreakpoint', 'None'), isDisabled: true },
+			...this.availableBreakpoints.map(bp => ({
+				text: `${this.labelService.getUriLabel(bp.uri, { relative: true })}: ${bp.lineNumber}`,
+				description: nls.localize('triggerByLoading', 'Loading...')
+			})),
+		];
+
+		// Load the source code for each breakpoint asynchronously
+		for (const [i, bp] of this.availableBreakpoints.entries()) {
+			this.textModelService.createModelReference(bp.uri).then(ref => {
+				try {
+					breakpointOptions[i + 1].description = ref.object.textEditorModel.getLineContent(bp.lineNumber).trim();
+				} finally {
+					ref.dispose();
+				}
+			}).catch(() => {
+				breakpointOptions[i + 1].description = nls.localize('noBpSource', 'Could not load source.');
+			});
+		}
+
+		return breakpointOptions;
+	}
+
+	private updateTriggerBreakpointList(): void {
+		this.availableBreakpoints = this.debugService.getModel().getBreakpoints().filter(bp => bp !== this.breakpoint && !bp.logMessage);
+
+		let selectedIndex = 0;
+
+		if (this.triggeredByBreakpointInput) {
+			const newIndex = this.availableBreakpoints.findIndex(bp => bp.getId() === this.triggeredByBreakpointInput?.getId());
+			if (newIndex !== -1) {
+				selectedIndex = newIndex + 1;
+			} else {
+				this.triggeredByBreakpointInput = undefined;
+			}
+		}
+
+		const breakpointOptions = this.buildBreakpointOptions();
+		this.selectBreakpointBox.setOptions(breakpointOptions, selectedIndex);
+	}
+
 	private updateContextInput() {
 		if (this.context === Context.TRIGGER_POINT) {
 			this.inputContainer.hidden = true;
 			this.selectBreakpointContainer.hidden = false;
+			// Update the breakpoint list when switching to trigger point context
+			if (this.selectBreakpointBox) {
+				this.updateTriggerBreakpointList();
+			}
 		} else {
 			this.inputContainer.hidden = false;
 			this.selectBreakpointContainer.hidden = true;

@@ -6,7 +6,6 @@
 import * as dom from '../../../../../../base/browser/dom.js';
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Emitter } from '../../../../../../base/common/event.js';
 import { escapeMarkdownSyntaxTokens, createMarkdownCommandLink, MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Lazy } from '../../../../../../base/common/lazy.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -28,8 +27,6 @@ import './media/chatMcpServersInteractionContent.css';
 
 export class ChatMcpServersInteractionContentPart extends Disposable implements IChatContentPart {
 	public readonly domNode: HTMLElement;
-	private readonly _onDidChangeHeight = this._register(new Emitter<void>());
-	public readonly onDidChangeHeight = this._onDidChangeHeight.event;
 
 	private workingProgressPart: ChatProgressContentPart | undefined;
 	private interactionContainer: HTMLElement | undefined;
@@ -104,22 +101,22 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 			this.interactionContainer.remove();
 			this.interactionContainer = undefined;
 		}
-
-		this._onDidChangeHeight.fire();
 	}
 
 	private createServerCommandLinks(servers: Array<{ id: string; label: string }>): string {
 		return servers.map(s => createMarkdownCommandLink({
-			title: '`' + escapeMarkdownSyntaxTokens(s.label) + '`',
+			text: '`' + escapeMarkdownSyntaxTokens(s.label) + '`',
 			id: McpCommandIds.ServerOptions,
 			arguments: [s.id],
+			tooltip: localize('mcp.server.options.tooltip', 'Show options for {0}', s.label),
 		}, false)).join(', ');
 	}
 
 	private updateDetailedProgress(state: IAutostartResult): void {
 		const skipText = createMarkdownCommandLink({
-			title: localize('mcp.skip.link', 'Skip?'),
+			text: localize('mcp.skip.link', 'Skip?'),
 			id: McpCommandIds.SkipCurrentAutostart,
+			tooltip: localize('mcp.skip.tooltip', 'Skip starting this MCP server'),
 		});
 
 		let content: MarkdownString;
@@ -143,11 +140,11 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 				true, // forceShowMessage
 				undefined, // icon
 				undefined, // toolInvocation
+				false, // no shimmer for now
+				undefined, // isWorkingProgress
 			));
 			this.domNode.appendChild(this.workingProgressPart.domNode);
 		}
-
-		this._onDidChangeHeight.fire();
 	}
 
 	private renderInteractionRequired(serversRequiringInteraction: Array<{ id: string; label: string; errorMessage?: string }>): void {
@@ -181,7 +178,6 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 			: localize('mcp.start.multiple', 'The MCP servers {0} may have new tools and require interaction to start. [Start them now?]({1})', links, '#start');
 		const str = new MarkdownString(content, { isTrusted: true });
 		const messageMd = this.interactionMd.value = this._markdownRendererService.render(str, {
-			asyncRenderCallback: () => this._onDidChangeHeight.fire(),
 			actionHandler: (content) => {
 				if (!content.startsWith('command:')) {
 					this._start(startLink!);
@@ -191,7 +187,7 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 			}
 		});
 
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const startLink = [...messageMd.element.querySelectorAll('a')].find(a => !a.getAttribute('data-href')?.startsWith('command:'));
 		if (!startLink) {
 			// Should not happen
@@ -221,7 +217,6 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 			for (let i = 0; i < serversToStart.length; i++) {
 				const serverInfo = serversToStart[i];
 				startLink.textContent = localize('mcp.starting', "Starting {0}...", serverInfo.label);
-				this._onDidChangeHeight.fire();
 
 				const server = this.mcpService.servers.get().find(s => s.definition.id === serverInfo.id);
 				if (server) {
@@ -242,8 +237,6 @@ export class ChatMcpServersInteractionContentPart extends Disposable implements 
 			startLink.style.pointerEvents = '';
 			startLink.style.opacity = '';
 			startLink.textContent = 'Start now?';
-		} finally {
-			this._onDidChangeHeight.fire();
 		}
 	}
 

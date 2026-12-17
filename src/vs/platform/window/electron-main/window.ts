@@ -7,9 +7,10 @@ import electron from 'electron';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Event } from '../../../base/common/event.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
+import { URI } from '../../../base/common/uri.js';
 import { ISerializableCommandAction } from '../../action/common/action.js';
 import { NativeParsedArgs } from '../../environment/common/argv.js';
-import { FocusMode } from '../../native/common/native.js';
+import { FocusMode, IApplicationBadge } from '../../native/common/native.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { DEFAULT_AUX_WINDOW_SIZE, DEFAULT_EMPTY_WINDOW_SIZE, DEFAULT_WORKSPACE_WINDOW_SIZE, INativeWindowConfiguration } from '../common/window.js';
@@ -35,10 +36,15 @@ export interface IBaseWindow extends IDisposable {
 	setDocumentEdited(edited: boolean): void;
 	isDocumentEdited(): boolean;
 
+	setApplicationBadge(badge: IApplicationBadge | undefined): void;
+
 	readonly isFullScreen: boolean;
 	toggleFullScreen(): void;
 
-	updateWindowControls(options: { height?: number; backgroundColor?: string; foregroundColor?: string }): void;
+	/** Does what a double-click on the title bar of the window does, as the system settings say. */
+	handleTitleDoubleClick(): void;
+
+	updateWindowControls(options: { height?: number; horizontalInset?: number; backgroundColor?: string; foregroundColor?: string; dimmed?: boolean }): void;
 
 	matches(webContents: electron.WebContents): boolean;
 }
@@ -61,12 +67,21 @@ export interface ICodeWindow extends IBaseWindow {
 
 	readonly remoteAuthority?: string;
 
+	readonly iconPath?: URI;
+
 	readonly isExtensionDevelopmentHost: boolean;
 	readonly isExtensionTestHost: boolean;
 
 	readonly isReady: boolean;
 	ready(): Promise<ICodeWindow>;
 	setReady(): void;
+
+	/**
+	 * The experiment assignment context that the window's workbench puts on its telemetry,
+	 * so that main-process events about the window are attributed to the same experiments.
+	 */
+	readonly assignmentContext: string | undefined;
+	setAssignmentContext(assignmentContext: string | undefined): void;
 
 	addTabbedWindow(window: ICodeWindow): void;
 
@@ -84,7 +99,11 @@ export interface ICodeWindow extends IBaseWindow {
 
 	notifyZoomLevel(zoomLevel: number | undefined): void;
 
-	serializeWindowState(): IWindowState;
+	/**
+	 * @param options.exact the windows will be restored exactly as they are, so the state
+	 * also records whether the window is minimized, and if so, whether it is maximized.
+	 */
+	serializeWindowState(options?: { readonly exact?: boolean }): IWindowState;
 }
 
 export const enum LoadReason {
@@ -135,7 +154,15 @@ export interface IWindowState {
 	y?: number;
 	mode?: WindowMode;
 	zoomLevel?: number;
+	/** Restores this window's always-on-top state independently of other windows. */
+	alwaysOnTop?: boolean;
 	readonly display?: number;
+
+	/**
+	 * Whether the window is minimized. Only recorded and restored when the application
+	 * restores its windows exactly, after an unattended update restart.
+	 */
+	minimized?: boolean;
 }
 
 export const defaultWindowState = function (mode = WindowMode.Normal, hasWorkspace = false): IWindowState {

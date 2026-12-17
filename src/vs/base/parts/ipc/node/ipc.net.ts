@@ -8,6 +8,7 @@ import type * as http from 'http';
 import { Server as NetServer, Socket, createConnection, createServer } from 'net';
 import { tmpdir } from 'os';
 import { DeflateRaw, InflateRaw, ZlibOptions, createDeflateRaw, createInflateRaw } from 'zlib';
+import { localize } from '../../../../nls.js';
 import { VSBuffer } from '../../../common/buffer.js';
 import { onUnexpectedError } from '../../../common/errors.js';
 import { Emitter, Event } from '../../../common/event.js';
@@ -16,7 +17,8 @@ import { join } from '../../../common/path.js';
 import { Platform, platform } from '../../../common/platform.js';
 import { generateUuid } from '../../../common/uuid.js';
 import { ClientConnectionEvent, IPCServer } from '../common/ipc.js';
-import { ChunkStream, Client, ISocket, Protocol, SocketCloseEvent, SocketCloseEventType, SocketDiagnostics, SocketDiagnosticsEventType } from '../common/ipc.net.js';
+import { Client, ISocket, Protocol, SocketCloseEvent, SocketCloseEventType, SocketDiagnostics, SocketDiagnosticsEventType } from '../common/ipc.net.js';
+import { encodeWebSocketFrame, WebSocketFrameParser, WebSocketOpcode } from '../common/webSocketFraming.js';
 
 export function upgradeToISocket(req: http.IncomingMessage, socket: Socket, {
 	debugLabel,
@@ -100,6 +102,7 @@ export class NodeSocket implements ISocket {
 	private readonly _errorListener: (err: NodeJS.ErrnoException) => void;
 	private readonly _closeListener: (hadError: boolean) => void;
 	private readonly _endListener: () => void;
+	private _endTimeoutHandle: Timeout | undefined;
 	private _canWrite = true;
 
 	public traceSocketEvent(type: SocketDiagnosticsEventType, data?: VSBuffer | Uint8Array | ArrayBuffer | ArrayBufferView | unknown): void {
@@ -127,12 +130,11 @@ export class NodeSocket implements ISocket {
 		};
 		this.socket.on('error', this._errorListener);
 
-		let endTimeoutHandle: Timeout | undefined;
 		this._closeListener = (hadError: boolean) => {
 			this.traceSocketEvent(SocketDiagnosticsEventType.Close, { hadError });
 			this._canWrite = false;
-			if (endTimeoutHandle) {
-				clearTimeout(endTimeoutHandle);
+			if (this._endTimeoutHandle) {
+				clearTimeout(this._endTimeoutHandle);
 			}
 		};
 		this.socket.on('close', this._closeListener);
@@ -140,16 +142,22 @@ export class NodeSocket implements ISocket {
 		this._endListener = () => {
 			this.traceSocketEvent(SocketDiagnosticsEventType.NodeEndReceived);
 			this._canWrite = false;
-			endTimeoutHandle = setTimeout(() => socket.destroy(), socketEndTimeoutMs);
+			this._endTimeoutHandle = setTimeout(() => socket.destroy(), socketEndTimeoutMs);
 		};
 		this.socket.on('end', this._endListener);
 	}
 
-	public dispose(): void {
+	public dispose(destroySocket = true): void {
+		if (this._endTimeoutHandle) {
+			clearTimeout(this._endTimeoutHandle);
+			this._endTimeoutHandle = undefined;
+		}
 		this.socket.off('error', this._errorListener);
 		this.socket.off('close', this._closeListener);
 		this.socket.off('end', this._endListener);
-		this.socket.destroy();
+		if (destroySocket) {
+			this.socket.destroy();
+		}
 	}
 
 	public onData(_listener: (e: VSBuffer) => void): IDisposable {
@@ -260,7 +268,6 @@ export class NodeSocket implements ISocket {
 }
 
 const enum Constants {
-	MinHeaderByteSize = 2,
 	/**
 	 * If we need to write a large buffer, we will split it into 256KB chunks and
 	 * send each chunk as a websocket message. This is to prevent that the sending
@@ -271,20 +278,13 @@ const enum Constants {
 	MaxWebSocketMessageLength = 256 * 1024 // 256 KB
 }
 
-const enum ReadState {
-	PeekHeader = 1,
-	ReadHeader = 2,
-	ReadBody = 3,
-	Fin = 4
-}
-
 interface ISocketTracer {
 	traceSocketEvent(type: SocketDiagnosticsEventType, data?: VSBuffer | Uint8Array | ArrayBuffer | ArrayBufferView | unknown): void;
 }
 
 interface FrameOptions {
 	compressed: boolean;
-	opcode: number;
+	opcode: WebSocketOpcode;
 }
 
 /**
@@ -294,21 +294,12 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 
 	public readonly socket: NodeSocket;
 	private readonly _flowManager: WebSocketFlowManager;
-	private readonly _incomingData: ChunkStream;
+	private readonly _frameParser = new WebSocketFrameParser({ unmaskInPlace: true });
 	private readonly _onData = this._register(new Emitter<VSBuffer>());
 	private readonly _onClose = this._register(new Emitter<SocketCloseEvent>());
 	private readonly _maxSocketMessageLength: number;
 	private _isEnded = false;
-
-	private readonly _state = {
-		state: ReadState.PeekHeader,
-		readLen: Constants.MinHeaderByteSize,
-		fin: 0,
-		compressed: false,
-		firstFrameOfMessage: true,
-		mask: 0,
-		opcode: 0
-	};
+	private _compressedMessage = false;
 
 	public get permessageDeflate(): boolean {
 		return this._flowManager.permessageDeflate;
@@ -316,6 +307,10 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 
 	public get recordedInflateBytes(): VSBuffer {
 		return this._flowManager.recordedInflateBytes;
+	}
+
+	public setRecordInflateBytes(record: boolean): void {
+		this._flowManager.setRecordInflateBytes(record);
 	}
 
 	public traceSocketEvent(type: SocketDiagnosticsEventType, data?: VSBuffer | Uint8Array | ArrayBuffer | ArrayBufferView | unknown): void {
@@ -357,7 +352,6 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 				error: err
 			});
 		}));
-		this._incomingData = new ChunkStream();
 		this._register(this.socket.onData(data => this._acceptChunk(data)));
 		this._register(this.socket.onClose(async (e) => {
 			// Delay surfacing the close event until the async inflating is done
@@ -408,7 +402,7 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 
 		let start = 0;
 		while (start < buffer.byteLength) {
-			this._flowManager.writeMessage(buffer.slice(start, Math.min(start + this._maxSocketMessageLength, buffer.byteLength)), { compressed: true, opcode: 0x02 /* Binary frame */ });
+			this._flowManager.writeMessage(buffer.slice(start, Math.min(start + this._maxSocketMessageLength, buffer.byteLength)), { compressed: true, opcode: WebSocketOpcode.Binary });
 			start += this._maxSocketMessageLength;
 		}
 	}
@@ -420,41 +414,7 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 		}
 
 		this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketWrite, buffer);
-		let headerLen = Constants.MinHeaderByteSize;
-		if (buffer.byteLength < 126) {
-			headerLen += 0;
-		} else if (buffer.byteLength < 2 ** 16) {
-			headerLen += 2;
-		} else {
-			headerLen += 8;
-		}
-		const header = VSBuffer.alloc(headerLen);
-
-		// The RSV1 bit indicates a compressed frame
-		const compressedFlag = compressed ? 0b01000000 : 0;
-		const opcodeFlag = opcode & 0b00001111;
-		header.writeUInt8(0b10000000 | compressedFlag | opcodeFlag, 0);
-		if (buffer.byteLength < 126) {
-			header.writeUInt8(buffer.byteLength, 1);
-		} else if (buffer.byteLength < 2 ** 16) {
-			header.writeUInt8(126, 1);
-			let offset = 1;
-			header.writeUInt8((buffer.byteLength >>> 8) & 0b11111111, ++offset);
-			header.writeUInt8((buffer.byteLength >>> 0) & 0b11111111, ++offset);
-		} else {
-			header.writeUInt8(127, 1);
-			let offset = 1;
-			header.writeUInt8(0, ++offset);
-			header.writeUInt8(0, ++offset);
-			header.writeUInt8(0, ++offset);
-			header.writeUInt8(0, ++offset);
-			header.writeUInt8((buffer.byteLength >>> 24) & 0b11111111, ++offset);
-			header.writeUInt8((buffer.byteLength >>> 16) & 0b11111111, ++offset);
-			header.writeUInt8((buffer.byteLength >>> 8) & 0b11111111, ++offset);
-			header.writeUInt8((buffer.byteLength >>> 0) & 0b11111111, ++offset);
-		}
-
-		this.socket.write(VSBuffer.concat([header, buffer]));
+		this.socket.write(encodeWebSocketFrame(buffer, { compressed, opcode }));
 	}
 
 	public end(): void {
@@ -463,100 +423,25 @@ export class WebSocketNodeSocket extends Disposable implements ISocket, ISocketT
 	}
 
 	private _acceptChunk(data: VSBuffer): void {
-		if (data.byteLength === 0) {
-			return;
-		}
+		for (const frame of this._frameParser.acceptChunk(data)) {
+			const compressed = frame.opcode === WebSocketOpcode.Continuation ? this._compressedMessage : frame.compressed;
+			if (frame.opcode === WebSocketOpcode.Text || frame.opcode === WebSocketOpcode.Binary) {
+				this._compressedMessage = frame.compressed;
+			}
 
-		this._incomingData.acceptChunk(data);
+			this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketPeekedHeader, { bodySize: frame.payload.byteLength, compressed, fin: Number(frame.final), mask: frame.mask, opcode: frame.opcode });
+			this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketReadData, frame.payload);
+			if (frame.mask !== undefined) {
+				this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketUnmaskedData, frame.payload);
+			}
 
-		while (this._incomingData.byteLength >= this._state.readLen) {
-
-			if (this._state.state === ReadState.PeekHeader) {
-				// peek to see if we can read the entire header
-				const peekHeader = this._incomingData.peek(this._state.readLen);
-				const firstByte = peekHeader.readUInt8(0);
-				const finBit = (firstByte & 0b10000000) >>> 7;
-				const rsv1Bit = (firstByte & 0b01000000) >>> 6;
-				const opcode = (firstByte & 0b00001111);
-
-				const secondByte = peekHeader.readUInt8(1);
-				const hasMask = (secondByte & 0b10000000) >>> 7;
-				const len = (secondByte & 0b01111111);
-
-				this._state.state = ReadState.ReadHeader;
-				this._state.readLen = Constants.MinHeaderByteSize + (hasMask ? 4 : 0) + (len === 126 ? 2 : 0) + (len === 127 ? 8 : 0);
-				this._state.fin = finBit;
-				if (this._state.firstFrameOfMessage) {
-					// if the frame is compressed, the RSV1 bit is set only for the first frame of the message
-					this._state.compressed = Boolean(rsv1Bit);
+			if (frame.opcode === WebSocketOpcode.Continuation || frame.opcode === WebSocketOpcode.Text || frame.opcode === WebSocketOpcode.Binary) {
+				this._flowManager.acceptFrame(frame.payload, compressed, frame.final);
+				if (frame.final) {
+					this._compressedMessage = false;
 				}
-				this._state.firstFrameOfMessage = Boolean(finBit);
-				this._state.mask = 0;
-				this._state.opcode = opcode;
-
-				this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketPeekedHeader, { headerSize: this._state.readLen, compressed: this._state.compressed, fin: this._state.fin, opcode: this._state.opcode });
-
-			} else if (this._state.state === ReadState.ReadHeader) {
-				// read entire header
-				const header = this._incomingData.read(this._state.readLen);
-				const secondByte = header.readUInt8(1);
-				const hasMask = (secondByte & 0b10000000) >>> 7;
-				let len = (secondByte & 0b01111111);
-
-				let offset = 1;
-				if (len === 126) {
-					len = (
-						header.readUInt8(++offset) * 2 ** 8
-						+ header.readUInt8(++offset)
-					);
-				} else if (len === 127) {
-					len = (
-						header.readUInt8(++offset) * 0
-						+ header.readUInt8(++offset) * 0
-						+ header.readUInt8(++offset) * 0
-						+ header.readUInt8(++offset) * 0
-						+ header.readUInt8(++offset) * 2 ** 24
-						+ header.readUInt8(++offset) * 2 ** 16
-						+ header.readUInt8(++offset) * 2 ** 8
-						+ header.readUInt8(++offset)
-					);
-				}
-
-				let mask = 0;
-				if (hasMask) {
-					mask = (
-						header.readUInt8(++offset) * 2 ** 24
-						+ header.readUInt8(++offset) * 2 ** 16
-						+ header.readUInt8(++offset) * 2 ** 8
-						+ header.readUInt8(++offset)
-					);
-				}
-
-				this._state.state = ReadState.ReadBody;
-				this._state.readLen = len;
-				this._state.mask = mask;
-
-				this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketPeekedHeader, { bodySize: this._state.readLen, compressed: this._state.compressed, fin: this._state.fin, mask: this._state.mask, opcode: this._state.opcode });
-
-			} else if (this._state.state === ReadState.ReadBody) {
-				// read body
-
-				const body = this._incomingData.read(this._state.readLen);
-				this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketReadData, body);
-
-				unmask(body, this._state.mask);
-				this.traceSocketEvent(SocketDiagnosticsEventType.WebSocketNodeSocketUnmaskedData, body);
-
-				this._state.state = ReadState.PeekHeader;
-				this._state.readLen = Constants.MinHeaderByteSize;
-				this._state.mask = 0;
-
-				if (this._state.opcode <= 0x02 /* Continuation frame or Text frame or binary frame */) {
-					this._flowManager.acceptFrame(body, this._state.compressed, !!this._state.fin);
-				} else if (this._state.opcode === 0x09 /* Ping frame */) {
-					// Ping frames could be send by some browsers e.g. Firefox
-					this._flowManager.writeMessage(body, { compressed: false, opcode: 0x0A /* Pong frame */ });
-				}
+			} else if (frame.opcode === WebSocketOpcode.Ping) {
+				this._flowManager.writeMessage(frame.payload, { compressed: false, opcode: WebSocketOpcode.Pong });
 			}
 		}
 	}
@@ -596,6 +481,10 @@ class WebSocketFlowManager extends Disposable {
 			return this._zlibInflateStream.recordedInflateBytes;
 		}
 		return VSBuffer.alloc(0);
+	}
+
+	public setRecordInflateBytes(record: boolean): void {
+		this._zlibInflateStream?.setRecordInflateBytes(record);
 	}
 
 	constructor(
@@ -714,6 +603,7 @@ class ZlibInflateStream extends Disposable {
 	private readonly _zlibInflate: InflateRaw;
 	private readonly _recordedInflateBytes: VSBuffer[] = [];
 	private readonly _pendingInflateData: VSBuffer[] = [];
+	private _recordInflateBytes: boolean;
 
 	public get recordedInflateBytes(): VSBuffer {
 		if (this._recordInflateBytes) {
@@ -724,11 +614,12 @@ class ZlibInflateStream extends Disposable {
 
 	constructor(
 		private readonly _tracer: ISocketTracer,
-		private readonly _recordInflateBytes: boolean,
+		recordInflateBytes: boolean,
 		inflateBytes: VSBuffer | null,
 		options: ZlibOptions
 	) {
 		super();
+		this._recordInflateBytes = recordInflateBytes;
 		this._zlibInflate = createInflateRaw(options);
 		this._zlibInflate.on('error', (err: Error) => {
 			this._tracer.traceSocketEvent(SocketDiagnosticsEventType.zlibInflateError, { message: err?.message, code: (err as NodeJS.ErrnoException)?.code });
@@ -756,6 +647,13 @@ class ZlibInflateStream extends Disposable {
 		this._zlibInflate.write(buffer.buffer);
 	}
 
+	public setRecordInflateBytes(record: boolean): void {
+		this._recordInflateBytes = record;
+		if (!record) {
+			this._recordedInflateBytes.length = 0;
+		}
+	}
+
 	public flush(callback: (data: VSBuffer) => void): void {
 		this._zlibInflate.flush(() => {
 			this._tracer.traceSocketEvent(SocketDiagnosticsEventType.zlibInflateFlushFired);
@@ -763,6 +661,17 @@ class ZlibInflateStream extends Disposable {
 			this._pendingInflateData.length = 0;
 			callback(data);
 		});
+	}
+
+	public override dispose(): void {
+		this._recordedInflateBytes.length = 0;
+		this._pendingInflateData.length = 0;
+		try {
+			this._zlibInflate.close();
+		} catch {
+			// ignore errors while disposing
+		}
+		super.dispose();
 	}
 }
 
@@ -812,30 +721,15 @@ class ZlibDeflateStream extends Disposable {
 			callback(data);
 		});
 	}
-}
 
-function unmask(buffer: VSBuffer, mask: number): void {
-	if (mask === 0) {
-		return;
-	}
-	const cnt = buffer.byteLength >>> 2;
-	for (let i = 0; i < cnt; i++) {
-		const v = buffer.readUInt32BE(i * 4);
-		buffer.writeUInt32BE(v ^ mask, i * 4);
-	}
-	const offset = cnt * 4;
-	const bytesLeft = buffer.byteLength - offset;
-	const m3 = (mask >>> 24) & 0b11111111;
-	const m2 = (mask >>> 16) & 0b11111111;
-	const m1 = (mask >>> 8) & 0b11111111;
-	if (bytesLeft >= 1) {
-		buffer.writeUInt8(buffer.readUInt8(offset) ^ m3, offset);
-	}
-	if (bytesLeft >= 2) {
-		buffer.writeUInt8(buffer.readUInt8(offset + 1) ^ m2, offset + 1);
-	}
-	if (bytesLeft >= 3) {
-		buffer.writeUInt8(buffer.readUInt8(offset + 2) ^ m1, offset + 2);
+	public override dispose(): void {
+		this._pendingDeflateData.length = 0;
+		try {
+			this._zlibDeflate.close();
+		} catch {
+			// ignore errors while disposing
+		}
+		super.dispose();
 	}
 }
 
@@ -844,7 +738,7 @@ function unmask(buffer: VSBuffer, mask: number): void {
 export const XDG_RUNTIME_DIR = process.env['XDG_RUNTIME_DIR'];
 
 const safeIpcPathLengths: { [platform: number]: number } = {
-	[Platform.Linux]: 107,
+	[Platform.Linux]: 108,
 	[Platform.Mac]: 103
 };
 
@@ -859,39 +753,49 @@ export function createRandomIPCHandle(): string {
 	// Mac & Unix: Use socket file
 	// Unix: Prefer XDG_RUNTIME_DIR over user data path
 	const basePath = process.platform !== 'darwin' && XDG_RUNTIME_DIR ? XDG_RUNTIME_DIR : tmpdir();
-	const result = join(basePath, `vscode-ipc-${randomSuffix}.sock`);
 
-	// Validate length
-	validateIPCHandleLength(result);
+	// As of Node.js 24, socket paths that exceed the
+	// platform limit cause an `EINVAL` error at bind time instead of being silently
+	// truncated. The suffix only needs to be unique, so trim it (while keeping enough
+	// entropy) to make the path fit within the limit.
+	// See https://github.com/nodejs/node/commit/75884678d7e7ef228c8f8f82b4c085258c70a823
+	const limit = safeIpcPathLengths[platform];
+	let suffix = randomSuffix;
+	if (typeof limit === 'number') {
+		const available = Math.max(0, (limit - 1) - join(basePath, `vscode-ipc-.sock`).length);
+		if (available < suffix.length) {
+			suffix = suffix.slice(0, available);
+		}
+	}
 
-	return result;
+	return join(basePath, `vscode-ipc-${suffix}.sock`);
 }
 
-export function createStaticIPCHandle(directoryPath: string, type: string, version: string): string {
-	const scope = createHash('sha256').update(directoryPath).digest('hex');
-	const scopeForSocket = scope.substr(0, 8);
+export function createStaticIPCHandle(directoryPath: string, type: string, version: string, { runtimeDir, portable } = { runtimeDir: XDG_RUNTIME_DIR, portable: !!process.env['VSCODE_PORTABLE'] }): string {
+	const versionForSocket = version.substr(0, 4);
+	const typeForSocket = type.substr(0, 6);
+	const userDataHandle = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
+	const linuxLimit = safeIpcPathLengths[Platform.Linux];
 
-	// Windows: use named pipe
+	if (process.platform === 'linux' && portable && runtimeDir && VSBuffer.byteLength(userDataHandle) > linuxLimit) {
+		// Encode 128 bits in 22 filename characters so that a longer scope doesn't cost us socket path space.
+		const identity = JSON.stringify([directoryPath, versionForSocket, typeForSocket]);
+		const scope = createHash('sha256').update(identity).digest().subarray(0, 16).toString('base64url');
+		const handle = join(runtimeDir, `vs-${scope}.sock`);
+		if (VSBuffer.byteLength(handle) > linuxLimit) {
+			throw new Error(localize('portableIPCHandleTooLong', "Both the portable socket path '{0}' and the XDG_RUNTIME_DIR fallback '{1}' exceed the Linux limit of {2} bytes.", userDataHandle, handle, linuxLimit));
+		}
+		return handle;
+	}
+
+	const scopeForSocket = createHash('sha256').update(directoryPath).digest('hex').slice(0, 8);
 	if (process.platform === 'win32') {
 		return `\\\\.\\pipe\\${scopeForSocket}-${version}-${type}-sock`;
 	}
 
-	// Mac & Unix: Use socket file
-	// Unix: Prefer XDG_RUNTIME_DIR over user data path, unless portable
-	// Trim the version and type values for the socket to prevent too large
-	// file names causing issues: https://unix.stackexchange.com/q/367008
-
-	const versionForSocket = version.substr(0, 4);
-	const typeForSocket = type.substr(0, 6);
-
-	let result: string;
-	if (process.platform !== 'darwin' && XDG_RUNTIME_DIR && !process.env['VSCODE_PORTABLE']) {
-		result = join(XDG_RUNTIME_DIR, `vscode-${scopeForSocket}-${versionForSocket}-${typeForSocket}.sock`);
-	} else {
-		result = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
-	}
-
-	// Validate length
+	const result = process.platform !== 'darwin' && runtimeDir && !portable
+		? join(runtimeDir, `vscode-${scopeForSocket}-${versionForSocket}-${typeForSocket}.sock`)
+		: userDataHandle;
 	validateIPCHandleLength(result);
 
 	return result;
@@ -899,7 +803,7 @@ export function createStaticIPCHandle(directoryPath: string, type: string, versi
 
 function validateIPCHandleLength(handle: string): void {
 	const limit = safeIpcPathLengths[platform];
-	if (typeof limit === 'number' && handle.length >= limit) {
+	if (typeof limit === 'number' && handle.length > limit) {
 		// https://nodejs.org/api/net.html#net_identifying_paths_for_ipc_connections
 		console.warn(`WARNING: IPC handle "${handle}" is longer than ${limit} chars, try a shorter --user-data-dir`);
 	}

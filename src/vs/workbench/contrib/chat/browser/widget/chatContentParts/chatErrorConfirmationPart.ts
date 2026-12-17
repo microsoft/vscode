@@ -5,7 +5,6 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Button, IButtonOptions } from '../../../../../../base/browser/ui/button/button.js';
-import { Emitter } from '../../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -13,7 +12,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { ChatErrorLevel, IChatResponseErrorDetailsConfirmationButton, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
 import { assertIsResponseVM, IChatErrorDetailsPart, IChatRendererContent } from '../../../common/model/chatViewModel.js';
-import { IChatWidgetService } from '../../chat.js';
+import { IChatAccessibilityService, IChatWidgetService } from '../../chat.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
 import { ChatErrorWidget } from './chatErrorContentPart.js';
 
@@ -21,9 +20,6 @@ const $ = dom.$;
 
 export class ChatErrorConfirmationContentPart extends Disposable implements IChatContentPart {
 	public readonly domNode: HTMLElement;
-
-	private readonly _onDidChangeHeight = this._register(new Emitter<void>());
-	public readonly onDidChangeHeight = this._onDidChangeHeight.event;
 
 	constructor(
 		kind: ChatErrorLevel,
@@ -35,6 +31,7 @@ export class ChatErrorConfirmationContentPart extends Disposable implements ICha
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IChatWidgetService chatWidgetService: IChatWidgetService,
 		@IChatService chatService: IChatService,
+		@IChatAccessibilityService private readonly chatAccessibilityService: IChatAccessibilityService,
 	) {
 		super();
 
@@ -47,23 +44,46 @@ export class ChatErrorConfirmationContentPart extends Disposable implements ICha
 		const buttonOptions: IButtonOptions = { ...defaultButtonStyles };
 
 		const buttonContainer = dom.append(this.domNode, $('.chat-buttons-container'));
+		const buttons: Button[] = [];
+		let isRunning = false;
 		confirmationButtons.forEach(buttonData => {
 			const button = this._register(new Button(buttonContainer, buttonOptions));
+			buttons.push(button);
 			button.label = buttonData.label;
 
 			this._register(button.onDidClick(async () => {
+				if (isRunning) {
+					return;
+				}
+				isRunning = true;
+				buttons.forEach(button => button.enabled = false);
 				const prompt = buttonData.label;
 				const options: IChatSendRequestOptions = buttonData.isSecondary ?
 					{ rejectedConfirmationData: [buttonData.data] } :
 					{ acceptedConfirmationData: [buttonData.data] };
-				options.agentId = element.agent?.id;
-				options.slashCommand = element.slashCommand?.name;
-				options.confirmation = buttonData.label;
-				const widget = chatWidgetService.getWidgetBySessionResource(element.sessionResource);
-				options.userSelectedModelId = widget?.input.currentLanguageModel;
-				Object.assign(options, widget?.getModeRequestOptions());
-				if (await chatService.sendRequest(element.sessionResource, prompt, options)) {
-					this._onDidChangeHeight.fire();
+				try {
+					options.agentId = element.agent?.id;
+					options.slashCommand = element.slashCommand?.name;
+					if (!buttonData.resend) {
+						options.confirmation = buttonData.label;
+					}
+					const widget = chatWidgetService.getWidgetBySessionResource(element.sessionResource);
+					Object.assign(options, widget?.getSelectedModelRequestOptions());
+					Object.assign(options, widget?.getModeRequestOptions());
+					this.chatAccessibilityService.acceptRequest(element.sessionResource);
+					if (buttonData.resend) {
+						const request = chatService.getSession(element.sessionResource)?.getRequests().find(request => request.id === element.requestId);
+						if (!request) {
+							throw new Error(`Cannot resend missing chat request: ${element.requestId}`);
+						}
+						await chatService.resendRequest(request, options, buttonData.preserveRequestId);
+					} else {
+						await chatService.sendRequest(element.sessionResource, prompt, options);
+					}
+				} catch (error) {
+					isRunning = false;
+					buttons.forEach(button => button.enabled = true);
+					throw error;
 				}
 			}));
 		});

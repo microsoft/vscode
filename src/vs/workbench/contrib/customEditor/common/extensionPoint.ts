@@ -20,7 +20,29 @@ const Fields = Object.freeze({
 	displayName: 'displayName',
 	selector: 'selector',
 	priority: 'priority',
+	when: 'when',
+	maxFileSize: 'maxFileSize',
+	accessibilityHelpContent: 'accessibilityHelpContent',
 });
+
+const PriorityFields = Object.freeze({
+	textEditor: 'textEditor',
+	diffEditor: 'diffEditor',
+});
+
+const customEditorPrioritySchema = {
+	type: 'string',
+	enum: [
+		CustomEditorPriority.default,
+		CustomEditorPriority.option,
+		CustomEditorPriority.explicit,
+	],
+	markdownEnumDescriptions: [
+		nls.localize('contributes.priority.default', 'The editor is automatically used when the user opens a resource, provided that no other default custom editors are registered for that resource.'),
+		nls.localize('contributes.priority.option', 'The editor is not automatically used when the user opens a resource, but a user can switch to the editor using the `Reopen With` command.'),
+		nls.localize('contributes.priority.explicit', 'The editor is not automatically used or opted into by an association from another editor mode. It can still be opened using the `Reopen With` command or an association configured specifically for this editor mode.'),
+	],
+} as const satisfies IJSONSchema;
 
 const customEditorsContributionSchema = {
 	type: 'object',
@@ -59,17 +81,39 @@ const customEditorsContributionSchema = {
 			}
 		},
 		[Fields.priority]: {
-			type: 'string',
-			markdownDeprecationMessage: nls.localize('contributes.priority', 'Controls if the custom editor is enabled automatically when the user opens a file. This may be overridden by users using the `workbench.editorAssociations` setting.'),
-			enum: [
-				CustomEditorPriority.default,
-				CustomEditorPriority.option,
-			],
-			markdownEnumDescriptions: [
-				nls.localize('contributes.priority.default', 'The editor is automatically used when the user opens a resource, provided that no other default custom editors are registered for that resource.'),
-				nls.localize('contributes.priority.option', 'The editor is not automatically used when the user opens a resource, but a user can switch to the editor using the `Reopen With` command.'),
+			markdownDescription: nls.localize('contributes.priority', 'Controls if the custom editor is enabled automatically when the user opens a file or diff editor. This may be overridden by users using the `workbench.editorAssociations` or `workbench.diffEditorAssociations` setting. When omitted, the custom editor defaults to `default` for the normal editor and `explicit` for diff editors, so it is not used for diffs unless it opts in.'),
+			anyOf: [
+				customEditorPrioritySchema,
+				{
+					type: 'object',
+					required: [PriorityFields.textEditor],
+					additionalProperties: false,
+					properties: {
+						[PriorityFields.textEditor]: {
+							...customEditorPrioritySchema,
+							markdownDescription: nls.localize('contributes.priority.textEditor', 'Controls if the custom editor is enabled automatically when the user opens a file. `diffEditor` does not inherit this value; when it is not specified it defaults to `explicit`.'),
+						},
+						[PriorityFields.diffEditor]: {
+							...customEditorPrioritySchema,
+							markdownDescription: nls.localize('contributes.priority.diffEditor', 'Controls if the custom editor is enabled automatically when the user opens a diff. When not specified this defaults to `explicit`, so the custom editor is not used for diffs unless it opts in.'),
+						},
+					}
+				}
 			],
 			default: CustomEditorPriority.default
+		},
+		[Fields.when]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.when', 'Condition which must be true to enable the custom editor. When it is false, the custom editor is not offered, and resources associated with it open in the text editor.'),
+		},
+		[Fields.maxFileSize]: {
+			type: 'number',
+			minimum: 0,
+			markdownDescription: nls.localize('contributes.maxFileSize', 'Maximum size in bytes of files the custom editor is used for automatically. Larger files open in the text editor unless the user explicitly picks the custom editor with `Reopen Editor With`.'),
+		},
+		[Fields.accessibilityHelpContent]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.accessibilityHelpContent', "When the accessibility help dialog is invoked in the custom editor, this content will be presented to the user as a markdown string. Keybindings will be resolved when provided in the format of <keybinding:commandId>. Requires the `contribAccessibilityHelpContent` API proposal."),
 		}
 	}
 } as const satisfies IJSONSchema;
@@ -127,7 +171,7 @@ class CustomEditorsDataRenderer extends Disposable implements IExtensionFeatureT
 			.map(customEditor => {
 				return [
 					customEditor.viewType,
-					customEditor.priority ?? '',
+					renderPriority(customEditor.priority),
 					coalesce(customEditor.selector.map(x => x.filenamePattern)).join(', ')
 				];
 			});
@@ -140,6 +184,19 @@ class CustomEditorsDataRenderer extends Disposable implements IExtensionFeatureT
 			dispose: () => { }
 		};
 	}
+}
+
+function renderPriority(priority: ICustomEditorsExtensionPoint['priority'] | string | undefined): string {
+	if (!priority) {
+		return '';
+	}
+	if (typeof priority === 'string') {
+		return priority;
+	}
+	return coalesce([
+		priority.textEditor ? `textEditor: ${priority.textEditor}` : undefined,
+		priority.diffEditor ? `diffEditor: ${priority.diffEditor}` : undefined,
+	]).join(', ');
 }
 
 Registry.as<IExtensionFeaturesRegistry>(Extensions.ExtensionFeaturesRegistry).registerExtensionFeature({

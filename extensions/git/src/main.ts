@@ -12,7 +12,7 @@ import { GitDecorations } from './decorationProvider';
 import { Askpass } from './askpass';
 import { toDisposable, filterEvent, eventToPromise } from './util';
 import TelemetryReporter from '@vscode/extension-telemetry';
-import { GitExtension } from './api/git';
+import type { GitExtension } from './api/git';
 import { GitProtocolHandler } from './protocolHandler';
 import { GitExtensionImpl } from './api/extension';
 import * as path from 'path';
@@ -28,6 +28,7 @@ import { GitEditSessionIdentityProvider } from './editSessionIdentityProvider';
 import { GitCommitInputBoxCodeActionsProvider, GitCommitInputBoxDiagnosticsManager } from './diagnostics';
 import { GitBlameController } from './blame';
 import { CloneManager } from './cloneManager';
+import { getAskpassPaths } from './askpassManager';
 
 const deactivateTasks: { (): Promise<void> }[] = [];
 
@@ -71,7 +72,8 @@ async function createModel(context: ExtensionContext, logger: LogOutputChannel, 
 		logger.error(`[main] Failed to create git IPC: ${err}`);
 	}
 
-	const askpass = new Askpass(ipcServer, logger);
+	const askpassPaths = await getAskpassPaths(__dirname, context.globalStorageUri.fsPath, logger);
+	const askpass = new Askpass(ipcServer, logger, askpassPaths);
 	disposables.push(askpass);
 
 	const gitEditor = new GitEditor(ipcServer);
@@ -176,6 +178,7 @@ async function warnAboutMissingGit(): Promise<void> {
 	const neverShowAgain = l10n.t('Don\'t Show Again');
 	const choice = await window.showWarningMessage(
 		l10n.t('Git not found. Install it or configure it using the "git.path" setting.'),
+		{ notificationId: 'git.missing' },
 		download,
 		neverShowAgain
 	);
@@ -278,6 +281,7 @@ async function checkGitv1(info: IGit): Promise<void> {
 
 	const choice = await window.showWarningMessage(
 		l10n.t('You seem to have git "{0}" installed. Code works best with git >= 2', info.version),
+		{ notificationId: 'git.legacyVersion' },
 		update,
 		neverShowAgain
 	);
@@ -305,6 +309,7 @@ async function checkGitWindows(info: IGit): Promise<void> {
 	const neverShowAgain = l10n.t('Don\'t Show Again');
 	const choice = await window.showWarningMessage(
 		l10n.t('There are known issues with the installed Git "{0}". Please update to Git >= 2.27 for the git features to work correctly.', info.version),
+		{ notificationId: 'git.windowsVersion' },
 		update,
 		neverShowAgain
 	);

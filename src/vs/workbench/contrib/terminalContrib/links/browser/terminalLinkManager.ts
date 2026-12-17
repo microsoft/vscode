@@ -5,8 +5,8 @@
 
 import { EventType } from '../../../../../base/browser/dom.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { DisposableStore, dispose, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { isMacintosh, OS } from '../../../../../base/common/platform.js';
+import { DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { isLinux, isMacintosh, OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import * as nls from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -25,11 +25,11 @@ import { ILinkHoverTargetOptions, TerminalHover } from '../../../terminal/browse
 import { TerminalWidgetManager } from '../../../terminal/browser/widgets/widgetManager.js';
 import { IXtermCore } from '../../../terminal/browser/xterm-private.js';
 import { ITerminalCapabilityStore } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
+import { isTerminalProcessManager, ITerminalConfiguration, ITerminalProcessInfo, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
 import type { ILink, ILinkProvider, IViewportRange, Terminal } from '@xterm/xterm';
 import { convertBufferRangeToViewport } from './terminalLinkHelpers.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
-import { ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
+import { IShellLaunchConfig, ITerminalLogService } from '../../../../../platform/terminal/common/terminal.js';
 import { TerminalMultiLineLinkDetector } from './terminalMultiLineLinkDetector.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import type { IHoverAction } from '../../../../../base/browser/ui/hover/hover.js';
@@ -47,6 +47,7 @@ export class TerminalLinkManager extends DisposableStore {
 	private readonly _linkProvidersDisposables: IDisposable[] = [];
 	private readonly _externalLinkProviders: IDisposable[] = [];
 	private readonly _openers: Map<TerminalLinkType, ITerminalLinkOpener> = new Map();
+	private readonly _linkHoverInvalidationDisposable = this.add(new MutableDisposable<IDisposable>());
 
 	externalProvideLinksCb?: OmitFirstArg<ITerminalExternalLinkProvider['provideLinks']>;
 
@@ -55,6 +56,7 @@ export class TerminalLinkManager extends DisposableStore {
 		private readonly _processInfo: ITerminalProcessInfo,
 		capabilities: ITerminalCapabilityStore,
 		private readonly _linkResolver: ITerminalLinkResolver,
+		shellLaunchConfig: IShellLaunchConfig | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@INotificationService notificationService: INotificationService,
@@ -93,21 +95,29 @@ export class TerminalLinkManager extends DisposableStore {
 		this._openers.set(TerminalBuiltinLinkType.LocalFolderInWorkspace, localFolderInWorkspaceOpener);
 		this._openers.set(TerminalBuiltinLinkType.LocalFolderOutsideWorkspace, localFolderOutsideWorkspaceOpener);
 		this._openers.set(TerminalBuiltinLinkType.Search, this._instantiationService.createInstance(TerminalSearchLinkOpener, capabilities, this._processInfo.initialCwd, localFileOpener, localFolderInWorkspaceOpener, () => this._processInfo.os || OS));
-		this._openers.set(TerminalBuiltinLinkType.Url, this._instantiationService.createInstance(TerminalUrlLinkOpener, !!this._processInfo.remoteAuthority, localFileOpener, localFolderInWorkspaceOpener, localFolderOutsideWorkspaceOpener));
+		this._openers.set(TerminalBuiltinLinkType.Url, this._instantiationService.createInstance(TerminalUrlLinkOpener, this._processInfo.remoteAuthority, shellLaunchConfig, localFileOpener, localFolderInWorkspaceOpener, localFolderOutsideWorkspaceOpener));
 		this._registerStandardLinkProviders();
 
 		let activeHoverDisposable: IDisposable | undefined;
 		let activeTooltipScheduler: RunOnceScheduler | undefined;
+		let activeHoverListeners: DisposableStore | undefined;
+		const clearActiveLinkHover = () => {
+			activeHoverDisposable?.dispose();
+			activeHoverDisposable = undefined;
+			activeTooltipScheduler?.dispose();
+			activeTooltipScheduler = undefined;
+			activeHoverListeners?.dispose();
+			activeHoverListeners = undefined;
+		};
 		this.add(toDisposable(() => {
 			this._clearLinkProviders();
 			dispose(this._externalLinkProviders);
-			activeHoverDisposable?.dispose();
-			activeTooltipScheduler?.dispose();
+			clearActiveLinkHover();
 		}));
 		this._xterm.options.linkHandler = {
 			allowNonHttpProtocols: true,
 			activate: async (event, text) => {
-				if (!this._isLinkActivationModifierDown(event)) {
+				if (this._isIntegratedMiddleClick(event) || !this._isLinkActivationModifierDown(event)) {
 					return;
 				}
 				const colonIndex = text.indexOf(':');
@@ -138,17 +148,15 @@ export class TerminalLinkManager extends DisposableStore {
 						return;
 					}
 				}
-				this._openers.get(TerminalBuiltinLinkType.Url)?.open({
+				await this._openers.get(TerminalBuiltinLinkType.Url)?.open({
 					type: TerminalBuiltinLinkType.Url,
 					text,
 					bufferRange: null!,
 					uri: URI.parse(text)
-				});
+				}).catch(error => notificationService.error(error));
 			},
 			hover: (e, text, range) => {
-				activeHoverDisposable?.dispose();
-				activeHoverDisposable = undefined;
-				activeTooltipScheduler?.dispose();
+				clearActiveLinkHover();
 				activeTooltipScheduler = new RunOnceScheduler(() => {
 					interface XtermWithCore extends Terminal {
 						_core: IXtermCore;
@@ -162,16 +170,30 @@ export class TerminalLinkManager extends DisposableStore {
 						width: this._xterm.cols,
 						height: this._xterm.rows
 					};
+					const hoverViewportY = this._xterm.buffer.active.viewportY;
 					activeHoverDisposable = this._showHover({
-						viewportRange: convertBufferRangeToViewport(range, this._xterm.buffer.active.viewportY),
+						viewportRange: convertBufferRangeToViewport(range, hoverViewportY),
 						cellDimensions,
 						terminalDimensions
 					}, this._getLinkHoverString(text, text), undefined, (text) => this._xterm.options.linkHandler?.activate(e, text, range));
+					activeHoverListeners = new DisposableStore();
+					activeHoverListeners.add(this._xterm.onScroll(() => clearActiveLinkHover()));
+					activeHoverListeners.add(this._xterm.onRender(renderedRange => {
+						// Convert buffer range to viewport range and check if the
+						// rendered range intersects any row of the link
+						const viewportRange = convertBufferRangeToViewport(range, hoverViewportY);
+						if (viewportRange.start.y <= renderedRange.end && viewportRange.end.y >= renderedRange.start) {
+							clearActiveLinkHover();
+						}
+					}));
 					// Clear out scheduler until next hover event
 					activeTooltipScheduler?.dispose();
 					activeTooltipScheduler = undefined;
 				}, this._configurationService.getValue('workbench.hover.delay'));
 				activeTooltipScheduler.schedule();
+			},
+			leave: () => {
+				clearActiveLinkHover();
 			}
 		};
 	}
@@ -179,6 +201,9 @@ export class TerminalLinkManager extends DisposableStore {
 	private _setupLinkDetector(id: string, detector: ITerminalLinkDetector, isExternal: boolean = false): ILinkProvider {
 		const detectorAdapter = this.add(this._instantiationService.createInstance(TerminalLinkDetectorAdapter, detector));
 		this.add(detectorAdapter.onDidActivateLink(e => {
+			if (this._isIntegratedMiddleClick(e.event)) {
+				return;
+			}
 			// Prevent default electron link handling so Alt+Click mode works normally
 			e.event?.preventDefault();
 			// Require correct modifier on click unless event is coming from linkQuickPick selection
@@ -209,7 +234,7 @@ export class TerminalLinkManager extends DisposableStore {
 		this._telemetryService.publicLog2<{
 			linkType: TerminalBuiltinLinkType | string;
 		}, {
-			owner: 'tyriar';
+			owner: 'anthonykim1';
 			comment: 'When the user opens a link in the terminal';
 			linkType: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The type of link being opened' };
 		}>('terminal/openLink', { linkType: isString(link.type) ? link.type : `extension:${link.type.id}` });
@@ -385,9 +410,14 @@ export class TerminalLinkManager extends DisposableStore {
 			const widget = this._instantiationService.createInstance(TerminalHover, targetOptions, text, actions, linkHandler);
 			const attached = this._widgetManager.attachWidget(widget);
 			if (attached) {
-				link?.onInvalidated(() => attached.dispose());
+				const store = new DisposableStore();
+				store.add(attached);
+				if (link) {
+					store.add(link.onInvalidated(() => store.dispose()));
+				}
+				this._linkHoverInvalidationDisposable.value = store;
+				return store;
 			}
-			return attached;
 		}
 		return undefined;
 	}
@@ -426,6 +456,11 @@ export class TerminalLinkManager extends DisposableStore {
 		}
 	}
 
+	private _isIntegratedMiddleClick(event: MouseEvent | undefined): boolean {
+		// Only integrated terminals route the press through TerminalClipboardContribution.
+		return isLinux && event?.button === 1 && isTerminalProcessManager(this._processInfo);
+	}
+
 	protected _isLinkActivationModifierDown(event: MouseEvent): boolean {
 		const editorConf = this._configurationService.getValue<{ multiCursorModifier: 'ctrlCmd' | 'alt' }>('editor');
 		if (editorConf.multiCursorModifier === 'ctrlCmd') {
@@ -462,25 +497,22 @@ export class TerminalLinkManager extends DisposableStore {
 		}
 
 		const markdown = new MarkdownString('', true);
-		// Escapes markdown in label & uri
+		// Escapes markdown in the label. appendLink uses the target as is.
+		const rawLabel = label || fallbackLabel;
 		if (label) {
 			label = markdown.appendText(label).value;
-			markdown.value = '';
-		}
-		if (uri) {
-			uri = markdown.appendText(uri).value;
 			markdown.value = '';
 		}
 
 		label = label || fallbackLabel;
 		// Use the label when uri is '' so the link displays correctly
-		uri = uri || label;
+		let target = uri || rawLabel;
 		// Although if there is a space in the uri, just replace it completely
-		if (/(\s|&nbsp;)/.test(uri)) {
-			uri = nls.localize('followLinkUrl', 'Link');
+		if (/\s/.test(target)) {
+			target = nls.localize('followLinkUrl', 'Link');
 		}
 
-		return markdown.appendLink(uri, label).appendMarkdown(` (${clickLabel})`);
+		return markdown.appendLink(target, label).appendMarkdown(` (${clickLabel})`);
 	}
 }
 

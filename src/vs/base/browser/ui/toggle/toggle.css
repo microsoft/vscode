@@ -11,7 +11,7 @@
 	width: 20px;
 	height: 20px;
 	border-radius: 3px;
-	border: 1px solid transparent;
+	border: var(--vscode-strokeThickness, 1px) solid var(--monaco-custom-toggle-border-color, transparent);
 	padding: 1px;
 	box-sizing:	border-box;
 	user-select: none;
@@ -20,6 +20,22 @@
 
 .monaco-custom-toggle:hover {
 	background-color: var(--vscode-inputOption-hoverBackground);
+}
+
+div.monaco-custom-toggle:not(.monaco-checkbox):focus {
+	outline: none;
+}
+
+/* Drawn outside the toggle with a gap, so focus stays visible against a checked fill */
+div.monaco-custom-toggle:not(.monaco-checkbox):focus-visible {
+	outline: var(--vscode-strokeThickness, 1px) dashed var(--vscode-focusBorder);
+	outline-offset: var(--vscode-strokeThickness, 1px);
+}
+
+.monaco-custom-toggle.disabled {
+	opacity: 0.4;
+	cursor: default;
+	pointer-events: none;
 }
 
 .hc-black .monaco-custom-toggle:hover,

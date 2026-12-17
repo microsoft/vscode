@@ -43,24 +43,29 @@ export class SelectBoxNative extends Disposable implements ISelectBoxDelegate {
 
 		this.styles = styles;
 
-		this.registerListeners();
+		this.registerListeners(selectBoxOptions?.nativeActivation === true);
 		this.setOptions(options, selected);
 	}
 
-	private registerListeners() {
-		this._register(Gesture.addTarget(this.selectElement));
-		[EventType.Tap].forEach(eventType => {
-			this._register(dom.addDisposableListener(this.selectElement, eventType, (e) => {
-				this.selectElement.focus();
-			}));
-		});
+	private registerListeners(nativeActivation: boolean) {
+		if (nativeActivation) {
+			this._register(Gesture.ignoreTarget(this.selectElement));
+		} else {
+			this._register(Gesture.addTarget(this.selectElement));
+			this._register(dom.addDisposableListener(this.selectElement, EventType.Tap, () => this.selectElement.focus()));
+		}
 
 		this._register(dom.addStandardDisposableListener(this.selectElement, 'click', (e) => {
-			dom.EventHelper.stop(e, true);
+			e.stopPropagation();
+			if (!nativeActivation) {
+				e.preventDefault();
+			}
 		}));
 
 		this._register(dom.addStandardDisposableListener(this.selectElement, 'change', (e) => {
-			this.selectElement.title = e.target.value;
+			if (!this.selectBoxOptions.hideSelectedOptionHover) {
+				this.selectElement.title = e.target.value;
+			}
 			this._onDidSelect.fire({
 				index: e.target.selectedIndex,
 				selected: e.target.value
@@ -98,7 +103,7 @@ export class SelectBoxNative extends Disposable implements ISelectBoxDelegate {
 			this.selectElement.options.length = 0;
 
 			this.options.forEach((option, index) => {
-				this.selectElement.add(this.createOption(option.text, index, option.isDisabled));
+				this.selectElement.add(this.createOption(option.text, index, option.isDisabled, option.isSeparator));
 			});
 
 		}
@@ -122,7 +127,7 @@ export class SelectBoxNative extends Disposable implements ISelectBoxDelegate {
 		}
 
 		this.selectElement.selectedIndex = this.selected;
-		if ((this.selected < this.options.length) && typeof this.options[this.selected].text === 'string') {
+		if (!this.selectBoxOptions.hideSelectedOptionHover && (this.selected < this.options.length) && typeof this.options[this.selected].text === 'string') {
 			this.selectElement.title = this.options[this.selected].text;
 		} else {
 			this.selectElement.title = '';
@@ -179,11 +184,15 @@ export class SelectBoxNative extends Disposable implements ISelectBoxDelegate {
 
 	}
 
-	private createOption(value: string, index: number, disabled?: boolean): HTMLOptionElement {
+	private createOption(value: string, index: number, disabled?: boolean, isSeparator?: boolean): HTMLOptionElement {
 		const option = document.createElement('option');
 		option.value = value;
 		option.text = value;
-		option.disabled = !!disabled;
+		option.disabled = !!disabled || !!isSeparator;
+
+		if (isSeparator) {
+			option.setAttribute('role', 'separator');
+		}
 
 		return option;
 	}

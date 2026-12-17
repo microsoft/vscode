@@ -11,7 +11,11 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IConfigurationService, IConfigurationValue } from '../../../../platform/configuration/common/configuration.js';
+import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
+import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
 import { Disposable, } from '../../../../base/common/lifecycle.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -31,6 +35,10 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { AuxiliaryBarMaximizedContext } from '../../../common/contextkeys.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { getActiveElement } from '../../../../base/browser/dom.js';
+import { isWeb } from '../../../../base/common/platform.js';
+import { IOnboardingService } from '../../welcomeOnboarding/common/onboardingService.js';
+import { ONBOARDING_STORAGE_KEY } from '../../welcomeOnboarding/common/onboardingTypes.js';
+import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 
 export const restoreWalkthroughsConfigurationKey = 'workbench.welcomePage.restorableWalkthroughs';
 export type RestoreWalkthroughsConfigurationValue = { folder: string; category?: string; step?: string };
@@ -78,9 +86,8 @@ export class StartupPageEditorResolverContribution extends Disposable implements
 export class StartupPageRunnerContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.startupPageRunner';
-
 	constructor(
-		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchConfigurationService private readonly configurationService: IWorkbenchConfigurationService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IFileService private readonly fileService: IFileService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
@@ -91,9 +98,16 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IStorageService private readonly storageService: IStorageService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IOnboardingService private readonly onboardingService: IOnboardingService,
+		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
 	) {
 		super();
+
+		this.tryShowOnboarding();
 		this.run().then(undefined, onUnexpectedError);
 		this._register(this.editorService.onDidCloseEditor((e) => {
 			if (e.editor instanceof GettingStartedInput) {
@@ -107,6 +121,11 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 
 		// Wait for resolving startup editor until we are restored to reduce startup pressure
 		await this.lifecycleService.when(LifecyclePhase.Restored);
+
+		// Agents mode shows no startup editor; it closes the Welcome pages the window restored in the mode itself
+		if (this.agentsModeService.isActive) {
+			return;
+		}
 
 		if (AuxiliaryBarMaximizedContext.getValue(this.contextKeyService)) {
 			// If the auxiliary bar is maximized, we do not show the welcome page.
@@ -128,14 +147,23 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return;
 		}
 
-		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService);
+		// Workspace trust decides whether workspace settings apply to the restricted startup editor setting
+		await this.workspaceTrustManagementService.workspaceTrustInitialized;
+		const profile = this.userDataProfileService.currentProfile;
+		const readmeContext: IReadmeStartupEditorContext = {
+			isWorkspaceTrusted: this.workspaceTrustManagementService.isWorkspaceTrusted(),
+			// Mirrors when the configuration service reads a setting applied to all profiles from the default profile
+			isSharedFromDefaultProfile: !profile.isDefault && !profile.useDefaultFlags?.settings && this.configurationService.isSettingAppliedForAllProfiles(configurationKey),
+		};
+
+		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService, readmeContext);
 		if (enabled && this.lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 
 			// Open the welcome even if we opened a set of default editors
 			if (!this.editorService.activeEditor || this.layoutService.openedDefaultEditors) {
 				const startupEditorSetting = this.configurationService.inspect<string>(configurationKey);
 
-				if (startupEditorSetting.value === 'readme') {
+				if (isReadmeStartupEditor(startupEditorSetting, readmeContext)) {
 					await this.openReadme();
 				} else if (startupEditorSetting.value === 'welcomePage' || startupEditorSetting.value === 'welcomePageInEmptyWorkbench') {
 					await this.openGettingStarted(true);
@@ -225,9 +253,43 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 
 		return true; // do not steal focus
 	}
+
+	private tryShowOnboarding(): void {
+		if (this.environmentService.skipWelcome) {
+			return; // skip welcome flag is set
+		}
+
+		if (isWeb) {
+			return; // not supported on web (e.g. codespaces, github.dev)
+		}
+
+		if (!this.configurationService.getValue<boolean>('workbench.welcomePage.experimentalOnboarding')) {
+			return; // experimental onboarding is disabled
+		}
+
+		if (this.chatEntitlementService.sentiment.hidden) {
+			return; // AI features are hidden, do not show AI-focused onboarding
+		}
+
+		if (!this.storageService.isNew(StorageScope.APPLICATION)) {
+			return; // only show onboarding for new users who have never used the product before
+		}
+
+		if (this.storageService.getBoolean(ONBOARDING_STORAGE_KEY, StorageScope.APPLICATION)) {
+			return; // onboarding already completed
+		}
+
+		// Show the onboarding overlay on top of the welcome page
+		this.onboardingService.show();
+
+		// Mark onboarding as completed when dismissed
+		this._register(this.onboardingService.onDidDismiss(() => {
+			this.storageService.store(ONBOARDING_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
+		}));
+	}
 }
 
-function isStartupPageEnabled(configurationService: IConfigurationService, contextService: IWorkspaceContextService, environmentService: IWorkbenchEnvironmentService) {
+function isStartupPageEnabled(configurationService: IConfigurationService, contextService: IWorkspaceContextService, environmentService: IWorkbenchEnvironmentService, readmeContext: IReadmeStartupEditorContext) {
 	if (environmentService.skipWelcome) {
 		return false;
 	}
@@ -241,7 +303,36 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
 	}
 
 	return startupEditor.value === 'welcomePage'
-		|| startupEditor.value === 'readme'
+		|| isReadmeStartupEditor(startupEditor, readmeContext)
 		|| (contextService.getWorkbenchState() === WorkbenchState.EMPTY && startupEditor.value === 'welcomePageInEmptyWorkbench')
 		|| startupEditor.value === 'terminal';
+}
+
+export interface IReadmeStartupEditorContext {
+	/** Whether workspace and folder settings apply, as the setting is restricted. */
+	readonly isWorkspaceTrusted: boolean;
+	/** Whether the profile reads the setting from the default profile, ignoring its own user value, as it applies to all profiles. */
+	readonly isSharedFromDefaultProfile: boolean;
+}
+
+/**
+ * 'readme' is only honored when it does not come from workspace or folder settings: a workspace must not be able
+ * to auto-open its README preview, which could load remote content to track the user.
+ */
+export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>, context: IReadmeStartupEditorContext): boolean {
+	if (startupEditor.value !== 'readme') {
+		return false;
+	}
+	// Policy and memory values take precedence over workspace and folder values
+	const isFromWorkspace = context.isWorkspaceTrusted && startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
+		&& (startupEditor.workspaceFolderValue ?? startupEditor.workspaceValue) !== undefined;
+	if (!isFromWorkspace) {
+		return true;
+	}
+	// A workspace repeating 'readme' still honors a global 'readme'. Inspected values are raw, including values the
+	// configuration ignores, so resolve the global value from the layers that apply, highest precedence first.
+	const globalValue = startupEditor.userRemoteValue
+		?? (context.isSharedFromDefaultProfile ? startupEditor.applicationValue : startupEditor.userLocalValue)
+		?? startupEditor.defaultValue;
+	return globalValue === 'readme';
 }

@@ -9,7 +9,7 @@ import * as net from 'net';
 import { ProcessTimeRunOnceScheduler } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { PendingMigrationError, isCancellationError, isSigPipeError, onUnexpectedError, onUnexpectedExternalError } from '../../../base/common/errors.js';
-import { Event } from '../../../base/common/event.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import * as performance from '../../../base/common/performance.js';
 import { IURITransformer } from '../../../base/common/uriIpc.js';
 import { Promises } from '../../../base/node/pfs.js';
@@ -118,7 +118,7 @@ function patchProcess(allowExit: boolean) {
 	process.env['ELECTRON_RUN_AS_NODE'] = '1';
 
 	// eslint-disable-next-line local/code-no-any-casts
-	process.on = <any>function (event: string, listener: (...args: any[]) => void) {
+	process.on = <any>function (event: string, listener: (...args: unknown[]) => void) {
 		if (event === 'uncaughtException') {
 			const actualListener = listener;
 			listener = function (...args: unknown[]) {
@@ -159,6 +159,10 @@ interface IRendererConnection {
 let onTerminate = function (reason: string) {
 	nativeExit();
 };
+
+// Fires when a remote extension host loses its renderer. The extension host keeps running and
+// waits for the renderer to reconnect.
+const onDidLoseRendererConnection = new Emitter<void>();
 
 function readReconnectionValue(envKey: string, fallback: number): number {
 	const raw = process.env[envKey];
@@ -233,6 +237,8 @@ function _createExtHostProtocol(): Promise<IMessagePassingProtocol> {
 					}
 					if (protocol) {
 						// reconnection case
+						// The renderer can notice a lost connection that this side never saw
+						onDidLoseRendererConnection.fire();
 						disconnectRunner1.cancel();
 						disconnectRunner2.cancel();
 						protocol.beginAcceptReconnection(socket, initialDataChunk);
@@ -242,11 +248,12 @@ function _createExtHostProtocol(): Promise<IMessagePassingProtocol> {
 						clearTimeout(timer);
 						protocol = new PersistentProtocol({ socket, initialChunk: initialDataChunk });
 						protocol.sendResume();
-						protocol.onDidDispose(() => onTerminate('renderer disconnected'));
+						Event.once(protocol.onDidDispose)(() => onTerminate('renderer disconnected'));
 						resolve(protocol);
 
 						// Wait for rich client to reconnect
 						protocol.onSocketClose(() => {
+							onDidLoseRendererConnection.fire();
 							// The socket has closed, let's give the renderer a certain amount of time to reconnect
 							disconnectRunner1.schedule();
 						});
@@ -450,6 +457,7 @@ async function startExtensionHostProcess(): Promise<void> {
 	const hostUtils = new class NodeHost implements IHostUtils {
 		declare readonly _serviceBrand: undefined;
 		public readonly pid = process.pid;
+		public readonly onDidLoseConnection = onDidLoseRendererConnection.event;
 		exit(code: number) { nativeExit(code); }
 		fsExists(path: string) { return Promises.exists(path); }
 		fsRealpath(path: string) { return Promises.realpath(path); }

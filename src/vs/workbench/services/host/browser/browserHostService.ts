@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { IHostService } from './host.js';
+import { IHostService, IToastOptions, IToastResult } from './host.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../editor/common/editorService.js';
@@ -16,7 +16,7 @@ import { IWorkspace, IWorkspaceProvider } from '../../../browser/web.api.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILabelService, Verbosity } from '../../../../platform/label/common/label.js';
 import { EventType, ModifierKeyEmitter, addDisposableListener, addDisposableThrottledListener, detectFullscreen, disposableWindowInterval, getActiveDocument, getActiveWindow, getWindowId, onDidRegisterWindow, trackFocus, getWindows as getDOMWindows } from '../../../../base/browser/dom.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableSet, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../environment/browser/environmentService.js';
 import { memoize } from '../../../../base/common/decorators.js';
 import { parseLineAndColumnAware } from '../../../../base/common/extpath.js';
@@ -26,7 +26,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { ILifecycleService, BeforeShutdownEvent, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
 import { BrowserLifecycleService } from '../../lifecycle/browser/lifecycleService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { getWorkspaceIdentifier } from '../../workspaces/browser/workspaces.js';
+import { getWorkspaceIdentifier } from '../../../../platform/workspaces/common/workspaceIdentifier.js';
 import { localize } from '../../../../nls.js';
 import Severity from '../../../../base/common/severity.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -43,6 +43,8 @@ import { IUserDataProfilesService } from '../../../../platform/userDataProfile/c
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { showBrowserToast } from './toasts.js';
 
 enum HostShutdownReason {
 
@@ -106,6 +108,13 @@ export class BrowserHostService extends Disposable implements IHostService {
 
 		// Track modifier keys to detect keybinding usage
 		this._register(ModifierKeyEmitter.getInstance().event(() => this.updateShutdownReasonFromEvent()));
+
+		// Make sure to hide all toasts when the window gains focus
+		this._register(this.onDidChangeFocus(focus => {
+			if (focus) {
+				this.clearToasts();
+			}
+		}));
 	}
 
 	private onBeforeShutdown(e: BeforeShutdownEvent): void {
@@ -280,7 +289,7 @@ export class BrowserHostService extends Disposable implements IHostService {
 				}
 
 				if (foldersToRemove.length > 0) {
-					await workspaceEditingService.removeFolders(foldersToRemove);
+					await workspaceEditingService.removeFolders(foldersToRemove, { force: true });
 				}
 			});
 		}
@@ -394,7 +403,9 @@ export class BrowserHostService extends Disposable implements IHostService {
 						if (options.mergeMode) {
 							filesToWaitFor.push(fileOpenables[3].fileUri /* [3] is the resulting merge file */);
 						} else {
-							filesToWaitFor.push(...fileOpenables.map(fileOpenable => fileOpenable.fileUri));
+							// Support: --goto parameter where line/col got stripped from the opened editors
+							const stripLineAndColumn = options.gotoLineMode && !(options.diffMode && fileOpenables.length === 2);
+							filesToWaitFor.push(...fileOpenables.map(({ fileUri }) => stripLineAndColumn ? fileUri.with({ path: parseLineAndColumnAware(fileUri.path).path }) : fileUri));
 						}
 						await this.instantiationService.invokeFunction(accessor => whenEditorClosed(accessor, filesToWaitFor));
 
@@ -484,7 +495,7 @@ export class BrowserHostService extends Disposable implements IHostService {
 			this.withServices(async accessor => {
 				const workspaceEditingService: IWorkspaceEditingService = accessor.get(IWorkspaceEditingService);
 
-				await workspaceEditingService.updateFolders(0, this.contextService.getWorkspace().folders.length, [{ uri: workspace.folderUri }]);
+				await workspaceEditingService.updateFolders(0, this.contextService.getWorkspace().folders.length, [{ uri: workspace.folderUri }], { force: true });
 			});
 
 			return;
@@ -568,6 +579,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 		// There seems to be no API to bring a window to front in browsers
 	}
 
+	async setWindowDimmed(_targetWindow: Window, _dimmed: boolean): Promise<void> {
+		// not supported in browser
+	}
+
 	async getCursorScreenPoint(): Promise<undefined> {
 		return undefined;
 	}
@@ -621,6 +636,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 		await this.handleExpectedShutdown(ShutdownReason.CLOSE);
 
 		mainWindow.close();
+	}
+
+	async shutdown(): Promise<void> {
+		return this.close();
 	}
 
 	async withExpectedShutdown<T>(expectedShutdownTask: () => Promise<T>): Promise<T> {
@@ -720,6 +739,23 @@ export class BrowserHostService extends Disposable implements IHostService {
 
 	async getNativeWindowHandle(_windowId: number) {
 		return undefined;
+	}
+
+	//#endregion
+
+	//#region Toast Notifications
+
+	private readonly activeToasts = this._register(new DisposableSet());
+
+	async showToast(options: IToastOptions, token: CancellationToken): Promise<IToastResult> {
+		return showBrowserToast({
+			onDidCreateToast: disposable => this.activeToasts.add(disposable),
+			onDidDisposeToast: disposable => this.activeToasts.deleteAndDispose(disposable)
+		}, options, token);
+	}
+
+	private async clearToasts(): Promise<void> {
+		this.activeToasts.clearAndDisposeAll();
 	}
 
 	//#endregion

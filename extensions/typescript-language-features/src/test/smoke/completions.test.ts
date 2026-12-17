@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as vscode from 'vscode';
 import { acceptFirstSuggestion, typeCommitCharacter } from '../../test/suggestTestHelpers';
 import { Config, VsCodeConfiguration, assertEditorContents, createTestEditor, enumerateConfig, joinLines, updateConfig } from '../../test/testUtils';
@@ -16,12 +15,11 @@ const insertModes = Object.freeze(['insert', 'replace']);
 suite.skip('TypeScript Completions', () => {
 	const configDefaults = Object.freeze<VsCodeConfiguration>({
 		[Config.autoClosingBrackets]: 'always',
-		[Config.typescriptCompleteFunctionCalls]: false,
+		[Config.completeFunctionCalls]: false,
 		[Config.insertMode]: 'insert',
 		[Config.snippetSuggestions]: 'none',
 		[Config.suggestSelection]: 'first',
-		[Config.javascriptQuoteStyle]: 'double',
-		[Config.typescriptQuoteStyle]: 'double',
+		[Config.quoteStyle]: 'double',
 	});
 
 	const _disposables: vscode.Disposable[] = [];
@@ -181,7 +179,7 @@ suite.skip('TypeScript Completions', () => {
 	});
 
 	test('completeFunctionCalls should complete function parameters when at end of word', async () => {
-		await updateConfig(testDocumentUri, { [Config.typescriptCompleteFunctionCalls]: true });
+		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
 		// Complete with-in word
 		const editor = await createTestEditor(testDocumentUri,
@@ -199,7 +197,7 @@ suite.skip('TypeScript Completions', () => {
 	});
 
 	test.skip('completeFunctionCalls should complete function parameters when within word', async () => {
-		await updateConfig(testDocumentUri, { [Config.typescriptCompleteFunctionCalls]: true });
+		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
 		const editor = await createTestEditor(testDocumentUri,
 			`function abcdef(x, y, z) { }`,
@@ -216,7 +214,7 @@ suite.skip('TypeScript Completions', () => {
 	});
 
 	test('completeFunctionCalls should not complete function parameters at end of word if we are already in something that looks like a function call, #18131', async () => {
-		await updateConfig(testDocumentUri, { [Config.typescriptCompleteFunctionCalls]: true });
+		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
 		const editor = await createTestEditor(testDocumentUri,
 			`function abcdef(x, y, z) { }`,
@@ -233,7 +231,7 @@ suite.skip('TypeScript Completions', () => {
 	});
 
 	test.skip('completeFunctionCalls should not complete function parameters within word if we are already in something that looks like a function call, #18131', async () => {
-		await updateConfig(testDocumentUri, { [Config.typescriptCompleteFunctionCalls]: true });
+		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
 		const editor = await createTestEditor(testDocumentUri,
 			`function abcdef(x, y, z) { }`,

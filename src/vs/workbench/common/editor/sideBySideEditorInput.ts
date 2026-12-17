@@ -43,6 +43,11 @@ export class SideBySideEditorInput extends EditorInput implements ISideBySideEdi
 			capabilities |= EditorInputCapabilities.Singleton;
 		}
 
+		// ForceReveal: should be considered for both sides
+		if (this.secondary.hasCapability(EditorInputCapabilities.ForceReveal)) {
+			capabilities |= EditorInputCapabilities.ForceReveal;
+		}
+
 		// Indicate we show more than one editor
 		capabilities |= EditorInputCapabilities.MultipleEditors;
 
@@ -185,6 +190,10 @@ export class SideBySideEditorInput extends EditorInput implements ISideBySideEdi
 
 	override isSaving(): boolean {
 		return this.primary.isSaving();
+	}
+
+	override joinPendingSave(): Promise<void> | undefined {
+		return this.primary.joinPendingSave();
 	}
 
 	override async save(group: GroupIdentifier, options?: ISaveOptions): Promise<EditorInput | IUntypedEditorInput | undefined> {

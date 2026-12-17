@@ -16,6 +16,7 @@ import { EditorOption } from '../../common/config/editorOptions.js';
 import * as platform from '../../../base/common/platform.js';
 import { StandardTokenType } from '../../common/encodedTokenAttributes.js';
 import { ITextModel } from '../../common/model.js';
+import { containsRTL } from '../../../base/common/strings.js';
 
 export interface IMouseDispatchData {
 	position: Position;
@@ -39,7 +40,7 @@ export interface IMouseDispatchData {
 }
 
 export interface ICommandDelegate {
-	paste(text: string, pasteOnNewLine: boolean, multicursorText: string[] | null, mode: string | null): void;
+	paste(text: string, pasteOnNewLine: boolean, multicursorText: string[] | null, mode: string | null, isBlock: boolean): void;
 	type(text: string): void;
 	compositionType(text: string, replacePrevCharCnt: number, replaceNextCharCnt: number, positionDelta: number): void;
 	startComposition(): void;
@@ -66,8 +67,8 @@ export class ViewController {
 		this.commandDelegate = commandDelegate;
 	}
 
-	public paste(text: string, pasteOnNewLine: boolean, multicursorText: string[] | null, mode: string | null): void {
-		this.commandDelegate.paste(text, pasteOnNewLine, multicursorText, mode);
+	public paste(text: string, pasteOnNewLine: boolean, multicursorText: string[] | null, mode: string | null, isBlock: boolean): void {
+		this.commandDelegate.paste(text, pasteOnNewLine, multicursorText, mode, isBlock);
 	}
 
 	public type(text: string): void {
@@ -174,22 +175,43 @@ export class ViewController {
 			}
 		}
 
-		// Check if current token is a string.
+		// Expand to the contiguous run of string tokens (StandardTokenType.String) around the click position.
 		const lineTokens = tokens.getLineTokens(lineNumber);
-		const index = lineTokens.findTokenIndexAtOffset(column - 1);
-		if (lineTokens.getStandardTokenType(index) !== StandardTokenType.String) {
+		let startIndex = lineTokens.findTokenIndexAtOffset(column - 1);
+		let endIndex = startIndex;
+		while (startIndex > 0 &&
+			lineTokens.getStandardTokenType(startIndex - 1) === StandardTokenType.String) {
+			startIndex--;
+		}
+		while (endIndex + 1 < lineTokens.getCount() &&
+			lineTokens.getStandardTokenType(endIndex + 1) === StandardTokenType.String) {
+			endIndex++;
+		}
+
+		// Verify the click is after starting or before closing quote.
+		const tokenStart = lineTokens.getStartOffset(startIndex);
+		const tokenEnd = lineTokens.getEndOffset(endIndex);
+		if (column !== tokenStart + 2 && column !== tokenEnd) {
 			return undefined;
 		}
 
-		// Get 1-based boundaries of the string content (excluding quotes).
-		const start = lineTokens.getStartOffset(index) + 2;
-		const end = lineTokens.getEndOffset(index);
-
-		if (column !== start && column !== end) {
+		// Verify the token looks like a complete quoted string (quote ... quote).
+		const lineContent = model.getLineContent(lineNumber);
+		const firstChar = lineContent.charAt(tokenStart);
+		if (firstChar !== '"' && firstChar !== '\'' && firstChar !== '`') {
+			return undefined;
+		}
+		if (lineContent.charAt(tokenEnd - 1) !== firstChar) {
 			return undefined;
 		}
 
-		return new Selection(lineNumber, start, lineNumber, end);
+		// Skip if string contains RTL characters.
+		const content = lineContent.substring(tokenStart + 1, tokenEnd - 1);
+		if (containsRTL(content)) {
+			return undefined;
+		}
+
+		return new Selection(lineNumber, tokenStart + 2, lineNumber, tokenEnd);
 	}
 
 	public dispatchMouse(data: IMouseDispatchData): void {
@@ -242,9 +264,12 @@ export class ViewController {
 					if (data.inSelectionMode) {
 						this._wordSelectDrag(data.position, data.revealType);
 					} else {
-						const model = this.viewModel.model;
-						const modelPos = this._convertViewToModelPosition(data.position);
-						const selection = ViewController._trySelectBracketContent(model, modelPos) || ViewController._trySelectStringContent(model, modelPos);
+						let selection: Selection | undefined;
+						if (options.get(EditorOption.doubleClickSelectsBlock)) {
+							const model = this.viewModel.model;
+							const modelPos = this._convertViewToModelPosition(data.position);
+							selection = ViewController._trySelectBracketContent(model, modelPos) || ViewController._trySelectStringContent(model, modelPos);
+						}
 						if (selection) {
 							this._select(selection);
 						} else {
@@ -392,6 +417,10 @@ export class ViewController {
 
 	public emitMouseUp(e: IEditorMouseEvent): void {
 		this.userInputEvents.emitMouseUp(e);
+	}
+
+	public emitMouseSelectionEnd(): void {
+		this.userInputEvents.emitMouseSelectionEnd();
 	}
 
 	public emitMouseDown(e: IEditorMouseEvent): void {

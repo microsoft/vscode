@@ -22,14 +22,15 @@ import './media/notebookChatEditorOverlay.css';
 import * as DOM from '../../../../base/browser/dom.js';
 import * as domStylesheets from '../../../../base/browser/domStylesheets.js';
 import { IMouseWheelEvent, StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
+import { OverlayLayoutElement } from '../../../../base/browser/overlayLayoutElement.js';
 import { IListContextMenuEvent } from '../../../../base/browser/ui/list/list.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { SequencerByKey } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { disposableTimeout, raceCancellation, SequencerByKey } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { combinedDisposable, Disposable, DisposableStore, dispose, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, dispose, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { setTimeout0 } from '../../../../base/common/platform.js';
 import { extname, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -37,7 +38,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { FontMeasurements } from '../../../../editor/browser/config/fontMeasurements.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorOptions } from '../../../../editor/common/config/editorOptions.js';
-import { FontInfo } from '../../../../editor/common/config/fontInfo.js';
+import { EDITOR_FONT_DEFAULTS, FontInfo, sanitizeFontFamily } from '../../../../editor/common/config/fontInfo.js';
 import { createBareFontInfoFromRawSettings } from '../../../../editor/common/config/fontInfoFromSettings.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
@@ -49,10 +50,13 @@ import { IContextKey, IContextKeyService, RawContextKey } from '../../../../plat
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+import { Part, PartOverlayCorners } from '../../../browser/part.js';
+import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { registerZIndex, ZIndex } from '../../../../platform/layout/browser/zIndexRegistry.js';
 import { IEditorProgressService, IProgressRunner } from '../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { ISizeService } from '../../../../platform/theme/common/sizeService.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { contrastBorder, errorForeground, focusBorder, foreground, listInactiveSelectionBackground, registerColor, scrollbarSliderActiveBackground, scrollbarSliderBackground, scrollbarSliderHoverBackground, transparent } from '../../../../platform/theme/common/colorRegistry.js';
 import { EDITOR_PANE_BACKGROUND, PANEL_BORDER, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { debugIconStartForeground } from '../../debug/browser/debugColors.js';
@@ -92,7 +96,6 @@ import { IEditorGroupsService } from '../../../services/editor/common/editorGrou
 import { NotebookPerfMarks } from '../common/notebookPerformance.js';
 import { BaseCellEditorOptions } from './viewModel/cellEditorOptions.js';
 import { FloatingEditorClickMenu } from '../../../browser/codeeditor.js';
-import { IDimension } from '../../../../editor/common/core/2d/dimension.js';
 import { CellFindMatchModel } from './contrib/find/findModel.js';
 import { INotebookLoggingService } from '../common/notebookLoggingService.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -109,6 +112,8 @@ import { NotebookCellLayoutManager } from './notebookCellLayoutManager.js';
 import { FloatingEditorToolbar } from '../../../../editor/contrib/floatingMenu/browser/floatingMenu.js';
 
 const $ = DOM.$;
+
+const MARKDOWN_RENDERER_WARMUP_TIMEOUT = 2000;
 
 export function getDefaultNotebookCreationOptions(): INotebookEditorCreationOptions {
 	// We inlined the id to avoid loading comment contrib in tests
@@ -190,6 +195,8 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 
 	//#endregion
 	private _overlayContainer!: HTMLElement;
+	private _overlayLayout!: OverlayLayoutElement;
+	private readonly _overlayCorners: PartOverlayCorners;
 	private _notebookTopToolbarContainer!: HTMLElement;
 	private _notebookTopToolbar!: NotebookEditorWorkbenchToolbar;
 	private _notebookStickyScrollContainer!: HTMLElement;
@@ -215,9 +222,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	private _localCellStateListeners: DisposableStore[] = [];
 	private _fontInfo: FontInfo | undefined;
 	private _dimension?: DOM.Dimension;
-	private _position?: DOM.IDomPosition;
 	private _shadowElement?: HTMLElement;
-	private _shadowElementViewInfo: { height: number; width: number; top: number; left: number } | null = null;
 	private _cellLayoutManager: NotebookCellLayoutManager | undefined;
 
 	private readonly _editorFocus: IContextKey<boolean>;
@@ -310,19 +315,21 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		readonly creationOptions: INotebookEditorCreationOptions,
 		dimension: DOM.Dimension | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
 		@INotebookRendererMessagingService private readonly notebookRendererMessaging: INotebookRendererMessagingService,
 		@INotebookEditorService private readonly notebookEditorService: INotebookEditorService,
 		@INotebookKernelService private readonly notebookKernelService: INotebookKernelService,
 		@INotebookService private readonly _notebookService: INotebookService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
-		@ILayoutService private readonly layoutService: ILayoutService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@INotebookExecutionService private readonly notebookExecutionService: INotebookExecutionService,
 		@IEditorProgressService private editorProgressService: IEditorProgressService,
 		@INotebookLoggingService private readonly logService: INotebookLoggingService,
+		@ISizeService sizeService: ISizeService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
 
@@ -331,7 +338,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this.isReplHistory = creationOptions.isReplHistory ?? false;
 		this._readOnly = creationOptions.isReadOnly ?? false;
 
-		this._overlayContainer = document.createElement('div');
+		this._overlayLayout = this._register(new OverlayLayoutElement());
+		this._overlayContainer = this._overlayLayout.content;
+		this._overlayCorners = this._register(new PartOverlayCorners(this._overlayContainer, sizeService, themeService));
 		this.scopedContextKeyService = this._register(contextKeyService.createScoped(this._overlayContainer));
 		this.instantiationService = this._register(instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 
@@ -416,14 +425,6 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}));
 
 		const container = creationOptions.codeWindow ? this.layoutService.getContainer(creationOptions.codeWindow) : this.layoutService.mainContainer;
-		this._register(editorGroupsService.getPart(container).onDidScroll(e => {
-			if (!this._shadowElement || !this._isVisible) {
-				return;
-			}
-
-			this.updateShadowElement(this._shadowElement, this._dimension);
-			this.layoutContainerOverShadowElement(this._dimension, this._position);
-		}));
 
 		this.notebookEditorService.addNotebookEditor(this);
 
@@ -434,8 +435,16 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._overlayContainer.inert = true;
 		this._overlayContainer.style.visibility = 'hidden';
 
-		container.appendChild(this._overlayContainer);
+		container.appendChild(this._overlayLayout.root);
 
+		// Editor widgets must escape the notebook overlay's clipping and stacking context.
+		this._overflowContainer = DOM.append(container, DOM.$('.notebook-overflow-widget-container.monaco-editor'));
+		this._overflowContainer.style.position = 'absolute';
+		this._register(toDisposable(() => this._overflowContainer.remove()));
+		this._register(this.scopedContextKeyService.createScoped(this._overflowContainer));
+		DOM.setParentFlowTo(this._overflowContainer, this._overlayContainer);
+		this._overflowContainer.inert = true;
+		this._overflowContainer.style.display = 'none';
 		this._createBody(this._overlayContainer);
 		this._generateFontInfo();
 		this._isVisible = true;
@@ -634,10 +643,6 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._registerNotebookOverviewRuler();
 
 		this._register(this.instantiationService.createInstance(NotebookHorizontalTracker, this, this._list.scrollableElement));
-
-		this._overflowContainer = document.createElement('div');
-		this._overflowContainer.classList.add('notebook-overflow-widget-container', 'monaco-editor');
-		DOM.append(parent, this._overflowContainer);
 	}
 
 	private _generateFontFamily() {
@@ -659,7 +664,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			collapsedIndicatorHeight,
 			focusIndicator,
 			insertToolbarPosition,
-			outputFontSize,
+			outputFontSize: configuredOutputFontSize,
 			focusIndicatorLeftMargin,
 			focusIndicatorGap
 		} = this._notebookOptions.getLayoutConfiguration();
@@ -667,7 +672,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		const {
 			insertToolbarAlignment,
 			compactView,
-			fontSize
+			fontSize: configuredFontSize
 		} = this._notebookOptions.getDisplayOptions();
 
 		const getCellEditorContainerLeftMargin = this._notebookOptions.getCellEditorContainerLeftMargin();
@@ -679,7 +684,10 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			this._generateFontInfo();
 		}
 
-		const fontFamily = this._generateFontFamily();
+		const fontFamily = sanitizeFontFamily(this._generateFontFamily());
+		// Configuration types do not guarantee runtime values are safe to interpolate into CSS.
+		const fontSize = typeof configuredFontSize === 'number' && Number.isFinite(configuredFontSize) ? configuredFontSize : EDITOR_FONT_DEFAULTS.fontSize;
+		const outputFontSize = typeof configuredOutputFontSize === 'number' && Number.isFinite(configuredOutputFontSize) ? configuredOutputFontSize : fontSize;
 
 		styleSheets.push(`
 		.notebook-editor {
@@ -1056,15 +1064,21 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}));
 
 		this._focusTracker = this._register(DOM.trackFocus(this.getDomNode()));
-		this._register(this._focusTracker.onDidBlur(() => {
-			this._editorFocus.set(false);
-			this.viewModel?.setEditorFocus(false);
-			this._onDidBlurEmitter.fire();
-		}));
-		this._register(this._focusTracker.onDidFocus(() => {
-			this._editorFocus.set(true);
-			this.viewModel?.setEditorFocus(true);
-			this._onDidFocusEmitter.fire();
+		const overflowFocusTracker = this._register(DOM.trackFocus(this._overflowContainer));
+		let hadFocus = this.editorHasDomFocus();
+		this._register(Event.any(this._focusTracker.onDidFocus, this._focusTracker.onDidBlur, overflowFocusTracker.onDidFocus, overflowFocusTracker.onDidBlur)(() => {
+			const focused = this.editorHasDomFocus();
+			if (focused === hadFocus) {
+				return;
+			}
+			hadFocus = focused;
+			this._editorFocus.set(focused);
+			this.viewModel?.setEditorFocus(focused);
+			if (focused) {
+				this._onDidFocusEmitter.fire();
+			} else {
+				this._onDidBlurEmitter.fire();
+			}
 		}));
 
 		this._registerNotebookActionsToolbar();
@@ -1166,6 +1180,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			const oldBottomToolbarDimensions = this._notebookOptions.computeBottomToolbarDimensions(this.viewModel?.viewType);
 			this._detachModel();
 			await this._attachModel(textModel, viewType ?? textModel.viewType, viewState, perf);
+			if (this._isDisposed || !this.viewModel?.equal(textModel)) {
+				return;
+			}
 			const newBottomToolbarDimensions = this._notebookOptions.computeBottomToolbarDimensions(this.viewModel?.viewType);
 
 			if (oldBottomToolbarDimensions.bottomToolbarGap !== newBottomToolbarDimensions.bottomToolbarGap
@@ -1242,11 +1259,17 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 					return;
 				}
 
-				if (!this.viewModel) {
+				if (!this.viewModel || !this._webview?.isResolved()) {
 					return;
 				}
 
-				const firstMarkupCell = this.viewModel.viewCells.find(cell => cell.cellKind === CellKind.Markup && !this._webview?.markupPreviewMapping.has(cell.id) && !this.cellIsHidden(cell)) as MarkupCellViewModel | undefined;
+				const firstMarkupCell = this.viewModel.viewCells.find(cell =>
+					cell.cellKind === CellKind.Markup
+					&& cell.getEditState() === CellEditState.Preview
+					&& !cell.isInputCollapsed
+					&& !this._webview?.markupPreviewMapping.has(cell.id)
+					&& !this.cellIsHidden(cell)
+				) as MarkupCellViewModel | undefined;
 				if (!firstMarkupCell) {
 					return;
 				}
@@ -1367,6 +1390,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 
 	private _detachModel() {
 		this._localStore.clear();
+		this._cellContextKeyManager = null;
 		dispose(this._localCellStateListeners);
 		this._list.detachViewModel();
 		this.viewModel?.dispose();
@@ -1375,6 +1399,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._webview?.dispose();
 		this._webview?.element.remove();
 		this._webview = null;
+		this._webviewResolvePromise = null;
 		this._list.clear();
 	}
 
@@ -1390,7 +1415,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	private async _resolveWebview(): Promise<BackLayerWebView<ICommonCellInfo> | null> {
-		if (!this.textModel) {
+		if (!this.textModel || this._isDisposed) {
 			return null;
 		}
 
@@ -1402,14 +1427,23 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			this._ensureWebview(this.getId(), this.textModel.viewType, this.textModel.uri);
 		}
 
+		const webview = this._webview;
 		this._webviewResolvePromise = (async () => {
-			if (!this._webview) {
+			if (!webview) {
 				throw new Error('Notebook output webview object is not created successfully.');
 			}
 
-			await this._webview.createWebview(this.creationOptions.codeWindow ?? mainWindow);
-			if (!this._webview.webview) {
-				throw new Error('Notebook output webview element was not created successfully.');
+			try {
+				await webview.createWebview(this.creationOptions.codeWindow ?? mainWindow);
+			} catch (err) {
+				if (this._isDisposed || this._webview !== webview) {
+					return null;
+				}
+				throw err;
+			}
+
+			if (this._isDisposed || this._webview !== webview || !this._webview.isResolved()) {
+				return null;
 			}
 
 			this._localStore.add(this._webview.webview.onDidBlur(() => {
@@ -1423,6 +1457,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			this._localStore.add(this._webview.webview.onDidFocus(() => {
 				this._outputFocus.set(true);
 				this.updateEditorFocus();
+				this._list.notifyWebviewFocused();
 				this._webviewFocused = true;
 			}));
 
@@ -1430,10 +1465,24 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 				this._onDidReceiveMessage.fire(e);
 			}));
 
+			if (this._list?.viewModel) {
+				this._updateScrollHeight();
+				this._backgroundMarkdownRendering();
+			}
+
 			return this._webview;
 		})();
 
 		return this._webviewResolvePromise;
+	}
+
+	private async _resolveWebviewSafe(context: string): Promise<BackLayerWebView<ICommonCellInfo> | null> {
+		try {
+			return await this._resolveWebview();
+		} catch (err) {
+			this.logService.warn('NotebookEditorWidget', `Failed to resolve webview for ${context}: ${err}`);
+			return null;
+		}
 	}
 
 	private _ensureWebview(id: string, viewType: string, resource: URI) {
@@ -1441,9 +1490,17 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			return;
 		}
 
+		this._webview = this._createWebview(id, viewType, resource);
+		this._webview.element.style.width = '100%';
+
+		// attach the webview container to the DOM tree first
+		this._list.attachWebview(this._webview.element);
+	}
+
+	protected _createWebview(id: string, viewType: string, resource: URI): BackLayerWebView<ICommonCellInfo> {
 		const that = this;
 
-		this._webview = this.instantiationService.createInstance(BackLayerWebView, {
+		return this.instantiationService.createInstance(BackLayerWebView, {
 			get creationOptions() { return that.creationOptions; },
 			setScrollTop(scrollTop: number) { that._list.scrollTop = scrollTop; },
 			triggerScroll(event: IMouseWheelEvent) { that._list.triggerScrollFromMouseWheelEvent(event); },
@@ -1467,11 +1524,6 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			...this._notebookOptions.computeWebviewOptions(),
 			fontFamily: this._generateFontFamily()
 		}, this.notebookRendererMessaging.getScoped(this._uuid));
-
-		this._webview.element.style.width = '100%';
-
-		// attach the webview container to the DOM tree first
-		this._list.attachWebview(this._webview.element);
 	}
 
 	private async _attachModel(textModel: NotebookTextModel, viewType: string, viewState: INotebookEditorViewState | undefined, perf?: NotebookPerfMarks) {
@@ -1557,9 +1609,11 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}));
 
 		// init rendering
-		await this._warmupWithMarkdownRenderer(this.viewModel, viewState, perf);
-
-		perf?.mark('customMarkdownLoaded');
+		const viewModel = this.viewModel;
+		await this._warmupWithMarkdownRenderer(viewModel, viewState, perf);
+		if (this._isDisposed || this.viewModel !== viewModel) {
+			return;
+		}
 
 		// model attached
 		this._localCellStateListeners = this.viewModel.viewCells.map(cell => this._bindCellListener(cell));
@@ -1667,20 +1721,37 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	private async _warmupWithMarkdownRenderer(viewModel: NotebookViewModel, viewState: INotebookEditorViewState | undefined, perf?: NotebookPerfMarks) {
 
 		this.logService.debug('NotebookEditorWidget', 'warmup ' + this.viewModel?.uri.toString());
-		await this._resolveWebview();
-		perf?.mark('webviewCommLoaded');
 
-		this.logService.debug('NotebookEditorWidget', 'warmup - webview resolved');
+		const { requests, hasCachedHeights } = this._collectViewportMarkdownWarmupRequests(viewModel, viewState);
 
-		// make sure that the webview is not visible otherwise users will see pre-rendered markdown cells in wrong position as the list view doesn't have a correct `top` offset yet
-		this._webview!.element.style.visibility = 'hidden';
-		// warm up can take around 200ms to load markdown libraries, etc.
-		await this._warmupViewportMarkdownCells(viewModel, viewState);
-		this.logService.debug('NotebookEditorWidget', 'warmup - viewport warmed up');
+		if (requests.length > 0) {
+			const warmupCts = new CancellationTokenSource();
+			const warmupDisposables = this._localStore.add(new DisposableStore());
+			warmupDisposables.add(toDisposable(() => warmupCts.dispose(true)));
+			warmupDisposables.add(disposableTimeout(() => {
+				this.logService.debug('NotebookEditorWidget', 'warmup - timeout, attaching view model before markdown cells are warmed up');
+				warmupCts.cancel();
+			}, MARKDOWN_RENDERER_WARMUP_TIMEOUT));
+
+			try {
+				// warm up can take around 200ms to load markdown libraries, etc. but is unbounded under heavy load;
+				// race against a timeout so code cells and the editor list attach without stalling indefinitely
+				await raceCancellation(
+					this._warmupViewportMarkdownCells(viewModel, requests, hasCachedHeights, warmupCts.token, perf),
+					warmupCts.token
+				);
+			} finally {
+				this._localStore.delete(warmupDisposables);
+			}
+
+			if (this._isDisposed || this.viewModel !== viewModel) {
+				return;
+			}
+		}
 
 		// todo@rebornix @mjbvz, is this too complicated?
 
-		/* now the webview is ready, and requests to render markdown are fast enough
+		/* now the webview is ready (or warmup was skipped/timed out),
 		 * we can start rendering the list view
 		 * render
 		 *   - markdown cell -> request to webview to (10ms, basically just latency between UI and iframe)
@@ -1694,67 +1765,94 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		// after setting scroll top, the list view will update `top` of the scrollable element, e.g. `top: -584px`
 		this._list.scrollTop = viewState?.scrollPosition?.top ?? 0;
 		this._debug('finish initial viewport warmup and view state restore.');
-		this._webview!.element.style.visibility = 'visible';
+		if (this._webview) {
+			this._webview.element.style.visibility = 'visible';
+		}
 		this.logService.debug('NotebookEditorWidget', 'warmup - list view model attached, set to visible');
 		this._onDidAttachViewModel.fire();
 	}
 
-	private async _warmupViewportMarkdownCells(viewModel: NotebookViewModel, viewState: INotebookEditorViewState | undefined) {
-		if (viewState && viewState.cellTotalHeights) {
-			const totalHeightCache = viewState.cellTotalHeights;
-			const scrollTop = viewState.scrollPosition?.top ?? 0;
-			const scrollBottom = scrollTop + Math.max(this._dimension?.height ?? 0, 1080);
+	private _collectViewportMarkdownWarmupRequests(viewModel: NotebookViewModel, viewState: INotebookEditorViewState | undefined): { requests: IMarkupCellInitialization[]; hasCachedHeights: boolean } {
+		const hasCachedHeights = Boolean(viewState?.cellTotalHeights);
+		const totalHeightCache = viewState?.cellTotalHeights;
+		const scrollTop = hasCachedHeights ? (viewState?.scrollPosition?.top ?? 0) : 0;
+		const scrollBottom = scrollTop + Math.max(this._dimension?.height ?? 0, 1080);
+		const lineHeight = hasCachedHeights ? 0 : this.getLayoutInfo().fontInfo.lineHeight;
 
-			let offset = 0;
-			const requests: [ICellViewModel, number][] = [];
+		let offset = 0;
+		const requests: IMarkupCellInitialization[] = [];
 
-			for (let i = 0; i < viewModel.length; i++) {
-				const cell = viewModel.cellAt(i)!;
-				const cellHeight = totalHeightCache[i] ?? 0;
+		for (let i = 0; i < viewModel.length; i++) {
+			const cell = viewModel.cellAt(i)!;
+			const cellHeight = hasCachedHeights ? (totalHeightCache![i] ?? 0) : cell.getHeight(lineHeight);
 
-				if (offset + cellHeight < scrollTop) {
-					offset += cellHeight;
-					continue;
-				}
-
-				if (cell.cellKind === CellKind.Markup) {
-					requests.push([cell, offset]);
-				}
-
+			if (offset + cellHeight < scrollTop) {
 				offset += cellHeight;
+				continue;
+			}
 
-				if (offset > scrollBottom) {
+			if (cell.cellKind === CellKind.Markup) {
+				requests.push(this.createMarkupCellInitialization(cell, hasCachedHeights ? offset : -10000));
+				if (!hasCachedHeights && requests.length >= 5) {
 					break;
 				}
 			}
 
-			await this._webview!.initializeMarkup(requests.map(([model, offset]) => this.createMarkupCellInitialization(model, offset)));
-		} else {
-			const initRequests = viewModel.viewCells
-				.filter(cell => cell.cellKind === CellKind.Markup)
-				.slice(0, 5)
-				.map(cell => this.createMarkupCellInitialization(cell, -10000));
+			offset += cellHeight;
 
-			await this._webview!.initializeMarkup(initRequests);
+			if (offset > scrollBottom) {
+				break;
+			}
+		}
 
-			// no cached view state so we are rendering the first viewport
-			// after above async call, we already get init height for markdown cells, we can update their offset
-			let offset = 0;
-			const offsetUpdateRequests: { id: string; top: number }[] = [];
-			const scrollBottom = Math.max(this._dimension?.height ?? 0, 1080);
-			for (const cell of viewModel.viewCells) {
-				if (cell.cellKind === CellKind.Markup) {
-					offsetUpdateRequests.push({ id: cell.id, top: offset });
-				}
+		return { requests, hasCachedHeights };
+	}
 
-				offset += cell.getHeight(this.getLayoutInfo().fontInfo.lineHeight);
+	private async _warmupViewportMarkdownCells(viewModel: NotebookViewModel, requests: IMarkupCellInitialization[], hasCachedHeights: boolean, token: CancellationToken, perf?: NotebookPerfMarks) {
+		const webview = await this._resolveWebview();
+		if (token.isCancellationRequested || this._isDisposed || this.viewModel !== viewModel || !webview) {
+			return;
+		}
+		perf?.mark('webviewCommLoaded');
+		this.logService.debug('NotebookEditorWidget', 'warmup - webview resolved');
 
-				if (offset > scrollBottom) {
-					break;
-				}
+		// make sure that the webview is not visible during pre-attach markup warmup, otherwise users
+		// may see pre-rendered markdown cells in the wrong position before the list view is attached
+		let completed = false;
+		webview.element.style.visibility = 'hidden';
+		try {
+			await webview.initializeMarkup(requests);
+			if (token.isCancellationRequested || this._isDisposed || this.viewModel !== viewModel) {
+				return;
 			}
 
-			this._webview?.updateScrollTops([], offsetUpdateRequests);
+			if (!hasCachedHeights) {
+				// no cached view state so we are rendering the first viewport
+				// after above async call, we already get init height for markdown cells, we can update their offset
+				let offset = 0;
+				const offsetUpdateRequests: { id: string; top: number }[] = [];
+				const scrollBottom = Math.max(this._dimension?.height ?? 0, 1080);
+				for (const cell of viewModel.viewCells) {
+					if (cell.cellKind === CellKind.Markup) {
+						offsetUpdateRequests.push({ id: cell.id, top: offset });
+					}
+
+					offset += cell.getHeight(this.getLayoutInfo().fontInfo.lineHeight);
+
+					if (offset > scrollBottom) {
+						break;
+					}
+				}
+
+				webview.updateScrollTops([], offsetUpdateRequests);
+			}
+			completed = true;
+			perf?.mark('customMarkdownLoaded');
+			this.logService.debug('NotebookEditorWidget', 'warmup - viewport warmed up');
+		} finally {
+			if (!completed && !this._isDisposed && this._webview === webview) {
+				webview.element.style.visibility = 'visible';
+			}
 		}
 	}
 
@@ -1880,9 +1978,8 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	layout(dimension: DOM.Dimension, shadowElement?: HTMLElement, position?: DOM.IDomPosition): void {
-		if (!shadowElement && this._shadowElementViewInfo === null) {
+		if (!shadowElement && !this._shadowElement) {
 			this._dimension = dimension;
-			this._position = position;
 			return;
 		}
 
@@ -1896,25 +1993,19 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			// In floating windows, we need to ensure that the
 			// container is ready for us to compute certain
 			// layout related properties.
-			whenContainerStylesLoaded.then(() => this.layoutNotebook(dimension, shadowElement, position));
+			whenContainerStylesLoaded.then(() => this.layoutNotebook(dimension, shadowElement));
 		} else {
-			this.layoutNotebook(dimension, shadowElement, position);
+			this.layoutNotebook(dimension, shadowElement);
 		}
 
 	}
 
-	private layoutNotebook(dimension: DOM.Dimension, shadowElement?: HTMLElement, position?: DOM.IDomPosition) {
+	private layoutNotebook(dimension: DOM.Dimension, shadowElement?: HTMLElement) {
 		if (shadowElement) {
-			this.updateShadowElement(shadowElement, dimension, position);
-		}
-
-		if (this._shadowElementViewInfo && this._shadowElementViewInfo.width <= 0 && this._shadowElementViewInfo.height <= 0) {
-			this.onWillHide();
-			return;
+			this._shadowElement = shadowElement;
 		}
 
 		this._dimension = dimension;
-		this._position = position;
 		const newBodyHeight = this.getBodyHeight(dimension.height) - this.getLayoutInfo().stickyHeight;
 		DOM.size(this._body, dimension.width, newBodyHeight);
 
@@ -1930,12 +2021,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		this._overlayContainer.inert = false;
-		this._overlayContainer.style.visibility = 'visible';
-		this._overlayContainer.style.display = 'block';
-		this._overlayContainer.style.position = 'absolute';
-		this._overlayContainer.style.overflow = 'hidden';
+		this._overflowContainer.inert = false;
 
-		this.layoutContainerOverShadowElement(dimension, position);
+		this.layoutContainerOverShadowElement(shadowElement ?? this._shadowElement);
 
 		if (this._webviewTransparentCover) {
 			this._webviewTransparentCover.style.height = `${dimension.height}px`;
@@ -1948,45 +2036,23 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._viewContext?.eventDispatcher.emit([new NotebookLayoutChangedEvent({ width: true, fontInfo: true }, this.getLayoutInfo())]);
 	}
 
-	private updateShadowElement(shadowElement: HTMLElement, dimension?: IDimension, position?: DOM.IDomPosition) {
-		this._shadowElement = shadowElement;
-		if (dimension && position) {
-			this._shadowElementViewInfo = {
-				height: dimension.height,
-				width: dimension.width,
-				top: position.top,
-				left: position.left,
-			};
-		} else {
-			// We have to recompute position and size ourselves (which is slow)
-			const containerRect = shadowElement.getBoundingClientRect();
-			this._shadowElementViewInfo = {
-				height: containerRect.height,
-				width: containerRect.width,
-				top: containerRect.top,
-				left: containerRect.left
-			};
-		}
-	}
-
-	private layoutContainerOverShadowElement(dimension?: DOM.Dimension, position?: DOM.IDomPosition): void {
-		if (dimension && position) {
-			this._overlayContainer.style.top = `${position.top}px`;
-			this._overlayContainer.style.left = `${position.left}px`;
-			this._overlayContainer.style.width = `${dimension.width}px`;
-			this._overlayContainer.style.height = `${dimension.height}px`;
+	private layoutContainerOverShadowElement(anchorElement: HTMLElement | undefined): void {
+		if (!anchorElement) {
 			return;
 		}
 
-		if (!this._shadowElementViewInfo) {
-			return;
-		}
+		const modalEditorContainer = this.editorGroupsService.activeModalEditorPart?.modalElement;
+		const isModal = DOM.isHTMLElement(modalEditorContainer) && modalEditorContainer.contains(anchorElement);
+		const editorPart = this.editorGroupsService.getPart(anchorElement);
+		const clippingContainer = isModal ? undefined : (editorPart instanceof Part ? editorPart.getContainer() : undefined) ?? this.layoutService.getContainer(DOM.getWindow(this.getDomNode()), Parts.EDITOR_PART);
 
-		const elementContainerRect = this._overlayContainer.parentElement?.getBoundingClientRect();
-		this._overlayContainer.style.top = `${this._shadowElementViewInfo.top - (elementContainerRect?.top || 0)}px`;
-		this._overlayContainer.style.left = `${this._shadowElementViewInfo.left - (elementContainerRect?.left || 0)}px`;
-		this._overlayContainer.style.width = `${dimension ? dimension.width : this._shadowElementViewInfo.width}px`;
-		this._overlayContainer.style.height = `${dimension ? dimension.height : this._shadowElementViewInfo.height}px`;
+		this._overlayContainer.classList.toggle('notebook-overlay-modal', isModal);
+		this._overlayCorners.setAnchor(anchorElement, clippingContainer);
+		this._overlayContainer.style.visibility = 'visible';
+		this._overflowContainer.style.display = '';
+		this._overlayLayout.setAnchorElement(anchorElement, { clippingContainer });
+		this._overlayLayout.reapplyLayoutStyles();
+		this._overflowContainer.style.zIndex = isModal ? this._overlayContainer.style.zIndex : '';
 	}
 
 	//#endregion
@@ -2061,6 +2127,8 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._editorFocus.set(false);
 		this._overlayContainer.inert = true;
 		this._overlayContainer.style.visibility = 'hidden';
+		this._overflowContainer.inert = true;
+		this._overflowContainer.style.display = 'none';
 		this._overlayContainer.style.left = '-50000px';
 		this._notebookTopToolbarContainer.style.display = 'none';
 		this.clearActiveCellWidgets();
@@ -2084,7 +2152,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	private editorHasDomFocus(): boolean {
-		return DOM.isAncestorOfActiveElement(this.getDomNode());
+		return DOM.isAncestorOfActiveElement(this.getDomNode()) || DOM.isAncestorOfActiveElement(this._overflowContainer);
 	}
 
 	updateEditorFocus() {
@@ -2337,11 +2405,13 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		if (!this.hasModel()) {
 			return;
 		}
-		const { selected } = this.notebookKernelService.getMatchingKernel(this.textModel);
-		if (!this._webview?.isResolved()) {
-			await this._resolveWebview();
+		const textModel = this.textModel;
+		const { selected } = this.notebookKernelService.getMatchingKernel(textModel);
+		const webview = this._webview?.isResolved() ? this._webview : await this._resolveWebviewSafe('kernel preloads');
+		if (this._isDisposed || !webview || this._webview !== webview || this.textModel !== textModel) {
+			return;
 		}
-		this._webview?.updateKernelPreloads(selected);
+		webview.updateKernelPreloads(selected);
 	}
 
 	get activeKernel() {
@@ -2784,10 +2854,10 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		if (!this._webview.isResolved()) {
-			await this._resolveWebview();
+			await this._resolveWebviewSafe('createMarkupPreview');
 		}
 
-		if (!this._webview || !this._list.webviewElement) {
+		if (this._isDisposed || !this._webview?.isResolved() || !this._list.webviewElement) {
 			return;
 		}
 
@@ -2830,10 +2900,14 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		if (!this._webview.isResolved()) {
-			await this._resolveWebview();
+			await this._resolveWebviewSafe('unhideMarkupPreviews');
 		}
 
-		await this._webview?.unhideMarkupPreviews(cells.map(cell => cell.id));
+		if (this._isDisposed || !this._webview?.isResolved()) {
+			return;
+		}
+
+		await this._webview.unhideMarkupPreviews(cells.map(cell => cell.id));
 	}
 
 	async hideMarkupPreviews(cells: readonly MarkupCellViewModel[]) {
@@ -2842,10 +2916,14 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		if (!this._webview.isResolved()) {
-			await this._resolveWebview();
+			await this._resolveWebviewSafe('hideMarkupPreviews');
 		}
 
-		await this._webview?.hideMarkupPreviews(cells.map(cell => cell.id));
+		if (this._isDisposed || !this._webview?.isResolved()) {
+			return;
+		}
+
+		await this._webview.hideMarkupPreviews(cells.map(cell => cell.id));
 	}
 
 	async deleteMarkupPreviews(cells: readonly MarkupCellViewModel[]) {
@@ -2854,10 +2932,14 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		if (!this._webview.isResolved()) {
-			await this._resolveWebview();
+			await this._resolveWebviewSafe('deleteMarkupPreviews');
 		}
 
-		await this._webview?.deleteMarkupPreviews(cells.map(cell => cell.id));
+		if (this._isDisposed || !this._webview?.isResolved()) {
+			return;
+		}
+
+		await this._webview.deleteMarkupPreviews(cells.map(cell => cell.id));
 	}
 
 	private async updateSelectedMarkdownPreviews(): Promise<void> {
@@ -2866,89 +2948,114 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		}
 
 		if (!this._webview.isResolved()) {
-			await this._resolveWebview();
+			await this._resolveWebviewSafe('updateSelectedMarkdownPreviews');
+		}
+
+		if (this._isDisposed || !this.viewModel || !this._webview?.isResolved()) {
+			return;
 		}
 
 		const selectedCells = this.getSelectionViewModels().map(cell => cell.id);
 
 		// Only show selection when there is more than 1 cell selected
-		await this._webview?.updateMarkupPreviewSelections(selectedCells.length > 1 ? selectedCells : []);
+		await this._webview.updateMarkupPreviewSelections(selectedCells.length > 1 ? selectedCells : []);
 	}
 
 	async createOutput(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number, createWhenIdle: boolean): Promise<void> {
-		this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
+		return this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
 			if (this._isDisposed || !this._webview) {
 				return;
 			}
 
-			if (!this._webview.isResolved()) {
-				await this._resolveWebview();
+			const webview = this._webview;
+			const viewModel = this.viewModel;
+			if (!webview.isResolved()) {
+				await this._resolveWebviewSafe('createOutput');
 			}
 
-			if (!this._webview) {
+			if (this._isDisposed || !this._webview?.isResolved() || this._webview !== webview || !this.viewModel || this.viewModel !== viewModel) {
 				return;
 			}
 
-			if (!this._list.webviewElement) {
+			if (!this._list.webviewElement || !this._list.viewModel) {
 				return;
 			}
 
-			if (output.type === RenderOutputType.Extension) {
-				this.notebookRendererMessaging.prepare(output.renderer.id);
+			if (this._list.getViewIndex(cell) === undefined || !cell.outputsViewModels.includes(output.source)) {
+				return;
 			}
 
-			const webviewTop = parseInt(this._list.webviewElement.domNode.style.top, 10);
-			const top = !!webviewTop ? (0 - webviewTop) : 0;
-
-			const cellTop = this._list.getCellViewScrollTop(cell) + top;
-
-			const existingOutput = this._webview.insetMapping.get(output.source);
-			if (!existingOutput
-				|| (!existingOutput.renderer && output.type === RenderOutputType.Extension)
-			) {
-				if (createWhenIdle) {
-					this._webview.requestCreateOutputWhenWebviewIdle({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-				} else {
-					this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-				}
-			} else if (existingOutput.renderer
-				&& output.type === RenderOutputType.Extension
-				&& existingOutput.renderer.id !== output.renderer.id) {
-				// switch mimetype
-				this._webview.removeInsets([output.source]);
-				this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri }, output, cellTop, offset);
-			} else if (existingOutput.versionId !== output.source.model.versionId) {
-				this._webview.updateOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-			} else {
-				const outputIndex = cell.outputsViewModels.indexOf(output.source);
-				const outputOffset = cell.getOutputOffset(outputIndex);
-				this._webview.updateScrollTops([{
-					cell,
-					output: output.source,
-					cellTop,
-					outputOffset,
-					forceDisplay: !cell.isOutputCollapsed,
-				}], []);
-			}
+			this._createOutputInWebview(cell, output, offset, createWhenIdle);
 		});
 	}
 
+	private _createOutputInWebview(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number, createWhenIdle: boolean): void {
+		if (!this._webview || !this._list.webviewElement) {
+			return;
+		}
+
+		if (output.type === RenderOutputType.Extension) {
+			this.notebookRendererMessaging.prepare(output.renderer.id);
+		}
+
+		const webviewTop = parseInt(this._list.webviewElement.domNode.style.top, 10);
+		const top = !!webviewTop ? (0 - webviewTop) : 0;
+
+		const cellTop = this._list.getCellViewScrollTop(cell) + top;
+
+		const existingOutput = this._webview.insetMapping.get(output.source);
+		if (!existingOutput
+			|| (!existingOutput.renderer && output.type === RenderOutputType.Extension)
+		) {
+			if (createWhenIdle) {
+				this._webview.requestCreateOutputWhenWebviewIdle({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+			} else {
+				this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+			}
+		} else if (existingOutput.renderer
+			&& output.type === RenderOutputType.Extension
+			&& existingOutput.renderer.id !== output.renderer.id) {
+			// switch mimetype
+			this._webview.removeInsets([output.source]);
+			this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri }, output, cellTop, offset);
+		} else if (existingOutput.versionId !== output.source.model.versionId) {
+			this._webview.updateOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+		} else {
+			const outputIndex = cell.outputsViewModels.indexOf(output.source);
+			const outputOffset = cell.getOutputOffset(outputIndex);
+			this._webview.updateScrollTops([{
+				cell,
+				output: output.source,
+				cellTop,
+				outputOffset,
+				forceDisplay: !cell.isOutputCollapsed,
+			}], []);
+		}
+	}
+
 	async updateOutput(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number): Promise<void> {
-		this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
+		return this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
 			if (this._isDisposed || !this._webview || cell.isOutputCollapsed) {
 				return;
 			}
 
-			if (!this._webview.isResolved()) {
-				await this._resolveWebview();
+			const webview = this._webview;
+			const viewModel = this.viewModel;
+			if (!webview.isResolved()) {
+				await this._resolveWebviewSafe('updateOutput');
 			}
 
-			if (!this._webview || !this._list.webviewElement) {
+			if (this._isDisposed || cell.isOutputCollapsed || !this._webview?.isResolved() || this._webview !== webview || !this.viewModel || this.viewModel !== viewModel || !this._list.webviewElement || !this._list.viewModel) {
+				return;
+			}
+
+			if (this._list.getViewIndex(cell) === undefined || !cell.outputsViewModels.includes(output.source)) {
 				return;
 			}
 
 			if (!this._webview.insetMapping.has(output.source)) {
-				return this.createOutput(cell, output, offset, false);
+				this._createOutputInWebview(cell, output, offset, false);
+				return;
 			}
 
 			if (output.type === RenderOutputType.Extension) {
@@ -2997,6 +3104,13 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	postMessage(message: unknown) {
 		if (this._webview?.isResolved()) {
 			this._webview.postKernelMessage(message);
+		} else if (this._webview) {
+			const webview = this._webview;
+			void this._resolveWebviewSafe('postMessage').then(resolved => {
+				if (!this._isDisposed && resolved && this._webview === webview) {
+					resolved.postKernelMessage(message);
+				}
+			});
 		}
 	}
 
@@ -3058,20 +3172,20 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 				return;
 			}
 
-			this.viewModel?.viewCells.find(cell => cell.handle === value.cellInfo.cellHandle);
 			const viewIndex = this._list.getViewIndex(cell);
 
 			if (viewIndex === undefined) {
 				return;
 			}
 
-			if (cell.outputsViewModels.indexOf(key) < 0) {
+			const outputIndex = cell.outputsViewModels.indexOf(key);
+			if (outputIndex < 0) {
 				// output is already gone
 				removedItems.push(key);
+				return;
 			}
 
 			const cellTop = this._list.getCellViewScrollTop(cell);
-			const outputIndex = cell.outputsViewModels.indexOf(key);
 			const outputOffset = cell.getOutputOffset(outputIndex);
 			updateItems.push({
 				cell,
@@ -3234,6 +3348,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	//#endregion
 
 	override dispose() {
+		if (this._isDisposed) {
+			return;
+		}
 		this._isDisposed = true;
 		// dispose webview first
 		this._webview?.dispose();

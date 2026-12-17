@@ -12,6 +12,8 @@ import { IExtensionManagementServerService } from '../../../services/extensionMa
 
 export class UnsupportedExtensionsMigrationContrib implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.unsupportedExtensionsMigrationContrib';
+
 	constructor(
 		@IExtensionManagementServerService extensionManagementServerService: IExtensionManagementServerService,
 		@IExtensionGalleryService extensionGalleryService: IExtensionGalleryService,
@@ -21,10 +23,10 @@ export class UnsupportedExtensionsMigrationContrib implements IWorkbenchContribu
 	) {
 		// Unsupported extensions are not migrated for local extension management server, because it is done in shared process
 		if (extensionManagementServerService.remoteExtensionManagementServer) {
-			migrateUnsupportedExtensions(extensionManagementServerService.remoteExtensionManagementServer.extensionManagementService, extensionGalleryService, extensionStorageService, extensionEnablementService, logService);
+			migrateUnsupportedExtensions(undefined, extensionManagementServerService.remoteExtensionManagementServer.extensionManagementService, extensionGalleryService, extensionStorageService, extensionEnablementService, logService);
 		}
 		if (extensionManagementServerService.webExtensionManagementServer) {
-			migrateUnsupportedExtensions(extensionManagementServerService.webExtensionManagementServer.extensionManagementService, extensionGalleryService, extensionStorageService, extensionEnablementService, logService);
+			migrateUnsupportedExtensions(undefined, extensionManagementServerService.webExtensionManagementServer.extensionManagementService, extensionGalleryService, extensionStorageService, extensionEnablementService, logService);
 		}
 	}
 

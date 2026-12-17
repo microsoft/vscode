@@ -4,18 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { IAction } from '../../../../../../base/common/actions.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelChatSelector, ILanguageModelsGroup, ILanguageModelsService, IUserFriendlyLanguageModel } from '../../../common/languageModels.js';
-import { ChatModelGroup, ChatModelsViewModel, ILanguageModelEntry, ILanguageModelProviderEntry, isLanguageModelProviderEntry, isLanguageModelGroupEntry, ILanguageModelGroupEntry } from '../../../browser/chatManagement/chatModelsViewModel.js';
-import { IChatEntitlementService, ChatEntitlement } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { IObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { IModelsControlManifest, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelChatSelector, ILanguageModelsGroup, ILanguageModelsService, IUserFriendlyLanguageModel, ILanguageModelProviderDescriptor } from '../../../common/languageModels.js';
+import { ChatModelsViewModel, getManageModelsProviderLabel, ILanguageModelEntry, ILanguageModelProviderEntry, isLanguageModelProviderEntry, isLanguageModelGroupEntry } from '../../../browser/chatManagement/chatModelsViewModel.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IStringDictionary } from '../../../../../../base/common/collections.js';
-import { ILanguageModelsConfigurationService, ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
+import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
+import Severity from '../../../../../../base/common/severity.js';
 
 class MockLanguageModelsService implements ILanguageModelsService {
 	_serviceBrand: undefined;
@@ -24,9 +26,16 @@ class MockLanguageModelsService implements ILanguageModelsService {
 	private models = new Map<string, ILanguageModelChatMetadata>();
 	private modelsByVendor = new Map<string, string[]>();
 	private modelGroups = new Map<string, ILanguageModelsGroup[]>();
+	private hiddenModelIds = new Set<string>();
+	readonly setModelsHiddenCalls: { readonly modelIdentifiers: readonly string[]; readonly hidden: boolean }[] = [];
 
 	private readonly _onDidChangeLanguageModels = new Emitter<string>();
 	readonly onDidChangeLanguageModels = this._onDidChangeLanguageModels.event;
+
+	private readonly _onDidChangeLanguageModelVendors = new Emitter<readonly string[]>();
+	readonly onDidChangeLanguageModelVendors = this._onDidChangeLanguageModelVendors.event;
+
+	onDidChangeModelsControlManifest = Event.None;
 
 	addVendor(vendor: IUserFriendlyLanguageModel): void {
 		this.vendors.push(vendor);
@@ -34,7 +43,7 @@ class MockLanguageModelsService implements ILanguageModelsService {
 		this.modelGroups.set(vendor.vendor, []);
 	}
 
-	addModel(vendorId: string, identifier: string, metadata: ILanguageModelChatMetadata): void {
+	addModel(vendorId: string, identifier: string, metadata: ILanguageModelChatMetadata, groupName?: string): void {
 		this.models.set(identifier, metadata);
 		const models = this.modelsByVendor.get(vendorId) || [];
 		models.push(identifier);
@@ -42,32 +51,39 @@ class MockLanguageModelsService implements ILanguageModelsService {
 
 		// Add to model groups - create a single default group per vendor
 		const groups = this.modelGroups.get(vendorId) || [];
-		if (groups.length === 0) {
-			groups.push({
+		let group = groupName ? groups.find(candidate => candidate.group?.name === groupName) : groups[0];
+		if (!group) {
+			group = {
 				group: {
 					vendor: vendorId,
-					name: this.vendors.find(v => v.vendor === vendorId)?.displayName || 'Default'
+					name: groupName ?? (this.vendors.find(v => v.vendor === vendorId)?.displayName || 'Default')
 				},
 				modelIdentifiers: []
-			});
+			};
+			groups.push(group);
 		}
-		groups[0].modelIdentifiers.push(identifier);
+		group.modelIdentifiers.push(identifier);
 		this.modelGroups.set(vendorId, groups);
+	}
+
+	addGroupStatus(vendorId: string, message: string): void {
+		this.modelGroups.get(vendorId)?.push({ modelIdentifiers: [], status: { message, severity: Severity.Error } });
 	}
 
 	registerLanguageModelProvider(vendor: string, provider: ILanguageModelChatProvider): IDisposable {
 		throw new Error('Method not implemented.');
 	}
 
-	updateModelPickerPreference(modelIdentifier: string, showInModelPicker: boolean): void {
-		const metadata = this.models.get(modelIdentifier);
-		if (metadata) {
-			this.models.set(modelIdentifier, { ...metadata, isUserSelectable: showInModelPicker });
-		}
+	deltaLanguageModelChatProviderDescriptors(added: IUserFriendlyLanguageModel[], removed: IUserFriendlyLanguageModel[]): void {
+		throw new Error('Method not implemented.');
 	}
 
-	getVendors(): IUserFriendlyLanguageModel[] {
-		return this.vendors;
+	getVendors(): ILanguageModelProviderDescriptor[] {
+		return this.vendors.map(v => ({ ...v, isDefault: v.vendor === 'copilot' }));
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this.getVendors().find(v => v.vendor === vendor);
 	}
 
 	getLanguageModelIds(): string[] {
@@ -76,6 +92,15 @@ class MockLanguageModelsService implements ILanguageModelsService {
 
 	lookupLanguageModel(identifier: string): ILanguageModelChatMetadata | undefined {
 		return this.models.get(identifier);
+	}
+
+	lookupLanguageModelByQualifiedName(referenceName: string): ILanguageModelChatMetadataAndIdentifier | undefined {
+		for (const [identifier, metadata] of this.models.entries()) {
+			if (ILanguageModelChatMetadata.matchesQualifiedName(referenceName, metadata)) {
+				return { metadata, identifier };
+			}
+		}
+		return undefined;
 	}
 
 	getLanguageModels(): ILanguageModelChatMetadataAndIdentifier[] {
@@ -107,83 +132,96 @@ class MockLanguageModelsService implements ILanguageModelsService {
 		throw new Error('Method not implemented.');
 	}
 
+	getModelConfiguration(_modelId: string): IStringDictionary<unknown> | undefined {
+		return undefined;
+	}
+
+	async setModelConfiguration(_modelId: string, _values: IStringDictionary<unknown>): Promise<void> {
+	}
+
+	getModelConfigurationActions(_modelId: string): IAction[] {
+		return [];
+	}
+
 	async configureLanguageModelsProviderGroup(vendorId: string, name?: string): Promise<void> {
+	}
+
+	async renameLanguageModelsProviderGroup(vendorId: string, providerGroupName: string): Promise<void> {
+	}
+
+	async updateLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<void> {
+	}
+
+	async resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined> {
+		return undefined;
+	}
+
+	async addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void> {
+	}
+
+	async openLanguageModelsProviderGroupSettings(vendorId: string, providerGroupName: string): Promise<void> {
+	}
+
+	async configureModel(_modelId: string): Promise<void> {
 	}
 
 	async addLanguageModelsProviderGroup(name: string, vendorId: string, configuration: IStringDictionary<unknown> | undefined): Promise<void> {
 	}
 
-	async fetchLanguageModelGroups(vendor: string): Promise<ILanguageModelsGroup[]> {
+	getLanguageModelGroups(vendor: string): ILanguageModelsGroup[] {
 		return this.modelGroups.get(vendor) || [];
+	}
+
+	hasResolvedVendor(vendor: string): boolean {
+		return this.modelGroups.has(vendor);
 	}
 
 	async removeLanguageModelsProviderGroup(vendorId: string, providerGroupName: string): Promise<void> {
 	}
 
 	async migrateLanguageModelsProviderGroup(languageModelsProviderGroup: ILanguageModelsProviderGroup): Promise<void> { }
-}
 
-class MockChatEntitlementService implements IChatEntitlementService {
-	_serviceBrand: undefined;
-
-	private readonly _onDidChangeEntitlement = new Emitter<void>();
-	readonly onDidChangeEntitlement = this._onDidChangeEntitlement.event;
-
-	readonly entitlement = ChatEntitlement.Unknown;
-	readonly entitlementObs: IObservable<ChatEntitlement> = observableValue('entitlement', ChatEntitlement.Unknown);
-
-	readonly organisations: string[] | undefined = undefined;
-	readonly isInternal = false;
-	readonly sku: string | undefined = undefined;
-
-	readonly onDidChangeQuotaExceeded = Event.None;
-	readonly onDidChangeQuotaRemaining = Event.None;
-
-	readonly quotas = {
-		chat: {
-			total: 100,
-			remaining: 100,
-			percentRemaining: 100,
-			overageEnabled: false,
-			overageCount: 0,
-			unlimited: false
-		},
-		completions: {
-			total: 100,
-			remaining: 100,
-			percentRemaining: 100,
-			overageEnabled: false,
-			overageCount: 0,
-			unlimited: false
+	getPinnedModelIds(): string[] { return []; }
+	pinModel(_modelIdentifier: string): void { }
+	unpinModel(_modelIdentifier: string): void { }
+	isModelPinned(_modelIdentifier: string): boolean { return false; }
+	onDidChangePinnedModels = Event.None;
+	isModelHidden(modelIdentifier: string): boolean { return this.hiddenModelIds.has(modelIdentifier); }
+	isGroupHidden(_vendor: string, _groupName: string): boolean { return false; }
+	setModelHidden(modelIdentifier: string, hidden: boolean): void {
+		this.setModelsHidden([modelIdentifier], hidden);
+	}
+	setModelsHidden(modelIdentifiers: readonly string[], hidden: boolean): void {
+		this.setModelsHiddenCalls.push({ modelIdentifiers: [...modelIdentifiers], hidden });
+		for (const modelIdentifier of modelIdentifiers) {
+			if (hidden) {
+				this.hiddenModelIds.add(modelIdentifier);
+			} else {
+				this.hiddenModelIds.delete(modelIdentifier);
+			}
 		}
-	};
-
-	readonly onDidChangeSentiment = Event.None;
-	readonly sentiment: any = { installed: true, hidden: false, disabled: false };
-	readonly sentimentObs: IObservable<any> = observableValue('sentiment', { installed: true, hidden: false, disabled: false });
-
-	readonly onDidChangeAnonymous = Event.None;
-	readonly anonymous = false;
-	readonly anonymousObs: IObservable<boolean> = observableValue('anonymous', false);
-
-	fireEntitlementChange(): void {
-		this._onDidChangeEntitlement.fire();
 	}
-
-	async update(): Promise<void> {
-		// Not needed for tests
-	}
+	setGroupHidden(_vendor: string, _groupName: string, _hidden: boolean): void { }
+	getHiddenModelIds(): string[] { return [...this.hiddenModelIds]; }
+	onDidChangeModelVisibility = Event.None;
+	getModelsControlManifest(): IModelsControlManifest { return { free: {}, paid: {} }; }
+	restrictedChatParticipants = observableValue('restrictedChatParticipants', Object.create(null));
 }
 
 suite('ChatModelsViewModel', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let languageModelsService: MockLanguageModelsService;
-	let chatEntitlementService: MockChatEntitlementService;
 	let viewModel: ChatModelsViewModel;
 
 	setup(async () => {
+		store.add(languageModelSourcePresentationRegistry.register({
+			ownerVendor: 'codex',
+			sourceId: 'chatgptSubscription',
+			label: 'ChatGPT',
+			icon: Codicon.openai,
+			description: 'Models provided by your ChatGPT subscription',
+		}));
 		languageModelsService = new MockLanguageModelsService();
-		chatEntitlementService = new MockChatEntitlementService();
 
 		// Setup test data
 		languageModelsService.addVendor({
@@ -211,7 +249,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'copilot',
 			maxInputTokens: 8192,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Copilot', order: 1 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -232,7 +269,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'copilot',
 			maxInputTokens: 8192,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Copilot', order: 1 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -253,7 +289,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'openai',
 			maxInputTokens: 4096,
 			maxOutputTokens: 2048,
-			modelPickerCategory: { label: 'OpenAI', order: 2 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -274,7 +309,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'openai',
 			maxInputTokens: 8192,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'OpenAI', order: 2 },
 			isUserSelectable: false,
 			capabilities: {
 				toolCalling: false,
@@ -286,15 +320,7 @@ suite('ChatModelsViewModel', () => {
 			}
 		});
 
-		viewModel = store.add(new ChatModelsViewModel(
-			languageModelsService,
-			new class extends mock<ILanguageModelsConfigurationService>() {
-				override get onDidChangeLanguageModelGroups() {
-					return Event.None;
-				}
-			},
-			chatEntitlementService,
-		));
+		viewModel = store.add(new ChatModelsViewModel(languageModelsService));
 
 		await viewModel.refresh();
 	});
@@ -310,6 +336,227 @@ suite('ChatModelsViewModel', () => {
 
 		const models = results.filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
 		assert.strictEqual(models.length, 4);
+	});
+
+	test('shows already resolved models while a provider is still resolving', async () => {
+		let resolveModels!: () => void;
+		const modelsResolved = new Promise<void>(resolve => resolveModels = resolve);
+		languageModelsService.selectLanguageModels = async () => {
+			await modelsResolved;
+			return [];
+		};
+		const reopenedViewModel = store.add(new ChatModelsViewModel(languageModelsService));
+
+		const refreshed = reopenedViewModel.refresh();
+		const idsWhileResolving = reopenedViewModel.viewModelEntries.map(entry => entry.id);
+		resolveModels();
+		await refreshed;
+
+		const expectedIds = [
+			'copilot-GitHub Copilot-configured',
+			'GitHub Copilot.copilot-gpt-4.1.0',
+			'GitHub Copilot.copilot-gpt-4o.1.0',
+			'openai-OpenAI-configured',
+			'OpenAI.openai-gpt-3.5.1.0',
+			'OpenAI.openai-gpt-4-vision.1.0',
+		];
+		assert.deepStrictEqual({
+			whileResolving: idsWhileResolving,
+			resolved: reopenedViewModel.viewModelEntries.map(entry => entry.id),
+		}, {
+			whileResolving: expectedIds,
+			resolved: expectedIds,
+		});
+	});
+
+	test('does not rebuild the table for later refreshes while a provider is still resolving', async () => {
+		const reopenedViewModel = store.add(new ChatModelsViewModel(languageModelsService));
+		await reopenedViewModel.refresh();
+		let resolveModels!: () => void;
+		const modelsResolved = new Promise<void>(resolve => resolveModels = resolve);
+		languageModelsService.selectLanguageModels = async () => {
+			await modelsResolved;
+			return [];
+		};
+		let changes = 0;
+		store.add(reopenedViewModel.onDidChange(() => changes++));
+
+		const refreshes = [reopenedViewModel.refresh(), reopenedViewModel.refresh()];
+		const changesWhileResolving = changes;
+		resolveModels();
+		await Promise.all(refreshes);
+
+		assert.deepStrictEqual({ changesWhileResolving, changes }, { changesWhileResolving: 0, changes: 2 });
+	});
+
+	test('distinguishes the ChatGPT subscription from a custom group with the same name', async () => {
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addVendor({ vendor: 'chatgpt', displayName: 'ChatGPT', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addVendor({ vendor: 'custom', displayName: 'Custom', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addModel('codex', 'codex:gpt-5.6', {
+			extension: new ExtensionIdentifier('vscode.codex'),
+			id: 'gpt-5.6',
+			name: 'GPT-5.6',
+			family: 'gpt-5.6',
+			version: '1.0',
+			vendor: 'codex',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+			modelGroup: { id: 'chatgpt', sourceId: 'chatgptSubscription' },
+		});
+		service.addModel('custom', 'custom:gpt-5.6', {
+			extension: new ExtensionIdentifier('example.custom'),
+			id: 'gpt-5.6',
+			name: 'GPT-5.6',
+			family: 'gpt-5.6',
+			version: '1.0',
+			vendor: 'custom',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+		}, 'ChatGPT');
+
+		const model = store.add(new ChatModelsViewModel(service));
+		await model.refresh();
+		const entries = model.filter('');
+		const groups = entries.filter(isLanguageModelProviderEntry).map(entry => ({
+			id: entry.id,
+			label: entry.label,
+			sourcePresentation: entry.sourcePresentation?.sourceId,
+		}));
+		const models = entries.filter(entry => !isLanguageModelProviderEntry(entry) && !isLanguageModelGroupEntry(entry)) as ILanguageModelEntry[];
+
+		assert.deepStrictEqual({
+			groups,
+			providerLabels: models.map(entry => getManageModelsProviderLabel(entry.model)),
+		}, {
+			groups: [
+				{ id: 'chatgpt-ChatGPT-chatgptSubscription', label: 'ChatGPT', sourcePresentation: 'chatgptSubscription' },
+				{ id: 'custom-ChatGPT-configured', label: 'ChatGPT', sourcePresentation: undefined },
+			],
+			providerLabels: ['ChatGPT', 'ChatGPT'],
+		});
+	});
+
+	test('shows the first-party ChatGPT subscription header even when it is the only group', async () => {
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addVendor({ vendor: 'chatgpt', displayName: 'ChatGPT', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addModel('codex', 'codex:gpt-5.6', {
+			extension: new ExtensionIdentifier('vscode.codex'),
+			id: 'gpt-5.6',
+			name: 'GPT-5.6',
+			family: 'gpt-5.6',
+			version: '1.0',
+			vendor: 'codex',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+			modelGroup: { id: 'chatgpt', sourceId: 'chatgptSubscription' },
+		});
+
+		const model = store.add(new ChatModelsViewModel(service));
+		await model.refresh();
+
+		assert.deepStrictEqual(model.filter('').map(entry => ({
+			type: entry.type,
+			label: isLanguageModelProviderEntry(entry) ? entry.label : undefined,
+			sourcePresentation: isLanguageModelProviderEntry(entry) ? entry.sourcePresentation?.sourceId : undefined,
+		})), [
+			{ type: 'vendor', label: 'ChatGPT', sourcePresentation: 'chatgptSubscription' },
+			{ type: 'model', label: undefined, sourcePresentation: undefined },
+		]);
+	});
+
+	test('trusted source presentations are scoped to their owner vendor', async () => {
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'other', displayName: 'Other', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addModel('other', 'other:gpt-5.6', {
+			extension: new ExtensionIdentifier('example.other'),
+			id: 'gpt-5.6',
+			name: 'GPT-5.6',
+			family: 'gpt-5.6',
+			version: '1.0',
+			vendor: 'other',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+			modelGroup: { id: 'chatgpt', sourceId: 'chatgptSubscription' },
+		});
+
+		const model = store.add(new ChatModelsViewModel(service));
+		await model.refresh();
+		const entry = model.filter('').find(candidate => !isLanguageModelProviderEntry(candidate) && !isLanguageModelGroupEntry(candidate)) as ILanguageModelEntry;
+		assert.strictEqual(entry.model.provider.group.name, 'Chatgpt');
+		assert.strictEqual(entry.model.provider.sourcePresentation, undefined);
+	});
+
+	test('group visibility toggles only the exact models rendered in that source group', async () => {
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addVendor({ vendor: 'custom', displayName: 'Custom', managementCommand: undefined, when: undefined, configuration: undefined });
+		const metadata = {
+			extension: new ExtensionIdentifier('vscode.codex'),
+			id: 'gpt-5.6',
+			name: 'GPT-5.6',
+			family: 'gpt-5.6',
+			version: '1.0',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+		};
+		service.addModel('codex', 'codex:gpt-5.6', { ...metadata, vendor: 'codex', modelGroup: { id: 'chatgpt', sourceId: 'chatgptSubscription' } });
+		service.addModel('custom', 'custom:gpt-5.6', { ...metadata, extension: new ExtensionIdentifier('example.custom'), vendor: 'custom' }, 'ChatGPT');
+
+		const model = store.add(new ChatModelsViewModel(service));
+		await model.refresh();
+		const subscriptionGroup = model.filter('').find(entry => isLanguageModelProviderEntry(entry) && entry.sourcePresentation !== undefined);
+		assert.ok(subscriptionGroup && isLanguageModelProviderEntry(subscriptionGroup));
+
+		model.toggleGroupHidden(subscriptionGroup);
+		assert.deepStrictEqual({
+			hiddenModelIds: service.getHiddenModelIds(),
+			setModelsHiddenCalls: service.setModelsHiddenCalls,
+		}, {
+			hiddenModelIds: ['codex:gpt-5.6'],
+			setModelsHiddenCalls: [{ modelIdentifiers: ['codex:gpt-5.6'], hidden: true }],
+		});
+	});
+
+	test('the default provider Auto model is never listed, so a group toggle cannot hide it', async () => {
+		// A non-default provider's Auto does get a row and stays hideable.
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'copilot', displayName: 'GitHub Copilot', managementCommand: undefined, when: undefined, configuration: undefined });
+		service.addVendor({ vendor: 'copilotcli', displayName: 'Copilot CLI', managementCommand: undefined, when: undefined, configuration: undefined });
+		const metadata = {
+			extension: new ExtensionIdentifier('github.copilot'),
+			name: 'Auto',
+			family: 'auto',
+			version: '1.0',
+			maxInputTokens: 8192,
+			maxOutputTokens: 4096,
+			isDefaultForLocation: {},
+		};
+		service.addModel('copilot', 'copilot/auto', { ...metadata, id: 'auto', vendor: 'copilot' });
+		service.addModel('copilot', 'copilot/gpt-5', { ...metadata, id: 'gpt-5', name: 'GPT-5', family: 'gpt-5', vendor: 'copilot' });
+		service.addModel('copilotcli', 'copilotcli/auto', { ...metadata, id: 'auto', vendor: 'copilotcli' });
+
+		const model = store.add(new ChatModelsViewModel(service));
+		await model.refresh();
+		const copilotGroup = model.filter('').find(entry => isLanguageModelProviderEntry(entry) && entry.vendorEntry.vendor.vendor === 'copilot');
+		assert.ok(copilotGroup && isLanguageModelProviderEntry(copilotGroup));
+
+		model.toggleGroupHidden(copilotGroup);
+
+		assert.deepStrictEqual({
+			renderedModelIds: model.filter('').filter(entry => entry.type === 'model').map(entry => entry.model.identifier),
+			setModelsHiddenCalls: service.setModelsHiddenCalls,
+		}, {
+			renderedModelIds: ['copilot/gpt-5', 'copilotcli/auto'],
+			setModelsHiddenCalls: [{ modelIdentifiers: ['copilot/gpt-5'], hidden: true }],
+		});
 	});
 
 	test('should filter by provider name (vendor ID and display name)', () => {
@@ -393,22 +640,6 @@ suite('ChatModelsViewModel', () => {
 		assert.strictEqual(models[0].model.metadata.id, 'gpt-4o');
 	});
 
-	test('should filter by visibility - visible:true', () => {
-		const results = viewModel.filter('@visible:true');
-
-		const models = results.filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
-		assert.strictEqual(models.length, 3);
-		assert.ok(models.every(m => m.model.metadata.isUserSelectable === true));
-	});
-
-	test('should filter by visibility - visible:false', () => {
-		const results = viewModel.filter('@visible:false');
-
-		const models = results.filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
-		assert.strictEqual(models.length, 1);
-		assert.strictEqual(models[0].model.metadata.isUserSelectable, false);
-	});
-
 	test('should combine provider and capability filters', () => {
 		const results = viewModel.filter('@provider:copilot @capability:vision');
 
@@ -418,14 +649,6 @@ suite('ChatModelsViewModel', () => {
 			m.model.provider.vendor.vendor === 'copilot' &&
 			m.model.metadata.capabilities?.vision === true
 		));
-	});
-
-	test('should combine provider, capability, and visibility filters', () => {
-		const results = viewModel.filter('@provider:openai @capability:vision @visible:false');
-
-		const models = results.filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
-		assert.strictEqual(models.length, 1);
-		assert.strictEqual(models[0].model.metadata.id, 'gpt-4-vision');
 	});
 
 	test('should filter by text matching model name', () => {
@@ -513,20 +736,6 @@ suite('ChatModelsViewModel', () => {
 		assert.strictEqual(copilotModelsAfterExpand.length, 2);
 	});
 
-	test('should fire onDidChangeModelEntries when entitlement changes', async () => {
-		let fired = false;
-		store.add(viewModel.onDidChange(() => {
-			fired = true;
-		}));
-
-		chatEntitlementService.fireEntitlementChange();
-
-		// Wait a bit for async resolve
-		await new Promise(resolve => setTimeout(resolve, 10));
-
-		assert.strictEqual(fired, true);
-	});
-
 	test('should handle quoted search strings', () => {
 		// When a search string is fully quoted (starts and ends with quotes),
 		// the completeMatch flag is set to true, which currently skips all matching
@@ -594,7 +803,7 @@ suite('ChatModelsViewModel', () => {
 		}
 	});
 
-	function createSingleVendorViewModel(chatEntitlementService: IChatEntitlementService, includeSecondModel: boolean = true): { service: MockLanguageModelsService; viewModel: ChatModelsViewModel } {
+	function createSingleVendorViewModel(includeSecondModel: boolean = true): { service: MockLanguageModelsService; viewModel: ChatModelsViewModel } {
 		const service = new MockLanguageModelsService();
 		service.addVendor({
 			vendor: 'copilot',
@@ -613,7 +822,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'copilot',
 			maxInputTokens: 8192,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Copilot', order: 1 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -635,7 +843,6 @@ suite('ChatModelsViewModel', () => {
 				vendor: 'copilot',
 				maxInputTokens: 8192,
 				maxOutputTokens: 4096,
-				modelPickerCategory: { label: 'Copilot', order: 1 },
 				isUserSelectable: true,
 				capabilities: {
 					toolCalling: true,
@@ -648,16 +855,12 @@ suite('ChatModelsViewModel', () => {
 			});
 		}
 
-		const viewModel = store.add(new ChatModelsViewModel(service, new class extends mock<ILanguageModelsConfigurationService>() {
-			override get onDidChangeLanguageModelGroups() {
-				return Event.None;
-			}
-		}, chatEntitlementService));
+		const viewModel = store.add(new ChatModelsViewModel(service));
 		return { service, viewModel };
 	}
 
 	test('should not show vendor header when only one vendor exists', async () => {
-		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel(chatEntitlementService);
+		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel();
 		await singleVendorViewModel.refresh();
 
 		const results = singleVendorViewModel.filter('');
@@ -684,7 +887,7 @@ suite('ChatModelsViewModel', () => {
 	});
 
 	test('should filter single vendor models by capability', async () => {
-		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel(chatEntitlementService);
+		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel();
 		await singleVendorViewModel.refresh();
 
 		const results = singleVendorViewModel.filter('@capability:agent');
@@ -723,7 +926,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'anthropic',
 			maxInputTokens: 100000,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Anthropic', order: 3 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -752,7 +954,6 @@ suite('ChatModelsViewModel', () => {
 			vendor: 'azure',
 			maxInputTokens: 8192,
 			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Azure', order: 4 },
 			isUserSelectable: true,
 			capabilities: {
 				toolCalling: true,
@@ -798,111 +999,12 @@ suite('ChatModelsViewModel', () => {
 	});
 
 	test('should not show vendor headers when filtered if only one vendor exists', async () => {
-		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel(chatEntitlementService);
+		const { viewModel: singleVendorViewModel } = createSingleVendorViewModel();
 		await singleVendorViewModel.refresh();
 
 		const results = singleVendorViewModel.filter('GPT');
 		const vendors = results.filter(isLanguageModelProviderEntry);
 		assert.strictEqual(vendors.length, 0);
-	});
-
-	test('should group by visibility', () => {
-		viewModel.groupBy = ChatModelGroup.Visibility;
-		const actuals = viewModel.viewModelEntries;
-
-		assert.strictEqual(actuals.length, 6);
-		assert.strictEqual(actuals[0].type, 'group');
-		assert.strictEqual(actuals[0].id, 'visible');
-		assert.strictEqual(actuals[1].type, 'model');
-		assert.strictEqual(actuals[1].model.identifier, 'copilot-gpt-4');
-		assert.strictEqual(actuals[2].type, 'model');
-		assert.strictEqual(actuals[2].model.identifier, 'copilot-gpt-4o');
-		assert.strictEqual(actuals[3].type, 'model');
-		assert.strictEqual(actuals[3].model.identifier, 'openai-gpt-3.5');
-		assert.strictEqual(actuals[4].type, 'group');
-		assert.strictEqual(actuals[4].id, 'hidden');
-		assert.strictEqual(actuals[5].type, 'model');
-		assert.strictEqual(actuals[5].model.identifier, 'openai-gpt-4-vision');
-	});
-
-	test('should fire onDidChangeGrouping when grouping changes', () => {
-		let fired = false;
-		store.add(viewModel.onDidChangeGrouping(() => {
-			fired = true;
-		}));
-
-		viewModel.groupBy = ChatModelGroup.Visibility;
-		assert.strictEqual(fired, true);
-	});
-
-	test('should reset collapsed state when grouping changes', () => {
-		const vendorEntry = viewModel.viewModelEntries.find(r => isLanguageModelProviderEntry(r) && r.vendorEntry.vendor.vendor === 'copilot') as ILanguageModelProviderEntry;
-		viewModel.toggleCollapsed(vendorEntry);
-
-		viewModel.groupBy = ChatModelGroup.Visibility;
-
-		const results = viewModel.filter('');
-		const groups = results.filter(isLanguageModelGroupEntry) as ILanguageModelGroupEntry[];
-		assert.ok(groups.every(v => !v.collapsed));
-	});
-
-	test('should sort models within visibility groups', async () => {
-		languageModelsService.addVendor({
-			vendor: 'anthropic',
-			displayName: 'Anthropic',
-			managementCommand: undefined,
-			when: undefined,
-			configuration: undefined
-		});
-
-		languageModelsService.addModel('anthropic', 'anthropic-claude', {
-			extension: new ExtensionIdentifier('anthropic.api'),
-			id: 'claude-3',
-			name: 'Claude 3',
-			family: 'claude',
-			version: '1.0',
-			vendor: 'anthropic',
-			maxInputTokens: 100000,
-			maxOutputTokens: 4096,
-			modelPickerCategory: { label: 'Anthropic', order: 3 },
-			isUserSelectable: true,
-			capabilities: {
-				toolCalling: true,
-				vision: false,
-				agentMode: false
-			},
-			isDefaultForLocation: {
-				[ChatAgentLocation.Chat]: true
-			}
-		});
-
-		await viewModel.refresh();
-
-		viewModel.groupBy = ChatModelGroup.Visibility;
-		const actuals = viewModel.viewModelEntries;
-
-		assert.strictEqual(actuals.length, 7);
-
-		assert.strictEqual(actuals[0].type, 'group');
-		assert.strictEqual(actuals[0].id, 'visible');
-
-		assert.strictEqual(actuals[1].type, 'model');
-		assert.strictEqual(actuals[1].model.metadata.id, 'gpt-4');
-
-		assert.strictEqual(actuals[2].type, 'model');
-		assert.strictEqual(actuals[2].model.metadata.id, 'gpt-4o');
-
-		assert.strictEqual(actuals[3].type, 'model');
-		assert.strictEqual(actuals[3].model.metadata.id, 'claude-3');
-
-		assert.strictEqual(actuals[4].type, 'model');
-		assert.strictEqual(actuals[4].model.metadata.id, 'gpt-3.5-turbo');
-
-		assert.strictEqual(actuals[5].type, 'group');
-		assert.strictEqual(actuals[5].id, 'hidden');
-
-		assert.strictEqual(actuals[6].type, 'model');
-		assert.strictEqual(actuals[6].model.metadata.id, 'gpt-4-vision');
 	});
 
 	test('should get configured vendors', () => {
@@ -984,6 +1086,139 @@ suite('ChatModelsViewModel', () => {
 		const results = viewModel.filter('@provider:nonexistent');
 		const models = results.filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
 		assert.strictEqual(models.length, 0);
+	});
+
+	test('should filter out agent-host BYOK model copies but keep native agent-host models', async () => {
+		// An agent host (e.g. Copilot CLI) surfaces the user's own BYOK models as copies
+		// under its own vendor. Those copies carry `byokModelIdentifier` — the id of the
+		// original BYOK model — so they must not appear in Manage Models: they already show
+		// under their real provider group, and listing them again duplicates the whole BYOK
+		// catalogue under the agent host.
+		const service = new MockLanguageModelsService();
+		service.addVendor({ vendor: 'agent-host-copilotcli', displayName: 'Copilot', managementCommand: undefined, when: undefined, configuration: undefined });
+
+		// Native agent-host model — no `byokModelIdentifier`; kept.
+		service.addModel('agent-host-copilotcli', 'agent-host-copilotcli:claude-haiku-4.5', {
+			extension: new ExtensionIdentifier('vscode.chat'),
+			id: 'claude-haiku-4.5',
+			name: 'Claude Haiku 4.5',
+			family: 'claude-haiku-4.5',
+			version: '1.0',
+			vendor: 'agent-host-copilotcli',
+			maxInputTokens: 128000,
+			maxOutputTokens: 4096,
+			isUserSelectable: true,
+			targetChatSessionType: 'agent-host-copilotcli',
+			modelGroup: { id: 'copilotcli' },
+			capabilities: { toolCalling: true, vision: false, agentMode: true },
+			isDefaultForLocation: {},
+		});
+
+		// Agent-host BYOK copy — carries the original model identifier; filtered out.
+		service.addModel('agent-host-copilotcli', 'agent-host-copilotcli:openrouter/aion-labs/aion-3.0', {
+			extension: new ExtensionIdentifier('vscode.chat'),
+			id: 'openrouter/aion-labs/aion-3.0',
+			name: 'AionLabs: Aion-3.0',
+			family: 'openrouter/aion-labs/aion-3.0',
+			version: '1.0',
+			vendor: 'agent-host-copilotcli',
+			maxInputTokens: 128000,
+			maxOutputTokens: 4096,
+			isUserSelectable: true,
+			targetChatSessionType: 'agent-host-copilotcli',
+			modelGroup: { id: 'openrouter' },
+			byokModelIdentifier: 'openrouter/OpenRouter 2/aion-labs/aion-3.0',
+			capabilities: { toolCalling: true, vision: false, agentMode: true },
+			isDefaultForLocation: {},
+		});
+
+		const agentHostViewModel = store.add(new ChatModelsViewModel(service));
+		await agentHostViewModel.refresh();
+
+		const models = agentHostViewModel.filter('').filter(r => !isLanguageModelProviderEntry(r) && !isLanguageModelGroupEntry(r)) as ILanguageModelEntry[];
+		assert.deepStrictEqual(models.map(m => m.model.metadata.id), ['claude-haiku-4.5']);
+	});
+
+	function addHarnessModel(vendor: string, id: string, targetChatSessionType: string, modelGroup?: string): void {
+		languageModelsService.addModel(vendor, `${vendor}:${id}`, {
+			extension: new ExtensionIdentifier('vscode.chat'),
+			id,
+			name: id,
+			family: id,
+			version: '1.0',
+			vendor,
+			maxInputTokens: 128000,
+			maxOutputTokens: 4096,
+			isUserSelectable: true,
+			targetChatSessionType,
+			...(modelGroup ? { modelGroup: { id: modelGroup } } : {}),
+			capabilities: { toolCalling: true, vision: false, agentMode: true },
+			isDefaultForLocation: {},
+		});
+	}
+
+	test('shows only the selected harness\'s Copilot list', async () => {
+		for (const vendor of ['copilotcli', 'agent-host-copilotcli', 'agent-host-codex', 'agent-host-claude']) {
+			languageModelsService.addVendor({ vendor, displayName: vendor, managementCommand: undefined, when: undefined, configuration: undefined });
+		}
+		addHarnessModel('copilotcli', 'cli', 'copilotcli');
+		addHarnessModel('agent-host-copilotcli', 'ah-cli', 'agent-host-copilotcli', 'copilotcli');
+		addHarnessModel('agent-host-codex', 'codex-copilot', 'agent-host-codex', 'copilot');
+		addHarnessModel('agent-host-claude', 'claude-anthropic', 'agent-host-claude', 'anthropic');
+		await viewModel.refresh();
+
+		const listed: Record<string, string[]> = {};
+		for (const sessionType of [undefined, 'local', 'copilotcli', 'agent-host-copilotcli', 'agent-host-codex', 'agent-host-claude']) {
+			viewModel.setSessionType(sessionType);
+			listed[sessionType ?? 'all'] = viewModel.filter('').filter((r): r is ILanguageModelEntry => r.type === 'model').map(m => m.model.metadata.id).sort();
+		}
+
+		const others = ['claude-anthropic', 'gpt-3.5-turbo', 'gpt-4-vision'];
+		const regularCopilot = ['gpt-4', 'gpt-4o'];
+		assert.deepStrictEqual(listed, {
+			all: ['ah-cli', 'claude-anthropic', 'cli', 'codex-copilot', 'gpt-3.5-turbo', 'gpt-4', 'gpt-4-vision', 'gpt-4o'],
+			local: [...others, ...regularCopilot].sort(),
+			copilotcli: [...others, 'cli'].sort(),
+			'agent-host-copilotcli': [...others, 'ah-cli'].sort(),
+			'agent-host-codex': [...others, 'codex-copilot'].sort(),
+			'agent-host-claude': [...others, ...regularCopilot].sort(),
+		});
+	});
+
+	test('shows a Copilot provider status only for its own harness', async () => {
+		for (const vendor of ['agent-host-copilotcli', 'agent-host-copilot', 'ollama']) {
+			languageModelsService.addVendor({ vendor, displayName: vendor === 'ollama' ? 'Ollama' : 'Copilot', managementCommand: undefined, when: undefined, configuration: undefined });
+		}
+		addHarnessModel('agent-host-copilotcli', 'ah-cli', 'agent-host-copilotcli', 'copilotcli');
+		languageModelsService.addGroupStatus('agent-host-copilot', 'models failed to load');
+		languageModelsService.addGroupStatus('ollama', 'fetch failed');
+		await viewModel.refresh();
+
+		const listed: Record<string, string[]> = {};
+		for (const sessionType of ['local', 'agent-host-copilotcli', 'agent-host-copilot']) {
+			viewModel.setSessionType(sessionType);
+			listed[sessionType] = viewModel.filter('').flatMap(entry => entry.type === 'status' ? [`status: ${entry.message}`] : entry.type === 'model' ? [entry.model.metadata.id] : []);
+		}
+
+		const others = ['status: fetch failed', 'gpt-3.5-turbo', 'gpt-4-vision'];
+		assert.deepStrictEqual(listed, {
+			local: ['gpt-4', 'gpt-4o', ...others],
+			'agent-host-copilotcli': ['ah-cli', ...others],
+			'agent-host-copilot': ['status: models failed to load', ...others],
+		});
+	});
+
+	test('hiding a Copilot group hides only the models listed for the selected harness', async () => {
+		languageModelsService.addVendor({ vendor: 'agent-host-codex', displayName: 'Codex', managementCommand: undefined, when: undefined, configuration: undefined });
+		addHarnessModel('agent-host-codex', 'codex-copilot', 'agent-host-codex', 'copilot');
+		await viewModel.refresh();
+		viewModel.setSessionType('agent-host-codex');
+
+		const copilotGroups = viewModel.filter('').filter(isLanguageModelProviderEntry).filter(entry => entry.label === 'GitHub Copilot');
+		assert.strictEqual(copilotGroups.length, 1);
+		viewModel.toggleGroupHidden(copilotGroups[0]);
+
+		assert.deepStrictEqual(languageModelsService.setModelsHiddenCalls, [{ modelIdentifiers: ['agent-host-codex:codex-copilot'], hidden: true }]);
 	});
 
 });

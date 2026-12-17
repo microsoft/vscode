@@ -19,7 +19,7 @@ export const diffEditorDefaultOptions = {
 	diffCodeLens: false,
 	renderOverviewRuler: true,
 	diffWordWrap: 'inherit',
-	diffAlgorithm: 'advanced',
+	diffAlgorithm: 'advanced-wasm',
 	accessibilityVerbose: false,
 	experimental: {
 		showMoves: false,
@@ -37,4 +37,5 @@ export const diffEditorDefaultOptions = {
 	renderSideBySideInlineBreakpoint: 900,
 	useInlineViewWhenSpaceIsLimited: true,
 	compactMode: false,
+	hideOriginalLineNumbers: false,
 } satisfies ValidDiffEditorBaseOptions;

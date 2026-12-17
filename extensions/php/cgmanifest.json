@@ -6,7 +6,7 @@
 				"git": {
 					"name": "language-php",
 					"repositoryUrl": "https://github.com/KapitanOczywisty/language-php",
-					"commitHash": "6941b924add3b2587a5be789248176edf5f14595"
+					"commitHash": "14d55df14b9123d2f361bd010aa72b746e8cf843"
 				}
 			},
 			"license": "MIT",
