@@ -364,8 +364,9 @@ export class LayoutEdgeTabs extends Disposable {
 		// to report the pointer before it counts as gone, and the window may only tell about a webview once the pointer
 		// is over it already.
 		this._register(addDisposableListener(targetWindow, 'pointerout', (e: PointerEvent) => {
-			// A touch also ends this way, which would hide the tab that it showed; the next press elsewhere hides it.
-			if (e.pointerType === 'touch') {
+			// Touch, and pens that cannot hover, also leave this way when their contact ends, which would hide the tab that they
+			// showed; the next press elsewhere hides it.
+			if (e.pointerType !== 'mouse') {
 				return;
 			}
 			const to = e.relatedTarget;

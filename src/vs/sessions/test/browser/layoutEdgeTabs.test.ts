@@ -378,8 +378,11 @@ suite('Sessions - Layout edge tabs', () => {
 		point('pointerout', 'touch', 700);
 		const touchEnded = shown();
 		point('pointerdown', 'touch', 500);
+		const touchElsewhere = shown();
+		point('pointerdown', 'pen', 700);
+		point('pointerout', 'pen', 700);
 
-		assert.deepStrictEqual({ atFirst, before, after, intoAWebviewBeforeTheDelay, touch, touchEnded, touchElsewhere: shown() }, { atFirst: 'none', before: 'none', after: 'left', intoAWebviewBeforeTheDelay: 'none', touch: 'right', touchEnded: 'right', touchElsewhere: 'none' });
+		assert.deepStrictEqual({ atFirst, before, after, intoAWebviewBeforeTheDelay, touch, touchEnded, touchElsewhere, penEnded: shown() }, { atFirst: 'none', before: 'none', after: 'left', intoAWebviewBeforeTheDelay: 'none', touch: 'right', touchEnded: 'right', touchElsewhere: 'none', penEnded: 'right' });
 	}));
 
 	test('shows no tab while a mouse button is held, also when the layout changes, until it is released', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
