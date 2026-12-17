@@ -274,6 +274,13 @@ export class PondFerry implements IPondGame {
 
 	private setOff(): void {
 		const now = this.pond.now();
+		// The lanes were checked for a departure a moment from when they appeared; check again for the real one, from
+		// where the boat really is, and lay them out anew if that moment has no way across.
+		if (!this.auto) {
+			for (let attempt = 0; attempt < 10 && !this.findPath(now, crossing, steerSpeed * 0.8, this.lateral).length; attempt++) {
+				this.lanes = this.layout(++this.seed, Math.max(0, this.level - (attempt >> 1)));
+			}
+		}
 		this.phase = 'sailing';
 		this.born = now;
 		this.lastTick = now;

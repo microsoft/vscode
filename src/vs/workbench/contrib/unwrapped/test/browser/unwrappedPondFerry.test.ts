@@ -43,6 +43,21 @@ suite('VS Code Reflections, Ferry', () => {
 		assert.strictEqual(rounds.length, 1);
 	});
 
+	test('every round you start has a way across from where the boat really sets off, even late in the game', () => {
+		const { play } = game();
+		const ferry = play as unknown as { level: number; lateral: number; pond: UnwrappedPond; findPath(start: number, duration: number, steer: number, from: number): number[] };
+		let blocked = 0;
+		for (let round = 0; round < 120; round++) {
+			ferry.level = 2 + round % 9;
+			play.start();
+			if (!ferry.findPath(ferry.pond.now(), 12, 0.8 * 1.25, ferry.lateral).length) {
+				blocked++;
+			}
+			play.reset();
+		}
+		assert.strictEqual(blocked, 0);
+	});
+
 	test('sailing straight ahead without steering capsizes on a lane', () => {
 		let lost = 0;
 		for (let round = 0; round < 6; round++) {

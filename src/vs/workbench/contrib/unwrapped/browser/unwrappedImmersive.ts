@@ -49,6 +49,10 @@ type UnwrappedTurn = 'init' | 'pointer' | 'keyboard' | 'button' | 'game';
 
 /** The share of the card, from the left, that goes back a page when clicked. */
 const backZone = 0.25;
+/** How long how to play shows at the start of your own round, in milliseconds. */
+const howToTime = 6000;
+/** How long your own round waits for input before it stops by itself, in milliseconds. */
+const idleRound = 15000;
 /** Room beside the card for the page buttons, and around the stage. */
 const navWidth = 32;
 const stageGap = 16;
@@ -118,6 +122,10 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly gameLine: HTMLElement;
 	/** Until when the page's invitation to play shows, in milliseconds since the epoch. */
 	private gameLineUntil = 0;
+	/** When your own round started, and when you last gave it input, so how to play shows at the start of a round and
+	 * a round left waiting for input stops by itself. */
+	private roundStarted = 0;
+	private lastGameInput = 0;
 	private readonly previousButton: HTMLButtonElement;
 	private readonly nextButton: HTMLButtonElement;
 	private readonly aboutSheet: HTMLElement;
@@ -459,7 +467,7 @@ export class UnwrappedImmersive extends Disposable {
 				this.turn(index, how, from);
 				return;
 			}
-			this.game.reset();
+			// An idle game has no round to stop, and may show something the computer's round plays with.
 			this.pendingTurn = how;
 			this.roundPage = this.index;
 			this.game.autoPlay();
@@ -780,11 +788,13 @@ export class UnwrappedImmersive extends Disposable {
 				calm.push(box);
 			}
 		}
+		const notes: IPondRect[] = [];
 		if (!this.quoteHost.hidden) {
 			for (const child of this.quoteHost.children) {
 				const box = ink(child);
 				if (box) {
 					calm.push(box);
+					notes.push(box);
 				}
 			}
 		}
@@ -814,7 +824,7 @@ export class UnwrappedImmersive extends Disposable {
 		const free = edge ? { left: edge + 10, right: width - 8 } : { left: 12, right: width - 12 };
 		const water = blocks.filter(box => box.y >= horizon - 2).reduce((top, box) => Math.min(top, box.y - 10), unwrappedCardHeight);
 		// The game line goes at the foot of the largest open stretch of water, clear of any words there.
-		const below = blocks.filter(box => box.y + box.height > horizon).map(box => [box.y - 6, box.y + box.height + 6]).sort((a, b) => a[0] - b[0]);
+		const below = [...blocks, ...notes].filter(box => box.y + box.height > horizon).map(box => [box.y - 6, box.y + box.height + 6]).sort((a, b) => a[0] - b[0]);
 		let gapTop = horizon + 8;
 		let gap = { top: gapTop, bottom: gapTop };
 		for (const [start, end] of [...below, [unwrappedCardHeight - 10, unwrappedCardHeight]]) {
@@ -823,7 +833,8 @@ export class UnwrappedImmersive extends Disposable {
 			}
 			gapTop = Math.max(gapTop, end);
 		}
-		this.gameLine.style.top = `${Math.max(gap.top + 4, gap.bottom - 24)}px`;
+		// Anchored at the foot of the gap, so a line that wraps grows up into the open water rather than off the card.
+		this.gameLine.style.bottom = `${unwrappedCardHeight - gap.bottom + 6}px`;
 		const ceiling = blocks.filter(box => box.y + box.height <= horizon - 2 && box.x < free.right && box.x + box.width > free.left).reduce((y, box) => Math.max(y, box.y + box.height + 8), skyTop);
 		this.pond.setCalm(calm);
 		this.pond.setSafeTop(best.y);
@@ -921,9 +932,24 @@ export class UnwrappedImmersive extends Disposable {
 	/** Shows the page's invitation to play for a moment, and how to play while you do. Not while the computer plays. */
 	private updateGameLine(): void {
 		const game = this.game;
+		const now = Date.now();
 		const playing = game.state !== 'idle' && !game.autoPlaying;
-		const inviting = game.state === 'idle' && Date.now() < this.gameLineUntil;
-		const text = playing ? game.howTo : inviting ? localize('unwrapped.game.invite', "Press Space to play {0}.", game.name) : '';
+		if (!playing) {
+			this.roundStarted = 0;
+		} else if (!this.roundStarted) {
+			this.roundStarted = now;
+			this.lastGameInput = Math.max(this.lastGameInput, now);
+		} else if (now - this.lastGameInput > idleRound) {
+			// Nobody is playing: stop the round, so clicks and arrow keys turn pages again.
+			game.reset();
+			this.roundPage = -1;
+			this.root.classList.remove('playing');
+			this.roundStarted = 0;
+			return;
+		}
+		const inviting = game.state === 'idle' && now < this.gameLineUntil;
+		const teaching = playing && now - this.roundStarted < howToTime;
+		const text = teaching ? game.howTo : inviting ? localize('unwrapped.game.invite', "Press Space to play {0}.", game.name) : '';
 		if (text && this.gameLine.textContent !== text) {
 			this.gameLine.textContent = text;
 		}
@@ -956,6 +982,7 @@ export class UnwrappedImmersive extends Disposable {
 			// While you play, presses are the game's. Otherwise a press on the water can start a round.
 			if (this.game.state === 'playing' || (!this.isReduced() && this.game.canStart(at.x, at.y))) {
 				this.gamePress = true;
+				this.lastGameInput = Date.now();
 				this.game.press(at.x, at.y);
 			} else {
 				this.pressed = at;
@@ -964,6 +991,9 @@ export class UnwrappedImmersive extends Disposable {
 		this._register(DOM.addDisposableListener(card, 'pointermove', (e: PointerEvent) => {
 			const at = point(e);
 			if (this.gamePress || this.game.state === 'playing') {
+				if (this.gamePress) {
+					this.lastGameInput = Date.now();
+				}
 				this.game.move(at.x, at.y);
 			} else if (e.pointerType === 'mouse' && !this.pressed && !interactive(e.target)) {
 				this.pond.pointer = at;
@@ -1096,6 +1126,7 @@ export class UnwrappedImmersive extends Disposable {
 		if (this.game.state === 'playing' && !this.game.autoPlaying && !onControl) {
 			const key: PondGameKey | undefined = event.keyCode === KeyCode.UpArrow ? 'up' : event.keyCode === KeyCode.DownArrow ? 'down' : event.keyCode === KeyCode.LeftArrow ? 'left' : event.keyCode === KeyCode.RightArrow ? 'right' : event.keyCode === KeyCode.Space || event.keyCode === KeyCode.Enter ? 'action' : undefined;
 			if (key && this.game.key(key)) {
+				this.lastGameInput = Date.now();
 				DOM.EventHelper.stop(e, true);
 				return;
 			}
@@ -1113,6 +1144,7 @@ export class UnwrappedImmersive extends Disposable {
 			this.roundPage = this.index;
 			this.pendingTurn = undefined;
 			this.root.classList.add('playing');
+			this.lastGameInput = Date.now();
 			this.game.start();
 			return;
 		}

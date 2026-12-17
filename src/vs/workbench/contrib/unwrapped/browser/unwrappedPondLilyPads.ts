@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as DOM from '../../../../base/browser/dom.js';
-import { FileAccess } from '../../../../base/common/network.js';
+import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { localize } from '../../../../nls.js';
 import { IPondFrame, IPondPalette, PondTone, TAU, pondBayer, pondClamp, pondCss, pondHash, pondMix } from './unwrappedPond.js';
 import { IPondGame, IPondGameHost, PondGameKey, PondGameState, pondGameName } from './unwrappedPondGames.js';
@@ -590,7 +590,11 @@ export class PondLilyPads implements IPondGame {
 		if (!this.sprites) {
 			const load = (name: string) => {
 				const image = DOM.$<HTMLImageElement>('img');
-				image.src = FileAccess.asBrowserUri(`vs/workbench/contrib/chat/browser/widget/media/chatPet/buddy-${name}-96.png`).toString(true);
+				const source = FileAccess.asBrowserUri(`vs/workbench/contrib/chat/browser/widget/media/chatPet/buddy-${name}-96.png`);
+				// Web builds can serve the sprites from another origin. Loading them with CORS keeps the pond's canvas
+				// exportable, so Copy Image and Save Image still work after Blobby has been drawn.
+				image.crossOrigin = source.scheme === Schemas.http || source.scheme === Schemas.https ? 'anonymous' : null;
+				image.src = source.toString(true);
 				return image;
 			};
 			this.sprites = { back: load('idle-stable-tracking'), front: load('idle-stable'), falling: load('falling-stable') };
