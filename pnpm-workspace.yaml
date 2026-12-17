@@ -165,6 +165,18 @@ overrides:
   '@azure/msal-node-extensions@5.3.2>keytar': file:extensions/microsoft-authentication/packageMocks/keytar
   # pdf.js needs a native canvas only in Node.js; the PDF preview runs it in a webview
   'pdfjs-dist>@napi-rs/canvas': '-'
+  # @vscode/markdown-it-katex 1.1.x still declares katex ^0.16.4. The notebook renderer
+  # bundles that copy (see extensions/markdown-math/esbuild.notebook.mts alias), so force
+  # it onto the same 0.19.1 as the direct pins until the wrapper publishes a release
+  # declaring katex ^0.19.1; then remove this override.
+  '@vscode/markdown-it-katex>katex': ^0.19.1
+  # @vscode/markdown-editor (external package, consumed by markdown-language-features)
+  # declares katex ^0.16.33 and micromark-extension-math ^3.1.0, which itself declares
+  # katex ^0.16.0. The new Markdown editor bundles the result, so without this it would
+  # keep rendering math with 0.16.x. Remove both overrides once a markdown-editor release
+  # declares katex ^0.19.1-compatible ranges.
+  '@vscode/markdown-editor>katex': ^0.19.1
+  'micromark-extension-math>katex': ^0.19.1
 # @vscode/extension-telemetry requires @microsoft/applicationinsights-common without declaring it. Each
 # version gets the one of its @microsoft/applicationinsights-web-basic, which the extensions bundle
 # anyway, instead of the one that pnpm happens to hoist for the whole workspace.
