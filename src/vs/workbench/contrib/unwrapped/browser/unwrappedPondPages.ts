@@ -91,7 +91,8 @@ function months(daily: readonly number[], year: number, last: number, describe: 
 		}
 		const name = new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long' });
 		result.push({
-			fullness: elapsed ? active / elapsed : 0,
+			// A month you showed up in always shows at least a sliver, so a light year still has its moons.
+			fullness: elapsed && active ? Math.max(0.14, active / elapsed) : 0,
 			description: elapsed
 				? localize('unwrapped.pond.month', "{0}: {1} of {2} days, {3}", name, formatUnwrappedNumber(active), formatUnwrappedNumber(elapsed), describe(total))
 				: localize('unwrapped.pond.monthAhead', "{0}: still ahead", name),
@@ -259,9 +260,13 @@ function chapterPage(chapter: IUnwrappedChapter, history: IUnwrappedHistory): IU
 			};
 		}
 		case 'longest': {
-			// A few minutes is not a marathon, so short runs get a title that fits.
-			const short = (snapshot.longestTurnMs ?? 0) < 10 * 60_000;
-			const title = short ? localize('unwrapped.pond.longest.short', "Short and sweet.") : chapter.title;
+			// A few minutes is not a marathon, so shorter runs get a title that fits.
+			const minutes = (snapshot.longestTurnMs ?? 0) / 60_000;
+			const title = minutes < 5
+				? localize('unwrapped.pond.longest.short', "Short and sweet.")
+				: minutes < 30
+					? localize('unwrapped.pond.longest.medium', "Taking its time.")
+					: chapter.title;
 			return { ...base, title, scene: pondHourglassScene(), text: text().replace(chapter.title, title) };
 		}
 		case 'models': {
