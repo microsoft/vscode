@@ -24,7 +24,7 @@ import type { AgentPermissionDecisionSource } from './meta/agentPermissionRespon
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
 import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestOutcome } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -32,7 +32,7 @@ import type { CreateModelResponseParams } from './state/sessionProtocol.js';
 import { subagentChatUri, type ChatUriFormat } from './agentHostChatMinting.js';
 import { ProtectedResourceMetadata, type AnnotationsSummary, type BackgroundWork, type Changeset, type ChatInteractivity, type ChatOrigin, type ConfigSchema, type MessageAttachment, type ModelSelection, type AgentSelection, type SessionActiveClient, type SessionOrigin, type ToolCallPendingConfirmationState, type ToolDefinition, ChangesSummary } from './state/protocol/state.js';
 import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams, ModelResponseDeltaAction, ModelResponsePartAction, ModelResponseReasoningAction } from './state/sessionActions.js';
-import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type ModelResponseCompletedLifecycleState, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
+import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type ModelResponseCompletedLifecycleState, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallConfirmationReason, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { IModelRouterSituation } from './modelRouterSituation.js';
 
@@ -41,6 +41,8 @@ export interface IAgentPermissionResponseContext {
 	readonly selectedOptionId?: string;
 	readonly origin?: ActionOrigin;
 	readonly decisionSource?: AgentPermissionDecisionSource;
+	/** How an approval was confirmed, as the host recorded it on the tool call. */
+	readonly confirmed?: ToolCallConfirmationReason;
 	readonly sandboxPathGrantSaved?: true;
 	/**
 	 * The request reached a point where only a person could decide, but none can be asked. Providers
@@ -1438,6 +1440,11 @@ export interface IAgentCreateChatForkSource {
 	 * avoid blocking their own creation behind that turn.
 	 */
 	readonly independentQueue?: boolean;
+	/**
+	 * Defer resuming the forked SDK runtime until the chat's first send,
+	 * returning as soon as the SDK fork and database copy complete.
+	 */
+	readonly deferRuntime?: boolean;
 	/** Zero-based source turn index, when the provider needs it for import/fork mapping. */
 	readonly turnIndex?: number;
 	/**
@@ -1738,6 +1745,9 @@ export interface IAgentChats {
 	/** Reconstruct the turns for `chat` (used on restore). */
 	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly Turn[]>;
 
+	/** Read the same text as the first reconstructed turn, without requiring full reconstruction. */
+	getFirstTurnText?(chat: URI, context: AgentChatOperationContext, providerData?: string): Promise<string | undefined>;
+
 }
 
 /** Provider-native metadata events, before protocol translation. */
@@ -1773,6 +1783,7 @@ export class AgentModelSourceUnavailableError extends Error {
 export interface IAgentChatConfigCompletionsParams extends IAgentResolveChatConfigParams {
 	readonly property: string;
 	readonly query?: string;
+	readonly _meta?: Record<string, unknown>;
 }
 
 export type IAgentResolveSessionConfigParams = IAgentResolveChatConfigParams;
@@ -2433,6 +2444,8 @@ export interface IAgentNextActionPrediction {
 	forgetReleased?(chat: URI): void;
 	/** The suggestion the user took for the message of a turn the host is about to send. */
 	attribute?(turnId: string, take: INextActionSuggestionTake): void;
+	/** Asks the runtime session that runs the chat for a suggestion now. */
+	suggest?(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome>;
 }
 
 export interface IAgent {

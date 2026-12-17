@@ -142,7 +142,6 @@ export class ChatCopyActionRendering extends Disposable implements IWorkbenchCon
 	) {
 		super();
 
-		// Copy shows as a button when it's the only action of the Share menu; the toolbar looks it up in its own menu.
 		const disposable = this._register(actionViewItemService.register(MenuId.ChatMessageFooter, CopyItemActionId, (action, options) => {
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
@@ -205,13 +204,13 @@ export class CopyChatSessionLinkAction extends Action2 {
 export function registerChatCopyActions() {
 	registerAction2(CopyChatSessionLinkAction);
 
-	// Where Copy used to be. With only Copy, or another single action, the toolbar shows that action's own button.
+	// Right of Copy. With a single action, such as Continue on Web alone, the toolbar shows that action's own button.
 	MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, {
 		submenu: MenuId.ChatMessageFooterShare,
 		title: localize2('interactive.share.label', "Share"),
 		icon: Codicon.share,
 		group: 'navigation',
-		order: 1,
+		order: 1.5,
 		when: ChatContextKeys.isResponse,
 	});
 
@@ -311,8 +310,8 @@ export function registerChatCopyActions() {
 						group: 'copy',
 					},
 					{
-						id: MenuId.ChatMessageFooterShare,
-						group: '1_copy',
+						id: MenuId.ChatMessageFooter,
+						group: 'navigation',
 						order: 1,
 						when: ContextKeyExpr.and(ChatContextKeys.isResponse, ChatContextKeys.responseIsFiltered.negate()),
 					}

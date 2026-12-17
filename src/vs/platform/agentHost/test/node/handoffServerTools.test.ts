@@ -12,6 +12,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { HandoffServerToolName } from '../../common/serverToolNames.js';
+import { ChatInputRequestPurpose, readChatInputRequestPurpose } from '../../common/meta/agentChatInputRequestMeta.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, CustomizationType, MessageKind, PendingMessageKind, PolicyState, SessionStatus, type Message } from '../../common/state/sessionState.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
@@ -58,13 +59,18 @@ suite('Handoff tool', () => {
 	} = {}) {
 		const stateManager = createStateManager();
 		stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'Plan the feature'));
-		const questions: { readonly title: string | undefined; readonly message: string | undefined; readonly options: readonly string[] }[] = [];
+		const questions: { readonly title: string | undefined; readonly message: string | undefined; readonly options: readonly string[]; readonly purpose: ChatInputRequestPurpose | undefined }[] = [];
 		disposables.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
 			if (action.type !== ActionType.ChatInputRequested) {
 				return;
 			}
 			const question = action.request.questions![0];
-			questions.push({ title: question.title, message: question.message, options: question.kind === ChatInputQuestionKind.SingleSelect ? question.options.map(option => `${option.label} (${option.description})`) : [] });
+			questions.push({
+				title: question.title,
+				message: question.message,
+				options: question.kind === ChatInputQuestionKind.SingleSelect ? question.options.map(option => `${option.label}\n${option.description}`) : [],
+				purpose: readChatInputRequestPurpose(action.request),
+			});
 			queueMicrotask(() => {
 				stateManager.dispatchServerAction(channel, answer === undefined
 					? { type: ActionType.ChatInputCompleted, requestId: action.request.id, response: ChatInputResponseKind.Cancel }
@@ -144,14 +150,19 @@ suite('Handoff tool', () => {
 		assert.deepStrictEqual({
 			title: questions[0]?.title,
 			options: questions[0]?.options,
-			showsFullPrompt: questions[0]?.message?.includes(`\`\`\`\`plaintext\n${prompt}\n\`\`\`\``),
+			message: questions[0]?.message,
+			purpose: questions[0]?.purpose,
 			...handoff(),
 			display: display(args, result),
 			endsTurn: /End this turn now/.test(result),
 		}, {
 			title: 'Hand Off',
-			options: ['Start Implementation (Implementer)', 'Continue Here (Agent)'],
-			showsFullPrompt: true,
+			options: [
+				'Start Implementation\nAgent: Implementer\nPrompt: Implement the plan above. Include tests and update the documentation to explain how the new behavior works.\n```\nPreserve the examples.',
+				'Continue Here\nAgent: Agent\nPrompt: Refine the plan.',
+			],
+			message: 'The plan is ready.',
+			purpose: ChatInputRequestPurpose.Handoff,
 			draftAgent: { uri: implementerUri },
 			queued: [{ kind: PendingMessageKind.Queued, text: prompt, agent: { uri: implementerUri } }],
 			display: 'Handoff chosen',
@@ -203,7 +214,10 @@ suite('Handoff tool', () => {
 			sameCredentials: queuedCredentials === credentials,
 		}, {
 			catalogRequests: [{ session, chat, sameCredentials: true }],
-			options: ['Start Implementation (model: Model Two) (Implementer)', 'Continue Here (model: Model One) (Agent)'],
+			options: [
+				'Start Implementation (model: Model Two)\nAgent: Implementer\nPrompt: Implement the plan above.',
+				'Continue Here (model: Model One)\nAgent: Agent\nPrompt: Refine the plan.',
+			],
 			draft: updatedDraft,
 			persistedDraft: updatedDraft,
 			queued: [{ text: handoffs.handoffs[0].prompt, origin: { kind: MessageKind.Tool }, agent: updatedDraft.agent, model: updatedDraft.model }],

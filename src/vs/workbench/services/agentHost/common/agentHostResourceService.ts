@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, SharedExclusiveSequencer } from '../../../../base/common/async.js';
 import { VSBuffer, decodeBase64 } from '../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -37,7 +37,7 @@ import {
 } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ROOT_STATE_URI } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 
@@ -102,6 +102,7 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 
 	private readonly _inMemoryGrants = new Map<string, IInMemoryGrant>();
 	private readonly _pending = observableValue<readonly IInternalPendingRequest[]>('agentHostResources.pending', []);
+	private readonly _remoteOperations = new Map<AgentHostResourceIdentity, SharedExclusiveSequencer>();
 
 	readonly allPending: IObservable<readonly IPendingResourceRequest[]> = this._pending;
 
@@ -116,139 +117,166 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 
 	// ---- Gated FS operations ------------------------------------------------
 
-	async list(identity: AgentHostResourceIdentity, uri: URI): Promise<IResourceListResult> {
-		const normalized = normalizeResourceIdentity(identity);
-		const canonical = await this._canonicalize(uri);
-		if (!await this._isCovered(normalized, canonical, AgentHostPermissionMode.Read)) {
-			const entries = await this._getGrantedChildren(normalized, extUri.normalizePath(uri));
-			if (entries) {
-				return { entries };
+	list(identity: AgentHostResourceIdentity, uri: URI): Promise<IResourceListResult> {
+		return this._runShared(identity, async () => {
+			const normalized = normalizeResourceIdentity(identity);
+			const canonical = await this._canonicalize(uri);
+			if (!canonical) {
+				throw new AgentHostResourcePermissionError(undefined);
 			}
-			throw new AgentHostResourcePermissionError({ channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
-		}
-		const stat = await this._fileService.resolve(uri);
-		if (!stat.isDirectory) {
-			throw new Error(`Resource is not a directory: ${uri.toString()}`);
-		}
-		return {
-			entries: (stat.children ?? []).map(c => ({
-				name: c.name,
-				type: c.isDirectory ? 'directory' : 'file',
-			})),
-		};
+			if (!await this._isCovered(normalized, canonical, AgentHostPermissionMode.Read)) {
+				const entries = await this._getGrantedChildren(normalized, extUri.normalizePath(uri));
+				if (entries) {
+					return { entries };
+				}
+				throw new AgentHostResourcePermissionError({ channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
+			}
+			const stat = await this._fileService.resolve(uri);
+			if (!stat.isDirectory) {
+				throw new Error(`Resource is not a directory: ${uri.toString()}`);
+			}
+			return {
+				entries: (stat.children ?? []).map(c => ({
+					name: c.name,
+					type: c.isDirectory ? 'directory' : 'file',
+				})),
+			};
+		});
 	}
 
-	async read(identity: AgentHostResourceIdentity, uri: URI): Promise<IResourceReadResult> {
-		await this._gate(identity, uri, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
-		try {
-			const content = await this._fileService.readFile(uri);
-			return { bytes: content.value };
-		} catch (err) {
-			const virtual = await this._readVirtual(uri);
-			if (virtual) {
-				return { bytes: virtual };
+	read(identity: AgentHostResourceIdentity, uri: URI): Promise<IResourceReadResult> {
+		return this._runShared(identity, async () => {
+			await this._gate(identity, uri, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
+			try {
+				const content = await this._fileService.readFile(uri);
+				return { bytes: content.value };
+			} catch (err) {
+				const virtual = await this._readVirtual(uri);
+				if (virtual) {
+					return { bytes: virtual };
+				}
+				throw err;
 			}
-			throw err;
-		}
+		});
 	}
 
-	async write(identity: AgentHostResourceIdentity, params: ResourceWriteParams): Promise<void> {
-		const uri = URI.parse(params.uri);
-		await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
-		const buf = params.encoding === ContentEncoding.Base64
-			? decodeBase64(params.data)
-			: VSBuffer.fromString(params.data);
-		try {
-			if (params.createOnly) {
-				await this._fileService.createFile(uri, buf, { overwrite: false });
+	write(identity: AgentHostResourceIdentity, params: ResourceWriteParams): Promise<void> {
+		return this._runShared(identity, async () => {
+			const uri = URI.parse(params.uri);
+			await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
+			const buf = params.encoding === ContentEncoding.Base64
+				? decodeBase64(params.data)
+				: VSBuffer.fromString(params.data);
+			try {
+				if (params.createOnly) {
+					await this._fileService.createFile(uri, buf, { overwrite: false });
+				} else {
+					await this._fileService.writeFile(uri, buf);
+				}
+			} catch (err) {
+				if (await this._writeVirtual(uri, buf)) {
+					return;
+				}
+				throw err;
+			}
+		});
+	}
+
+	del(identity: AgentHostResourceIdentity, params: ResourceDeleteParams): Promise<void> {
+		return this._runShared(identity, async () => {
+			const uri = URI.parse(params.uri);
+			await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
+			await this._fileService.del(uri, { recursive: !!params.recursive });
+		});
+	}
+
+	move(identity: AgentHostResourceIdentity, params: ResourceMoveParams): Promise<void> {
+		return this._runExclusive(identity, async () => {
+			const source = URI.parse(params.source);
+			const destination = URI.parse(params.destination);
+			await this._gate(identity, source, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: source.toString(), write: true });
+			await this._gate(identity, destination, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: destination.toString(), write: true });
+			await this._assertNestedSymlinksReadable(identity, source);
+			await this._fileService.move(source, destination, !params.failIfExists);
+		});
+	}
+
+	copy(identity: AgentHostResourceIdentity, params: ResourceCopyParams): Promise<void> {
+		return this._runExclusive(identity, async () => {
+			const source = URI.parse(params.source);
+			const destination = URI.parse(params.destination);
+			await this._gate(identity, source, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: source.toString(), read: true });
+			await this._gate(identity, destination, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: destination.toString(), write: true });
+			await this._assertNestedSymlinksReadable(identity, source);
+			await this._fileService.copy(source, destination, !params.failIfExists);
+		});
+	}
+
+	resolve(identity: AgentHostResourceIdentity, params: ResourceResolveParams): Promise<ResourceResolveResult> {
+		return this._runShared(identity, async () => {
+			const uri = URI.parse(params.uri);
+			await this._gate(identity, uri, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
+			let stat;
+			try {
+				stat = await this._fileService.stat(uri);
+			} catch (err) {
+				const virtual = await this._statVirtual(uri);
+				if (virtual) {
+					return virtual;
+				}
+				throw err;
+			}
+			let type: ResourceType;
+			if (stat.isSymbolicLink && params.followSymlinks === false) {
+				type = ResourceType.Symlink;
+			} else if (stat.isDirectory) {
+				type = ResourceType.Directory;
 			} else {
-				await this._fileService.writeFile(uri, buf);
+				type = ResourceType.File;
 			}
-		} catch (err) {
-			if (await this._writeVirtual(uri, buf)) {
-				return;
+			return {
+				uri: uri.toString(),
+				type,
+				...(stat.size !== undefined ? { size: stat.size } : {}),
+				...(stat.mtime !== undefined ? { mtime: new Date(stat.mtime).toISOString() } : {}),
+				...(stat.ctime !== undefined ? { ctime: new Date(stat.ctime).toISOString() } : {}),
+				...(stat.etag ? { etag: stat.etag } : {}),
+			};
+		});
+	}
+
+	mkdir(identity: AgentHostResourceIdentity, params: ResourceMkdirParams): Promise<void> {
+		return this._runShared(identity, async () => {
+			const uri = URI.parse(params.uri);
+			await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
+			const existing = await this._fileService.stat(uri).catch(() => undefined);
+			if (existing && !existing.isDirectory) {
+				throw new Error(`Path exists and is not a directory: ${uri.toString()}`);
 			}
-			throw err;
-		}
-	}
-
-	async del(identity: AgentHostResourceIdentity, params: ResourceDeleteParams): Promise<void> {
-		const uri = URI.parse(params.uri);
-		await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
-		await this._fileService.del(uri, { recursive: !!params.recursive });
-	}
-
-	async move(identity: AgentHostResourceIdentity, params: ResourceMoveParams): Promise<void> {
-		const source = URI.parse(params.source);
-		const destination = URI.parse(params.destination);
-		await this._gate(identity, source, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: source.toString(), write: true });
-		await this._gate(identity, destination, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: destination.toString(), write: true });
-		await this._fileService.move(source, destination, !params.failIfExists);
-	}
-
-	async copy(identity: AgentHostResourceIdentity, params: ResourceCopyParams): Promise<void> {
-		const source = URI.parse(params.source);
-		const destination = URI.parse(params.destination);
-		await this._gate(identity, source, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: source.toString(), read: true });
-		await this._gate(identity, destination, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: destination.toString(), write: true });
-		await this._fileService.copy(source, destination, !params.failIfExists);
-	}
-
-	async resolve(identity: AgentHostResourceIdentity, params: ResourceResolveParams): Promise<ResourceResolveResult> {
-		const uri = URI.parse(params.uri);
-		await this._gate(identity, uri, AgentHostPermissionMode.Read, { channel: ROOT_STATE_URI, uri: uri.toString(), read: true });
-		let stat;
-		try {
-			stat = await this._fileService.stat(uri);
-		} catch (err) {
-			const virtual = await this._statVirtual(uri);
-			if (virtual) {
-				return virtual;
-			}
-			throw err;
-		}
-		let type: ResourceType;
-		if (stat.isSymbolicLink && params.followSymlinks === false) {
-			type = ResourceType.Symlink;
-		} else if (stat.isDirectory) {
-			type = ResourceType.Directory;
-		} else {
-			type = ResourceType.File;
-		}
-		return {
-			uri: uri.toString(),
-			type,
-			...(stat.size !== undefined ? { size: stat.size } : {}),
-			...(stat.mtime !== undefined ? { mtime: new Date(stat.mtime).toISOString() } : {}),
-			...(stat.ctime !== undefined ? { ctime: new Date(stat.ctime).toISOString() } : {}),
-			...(stat.etag ? { etag: stat.etag } : {}),
-		};
-	}
-
-	async mkdir(identity: AgentHostResourceIdentity, params: ResourceMkdirParams): Promise<void> {
-		const uri = URI.parse(params.uri);
-		await this._gate(identity, uri, AgentHostPermissionMode.Write, { channel: ROOT_STATE_URI, uri: uri.toString(), write: true });
-		const existing = await this._fileService.stat(uri).catch(() => undefined);
-		if (existing && !existing.isDirectory) {
-			throw new Error(`Path exists and is not a directory: ${uri.toString()}`);
-		}
-		await this._fileService.createFolder(uri);
+			await this._fileService.createFolder(uri);
+		});
 	}
 
 	// ---- Permission requests / observables ---------------------------------
 
 	async check(identity: AgentHostResourceIdentity, uri: URI, mode: AgentHostPermissionMode): Promise<boolean> {
 		const normalized = normalizeResourceIdentity(identity);
+		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
+			return true;
+		}
 		const canonical = await this._canonicalize(uri);
-		return this._isCovered(normalized, canonical, mode);
+		return !!canonical && this._isCovered(normalized, canonical, mode);
 	}
 
 	async request(identity: AgentHostResourceIdentity, params: ResourceRequestParams): Promise<void> {
 		const normalized = normalizeResourceIdentity(identity);
-		const lexical = extUri.normalizePath(URI.parse(params.uri));
-		const canonical = await this._canonicalize(lexical);
 		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
 			return;
+		}
+		const lexical = extUri.normalizePath(URI.parse(params.uri));
+		const canonical = await this._canonicalize(lexical);
+		if (!canonical) {
+			throw new AgentHostResourcePermissionError(undefined);
 		}
 		const wantsWrite = params.write === true;
 		const wantsRead = params.read === true || !wantsWrite;
@@ -320,8 +348,89 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 		mode: AgentHostPermissionMode,
 		deniedRequest: ResourceRequestParams,
 	): Promise<void> {
-		if (!await this.check(identity, uri, mode)) {
+		const normalized = normalizeResourceIdentity(identity);
+		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
+			return;
+		}
+		const canonical = await this._canonicalize(uri);
+		if (!canonical) {
+			// No grant can make an unresolvable path safe, so don't ask for one.
+			throw new AgentHostResourcePermissionError(undefined);
+		}
+		if (!await this._isCovered(normalized, canonical, mode)) {
 			throw new AgentHostResourcePermissionError(deniedRequest);
+		}
+	}
+
+	private _runShared<T>(identity: AgentHostResourceIdentity, task: () => Promise<T>): Promise<T> {
+		const sequencer = this._getRemoteOperationsSequencer(identity);
+		return sequencer ? sequencer.queueShared(task) : task();
+	}
+
+	/**
+	 * Moves and copies can relocate a relative symlink so that it resolves
+	 * somewhere else, which would invalidate the grant checks of any
+	 * operation the same host runs at the same time. Run them alone.
+	 */
+	private _runExclusive<T>(identity: AgentHostResourceIdentity, task: () => Promise<T>): Promise<T> {
+		const sequencer = this._getRemoteOperationsSequencer(identity);
+		return sequencer ? sequencer.queueExclusive(task) : task();
+	}
+
+	private _getRemoteOperationsSequencer(identity: AgentHostResourceIdentity): SharedExclusiveSequencer | undefined {
+		const normalized = normalizeResourceIdentity(identity);
+		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
+			return undefined;
+		}
+		let sequencer = this._remoteOperations.get(normalized);
+		if (!sequencer) {
+			sequencer = new SharedExclusiveSequencer();
+			this._remoteOperations.set(normalized, sequencer);
+		}
+		return sequencer;
+	}
+
+	/**
+	 * Recursive moves and copies can replace nested symlinks with the content
+	 * they point to, e.g. when a move across devices falls back to copying or
+	 * when a symlink cannot be recreated at the destination. Gating only the
+	 * source and destination would then let a host copy content from outside
+	 * its grants into them, so require every symlink below {@link source},
+	 * including symlinks inside linked directories, to resolve to a location
+	 * the host can read. Callers hold the exclusive lock, so the host cannot
+	 * change the tree between this check and the operation.
+	 */
+	private async _assertNestedSymlinksReadable(identity: AgentHostResourceIdentity, source: URI): Promise<void> {
+		const normalized = normalizeResourceIdentity(identity);
+		if (normalized === LOCAL_AGENT_HOST_RESOURCE_IDENTITY) {
+			return;
+		}
+		const visited = new ResourceSet(uri => extUri.getComparisonKey(uri));
+		const pending = [source];
+		let directory: URI | undefined;
+		while ((directory = pending.pop())) {
+			const canonicalDirectory = await this._canonicalize(directory);
+			if (!canonicalDirectory) {
+				throw new AgentHostResourcePermissionError(undefined);
+			}
+			if (visited.has(canonicalDirectory)) {
+				continue;
+			}
+			visited.add(canonicalDirectory);
+			const stat = await this._fileService.resolve(directory);
+			for (const child of stat.children ?? []) {
+				if (child.isSymbolicLink) {
+					const target = await this._canonicalize(child.resource);
+					// A dereferencing copy skips a dangling link and fails on any
+					// other link it cannot resolve, so neither can leak content.
+					if (target && !await this._isCovered(normalized, target, AgentHostPermissionMode.Read)) {
+						throw new AgentHostResourcePermissionError({ channel: ROOT_STATE_URI, uri: child.resource.toString(), read: true });
+					}
+				}
+				if (child.isDirectory) {
+					pending.push(child.resource);
+				}
+			}
 		}
 	}
 
@@ -390,13 +499,28 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 	 * path the OS will actually open. For URIs that don't exist (e.g. a
 	 * `resourceWrite` for a new file), realpath the deepest existing
 	 * ancestor and re-append the missing suffix.
+	 *
+	 * Returns `undefined` when a path component exists but cannot be
+	 * resolved, such as a dangling symlink: writing through it would create
+	 * its target wherever it points, so no grant can cover it.
 	 */
-	private async _canonicalize(uri: URI): Promise<URI> {
+	private async _canonicalize(uri: URI): Promise<URI | undefined> {
 		const normalized = extUri.normalizePath(uri);
+		if (!await this._fileService.canHandleResource(normalized)) {
+			// Virtual resources such as untitled documents have no symlinks to resolve.
+			return normalized;
+		}
 		const suffix: string[] = [];
 		let current = normalized;
 		while (true) {
-			const real = await this._fileService.realpath(current).catch(() => undefined);
+			let real: URI | undefined;
+			try {
+				real = await this._fileService.realpath(current);
+			} catch {
+				if (!await this._isMissing(current)) {
+					return undefined;
+				}
+			}
 			if (real) {
 				return suffix.length ? extUri.joinPath(real, ...suffix) : real;
 			}
@@ -406,6 +530,15 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 			}
 			suffix.unshift(extUri.basename(current));
 			current = parent;
+		}
+	}
+
+	private async _isMissing(uri: URI): Promise<boolean> {
+		try {
+			await this._fileService.stat(uri);
+			return false;
+		} catch (err) {
+			return toFileOperationResult(err) === FileOperationResult.FILE_NOT_FOUND;
 		}
 	}
 

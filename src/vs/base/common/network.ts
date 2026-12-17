@@ -300,6 +300,8 @@ export const VSCODE_AUTHORITY = 'vscode-app';
 interface BrowserUriProvider {
 	uriToBrowserUri?: (uri: URI) => URI;
 	resolve: (uri: URI) => Promise<IReference<URI>>;
+	/** Whether {@link resolve} would have to read the resource, rather than only name it or reuse what it read before. */
+	resolvingReads?: (uri: URI) => boolean;
 }
 
 class FileAccessImpl {
@@ -314,6 +316,14 @@ class FileAccessImpl {
 		}
 		this.browserUriProviders.set(scheme, provider);
 		return toDisposable(() => this.browserUriProviders.delete(scheme));
+	}
+
+	/**
+	 * Whether {@link resolveBrowserUri} would have to read the resource now, as on web hosts without
+	 * a resource endpoint. Callers can put that off for a resource that is not shown yet.
+	 */
+	resolvingBrowserUriReads(uri: URI): boolean {
+		return this.browserUriProviders.get(uri.scheme)?.resolvingReads?.(uri) ?? false;
 	}
 
 	/** Resolves filesystem resources, including scoped object URLs on web hosts without a resource endpoint. */
