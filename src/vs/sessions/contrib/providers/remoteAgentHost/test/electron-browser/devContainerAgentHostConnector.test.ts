@@ -37,6 +37,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { ITelemetryData, ITelemetryService, TelemetryLevel } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustUriInfo } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IOutputChannel, IOutputService } from '../../../../../../workbench/services/output/common/output.js';
 import { ITreatmentWithAssignment, IWorkbenchAssignmentService } from '../../../../../../workbench/services/assignment/common/assignmentService.js';
 import { DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
@@ -54,6 +55,12 @@ suite('Dev Container Agent Host Connector', () => {
 	const assignmentService = new class extends mock<IWorkbenchAssignmentService>() {
 		override async getTreatmentWithAssignment<T extends string | number | boolean>(): Promise<ITreatmentWithAssignment<T>> {
 			return { value: undefined, hasAssignment: Promise.resolve(false) };
+		}
+	}();
+	/** Folders are trusted, except where a test revokes their trust. */
+	const workspaceTrustManagementService = new class extends mock<IWorkspaceTrustManagementService>() {
+		override async getUriTrustInfo(uri: URI): Promise<IWorkspaceTrustUriInfo> {
+			return { trusted: true, uri };
 		}
 	}();
 
@@ -122,6 +129,7 @@ suite('Dev Container Agent Host Connector', () => {
 				}(),
 				quickInputService,
 				assignmentService,
+				workspaceTrustManagementService,
 			));
 			const target = await connector.createConnection(devContainerSampleUri(devContainerSamples[0]), 'devcontainer:sample', CancellationToken.None, { resume: true, sandboxEnabled });
 			store.add(target.transportDisposable!);
@@ -259,6 +267,7 @@ suite('Dev Container Agent Host Connector', () => {
 						return { value: treatment as T, hasAssignment: Promise.resolve(true) };
 					}
 				}(),
+				workspaceTrustManagementService,
 			));
 			store.add((await connector.createConnection(devContainerSampleUri(devContainerSamples[0]), 'devcontainer:sample', CancellationToken.None)).transportDisposable!);
 			assert.deepStrictEqual({ treatments, persistUserState: configs.map(config => config.persistUserState), events }, {
@@ -435,6 +444,7 @@ suite('Dev Container Agent Host Connector', () => {
 			NullTelemetryService,
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 		const workspaceUri = URI.file('/project');
 		const availability = async () => ({
@@ -509,6 +519,7 @@ suite('Dev Container Agent Host Connector', () => {
 				}
 			}(),
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 		store.add((await connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None)).transportDisposable!);
 		// Docker is omitted.
@@ -576,6 +587,7 @@ suite('Dev Container Agent Host Connector', () => {
 				}
 			}(),
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 		const workspaceUri = URI.file('/project');
 		const target = await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None);
@@ -592,6 +604,96 @@ suite('Dev Container Agent Host Connector', () => {
 			engines: ['wslc', 'wslc'],
 			connectEngines: ['wslc', 'wslc'],
 			reportedEngine: 'wslc',
+		});
+	});
+
+	test('connects only while the folder is trusted, also when the relay reconnects or connecting is cancelled meanwhile', async () => {
+		const connects: string[] = [];
+		let trust: () => Promise<boolean> = async () => true;
+		const service = new class extends mock<IDevContainerAgentHostMainService>() {
+			override readonly onDidOutput = Event.None;
+			override readonly onDidChangeSandboxSupport = Event.None;
+			override readonly onDidReportUserState = Event.None;
+			override readonly onDidFailConnect = Event.None;
+			override readonly onDidRelayMessage = Event.None;
+			override readonly onDidRelayActivity = Event.None;
+			override readonly onDidRelayClose = Event.None;
+			override readonly onDidCloseConnection = Event.None;
+			override async getEngines(): Promise<IDevContainerEngines> { return { available: ['docker'] }; }
+			override async connect(config: IDevContainerAgentHostConfig) {
+				connects.push(config.connectionId);
+				return { connectionId: config.connectionId, address: 'devcontainer:project', name: config.name, remoteWorkspaceFolder: '/workspaces/project' };
+			}
+			override async disconnect() { }
+		}();
+		const connector = store.add(new DevContainerAgentHostConnector(
+			new class extends mock<ISharedProcessService>() {
+				override getChannel(): IChannel {
+					const channel = createDevContainerAgentHostChannel(service, store.add(new DisposableStore()));
+					return {
+						listen: (event, arg) => channel.listen('', event, arg),
+						call: (command, arg) => channel.call('', command, arg),
+					};
+				}
+			}(),
+			store.add(new TestInstantiationService()),
+			store.add(new NullLogService()),
+			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true }),
+			new class extends mock<IEnvironmentService>() { }(),
+			new class extends mock<IOutputService>() {
+				override getChannel() {
+					return new class extends mock<IOutputChannel>() { override append() { } }();
+				}
+				override async showChannel(): Promise<void> { }
+			}(),
+			new class extends mock<IFileService>() { override async exists() { return true; } }(),
+			new class extends mock<IRemoteAgentHostService>() { }(),
+			new class extends mock<ISessionsProvidersService>() { }(),
+			new class extends mock<IRequestService>() { }(),
+			NullTelemetryService,
+			quickInputService,
+			assignmentService,
+			new class extends mock<IWorkspaceTrustManagementService>() {
+				override async getUriTrustInfo(uri: URI): Promise<IWorkspaceTrustUriInfo> {
+					return { trusted: await trust(), uri };
+				}
+			}(),
+		));
+		const workspaceUri = URI.file('/project');
+		const target = await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None);
+		store.add(target.transportDisposable!);
+		const first = store.add(target.transportFactory());
+		assert.ok(isClientTransport(first));
+		await first.connect();
+		// For example, in Manage Workspace Trust, while the session stays open.
+		trust = async () => false;
+		const reconnected = store.add(target.transportFactory());
+		assert.ok(isClientTransport(reconnected));
+		const outcome = (error: unknown) => isCancellationError(error) ? 'cancelled' : error instanceof NonReconnectableTransportError ? `nonReconnectable: ${error.message}` : String(error);
+		const reconnect = await reconnected.connect().then(() => 'connected', outcome);
+		const connect = await connector.createConnection(workspaceUri, 'devcontainer:project', CancellationToken.None).then(() => 'connected', outcome);
+		const lookupStarted = new DeferredPromise<void>();
+		const lookup = new DeferredPromise<boolean>();
+		trust = () => {
+			lookupStarted.complete();
+			return lookup.p;
+		};
+		const tokenSource = store.add(new CancellationTokenSource());
+		const cancelling = connector.createConnection(workspaceUri, 'devcontainer:project', tokenSource.token).then(() => 'connected', outcome);
+		await lookupStarted.p;
+		tokenSource.cancel();
+		await lookup.complete(true);
+		assert.deepStrictEqual({
+			reconnect,
+			connect,
+			cancelled: await cancelling,
+			// None of them starts the container, which could run the host's initializeCommand.
+			connects: connects.length,
+		}, {
+			reconnect: 'nonReconnectable: Cannot connect to the Dev Container of \'project\' because its folder is not trusted.',
+			connect: 'nonReconnectable: Cannot connect to the Dev Container of \'project\' because its folder is not trusted.',
+			cancelled: 'cancelled',
+			connects: 1,
 		});
 	});
 
@@ -654,6 +756,7 @@ suite('Dev Container Agent Host Connector', () => {
 					}
 				}(),
 				assignmentService,
+				workspaceTrustManagementService,
 			));
 			const error = await connector.createConnection(URI.file('/project'), 'devcontainer:project', tokenSource.token, { resume: true, ...(engine ? { engine } : {}) })
 				.then(() => undefined, error => isCancellationError(error) ? 'cancelled' : String(error));
@@ -747,6 +850,7 @@ suite('Dev Container Agent Host Connector', () => {
 			NullTelemetryService,
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 		const source = devContainerSampleUri(devContainerSamples[0]);
 		await connector.isAvailable(source);
@@ -840,6 +944,7 @@ suite('Dev Container Agent Host Connector', () => {
 			NullTelemetryService,
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 		const source = localDevContainerEnvironmentUri('environment');
 		const available = await connector.isAvailable(source);
@@ -946,6 +1051,7 @@ suite('Dev Container Agent Host Connector', () => {
 			NullTelemetryService,
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 	}
 
@@ -1035,6 +1141,7 @@ suite('Dev Container Agent Host Connector', () => {
 				NullTelemetryService,
 				quickInputService,
 				assignmentService,
+				workspaceTrustManagementService,
 			));
 			const workspace = URI.file('/unsupported-project');
 			const observed: { workspace: string; supported: boolean }[] = [];
@@ -1114,6 +1221,7 @@ suite('Dev Container Agent Host Connector', () => {
 				}(),
 				quickInputService,
 				assignmentService,
+				workspaceTrustManagementService,
 			));
 			await assert.rejects(connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None), /Lifecycle failed/);
 			await assert.rejects(connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None), /Service not found/);
@@ -1296,6 +1404,7 @@ suite('Dev Container Agent Host Connector', () => {
 			}(),
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 
 		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /Could not connect to the SSH host/);
@@ -1494,6 +1603,7 @@ suite('Dev Container Agent Host Connector', () => {
 				NullTelemetryService,
 				quickInputService,
 				assignmentService,
+				workspaceTrustManagementService,
 			));
 			const available = await connector.isAvailable(workspaceUri);
 			supported = false;
@@ -1744,6 +1854,7 @@ suite('Dev Container Agent Host Connector', () => {
 			NullTelemetryService,
 			quickInputService,
 			assignmentService,
+			workspaceTrustManagementService,
 		));
 
 		await assert.rejects(

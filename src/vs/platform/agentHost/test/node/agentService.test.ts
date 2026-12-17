@@ -50,7 +50,7 @@ import { FileService } from '../../../files/common/fileService.js';
 import { workspacelessChatsRoot, workspacelessScratchDir } from '../../common/workspacelessScratchDir.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
-import { AgentPermissionKind, AgentChatMigrationDeferred, AgentSession, type AgentChatMigrationResult, type AuthenticateParams, type IAgentResolveChatConfigParams, AgentWorkingDirectoryChangedError, GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, SubagentChatSignal, resolveAgentChatContext, resolveAgentChatOrigin, resolveSessionBackedStorage, type IAgent, type IAgentAdoptedWorktree, type IAgentChatAdoptionResult, type IAgentChatCanvasWatchHost, type IAgentChatContext, type IAgentChatDataChange, type IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChats, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatRequestOptions, type IAgentCapabilities, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentCreateSessionResult, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentLegacyChat, type IAgentMaterializeChatEvent, type IAgentSessionMetadata, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentChatHistoryChange, type IAgentWarmChatSelection } from '../../common/agent.js';
+import { AgentPermissionKind, AgentChatMigrationDeferred, AgentSession, type AgentChatMigrationResult, type AuthenticateParams, type IAgentResolveChatConfigParams, AgentWorkingDirectoryChangedError, GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, SubagentChatSignal, resolveAgentChatContext, resolveAgentChatOrigin, resolveSessionBackedStorage, type IAgent, type IAgentAdoptedWorktree, type IAgentChatAdoptionResult, type IAgentChatCanvasWatchHost, type IAgentChatContext, type IAgentChatDataChange, type IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChats, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatRequestOptions, type IAgentCapabilities, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentCreateSessionResult, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentLegacyChat, type IAgentMaterializeChatEvent, type IAgentSessionMetadata, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentChatHistoryChange, type IAgentWarmChatSelection, type AgentChatReleaseReason } from '../../common/agent.js';
 import { AgentHostPrewarmSessionsSettingId, IConnectionTrackerService } from '../../common/agentService.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostActiveAgentTitleGenerationConfigKey, AgentHostWorkPresentationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
@@ -2008,6 +2008,48 @@ suite('AgentService (node dispatcher)', () => {
 			unrelated: 'preserved', interactivity: [ChatInteractivity.Full, ChatInteractivity.ReadOnly],
 		});
 	});
+
+	for (const releasesIndividualChats of [true, false]) {
+		test(`${releasesIndividualChats ? 'releases' : 'keeps'} the runtime of a peer archived in an open session once its session is idle, for a provider that ${releasesIndividualChats ? 'releases chats individually' : 'releases chats only with their session'}`, async () => {
+			registerTestAgentProvider(service, copilotAgent);
+			Object.assign(copilotAgent.chats, { releasesIndividualChats });
+			copilotAgent.createChat = async () => ({ providerData: 'peer' });
+			const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });
+			const peer = URI.parse(buildChatUri(session, 'peer'));
+			await service.createChat(session, peer);
+			const stateManager = getStateManager(service);
+			const residency = Reflect.get(service, '_sessionResidency') as AgentSessionResidency;
+			// A client shows the session, so it stays loaded.
+			await service.subscribe(session, 'client');
+			const releases: { chat: string; reason: AgentChatReleaseReason | undefined }[] = [];
+			copilotAgent.chats.releaseChat = async (chat, _context, options) => {
+				releases.push({ chat: chat.toString(), reason: options?.reason() });
+			};
+			const defaultChat = buildDefaultChatUri(session.toString());
+			stateManager.dispatchServerAction(defaultChat, chatTurnStarted('default-turn', 'Keep working', '2026-09-25T00:00:00.000Z'));
+			stateManager.dispatchServerAction(peer.toString(), chatTurnStarted('peer-turn', 'Finish up', '2026-09-25T00:00:00.000Z'));
+
+			service.dispatchAction(peer.toString(), { type: ActionType.ChatIsArchivedChanged, isArchived: true }, 'client', 1);
+			await waitForCondition(stateManager.onDidEmitEnvelope, () => isSessionStatusArchived(stateManager.getChatState(peer.toString())?.status), 'the peer is archived');
+			stateManager.dispatchServerAction(peer.toString(), chatTurnComplete('peer-turn', 1));
+			await residency.reconcile();
+			const whileSessionWorks = [...releases];
+			stateManager.dispatchServerAction(defaultChat, chatTurnComplete('default-turn', 1));
+			await residency.reconcile();
+
+			assert.deepStrictEqual({
+				whileSessionWorks,
+				releases,
+				loaded: stateManager.getSessionState(session.toString()) !== undefined,
+				peerArchived: isSessionStatusArchived(stateManager.getChatState(peer.toString())?.status),
+			}, {
+				whileSessionWorks: [],
+				releases: releasesIndividualChats ? [{ chat: peer.toString(), reason: 'archived' }] : [],
+				loaded: true,
+				peerArchived: true,
+			});
+		});
+	}
 
 	test('archiving a peer invalidates its writer check and skips preparation until restored', async () => {
 		registerTestAgentProvider(service, copilotAgent);

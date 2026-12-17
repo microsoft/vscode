@@ -70,7 +70,7 @@ function renderCarousel(context: ComponentFixtureContext, carousel: IChatQuestio
 				getTerminalInstanceByExecutionId: () => undefined,
 			});
 			reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
-				override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, noteWords: () => { }, focusAnswer: () => { }, dispose: () => { } }; }
+				override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
 			}());
 		},
 	});

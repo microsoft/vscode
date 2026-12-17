@@ -393,6 +393,8 @@ export interface IChatInputPartOptions {
 	 * When true, the secondary toolbar (permissions picker) is hidden.
 	 */
 	isSessionsWindow?: boolean;
+	/** The incoming chat has not yet supplied its saved model selection. */
+	isSessionLoading?: IObservable<boolean>;
 	/**
 	 * Whether it shows its session's working set: as set, also while {@link isSessionsWindow} is set; unset, where it renders
 	 * the working set ({@link renderWorkingSet}) outside a sessions window's chat. Never in the Agents window.
@@ -1807,6 +1809,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	private _createModelPickerDelegate(): IModelPickerDelegate {
 		return {
+			isSessionLoading: this.options.isSessionLoading,
 			currentModel: this._currentLanguageModel,
 			setModel: (model: ILanguageModelChatMetadataAndIdentifier) => {
 				const previousModelIdentifier = this._currentLanguageModel.get()?.identifier;

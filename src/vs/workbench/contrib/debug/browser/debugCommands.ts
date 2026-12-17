@@ -785,6 +785,14 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
+// Claim F5 while debugging unless a state-specific debug action takes precedence
+KeybindingsRegistry.registerKeybindingRule({
+	id: 'noop',
+	weight: KeybindingWeight.WorkbenchContrib,
+	primary: KeyCode.F5,
+	when: CONTEXT_IN_DEBUG_MODE
+});
+
 export const DEBUG_LAUNCHER_VISIBLE = ContextKeyExpr.and(
 	ContextKeyExpr.equals('viewContainer', VIEWLET_ID),
 	CONTEXT_DEBUG_UX.notEqualsTo('simple'),
