@@ -1153,6 +1153,14 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		for (const { pane } of this.paneItems) {
 			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
 		}
+		// A view that collapses takes away what has the focus in it, so its header gets the focus, as when the user collapses it with the keyboard
+		const active = getActiveElement();
+		if (isHTMLElement(active)) {
+			const header = this.paneItems.find(({ pane }) => !pane.isExpanded() && isAncestor(active, pane.element))?.pane.draggableElement;
+			if (header && !isAncestor(active, header)) {
+				header.focus();
+			}
+		}
 		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
 		this.updateViewHeaders();
 		// A view pane container that does not show has the size that it had as it showed last, which can differ as it shows again

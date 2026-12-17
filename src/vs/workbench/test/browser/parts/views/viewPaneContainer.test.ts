@@ -27,6 +27,7 @@ import { KeybindingResolver, ResultKind } from '../../../../../platform/keybindi
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
+import { FilterViewPaneContainer } from '../../../../browser/parts/views/viewsViewlet.js';
 import { IViewPaneOptions, ViewPane, ViewPaneShowActions } from '../../../../browser/parts/views/viewPane.js';
 import { IAddedViewDescriptorRef, IViewContainerModel, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, Extensions as ViewExtensions, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -368,12 +369,66 @@ suite('ViewPaneContainer', () => {
 		// With the header of the collapsed view, the sizes fill the container
 		sizes.set('view3', 300).set('view2', 278);
 		onDidChangeVisibleViewDescriptorStates.fire();
+		const after = state();
+		const focused = getActiveElement() === input;
 
-		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after: state(), focused: getActiveElement() === input }, {
+		// The focus is in a view that collapses, whose header then gets it
+		const pane2 = container.panes.find(pane => pane.id === 'view2')!;
+		append(pane2.element.querySelector<HTMLElement>('.pane-body')!, $('input')).focus();
+		collapsed.add('view2');
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after, focused, headerFocused: getActiveElement() === pane2.draggableElement }, {
 			before: [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }, { id: 'view3', expanded: true }],
 			after: [{ id: 'view3', expanded: true, size: 300 }, { id: 'view1', expanded: false, size: 22 }, { id: 'view2', expanded: true, size: 278 }],
 			focused: true,
+			headerFocused: true,
 		});
+	});
+
+	test('a view pane container that filters its views by a target shows the views of its target again as a stored state of the views applies, such as when the window switches named layouts', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.filterViewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['local.view', 'remote.view'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		const visibilityChanges: string[] = [];
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override readonly activeViewDescriptors = viewDescriptors;
+			override readonly visibleViewDescriptors = [];
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override setVisible(id: string, visible: boolean) { visibilityChanges.push(`${id}: ${visible}`); }
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		/** Filters the views by the part of their identifier before the first dot. */
+		class TestFilterViewPaneContainer extends FilterViewPaneContainer {
+			protected getFilterOn(viewDescriptor: IViewDescriptor): string | undefined { return viewDescriptor.id.split('.')[0]; }
+			protected setFilter(): void { }
+			override getTitle(): string { return 'Test'; }
+		}
+		const onDidChangeFilterValue = store.add(new Emitter<string[]>());
+		store.add(instantiationService.createInstance(TestFilterViewPaneContainer, viewContainer.id, onDidChangeFilterValue.event));
+		onDidChangeFilterValue.fire(['local']);
+		const filtered = visibilityChanges.splice(0);
+
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ filtered, applied: visibilityChanges }, { filtered: ['remote.view: false', 'local.view: true'], applied: ['remote.view: false', 'local.view: true'] });
 	});
 
 	test('the panes of a view pane container that does not show get the sizes that their views get from their stored state as it shows again, for the size that it then has', async () => {
