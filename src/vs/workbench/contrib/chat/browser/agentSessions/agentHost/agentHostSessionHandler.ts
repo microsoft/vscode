@@ -1618,6 +1618,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		readonly model?: { readonly selection: ModelSelection | undefined; readonly usage: UsageInfo | undefined };
 	}>(1000);
 	private readonly _subagentPresentationChanged = observableSignal(this);
+	private readonly _languageModelsChanged: IObservable<void>;
 
 	/**
 	 * Chat channel URI that owns each observed terminal, keyed by terminal URI.
@@ -1695,6 +1696,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._languageModelsChanged = observableSignalFromEvent(this, this._languageModelsService.onDidChangeLanguageModels);
 		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
@@ -4911,9 +4913,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Show the child's selected model immediately, then refine it with reported routing/usage.
 		if (opts.subAgentInvocationId !== undefined && opts.subAgentModelObservable) {
 			const modelObservable = opts.subAgentModelObservable;
-			const modelsChanged = observableSignalFromEvent(this, this._languageModelsService.onDidChangeLanguageModels);
 			store.add(autorun(reader => {
-				modelsChanged.read(reader);
 				const selection = turn$.read(reader)?.message.model;
 				const model = this._getSubagentModel(opts.sessionResource, selection, usage$.read(reader), reader);
 				if (model && !equals(model, modelObservable.read(undefined))) {
@@ -6837,6 +6837,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (hideAutoExplainability === undefined) {
 			return undefined;
 		}
+		this._languageModelsChanged.read(reader);
 		const model = this._createTurnModelLookup(sessionResource, selection?.id, hideAutoExplainability).toBilledModelInfo?.(usage);
 		return model && { ...model, modelConfiguration: selection?.config };
 	}

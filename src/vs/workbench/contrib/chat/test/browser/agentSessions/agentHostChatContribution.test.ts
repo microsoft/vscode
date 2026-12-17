@@ -17139,8 +17139,8 @@ suite('AgentHostChatContribution', () => {
 	suite('history with tool events', () => {
 
 		suite('subagent subscription lifecycle', () => {
-			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, configOverrides?: Record<string, unknown>) {
-				const services = createContribution(disposables, { configOverrides });
+			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, options?: Parameters<typeof createContribution>[1]) {
+				const services = createContribution(disposables, options);
 				const { agentHostService, sessionHandler } = services;
 				agentHostService.setInitializeResult({ _meta: {} });
 				const backend = AgentSession.uri('copilot', 'lazy-subagents');
@@ -17355,6 +17355,37 @@ suite('AgentHostChatContribution', () => {
 					model: data?.kind === 'subagent' ? [data.modelId, data.modelName] : undefined,
 					subscriptions: childSubscriptions(),
 				}, { model: ['agent-host-copilot:gemini-4-neon', 'gemini-4-neon'], subscriptions: [child] });
+			});
+
+			test('refreshes a restored completed subagent when its model registers without reopening the child', async () => {
+				const modelId = 'agent-host-copilot:claude-sonnet-4.6';
+				const languageModels = new Map<string, ILanguageModelChatMetadata>();
+				const modelsChanged = disposables.add(new Emitter<string>());
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1, SessionStatus.Idle, false, {
+					languageModels, languageModelsServiceOverride: { onDidChangeLanguageModels: modelsChanged.event },
+				});
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].usage = { model: 'claude-sonnet-4.6' };
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+
+				const { pills } = await open();
+				const pill = pills[0];
+				const names: (string | undefined)[] = [];
+				disposables.add(autorun(reader => {
+					pill.state.read(reader);
+					names.push(pill.toolSpecificData?.kind === 'subagent' ? pill.toolSpecificData.modelName : undefined);
+				}));
+				languageModels.set(modelId, upcastPartial<ILanguageModelChatMetadata>({ name: 'Claude Sonnet 4.6' }));
+				modelsChanged.fire(modelId);
+
+				assert.deepStrictEqual({ names, subscriptions: childSubscriptions() }, {
+					names: ['claude-sonnet-4.6', 'Claude Sonnet 4.6'], subscriptions: [child],
+				});
 			});
 
 			for (const duration of [undefined, 0]) {
@@ -17773,7 +17804,7 @@ suite('AgentHostChatContribution', () => {
 
 			for (const activeParent of [false, true]) {
 				test(`preserves subagent credits across repeated view recreation and child resumption (active parent: ${activeParent})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-					const scenario = seed(2, SessionStatus.InProgress, activeParent, { [ChatConfiguration.SubagentsShowCreditUsage]: true });
+					const scenario = seed(2, SessionStatus.InProgress, activeParent, { configOverrides: { [ChatConfiguration.SubagentsShowCreditUsage]: true } });
 					const { agentHostService, children, fire, sessionHandler, resource, parentChat } = scenario;
 					for (const [index, child] of children.entries()) {
 						const state = agentHostService.chatStates.get(child.resource);
