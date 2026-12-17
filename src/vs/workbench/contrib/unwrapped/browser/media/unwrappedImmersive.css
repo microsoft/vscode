@@ -621,15 +621,43 @@
 	visibility: visible;
 }
 
-/* How the stone did, rising off the water where it went in. */
+/* How a round went, rising off the water where it ended. A halo in the card's color keeps it readable over the game. */
 .unwrapped-immersive .unwrapped-pond-toast {
 	position: absolute;
 	z-index: 3;
+	max-width: calc(100% - 44px);
 	font-size: 13px;
 	font-weight: var(--vscode-fontWeight-semiBold);
-	white-space: nowrap;
+	line-height: 1.35;
+	text-align: center;
+	text-wrap: balance;
+	text-shadow: 0 0 3px var(--pond-bg), 0 0 6px var(--pond-bg);
 	pointer-events: none;
 	opacity: 0;
+}
+
+/* Which game the page has, and how to play it while you do, quietly on the water. */
+.unwrapped-immersive .unwrapped-pond-game-line {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	z-index: 2;
+	font-size: 12px;
+	line-height: 1.35;
+	text-align: center;
+	text-wrap: balance;
+	color: var(--vscode-descriptionForeground);
+	text-shadow: 0 0 3px var(--pond-bg), 0 0 6px var(--pond-bg);
+	pointer-events: none;
+	opacity: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-game-line.visible {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-pond-game-line {
+	transition: opacity 300ms ease-out;
 }
 
 .unwrapped-immersive .unwrapped-pond-toast.shown {

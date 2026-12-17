@@ -114,6 +114,10 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly quoteHost: HTMLElement;
 	private readonly readout: HTMLElement;
 	private readonly toast: HTMLElement;
+	/** Which game the page has, and how to play it while you do. */
+	private readonly gameLine: HTMLElement;
+	/** Until when the page's invitation to play shows, in milliseconds since the epoch. */
+	private gameLineUntil = 0;
 	private readonly previousButton: HTMLButtonElement;
 	private readonly nextButton: HTMLButtonElement;
 	private readonly aboutSheet: HTMLElement;
@@ -202,6 +206,7 @@ export class UnwrappedImmersive extends Disposable {
 		this.quoteHost.hidden = true;
 		this.readout = DOM.append(card, DOM.$('.unwrapped-pond-readout', { 'aria-hidden': 'true' }));
 		this.toast = DOM.append(card, DOM.$('.unwrapped-pond-toast', { 'aria-hidden': 'true' }));
+		this.gameLine = DOM.append(card, DOM.$('.unwrapped-pond-game-line', { 'aria-hidden': 'true' }));
 		this.aboutSheet = DOM.append(card, DOM.$('aside.unwrapped-pond-about'));
 		this.aboutSheet.hidden = true;
 
@@ -421,6 +426,7 @@ export class UnwrappedImmersive extends Disposable {
 	private applyTheme(): void {
 		this.palette = pondPalette(this.themeService.getColorTheme());
 		this.card.style.backgroundColor = pondCss(this.palette.bg);
+		this.card.style.setProperty('--pond-bg', pondCss(this.palette.bg));
 		this.pond.setPalette(this.palette);
 		if (this.current) {
 			for (const swatch of this.swatches) {
@@ -556,6 +562,8 @@ export class UnwrappedImmersive extends Disposable {
 		this.current = { page, element, text, extra, value, hint, heading, caption };
 		this.place.textContent = page.place ?? '';
 		this.useGame(this.pages.length ? pondGameFor(page.id) : 'skip');
+		// Every page but the cover, whose hint already invites you, says which game it has for a moment.
+		this.gameLineUntil = this.pages.length && page.id !== 'opening' && !reduced ? Date.now() + 4200 : 0;
 		this.game.invite = page.id === 'opening' && this.pages.length > 0 && this.layoutName !== 'today';
 
 		const duration = this.pond.show(page.scene, how === 'init' ? undefined : from);
@@ -805,6 +813,7 @@ export class UnwrappedImmersive extends Disposable {
 		const edge = stands ? blocks.filter(box => left(box) && box.y + box.height > horizon - 220).reduce((right, box) => Math.max(right, box.x + box.width), 0) : 0;
 		const free = edge ? { left: edge + 10, right: width - 8 } : { left: 12, right: width - 12 };
 		const water = blocks.filter(box => box.y >= horizon - 2).reduce((top, box) => Math.min(top, box.y - 10), unwrappedCardHeight);
+		this.gameLine.style.top = `${Math.max(horizon + 24, water - 26)}px`;
 		const ceiling = blocks.filter(box => box.y + box.height <= horizon - 2 && box.x < free.right && box.x + box.width > free.left).reduce((y, box) => Math.max(y, box.y + box.height + 8), skyTop);
 		this.pond.setCalm(calm);
 		this.pond.setSafeTop(best.y);
@@ -884,6 +893,7 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	private onDidDraw(frame: IPondFrame): void {
+		this.updateGameLine();
 		const pointer = this.pond.pointer;
 		const scene = this.current?.page.scene;
 		const readout = this.pressed || this.game.state !== 'idle' || !pointer ? undefined : scene?.describe?.(frame, pointer.x, pointer.y);
@@ -896,6 +906,18 @@ export class UnwrappedImmersive extends Disposable {
 			const x = Math.max(8, Math.min(unwrappedCardWidth - width - 8, readout.x - width / 2));
 			this.readout.style.transform = `translate(${x}px, ${Math.max(56, readout.y - this.readout.offsetHeight)}px)`;
 		}
+	}
+
+	/** Shows the page's invitation to play for a moment, and how to play while you do. Not while the computer plays. */
+	private updateGameLine(): void {
+		const game = this.game;
+		const playing = game.state !== 'idle' && !game.autoPlaying;
+		const inviting = game.state === 'idle' && Date.now() < this.gameLineUntil;
+		const text = playing ? game.howTo : inviting ? localize('unwrapped.game.invite', "Press Space to play {0}.", game.name) : '';
+		if (text && this.gameLine.textContent !== text) {
+			this.gameLine.textContent = text;
+		}
+		this.gameLine.classList.toggle('visible', !!text);
 	}
 
 	private registerPointer(): void {
@@ -1038,9 +1060,12 @@ export class UnwrappedImmersive extends Disposable {
 	private showToast(message: string, x: number, y: number): void {
 		const toast = this.toast;
 		toast.textContent = message;
+		// Measure from the left edge, so a long message wraps to the card's width rather than to what's left of it.
+		toast.style.left = '0px';
 		const width = toast.offsetWidth;
-		toast.style.left = `${Math.max(12, Math.min(unwrappedCardWidth - width - 12, x - width / 2))}px`;
-		toast.style.top = `${Math.max(56, y - 44)}px`;
+		const height = toast.offsetHeight;
+		toast.style.left = `${Math.max(22, Math.min(unwrappedCardWidth - width - 22, x - width / 2))}px`;
+		toast.style.top = `${Math.max(56, Math.min(unwrappedCardHeight - height - 12, y - height - 24))}px`;
 		toast.classList.remove('shown');
 		void toast.offsetWidth;
 		toast.classList.add('shown');

@@ -1121,6 +1121,7 @@
 		"--unwrapped-delay",
 		"--unwrapped-word",
 		"--unwrapped-card-background",
+		"--pond-bg",
 		"--pond-horizon",
 		"--pond-horizon-bottom",
 		"--pond-inset",
