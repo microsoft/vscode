@@ -210,6 +210,8 @@ export interface IToolInvocation {
 	 * Lets us add some nicer UI to toolcalls that came from a sub-agent, but in the long run, this should probably just be rendered in a similar way to thinking text + tool call groups
 	 */
 	subAgentInvocationId?: string;
+	/** The canonical URI established by preparation and approved for this invocation. */
+	resolvedReadPath?: URI;
 	toolSpecificData?: IChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 	modelId?: string;
 	userSelectedTools?: UserSelectedTools;
@@ -386,6 +388,14 @@ export type IToolApprovalReason =
 		readonly safety: number;
 	};
 
+/** Filesystem identity established by the built-in read or list tool, not by its arguments. */
+export interface IExternalReadTarget {
+	/** The requested location with its parent folder resolved, so it differs from {@link resolved} only when the final path segment redirects. */
+	readonly requested: URI;
+	readonly resolved: URI;
+	readonly isDirectory: boolean;
+}
+
 export interface IToolConfirmationMessages {
 	/** Title for the confirmation. If set, the user will be asked to confirm execution of the tool */
 	title?: string | IMarkdownString;
@@ -396,6 +406,7 @@ export interface IToolConfirmationMessages {
 	approvalReason?: IToolApprovalReason;
 	/** Whether this confirmation is eligible for automatic approval. */
 	allowAutoConfirm?: boolean;
+	externalReadTarget?: IExternalReadTarget;
 	terminalCustomActions?: ToolConfirmationAction[];
 	/** If true, confirmation will be requested after the tool executes and before results are sent to the model */
 	confirmResults?: boolean;
