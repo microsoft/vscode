@@ -362,7 +362,7 @@ suite('codexMapAppServerEvents', () => {
 	test('item/completed for plan emits the proposed plan as markdown after the agent message', () => {
 		const state = createCodexSessionMapState();
 		const message = mapItemStarted(state, {
-			item: { type: 'agentMessage', id: 'm1', text: 'Here is my plan.', phase: null, memoryCitation: null, delivery: null, questions: null },
+			item: { type: 'agentMessage', id: 'm1', text: 'Here is my plan.', phase: null, memoryCitation: null, delivery: null, questions: null, moderation: null },
 			threadId: 'thr_1', turnId: 'turn_a', startedAtMs: 0,
 		});
 		const planStarted = mapItemStarted(state, {
