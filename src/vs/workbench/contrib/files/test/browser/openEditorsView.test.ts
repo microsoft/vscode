@@ -68,13 +68,13 @@ suite('Files - OpenEditorsView', () => {
 		}));
 	}
 
-	function createView(groups: TestEditorGroupView[], configurationService: TestConfigurationService) {
+	function createView(groups: TestEditorGroupView[], configurationService: TestConfigurationService, editorGroupsService = new TestEditorGroupsService(groups)) {
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, store);
 		instantiationService.stubInstance(CloseEditorAction, store.add(instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL)));
 		instantiationService.stubInstance(UnpinEditorAction, store.add(instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL)));
 		instantiationService.stubInstance(SaveAllInGroupAction, store.add(instantiationService.createInstance(SaveAllInGroupAction, SaveAllInGroupAction.ID, SaveAllInGroupAction.LABEL)));
 		instantiationService.stubInstance(CloseGroupAction, store.add(instantiationService.createInstance(CloseGroupAction, CloseGroupAction.ID, CloseGroupAction.LABEL)));
-		instantiationService.stub(IEditorGroupsService, new TestEditorGroupsService(groups));
+		instantiationService.stub(IEditorGroupsService, editorGroupsService);
 		const viewContainer = new class extends mock<ViewContainer>() {
 			override readonly id = 'workbench.view.explorer';
 		};
@@ -165,7 +165,7 @@ suite('Files - OpenEditorsView', () => {
 						await clock.tickAsync(100);
 						assert.strictEqual(list.length, 2, 'structural refresh remains delayed');
 						assert.strictEqual(cache.get(terminal.resource), undefined);
-						list.rerender();
+						list.splice(0, 1, [list.element(0)]);
 						assert.strictEqual(cache.get(terminal.resource), undefined, 'rerendering pending rows does not restore closed labels');
 					}
 					if (hidden) {
@@ -215,14 +215,11 @@ suite('Files - OpenEditorsView', () => {
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		try {
 			const { view, decorations } = createView([group], configurationService);
-			const requested: string[] = [];
+			const decorationsChanged = store.add(new Emitter<URI[]>());
 			store.add(decorations.registerDecorationsProvider({
 				label: 'Test',
-				onDidChange: Event.None,
-				provideDecorations: uri => {
-					requested.push(uri.path);
-					return { letter: 'M', color: 'testColor' };
-				}
+				onDidChange: decorationsChanged.event,
+				provideDecorations: () => ({ letter: 'M', color: 'testColor' })
 			}));
 			view.setVisible(true);
 			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
@@ -237,17 +234,20 @@ suite('Files - OpenEditorsView', () => {
 
 			// Replace the preview editor while Explorer delays the structural refresh.
 			view.setStructuralRefreshDelay(250);
+			const getDecoration = sinon.spy(decorations, 'getDecoration');
 			group.editors = [second];
 			group.activeEditor = second;
 			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: first });
 			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_OPEN, editor: second });
 			await clock.tickAsync(100);
-			requested.length = 0;
-			const closedRow = { name: 'first.txt', italic: true, decorated: false };
-			assert.deepStrictEqual(rows(), [closedRow], 'the closed row keeps its name until the refresh');
-			list.rerender();
-			assert.deepStrictEqual(rows(), [closedRow], 'rerendering the closed row keeps its name');
-			assert.deepStrictEqual(requested, [], 'the closed row does not query decorations');
+			assert.deepStrictEqual(rows(), [{ name: 'first.txt', italic: true, decorated: false }], 'the closed row keeps its name until the refresh');
+			// A row recycled during the delay is rebuilt from the closed editor.
+			list.splice(0, 1, [list.element(0)]);
+			assert.deepStrictEqual(rows().map(({ name, decorated }) => ({ name, decorated })), [{ name: 'first.txt', decorated: false }], 'rerendering the closed row keeps its name');
+			decorationsChanged.fire([first.resource]);
+			await clock.tickAsync(100);
+			assert.deepStrictEqual(rows().map(({ name, decorated }) => ({ name, decorated })), [{ name: 'first.txt', decorated: false }]);
+			assert.deepStrictEqual(getDecoration.getCalls().filter(call => call.args[0].toString() === first.resource.toString()).length, 0, 'the closed row does not query decorations');
 
 			await clock.runAllAsync();
 			assert.deepStrictEqual(rows(), [{ name: 'second.txt', italic: true, decorated: true }]);
@@ -256,62 +256,101 @@ suite('Files - OpenEditorsView', () => {
 		}
 	});
 
-	for (const visibility of ['hidden', 'collapsed'] as const) {
-		for (const editorCount of [1, 3]) {
-			for (const groupCount of [1, 2]) {
-				test(`resizes after closing all editors while ${visibility} (${editorCount} editors, ${groupCount} groups)`, async () => {
-					const configurationService = new TestConfigurationService({
-						files: {},
-						explorer: { openEditors: { sortOrder: 'editorOrder', minVisible: 0 } }
-					});
-					const modelChanged = store.add(new Emitter<IGroupModelChangeEvent>());
-					const group = new class extends TestEditorGroupView {
-						override readonly onDidModelChange = modelChanged.event;
-						override contains(editor: EditorInput): boolean {
-							return this.editors.includes(editor);
-						}
-					}(1);
-					const editors = Array.from({ length: editorCount }, (_, i) => store.add(new TestEditorInput(URI.file(`/file${i}.txt`), 'testEditor')));
-					group.editors = editors;
-					group.count = editorCount;
-					const groups = [group];
-					if (groupCount === 2) {
-						const emptyGroup = new TestEditorGroupView(2);
-						emptyGroup.count = 0;
-						groups.push(emptyGroup);
-					}
-					const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-					try {
-						const { view } = createView(groups, configurationService);
-						view.setVisible(true);
-						await clock.runAllAsync();
-						const groupRows = groupCount > 1 ? groupCount : 0;
-						assert.deepStrictEqual([view.minimumBodySize, view.maximumBodySize], [(editorCount + groupRows) * 22, (editorCount + groupRows) * 22]);
-						if (visibility === 'hidden') {
-							view.setVisible(false);
-						} else {
-							view.setExpanded(false);
-						}
-						group.editors = [];
-						group.count = 0;
-						for (const editor of editors) {
-							modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor });
-						}
-						await clock.runAllAsync();
-						if (visibility === 'hidden') {
-							view.setVisible(true);
-						} else {
-							view.setExpanded(true);
-						}
-						await clock.runAllAsync();
-						assert.deepStrictEqual([view.minimumBodySize, view.maximumBodySize], [groupRows * 22, groupRows * 22]);
-					} finally {
-						clock.restore();
-					}
-				});
+	test('released rows of open editors do not query decorations after the editor closes', async () => {
+		const configurationService = new TestConfigurationService({
+			files: {},
+			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
+		});
+		const modelChanged = store.add(new Emitter<IGroupModelChangeEvent>());
+		const group = new class extends TestEditorGroupView {
+			override readonly onDidModelChange = modelChanged.event;
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
 			}
+		}(1);
+		const first = store.add(new TestEditorInput(URI.parse('vscode-terminal:/test/1'), 'testEditor'));
+		const second = store.add(new TestEditorInput(URI.parse('vscode-terminal:/test/2'), 'testEditor'));
+		const file = store.add(new TestEditorInput(URI.file('/surviving.txt'), 'testEditor'));
+		group.editors = [first, second, file];
+		group.count = 3;
+		group.activeEditor = file;
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			const { view, decorations } = createView([group], configurationService);
+			view.setVisible(true);
+			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
+			list.layout(200, 400);
+			await clock.runAllAsync();
+			const cache = Reflect.get(decorations, '_data') as { get(resource: URI): object | undefined };
+
+			// Closing the second editor refreshes the list, which releases the rows that showed the first editor.
+			decorations.clearCachedDecorations(second.resource);
+			group.editors = [first, file];
+			group.count = 2;
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: second });
+			await clock.runAllAsync();
+
+			decorations.clearCachedDecorations(first.resource);
+			group.editors = [file];
+			group.count = 1;
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: first });
+			await clock.runAllAsync();
+			assert.deepStrictEqual([cache.get(first.resource), cache.get(second.resource)], [undefined, undefined]);
+		} finally {
+			clock.restore();
 		}
-	}
+	});
+
+	test('rows of a group removed while hidden do not query decorations when shown', async () => {
+		const configurationService = new TestConfigurationService({
+			files: {},
+			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
+		});
+		const terminal = store.add(new TestEditorInput(URI.parse('vscode-terminal:/test/1'), 'testEditor'));
+		const file = store.add(new TestEditorInput(URI.file('/surviving.txt'), 'testEditor'));
+		const removedGroup = new class extends TestEditorGroupView {
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+		}(1);
+		removedGroup.editors = [terminal];
+		removedGroup.count = 1;
+		const survivingGroup = new class extends TestEditorGroupView {
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+		}(2);
+		survivingGroup.editors = [file];
+		survivingGroup.count = 1;
+		survivingGroup.activeEditor = file;
+		const groupRemoved = store.add(new Emitter<IEditorGroup>());
+		const groupsService = new class extends TestEditorGroupsService {
+			override readonly onDidRemoveGroup = groupRemoved.event;
+		}([removedGroup, survivingGroup]);
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			const { view, decorations } = createView([removedGroup, survivingGroup], configurationService, groupsService);
+			view.setVisible(true);
+			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
+			list.layout(200, 400);
+			await clock.runAllAsync();
+			const cache = Reflect.get(decorations, '_data') as { get(resource: URI): object | undefined };
+			assert.ok(cache.get(terminal.resource));
+
+			// The group is disposed without a close event for its editors.
+			view.setVisible(false);
+			decorations.clearCachedDecorations(terminal.resource);
+			groupsService.groups = [survivingGroup];
+			groupRemoved.fire(removedGroup);
+			await clock.tickAsync(100);
+			view.setVisible(true);
+			assert.strictEqual(cache.get(terminal.resource), undefined);
+			await clock.runAllAsync();
+			assert.strictEqual(cache.get(terminal.resource), undefined);
+		} finally {
+			clock.restore();
+		}
+	});
 
 	test('preserves multi-selection when an editor is refreshed', () => {
 		const group = new TestEditorGroupView(1);

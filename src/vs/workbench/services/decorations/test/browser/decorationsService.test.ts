@@ -34,6 +34,7 @@ suite('DecorationsService', function () {
 	});
 
 	teardown(function () {
+		sinon.restore();
 		service.dispose();
 	});
 
