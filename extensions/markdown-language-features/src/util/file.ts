@@ -20,6 +20,7 @@ export const markdownFileExtensions = Object.freeze<string[]>([
 ]);
 
 export const markdownLanguageIds = ['markdown', 'prompt', 'instructions', 'chatagent', 'skill'];
+export const markdownFileGlob = `**/*.{${markdownFileExtensions.join(',')}}`;
 
 export function isMarkdownFile(document: vscode.TextDocument) {
 	return markdownLanguageIds.indexOf(document.languageId) !== -1;

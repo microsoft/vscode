@@ -47,6 +47,7 @@
 	"markdown.preview.refresh.title": "Refresh Preview",
 	"markdown.preview.toggleLock.title": "Toggle Preview Locking",
 	"markdown.findAllFileReferences": "Find File References",
+	"markdown.validateWorkspaceLinks": "Validate Links in Workspace",
 	"markdown.editor.insertLinkFromWorkspace": "Insert Link to File in Workspace",
 	"markdown.editor.insertImageFromWorkspace": "Insert Image from Workspace",
 	"configuration.markdown.preview.openMarkdownLinks.description": "Controls how links to other Markdown files in the Markdown preview should be opened.",

@@ -29,6 +29,10 @@ run({
 	outdir: outDir,
 	beforeBuild: () => updateMarkdownEditorManifestFiles('write'),
 	additionalOptions: {
+		alias: {
+			'path': 'path-browserify',
+			'node:path': 'path-browserify',
+		},
 		tsconfig: path.join(import.meta.dirname, 'tsconfig.browser.json'),
 	},
 }, process.argv, copyServerWorkerMain);
