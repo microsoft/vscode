@@ -217,17 +217,20 @@ export function registerChatTitleActions(): DisposableStore {
 			}
 
 			const widget = focusedWidget ?? chatWidgetService.getWidgetBySessionResource(item.sessionResource);
-			if (!widget?.viewModel || widget.isLockedToCodingAgent || widget.isReadOnly || widget.isTranscriptProgressActive || !isEqual(item.sessionResource, widget.viewModel.sessionResource)) {
+			if (!widget?.viewModel || !isEqual(item.sessionResource, widget.viewModel.sessionResource)) {
 				return;
 			}
 			const chatModel = chatService.getSession(item.sessionResource);
 			if (!chatModel || chatModel !== widget.viewModel.model) {
 				return;
 			}
-			const canRetry = () => widget.viewModel?.model === chatModel && !chatModel.isReadOnly.get() && !chatModel.isInputBlocked.get() && !chatModel.requestInProgress.get();
+			const canRetry = () => widget.viewModel?.model === chatModel
+				&& !widget.isLockedToCodingAgent && !widget.isReadOnly && !widget.isTranscriptProgressActive
+				&& !widget.input.isManagedSettingsRefreshBlocked
+				&& !chatModel.isReadOnly.get() && !chatModel.isInputBlocked.get() && !chatModel.hasActiveRequest.get();
 			const chatRequests = chatModel.getRequests();
 			const request = chatRequests.find(candidate => candidate.id === item.requestId);
-			if (!request || !canRetry() || chatRequests.some(candidate => candidate.shouldBeRemovedOnSend)) {
+			if (!request || !canRetry() || chatModel.checkpoint || chatRequests.some(candidate => candidate.shouldBeRemovedOnSend)) {
 				return;
 			}
 			const mode = widget.input.currentModeKind;
@@ -235,6 +238,7 @@ export function registerChatTitleActions(): DisposableStore {
 				return;
 			}
 			if (focusedWidget) {
+				chatAccessibilityService.acceptRequest(item.sessionResource);
 				return focusedWidget.rerunLastRequest();
 			}
 			if (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent) {

@@ -624,6 +624,29 @@ suite('ChatWidget', () => {
 		return { widget, widgetReference, sessionA, sessionB, viewModel, mode, tools, input };
 	}
 
+	test('rerun preserves enabled and disabled Agent tools', async () => {
+		const { widget, sessionA, tools } = createRequestToolsWidget();
+		store.add(toDisposable(() => widget.dispose()));
+		const selection = { toolA: true, toolB: false };
+		tools.set(selection, undefined);
+		const model = upcastPartial<IChatModel>({
+			isInputBlocked: observableValue('blocked', false),
+			getRequests: () => [upcastPartial<IChatRequestModel>({ attempt: 0 })],
+		});
+		Object.assign(sessionA, { model });
+		let options: IChatSendRequestOptions | undefined;
+		Object.assign(widget, {
+			_location: { location: ChatAgentLocation.Chat },
+			getSelectedModelRequestOptions: () => ({}),
+			chatService: upcastPartial<IChatService>({
+				getSession: () => model,
+				resendRequest: async (_, requestOptions) => { options = requestOptions; },
+			}),
+		});
+		await widget.rerunLastRequest();
+		assert.deepStrictEqual(options?.userSelectedTools?.get(), selection);
+	});
+
 	function captureReplacedRequestTools(retainRequest: boolean) {
 		const { widget, tools, input } = createRequestToolsWidget();
 		store.add(toDisposable(() => widget.dispose()));

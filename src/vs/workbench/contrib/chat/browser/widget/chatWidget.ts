@@ -4358,7 +4358,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			attempt: lastRequest.attempt + 1,
 			location: this.location,
 			...this.getSelectedModelRequestOptions(),
-			modeInfo: this.input.currentModeInfo,
+			...this.getModeRequestOptions(),
 		};
 		await this.chatService.resendRequest(lastRequest, options);
 	}

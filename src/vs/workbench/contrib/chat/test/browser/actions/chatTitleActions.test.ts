@@ -70,7 +70,8 @@ suite('RetryChatAction', () => {
 			editingSession,
 			isReadOnly: observableValue('isReadOnly', false),
 			isInputBlocked: observableValue('isInputBlocked', false),
-			requestInProgress: observableValue('requestInProgress', false),
+			hasActiveRequest: observableValue('hasActiveRequest', false),
+			checkpoint: undefined as IChatRequestModel | undefined,
 			getRequests: () => requests,
 		};
 	}
@@ -103,6 +104,7 @@ suite('RetryChatAction', () => {
 		const requests = [createMockRequest('first'), createMockRequest('last')];
 		const model = createMockModel(requests, editingSession);
 		const resent: string[] = [];
+		const announcements: URI[] = [];
 		const widget = upcastPartial<IChatWidget>({
 			...createMockWidget(editingSession ? ChatModeKind.Edit : ChatModeKind.Ask, model, response),
 			domNode,
@@ -127,9 +129,9 @@ suite('RetryChatAction', () => {
 		});
 		instantiationService.set(IConfigurationService, new TestConfigurationService());
 		instantiationService.set(IDialogService, upcastPartial<IDialogService>({}));
-		instantiationService.set(IChatAccessibilityService, upcastPartial<IChatAccessibilityService>({ acceptRequest: () => { } }));
+		instantiationService.set(IChatAccessibilityService, upcastPartial<IChatAccessibilityService>({ acceptRequest: resource => { announcements.push(resource); } }));
 		const command = CommandsRegistry.getCommand('workbench.action.chat.retry')!;
-		return { domNode, widget, model, requests, resent, retry: (...args: unknown[]) => command.handler(instantiationService, ...args) };
+		return { domNode, widget, model, requests, resent, announcements, retry: (...args: unknown[]) => command.handler(instantiationService, ...args) };
 	}
 
 	const session = URI.parse('test://session');
@@ -167,9 +169,26 @@ suite('RetryChatAction', () => {
 	test('without arguments uses the focused widget rerun without restoring edits', async () => {
 		const editingSession = createMockEditingSession([]);
 		editingSession.restoreSnapshot = async () => assert.fail('unexpected restore');
-		const { retry, resent } = setupRetry(createMockResponseVM(session, 'last'), editingSession);
+		const { retry, resent, announcements } = setupRetry(createMockResponseVM(session, 'last'), editingSession);
 		await retry();
-		assert.deepStrictEqual(resent, ['rerun']);
+		assert.deepStrictEqual({ resent, announcements }, { resent: ['rerun'], announcements: [session] });
+	});
+
+	test('does not retry while editing a prompt or refreshing managed settings', async () => {
+		const { retry, model, requests, widget, resent, announcements } = setupRetry(createMockResponseVM(session, 'last'));
+		model.checkpoint = requests[0];
+		await retry();
+		model.checkpoint = undefined;
+		Object.assign(widget.input, { isManagedSettingsRefreshBlocked: true });
+		await retry();
+		assert.deepStrictEqual({ resent, announcements }, { resent: [], announcements: [] });
+	});
+
+	test('an older explicit response cannot interrupt a turn awaiting approval', async () => {
+		const { retry, model, resent } = setupRetry(createMockResponseVM(session, 'last', false));
+		model.hasActiveRequest.set(true, undefined);
+		await retry(createMockResponseVM(session, 'first'));
+		assert.deepStrictEqual(resent, []);
 	});
 
 	test('an explicit response takes precedence over the last response', async () => {
@@ -190,7 +209,7 @@ suite('RetryChatAction', () => {
 		assert.deepStrictEqual(resent, []);
 	});
 
-	for (const state of ['isInputBlocked', 'isReadOnly', 'requestInProgress'] as const) {
+	for (const state of ['isInputBlocked', 'isReadOnly', 'hasActiveRequest'] as const) {
 		test(`does not restore or resend when ${state}`, async () => {
 			const response = createMockResponseVM(session, 'last');
 			const editingSession = createMockEditingSession([]);
