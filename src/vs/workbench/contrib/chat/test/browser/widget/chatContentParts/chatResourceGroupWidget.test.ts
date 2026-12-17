@@ -11,6 +11,7 @@ import { decodeBase64, VSBuffer } from '../../../../../../../base/common/buffer.
 import { Disposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../../base/common/network.js';
+import { isLinuxWebKit } from '../../../../../../../base/test/browser/linuxWebKit.js';
 import { dirname } from '../../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
@@ -174,6 +175,23 @@ suite('ChatResourceGroupWidget', () => {
 		});
 	}
 
+	/** Resolves once `container` has `count` elements that match `selector`, waiting for the DOM mutations that add them. */
+	function waitForElements(container: HTMLElement, selector: string, count: number): Promise<void> {
+		if (container.querySelectorAll(selector).length === count) {
+			return Promise.resolve();
+		}
+		return new Promise(resolve => {
+			const observer = new MutationObserver(() => {
+				if (container.querySelectorAll(selector).length === count) {
+					observer.disconnect();
+					resolve();
+				}
+			});
+			observer.observe(container, { childList: true, subtree: true });
+			store.add(toDisposable(() => observer.disconnect()));
+		});
+	}
+
 	function snapshot(widget: ChatResourceGroupWidget) {
 		const attachment = widget.domNode.querySelector('.image-attachment');
 		const image = attachment?.querySelector('img');
@@ -312,7 +330,10 @@ suite('ChatResourceGroupWidget', () => {
 		assert.deepStrictEqual(imageDimensions.get(resource), { width: 1, height: 1 });
 	});
 
-	test('a slow referenced image does not delay embedded images in the same gallery', async () => {
+	// WebKit on Linux (Playwright's port) can't decode the image fixture, unlike Chromium and WebKit on macOS
+	const testUnlessLinuxWebKit = isLinuxWebKit ? test.skip : test;
+
+	testUnlessLinuxWebKit('a slow referenced image does not delay embedded images in the same gallery', async () => {
 		const { content } = deferImageRead();
 		const widget = render([
 			{ kind: 'data', uri: resource, mimeType: 'image/png' },
@@ -520,7 +541,7 @@ suite('ChatResourceGroupWidget', () => {
 		});
 	}
 
-	test('disposing an inline image releases its object URL and load listeners', async () => {
+	testUnlessLinuxWebKit('disposing an inline image releases its object URL and load listeners', async () => {
 		const widget = render([{ kind: 'data', uri: resource, mimeType: 'image/png', value: decodeBase64(imageData).buffer }]);
 		const image = widget.domNode.querySelector<HTMLImageElement>('img')!;
 		await image.decode();
@@ -561,8 +582,136 @@ suite('ChatResourceGroupWidget', () => {
 		}, { initialFilePills: 1, initialImages: 0, finalImages: 1, decoded: true, hoverImages: 1 });
 	});
 
+	for (const animated of [false, true]) {
+		test(`tool result thumbnails wait in a collapsed ${animated ? 'animated ' : ''}section until it is expanded`, async () => {
+			const reads: string[] = [];
+			instantiationService.stub(IFileService, store.add(new class extends TestFileService {
+				override async readFile(uri: URI) {
+					reads.push(uri.path);
+					return { ...await super.readFile(uri), value: decodeBase64(imageData) };
+				}
+			}()));
+			// An animated section keeps its content laid out, clipped to no height and hidden
+			const details = animated ? undefined : dom.$<HTMLDetailsElement>('details');
+			const section = dom.append(mainWindow.document.body, details ?? dom.$('div'));
+			const content = details ?? dom.append(section, dom.$('div'));
+			const setExpanded = (expanded: boolean) => {
+				if (details) {
+					details.open = expanded;
+				} else {
+					section.style.cssText = `display: grid; grid-template-rows: ${expanded ? '1fr' : '0fr; opacity: 0; visibility: hidden'};`;
+					content.style.cssText = 'min-height: 0; overflow: hidden;';
+				}
+			};
+			setExpanded(false);
+			store.add(toDisposable(() => section.remove()));
+			const widget = store.add(instantiationService.createInstance(ChatResourceGroupWidget, [
+				{ kind: 'data', uri: URI.file('/generated/embedded.png'), mimeType: 'image/png', base64Value: imageData },
+				{ kind: 'data', uri: URI.file('/generated/referenced.png'), mimeType: 'image/png' },
+				{ kind: 'data', uri: URI.file('/generated/bytes.png'), mimeType: 'image/png', value: decodeBase64(imageData).buffer },
+			], undefined));
+			content.append(dom.$(animated ? 'div' : 'summary'), widget.domNode);
+			const state = () => ({ reads: [...reads], images: snapshot(widget).images, filePills: snapshot(widget).filePills });
+
+			// Longer than a deferral by time alone would take
+			await timeout(300);
+			const collapsed = state();
+			setExpanded(true);
+			await waitForElements(widget.domNode, 'img.chat-attached-context-pill-image', 3);
+
+			assert.deepStrictEqual({ collapsed, expanded: state() }, {
+				collapsed: { reads: [], images: 0, filePills: 2 },
+				expanded: { reads: ['/generated/referenced.png'], images: 3, filePills: 0 },
+			});
+		});
+	}
+
+	test('tool result images beyond the limit are loaded once they are shown', async () => {
+		const reads: string[] = [];
+		instantiationService.stub(IFileService, store.add(new class extends TestFileService {
+			override async readFile(uri: URI) {
+				reads.push(uri.path);
+				return { ...await super.readFile(uri), value: decodeBase64(imageData) };
+			}
+		}()));
+		const widget = render(Array.from({ length: 7 }, (_, index): IChatCollapsibleIODataPart => ({ kind: 'data', uri: URI.file(`/generated/${index}.png`), mimeType: 'image/png' })), false);
+		await waitForElements(widget.domNode, '.image-attachment', 5);
+		const limited = [...reads];
+		widget.domNode.querySelector<HTMLElement>('.chat-attachments-show-more-button')!.click();
+		await waitForElements(widget.domNode, '.image-attachment', 7);
+
+		assert.deepStrictEqual({ limited, all: reads }, {
+			limited: ['/generated/0.png', '/generated/1.png', '/generated/2.png', '/generated/3.png', '/generated/4.png'],
+			all: ['/generated/0.png', '/generated/1.png', '/generated/2.png', '/generated/3.png', '/generated/4.png', '/generated/5.png', '/generated/6.png'],
+		});
+	});
+
+	test('showing more tool result images while the first ones load reads every image once', async () => {
+		const reads: string[] = [];
+		const started = new DeferredPromise<void>();
+		const first = new DeferredPromise<void>();
+		instantiationService.stub(IFileService, store.add(new class extends TestFileService {
+			override async readFile(uri: URI) {
+				reads.push(uri.path);
+				const file = await super.readFile(uri);
+				started.complete();
+				await first.p;
+				return { ...file, value: decodeBase64(imageData) };
+			}
+		}()));
+		const widget = render(Array.from({ length: 7 }, (_, index): IChatCollapsibleIODataPart => ({ kind: 'data', uri: URI.file(`/generated/${index}.png`), mimeType: 'image/png' })), false);
+		await started.p;
+		widget.domNode.querySelector<HTMLElement>('.chat-attachments-show-more-button')!.click();
+		await first.complete();
+		await waitForElements(widget.domNode, '.image-attachment', 7);
+
+		assert.deepStrictEqual([...reads].sort(), ['/generated/0.png', '/generated/1.png', '/generated/2.png', '/generated/3.png', '/generated/4.png', '/generated/5.png', '/generated/6.png']);
+	});
+
+	for (const focusInside of [true, false]) {
+		test(`loading a tool result image keeps focus ${focusInside ? 'on its attachment' : 'outside the group'}`, async () => {
+			const started = new DeferredPromise<void>();
+			const content = new DeferredPromise<VSBuffer>();
+			instantiationService.stub(IFileService, store.add(new class extends TestFileService {
+				override async readFile(uri: URI) {
+					const file = await super.readFile(uri);
+					started.complete();
+					return { ...file, value: await content.p };
+				}
+			}()));
+			const widget = render([{ kind: 'data', uri: resource, mimeType: 'image/png' }], false);
+			const outside = dom.append(mainWindow.document.body, dom.$('button'));
+			store.add(toDisposable(() => outside.remove()));
+			await started.p;
+			const placeholder = widget.domNode.querySelector<HTMLElement>('.chat-attached-context-attachment')!;
+			(focusInside ? placeholder : outside).focus();
+			await content.complete(decodeBase64(imageData));
+			const image = await waitForElement<HTMLElement>(widget.domNode, '.image-attachment');
+
+			assert.deepStrictEqual({
+				placeholderReplaced: !placeholder.isConnected,
+				focused: mainWindow.document.activeElement === image ? 'image' : mainWindow.document.activeElement === outside ? 'outside' : 'elsewhere',
+			}, { placeholderReplaced: true, focused: focusInside ? 'image' : 'outside' });
+		});
+	}
+
+	test('tool result thumbnails show an image placeholder, not a warning, until they are ready', async () => {
+		const widget = render([{ kind: 'data', uri: resource, mimeType: 'image/png', value: decodeBase64(imageData).buffer }], false);
+		const state = () => ({
+			icons: [...widget.domNode.querySelectorAll('.image-attachment .chat-attached-context-pill .codicon')].map(icon => icon.className),
+			images: snapshot(widget).images,
+		});
+		const loading = state();
+		await waitForElement(widget.domNode, 'img.chat-attached-context-pill-image');
+
+		assert.deepStrictEqual({ loading, ready: state() }, {
+			loading: { icons: ['codicon codicon-file-media-compact'], images: 0 },
+			ready: { icons: [], images: 1 },
+		});
+	});
+
 	for (const inline of [false, true]) {
-		test(`${inline ? 'selected generated-image previews' : 'tool result thumbnails'} keep one image copy menu`, async () => {
+		testUnlessLinuxWebKit(`${inline ? 'selected generated-image previews' : 'tool result thumbnails'} keep one image copy menu`, async () => {
 			const menus: Parameters<IContextMenuService['showContextMenu']>[0][] = [];
 			const clipboard = new TestClipboardService();
 			instantiationService.stub(IClipboardService, clipboard);

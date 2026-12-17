@@ -9,19 +9,20 @@ import { marked } from '../../../../../base/common/marked/marked.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
 import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
-import { migrateLegacyTerminalToolSpecificData } from '../../common/chat.js';
+import { getTerminalExecutionTargetDescription, migrateLegacyTerminalToolSpecificData } from '../../common/chat.js';
 import { getExplicitFileOrImageAttachmentSummary } from '../../common/attachments/chatVariableEntries.js';
 import { IChatToolInvocation } from '../../common/chatService/chatService.js';
-import { IChatResponseViewModel, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
+import { IChatResponseViewModel, isSuggestedRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
 import { isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { CancelChatActionId } from '../actions/chatExecuteActions.js';
 import { AcceptToolConfirmationActionId } from '../actions/chatToolActions.js';
 import { ChatTreeItem, IChatResponseIdentity } from '../chat.js';
-import { getChatRequestText } from '../chatRequestText.js';
+import { getChatRequestText, getChatScheduledRequestAccessibleText } from '../chatRequestText.js';
 
 export const getToolConfirmationAlert = (accessor: ServicesAccessor, toolInvocation: IChatToolInvocation[]) => {
 	const keybindingService = accessor.get(IKeybindingService);
@@ -59,6 +60,10 @@ export const getToolConfirmationAlert = (accessor: ServicesAccessor, toolInvocat
 			if (v.toolSpecificData.kind === 'terminal') {
 				const terminalData = migrateLegacyTerminalToolSpecificData(v.toolSpecificData);
 				input = terminalData.commandLine.toolEdited ?? terminalData.commandLine.original;
+				const executionTarget = getTerminalExecutionTargetDescription(terminalData);
+				if (executionTarget) {
+					input = localize('terminalInputWithExecutionTarget', "{0} ({1})", input, executionTarget);
+				}
 			} else if (v.toolSpecificData.kind === 'extensions') {
 				input = JSON.stringify(v.toolSpecificData.extensions);
 			} else if (v.toolSpecificData.kind === 'input') {
@@ -113,10 +118,20 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 	}
 
 	getAriaLabel(element: ChatTreeItem): string {
+		if (isScheduledRequestVM(element)) {
+			return getChatScheduledRequestAccessibleText(element);
+		}
+		if (isSuggestedRequestVM(element)) {
+			return [localize('suggestedRequestAria', "Suggested draft, not sent: {0}", element.text), element.warning].filter(isDefined).join(', ');
+		}
 		if (isRequestVM(element)) {
-			return getChatRequestText(element).trim()
+			const text = getChatRequestText(element).trim()
 				|| getExplicitFileOrImageAttachmentSummary(element.variables)
 				|| '';
+			if (isNextActionPredictionSteerMessage(element.agentHostMetadata)) {
+				return localize('assistantSteerRequestAria', "Steered by your assistant: {0}", text);
+			}
+			return text;
 		}
 
 		if (isResponseVM(element)) {

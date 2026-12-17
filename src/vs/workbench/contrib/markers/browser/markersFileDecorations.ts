@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
-import { IMarkerService, IMarker, MarkerSeverity } from '../../../../platform/markers/common/markers.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/common/markers.js';
 import { IDecorationsService, IDecorationsProvider, IDecorationData } from '../../../services/decorations/common/decorations.js';
-import { IDisposable, dispose } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Event } from '../../../../base/common/event.js';
 import { localize } from '../../../../nls.js';
@@ -14,10 +15,10 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { listErrorForeground, listWarningForeground } from '../../../../platform/theme/common/colorRegistry.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 
 class MarkersDecorationsProvider implements IDecorationsProvider {
 
+	private static readonly severities = MarkerSeverity.Error | MarkerSeverity.Warning;
 	readonly label: string = localize('label', "Problems");
 	readonly onDidChange: Event<readonly URI[]>;
 
@@ -27,80 +28,75 @@ class MarkersDecorationsProvider implements IDecorationsProvider {
 		this.onDidChange = _markerService.onMarkerChanged;
 	}
 
+	get initialResources(): readonly URI[] {
+		const resources = new ResourceSet();
+		for (const marker of this._markerService.read({ severities: MarkersDecorationsProvider.severities })) {
+			resources.add(marker.resource);
+		}
+		return [...resources];
+	}
+
 	provideDecorations(resource: URI): IDecorationData | undefined {
-		const markers = this._markerService.read({
-			resource,
-			severities: MarkerSeverity.Error | MarkerSeverity.Warning
-		});
-		let first: IMarker | undefined;
+		const markers = this._markerService.read({ resource, severities: MarkersDecorationsProvider.severities });
+		let errors = 0;
+		let warnings = 0;
 		for (const marker of markers) {
-			if (!first || marker.severity > first.severity) {
-				first = marker;
+			if (marker.severity === MarkerSeverity.Error) {
+				errors++;
+			} else if (marker.severity === MarkerSeverity.Warning) {
+				warnings++;
 			}
 		}
 
-		if (!first) {
+		if (!errors && !warnings) {
 			return undefined;
 		}
 
+		const labels: string[] = [];
+		if (errors) {
+			labels.push(errors === 1 ? localize('error', "1 error") : localize('errors', "{0} errors", errors));
+		}
+		if (warnings) {
+			labels.push(warnings === 1 ? localize('warning', "1 warning") : localize('warnings', "{0} warnings", warnings));
+		}
+
 		return {
-			weight: 100 * first.severity,
+			weight: 100 * (errors ? MarkerSeverity.Error : MarkerSeverity.Warning),
 			bubble: true,
+			ariaLabel: labels.join(', '),
+			bubbleAriaLabel: errors ? localize('containsErrors', "contains errors") : localize('containsWarnings', "contains warnings"),
 			tooltip: markers.length === 1 ? localize('tooltip.1', "1 problem in this file") : localize('tooltip.N', "{0} problems in this file", markers.length),
 			letter: markers.length < 10 ? markers.length.toString() : '9+',
-			color: first.severity === MarkerSeverity.Error ? listErrorForeground : listWarningForeground,
+			color: errors ? listErrorForeground : listWarningForeground,
 		};
 	}
 }
 
-class MarkersFileDecorations implements IWorkbenchContribution {
+export class MarkersFileDecorations extends Disposable implements IWorkbenchContribution {
 
-	private readonly _disposables: IDisposable[];
-	private _provider?: IDisposable;
-	private _enabled?: boolean;
+	static readonly ID = 'workbench.contrib.markersFileDecorations';
+
+	private readonly _provider = this._register(new MutableDisposable<IDisposable>());
 
 	constructor(
 		@IMarkerService private readonly _markerService: IMarkerService,
 		@IDecorationsService private readonly _decorationsService: IDecorationsService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService
 	) {
-		this._disposables = [
-			this._configurationService.onDidChangeConfiguration(e => {
-				if (e.affectsConfiguration('problems.visibility')) {
-					this._updateEnablement();
-				}
-			}),
-		];
+		super();
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('problems.visibility') || e.affectsConfiguration('problems.decorations.enabled')) {
+				this._updateEnablement();
+			}
+		}));
 		this._updateEnablement();
 	}
 
-	dispose(): void {
-		dispose(this._provider);
-		dispose(this._disposables);
-	}
-
 	private _updateEnablement(): void {
-		const problem = this._configurationService.getValue('problems.visibility');
-		if (problem === undefined) {
-			return;
-		}
-		const value = this._configurationService.getValue<{ decorations: { enabled: boolean } }>('problems');
-		const shouldEnable = (problem && value.decorations.enabled);
-
-		if (shouldEnable === this._enabled) {
-			if (!problem || !value.decorations.enabled) {
-				this._provider?.dispose();
-				this._provider = undefined;
-			}
-			return;
-		}
-
-		this._enabled = shouldEnable as boolean;
-		if (this._enabled) {
-			const provider = new MarkersDecorationsProvider(this._markerService);
-			this._provider = this._decorationsService.registerDecorationsProvider(provider);
-		} else if (this._provider) {
-			this._provider.dispose();
+		if (!this._configurationService.getValue<boolean>('problems.visibility') || !this._configurationService.getValue<boolean>('problems.decorations.enabled')) {
+			this._provider.clear();
+		} else if (!this._provider.value) {
+			this._provider.value = this._decorationsService.registerDecorationsProvider(new MarkersDecorationsProvider(this._markerService));
 		}
 	}
 }
@@ -111,7 +107,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	'type': 'object',
 	'properties': {
 		'problems.decorations.enabled': {
-			'markdownDescription': localize('markers.showOnFile', "Show Errors & Warnings on files and folder. Overwritten by {0} when it is off.", '`#problems.visibility#`'),
+			'markdownDescription': localize('markers.showOnFile', "Show errors and warnings on files and folders and include them in screen reader labels in the Explorer. This setting has no effect when {0} is off.", '`#problems.visibility#`'),
 			'type': 'boolean',
 			'default': true
 		}
@@ -119,5 +115,4 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 });
 
 // register file decorations
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench)
-	.registerWorkbenchContribution(MarkersFileDecorations, LifecyclePhase.Restored);
+registerWorkbenchContribution2(MarkersFileDecorations.ID, MarkersFileDecorations, WorkbenchPhase.AfterRestored);

@@ -6,7 +6,7 @@
 import { type AgentProvider } from './agent.js';
 
 const LOCAL_AGENT_HOST_SESSION_TYPE_PREFIX = 'agent-host-';
-const REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX = 'remote-';
+export const REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX = 'remote-';
 export const CLOUD_SANDBOX_TASK_SCHEME = 'cloud-sandbox-task';
 
 /** Identifies the Copilot agent family without changing the host's provider ID or implying runtime capabilities. */

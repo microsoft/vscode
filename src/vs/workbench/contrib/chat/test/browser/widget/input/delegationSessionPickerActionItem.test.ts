@@ -10,7 +10,7 @@ import { Emitter } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IActionListDelegate, IActionListItem } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -31,7 +31,7 @@ import { ITelemetryService } from '../../../../../../../platform/telemetry/commo
 import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceContextService } from '../../../../../../../platform/workspace/common/workspace.js';
 import { IsSessionsWindowContext } from '../../../../../../common/contextkeys.js';
-import { IGitService } from '../../../../../git/common/gitService.js';
+import { ISCMService } from '../../../../../scm/common/scm.js';
 import { IAgentSdkSetupService } from '../../../../../../services/agentHost/browser/agentSdkSetupService.js';
 import { ICodexAccountService } from '../../../../../../services/agentHost/browser/codexAccountService.js';
 import { IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
@@ -46,6 +46,7 @@ import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { CopilotHarnessIntroductionMode } from '../../../../common/constants.js';
 import { IChatSessionsService, ResolvedChatSessionsExtensionPoint } from '../../../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
+import { ILocalChatAvailabilityService } from '../../../../common/localChatAvailability.js';
 
 class TestDelegationSessionPickerActionItem extends DelegationSessionPickerActionItem {
 	override getTooltip(): string {
@@ -139,12 +140,15 @@ suite('DelegationSessionPickerActionItem', () => {
 			managedSandboxEnforced: constObservable(false),
 			managedSandboxAllowsBypass: constObservable(false),
 		});
+		instantiationService.stub(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
 		instantiationService.stub(ILanguageModelsService, new class extends mock<ILanguageModelsService>() {
 			override getLanguageModelIds() { return []; }
 		}());
 		instantiationService.stub(IAgentSdkSetupService, { setups: [] });
 		instantiationService.stub(ICodexAccountService, { account: { status: 'unknown' } });
-		instantiationService.stub(IGitService, new class extends mock<IGitService>() { }());
+		instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
+			override readonly repositories = [];
+		}());
 		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => { } });
 
 		const action = instantiationService.createInstance(MenuItemAction, new OpenDelegationPickerAction().desc, undefined, undefined, undefined, undefined);

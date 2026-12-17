@@ -6,6 +6,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { $, addDisposableListener, getWindow } from '../../../../base/browser/dom.js';
 import { safeSetInnerHtml, sanitizeHtml } from '../../../../base/browser/domSanitize.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { allowedMarkdownHtmlAttributes, allowedMarkdownHtmlTags } from '../../../../base/browser/markdownRenderer.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
@@ -13,7 +14,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
+import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
 import { KeybindingParser } from '../../../../base/common/keybindingParser.js';
+import { Modifiers } from '../../../../base/common/keybindings.js';
 import * as marked from '../../../../base/common/marked/marked.js';
 import { escape } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -23,7 +26,7 @@ import { generateTokensCSSForColorMap } from '../../../../editor/common/language
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { tokenizeToString } from '../../../../editor/common/languages/textToHtmlTokenizer.js';
 import * as nls from '../../../../nls.js';
-import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
@@ -35,8 +38,9 @@ import { IEditorGroupsService } from '../../../services/editor/common/editorGrou
 import { ACTIVE_GROUP, IEditorService } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { getTelemetryLevel, supportsTelemetry } from '../../../../platform/telemetry/common/telemetryUtils.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
+import { IConfigurationChangeEvent, IConfigurationService, isConfigured } from '../../../../platform/configuration/common/configuration.js';
+import { ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
+import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { SimpleSettingRenderer } from '../../markdown/browser/markdownSettingRenderer.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -54,6 +58,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { encodeHex, VSBuffer } from '../../../../base/common/buffer.js';
+import { isWeb, OperatingSystem, OS } from '../../../../base/common/platform.js';
 
 interface IReleaseNotesCodeBlock {
 	readonly id: string;
@@ -71,6 +76,14 @@ interface IReleaseNotesTelemetryDocument extends IDisposable {
 	refresh(): void;
 }
 
+interface IHighlightsVideoOptions {
+	readonly enabled: boolean;
+	readonly onDidResolve?: (available: boolean) => void;
+	readonly onInvalid?: () => void;
+}
+
+const highlightsVideoSetting = 'update.showReleaseHighlightsVideo';
+
 export class ReleaseNotesManager extends Disposable {
 	private readonly _simpleSettingRenderer: SimpleSettingRenderer;
 	private readonly _releaseNotesCache = new Map<string, Promise<{ text: string; revision: string }>>();
@@ -85,7 +98,7 @@ export class ReleaseNotesManager extends Disposable {
 	private readonly _telemetryDocument = this._register(new MutableDisposable<IReleaseNotesTelemetryDocument>());
 
 	constructor(
-		@IEnvironmentService private readonly _environmentService: IEnvironmentService,
+		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@ILanguageService private readonly _languageService: ILanguageService,
 		@IOpenerService private readonly _openerService: IOpenerService,
@@ -102,6 +115,7 @@ export class ReleaseNotesManager extends Disposable {
 		@IHostService private readonly _hostService: IHostService,
 		@ILifecycleService private readonly _lifecycleService: ILifecycleService,
 		@ILogService private readonly _logService: ILogService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -188,7 +202,7 @@ export class ReleaseNotesManager extends Disposable {
 		const codeBlocks: IReleaseNotesCodeBlock[] = [];
 		let html: string;
 		try {
-			html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/' }, tryouts, codeBlocks, telemetry);
+			html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/', isPreview: useCurrentFile }, tryouts, codeBlocks, telemetry);
 		} catch (error) {
 			if (this._pendingDocument.value === tryouts) {
 				this._pendingDocument.clear();
@@ -215,6 +229,7 @@ export class ReleaseNotesManager extends Disposable {
 						tryRestoreScrollPosition: true,
 						enableFindWidget: true,
 						disableServiceWorker: useCurrentFile ? false : true,
+						allowFullscreen: true,
 					},
 					contentOptions: {
 						localResourceRoots: useCurrentFile ? [base] : [],
@@ -389,6 +404,11 @@ export class ReleaseNotesManager extends Disposable {
 			};
 
 			const kbstyle = (match: string, kb: string) => {
+				const modifierLabel = getStandaloneModifierLabel(kb, OS);
+				if (modifierLabel) {
+					return modifierLabel;
+				}
+
 				const keybinding = KeybindingParser.parseKeybinding(kb);
 
 				if (!keybinding) {
@@ -480,10 +500,20 @@ export class ReleaseNotesManager extends Disposable {
 		return uri;
 	}
 
-	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
+	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
 		const nonce = generateUuid();
 
-		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, tryouts, codeBlocks, telemetry, fileContent.mediaBaseUrl);
+		const supported = !isWeb && !this._environmentService.isSessionsWindow;
+		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
+		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, tryouts, codeBlocks, telemetry, fileContent.mediaBaseUrl, {
+			enabled: supported && this._configurationService.getValue<boolean>(highlightsVideoSetting) === true,
+			onDidResolve: available => {
+				if (available && supported && !fileContent.isPreview && !isConfigured(preference) && preference.policyValue === undefined && preference.memoryValue === undefined) {
+					logSettingExperimentTrigger(this._telemetryService, highlightsVideoSetting);
+				}
+			},
+			onInvalid: () => this._logService.warn('[ReleaseNotes] Invalid highlights video candidate'),
+		});
 
 		const colorMap = TokenizationRegistry.getColorMap();
 		const css = colorMap ? generateTokensCSSForColorMap(colorMap) : '';
@@ -527,6 +557,17 @@ export class ReleaseNotesManager extends Disposable {
 
 					.release-notes-tryout-setup:hover {
 						color: var(--vscode-textLink-activeForeground);
+					}
+
+					/* Keybindings: Electron on macOS rarely shows title tooltips over text (electron/electron#49843), so cover the text. */
+					code[title] {
+						position: relative;
+					}
+
+					code[title]::after {
+						content: '';
+						position: absolute;
+						inset: 0;
 					}
 
 					/* codesetting */
@@ -713,6 +754,112 @@ export class ReleaseNotesManager extends Disposable {
 						margin-bottom: 0;
 					}
 
+					.release-highlights-layout {
+						container: release-highlights / inline-size;
+						display: grid;
+						grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+						gap: var(--vscode-spacing-size240);
+						align-items: start;
+					}
+
+					.release-highlights-layout > * {
+						min-width: 0;
+					}
+
+					.release-highlights-intro > :first-child,
+					.release-highlights-text > :first-child,
+					.release-highlights-text > :first-child > li:first-child > :first-child,
+					.release-highlights-body > :first-child {
+						margin-top: 0;
+					}
+
+					.release-highlights-intro > :last-child,
+					.release-highlights-text > :last-child,
+					.release-highlights-text > :last-child > li:last-child > :last-child,
+					.release-highlights-body > :last-child {
+						margin-bottom: 0;
+					}
+
+					.release-highlights-intro + .release-highlights-layout {
+						margin-top: var(--vscode-spacing-size160);
+					}
+
+					.release-highlights-text > ul,
+					.release-highlights-text > ol {
+						padding-inline-start: var(--vscode-spacing-size200);
+					}
+
+					.release-highlights-body {
+						margin-top: var(--vscode-spacing-size240);
+					}
+
+					.release-highlights-video {
+						position: relative;
+						display: grid;
+						gap: var(--vscode-spacing-size100);
+						margin: 0;
+					}
+
+					.release-highlights-video-caption {
+						position: absolute;
+						width: 1px;
+						height: 1px;
+						overflow: hidden;
+						clip-path: inset(50%);
+						white-space: nowrap;
+					}
+
+					.release-highlights-video video:focus-visible {
+						outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+						outline-offset: calc(-1 * var(--vscode-strokeThickness));
+					}
+
+					.release-highlights-video video {
+						display: block;
+						width: 100%;
+						height: auto;
+						aspect-ratio: 16 / 9;
+						object-fit: contain;
+						border-radius: var(--vscode-cornerRadius-small);
+						margin: 0;
+						cursor: pointer;
+					}
+
+					.release-highlights-video > p {
+						color: var(--vscode-descriptionForeground);
+						font-size: var(--vscode-fontSize-label1);
+						margin: 0;
+						overflow-wrap: anywhere;
+					}
+
+					@container release-highlights (min-width: 664px) {
+						.release-highlights-layout > .release-highlights-video {
+							align-self: stretch;
+							align-content: start;
+							/* Reserve a usable 280px-wide player without letting it size the text row. */
+							grid-template-rows: minmax(calc(280px * 9 / 16), 1fr);
+						}
+
+						.release-highlights-player {
+							container-type: size;
+						}
+
+						.release-highlights-player > video {
+							width: min(100%, calc(100cqh * 16 / 9));
+							margin-left: auto;
+						}
+					}
+
+					@media print {
+						.release-highlights-layout {
+							display: block;
+						}
+
+						.release-highlights-video {
+							display: none;
+						}
+					}
+
 					.highlights-table {
 						width: 100%;
 						table-layout: fixed;
@@ -897,9 +1044,10 @@ export class ReleaseNotesManager extends Disposable {
 					input.addEventListener('change', event => {
 						vscode.postMessage({ type: 'showReleaseNotes', documentId, value: input.checked }, '*');
 					});
-					${telemetry ? `(${initializeReleaseNotesTelemetry.toString()})(document, window, documentId, ${JSON.stringify(telemetry.manifest.regions)}, vscode, ${JSON.stringify(telemetry.manifest.tryouts.map(tryout => tryout.index))});` : ''}
+					${telemetry ? `(${initializeReleaseNotesTelemetry.toString()})(document, window, documentId, ${JSON.stringify(telemetry.manifest.regions)}, vscode, ${JSON.stringify(telemetry.manifest.tryouts.map(tryout => tryout.index))}, ${!!telemetry.manifest.highlightsVideo});` : ''}
 					vscode.postMessage({ type: 'releaseNotesReady', documentId });
 					(${initializeReleaseNotesNavigation.toString()})(document, window);
+					(${initializeReleaseNotesHighlightsVideo.toString()})(document, window);
 				</script>
 				<script nonce="${nonce}">
 					${tryouts.getScript()}
@@ -931,6 +1079,25 @@ export class ReleaseNotesManager extends Disposable {
 	}
 }
 
+const standaloneModifiers: ReadonlyMap<string, keyof Modifiers> = new Map([
+	['ctrl', 'ctrlKey'],
+	['shift', 'shiftKey'],
+	['alt', 'altKey'],
+	['meta', 'metaKey'],
+	['win', 'metaKey'],
+	['cmd', 'metaKey'],
+]);
+
+/**
+ * Labels a modifier written on its own, such as `kbstyle(Cmd)`, like the modifiers of a keybinding on the given OS.
+ * {@link KeybindingParser} reads these names as modifiers only before a key. On their own, they resolve to the
+ * key's name, such as `Ctrl` instead of the macOS Control symbol, or to nothing for `cmd` and `win`.
+ */
+export function getStandaloneModifierLabel(binding: string, os: OperatingSystem): string | undefined {
+	const modifier = standaloneModifiers.get(binding.trim().toLowerCase());
+	return modifier && UILabelProvider.modifierLabels[os][modifier];
+}
+
 /**
  * Processes conditional blocks in the release notes markdown.
  *
@@ -947,6 +1114,7 @@ export class ReleaseNotesManager extends Disposable {
  * - `STABLE` - Content shown in VS Code Stable only
  * - `INSIDERS` - Content shown in VS Code Insiders only
  * - `TRYOUTS` - Content shown only when the local Try This renderer is provided
+ * - `HIGHLIGHTS_VIDEO` - An available highlights video enabled by the local preference
  *
  * On the website, the entire block is a single HTML comment, so the
  * content is hidden by default. The website renderer would activate
@@ -977,12 +1145,72 @@ export async function renderReleaseNotesMarkdown(
 	codeBlocks?: IReleaseNotesCodeBlock[],
 	telemetry?: ReleaseNotesTelemetry,
 	mediaBaseUrl?: string,
+	highlightsVideo?: IHighlightsVideoOptions,
 ): Promise<TrustedHTML> {
 	// Remove HTML comment markers around table of contents navigation
 	text = text
 		.toString()
 		.replace(/<!--\s*TOC\s*/gi, '')
 		.replace(/\s*Navigation End\s*-->/gi, '');
+
+	let videoAvailable = false;
+	/* eslint-disable eslint-js/no-restricted-syntax -- Inspect only authored release-note HTML in an inert document. */
+	text = text.replace(/<!--\s*%IF\s+HIGHLIGHTS_VIDEO\s*%([\s\S]*?)%ENDIF\s*%\s*-->/gi, (_match, block: string) => {
+		if (!block.trim()) {
+			return '';
+		}
+		// A document without a browsing context keeps media inert while checking both arms.
+		const candidate = mainWindow.document.implementation.createHTMLDocument().body;
+		safeSetInnerHtml(candidate, block, {
+			allowedTags: { override: ['details', 'summary', 'video', 'source', 'track', 'p', 'a'] },
+			allowedAttributes: { override: ['class', 'open', 'src', 'poster', 'title', 'aria-label', 'controls', 'preload', 'playsinline', 'crossorigin', 'kind', 'srclang', 'label', 'default', 'href'] },
+			allowedLinkProtocols: { override: [Schemas.https] },
+			allowedMediaProtocols: { override: [Schemas.https] },
+			allowRelativeMediaPaths: true,
+		});
+		if (!candidate.children.length && !candidate.textContent?.trim()) {
+			return '';
+		}
+		const video = candidate.querySelector('video');
+		const validMedia = (value: string | null | undefined) => !!value && !/[<>]/.test(value) && /^(?:https:\/\/|(?:\.\/)?images\/)/.test(value);
+		if (videoAvailable || !video || !validMedia(video.getAttribute('src') ?? video.querySelector('source')?.getAttribute('src'))) {
+			highlightsVideo?.onInvalid?.();
+			return '';
+		}
+		videoAvailable = true;
+		const authored = video.closest('details') ?? candidate;
+		const summary = authored.querySelector(':scope > summary');
+		const caption = candidate.ownerDocument.createElement('figcaption');
+		caption.className = 'release-highlights-video-caption';
+		if (summary?.textContent?.trim()) {
+			caption.append(...Array.from(summary.childNodes));
+		} else {
+			caption.textContent = nls.localize('releaseNotes.highlightsVideoSummary', "Watch release highlights");
+		}
+		summary?.remove();
+		const media = candidate.ownerDocument.createElement('figure');
+		media.className = 'release-highlights-video';
+		media.append(caption, ...Array.from(authored.childNodes).filter(node => node.nodeType !== node.TEXT_NODE || !!node.textContent?.trim()));
+		const player = candidate.ownerDocument.createElement('div');
+		player.className = 'release-highlights-player';
+		video.replaceWith(player);
+		player.append(video);
+		if (!video.getAttribute('title')?.trim() && !video.getAttribute('aria-label')?.trim()) {
+			video.setAttribute('aria-label', nls.localize('releaseNotes.highlightsVideoLabel', "Release highlights video"));
+		}
+		video.setAttribute('controls', '');
+		video.setAttribute('preload', 'none');
+		video.setAttribute('playsinline', '');
+		highlightsVideo?.onDidResolve?.(true);
+		return highlightsVideo?.enabled ? `\n\n${media.outerHTML}\n\n` : '';
+	});
+	/* eslint-enable eslint-js/no-restricted-syntax */
+	if (!videoAvailable) {
+		highlightsVideo?.onDidResolve?.(false);
+	}
+	if (telemetry) {
+		telemetry.metadata.highlightsVideoVariant = videoAvailable ? highlightsVideo?.enabled ? 'video' : 'text' : 'unavailable';
+	}
 
 	// Process conditional blocks based on active conditions
 	const activeConditions = new Set<string>(['IN_PRODUCT']);
@@ -1005,8 +1233,8 @@ export async function renderReleaseNotesMarkdown(
 		allowedLinkProtocols: {
 			override: [Schemas.http, Schemas.https, Schemas.command, Schemas.codeSetting]
 		},
-		allowedTags: { augment: ['nav', 'svg', 'path'] },
-		allowedAttributes: { augment: ['aria-role', 'viewBox', 'fill', 'xmlns', 'd'] }
+		allowedTags: { augment: ['nav', 'svg', 'path', 'track'] },
+		allowedAttributes: { augment: ['aria-role', 'viewBox', 'fill', 'xmlns', 'd', 'open', 'preload', 'crossorigin', 'kind', 'srclang', 'label', 'default', 'aria-label'] }
 	};
 	const codeBlockIds = new WeakMap<marked.Token, string>();
 	const tryoutCodeSpans = new WeakSet<marked.Tokens.Codespan>();
@@ -1038,7 +1266,8 @@ export async function renderReleaseNotesMarkdown(
 			}
 		}]
 	});
-	if (!mediaBaseUrl && !telemetry && (!tryouts || !tryouts.needsRender(content))) {
+	const hasHighlightsVideo = videoAvailable && highlightsVideo?.enabled === true;
+	if (!hasHighlightsVideo && !mediaBaseUrl && !telemetry && (!tryouts || !tryouts.needsRender(content))) {
 		return content;
 	}
 	const tryoutSanitizerConfig = {
@@ -1051,9 +1280,12 @@ export async function renderReleaseNotesMarkdown(
 	};
 	const container = $('div');
 	safeSetInnerHtml(container, content.toString(), tryoutSanitizerConfig);
+	if (hasHighlightsVideo) {
+		layoutReleaseHighlights(container);
+	}
 	if (mediaBaseUrl) {
-		// eslint-disable-next-line no-restricted-syntax -- These media elements are authored in the release note Markdown.
-		for (const element of container.querySelectorAll('img, video, source')) {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- These media elements are authored in the release note Markdown.
+		for (const element of container.querySelectorAll('img, video, source, track')) {
 			for (const attribute of ['src', 'poster']) {
 				const value = element.getAttribute(attribute);
 				if (value) {
@@ -1069,7 +1301,65 @@ export async function renderReleaseNotesMarkdown(
 	return sanitizeHtml(container.innerHTML, tryoutSanitizerConfig);
 }
 
-/* eslint-disable no-restricted-syntax -- These serialized functions access IDs owned by the isolated release notes webview. */
+/* eslint-disable eslint-js/no-restricted-syntax -- Inspect only sanitized release-note HTML. */
+function layoutReleaseHighlights(container: HTMLElement): void {
+	for (const highlights of container.querySelectorAll<HTMLElement>('.release-notes-highlights')) {
+		const media = highlights.querySelector(':scope > .release-highlights-video');
+		if (!media) {
+			continue;
+		}
+		const list = highlights.querySelector(':scope > ul, :scope > ol');
+		if (!list) {
+			const heading = highlights.querySelector(':scope > h2');
+			if (!heading) {
+				continue;
+			}
+			const introduction = $('div.release-highlights-text');
+			let node = heading.nextSibling;
+			introduction.append(heading);
+			while (node && (node.nodeType !== node.ELEMENT_NODE || node.nodeName === 'P')) {
+				const next = node.nextSibling;
+				introduction.append(node);
+				node = next;
+			}
+			const layout = $('div.release-highlights-layout');
+			layout.append(introduction, media);
+			const body = $('div.release-highlights-body');
+			body.append(...Array.from(highlights.childNodes));
+			highlights.append(layout);
+			if (body.children.length || body.textContent?.trim()) {
+				highlights.append(body);
+			}
+			continue;
+		}
+
+		const introduction = $('div.release-highlights-intro');
+		let node = highlights.firstChild;
+		while (node && node !== list) {
+			const next = node.nextSibling;
+			if (node !== media) {
+				introduction.append(node);
+			}
+			node = next;
+		}
+		const listColumn = $('div.release-highlights-text');
+		listColumn.append(list);
+		const layout = $('div.release-highlights-layout');
+		layout.append(listColumn, media);
+		const body = $('div.release-highlights-body');
+		body.append(...Array.from(highlights.childNodes));
+		if (introduction.children.length || introduction.textContent?.trim()) {
+			highlights.append(introduction);
+		}
+		highlights.append(layout);
+		if (body.children.length || body.textContent?.trim()) {
+			highlights.append(body);
+		}
+	}
+}
+/* eslint-enable eslint-js/no-restricted-syntax */
+
+/* eslint-disable eslint-js/no-restricted-syntax -- These serialized functions access IDs owned by the isolated release notes webview. */
 export function initializeReleaseNotesNavigation(targetDocument: Document, targetWindow: Window & typeof globalThis): () => void {
 	const navigation = targetDocument.getElementById('toc-nav');
 	if (!navigation) {
@@ -1158,6 +1448,31 @@ export function initializeReleaseNotesNavigation(targetDocument: Document, targe
 	return dispose;
 }
 
+export function initializeReleaseNotesHighlightsVideo(targetDocument: Document, targetWindow: Window & typeof globalThis): () => void {
+	const video = targetDocument.querySelector('.release-highlights-video video');
+	if (!(video instanceof targetWindow.HTMLVideoElement)) {
+		return () => { };
+	}
+	const onClick = (event: MouseEvent) => {
+		if (event.button !== 0 || event.detail === 0 || event.defaultPrevented) {
+			return;
+		}
+		event.preventDefault();
+		if (video.paused) {
+			void video.play().catch(() => { });
+		} else {
+			video.pause();
+		}
+	};
+	video.addEventListener('click', onClick);
+	const dispose = () => {
+		video.removeEventListener('click', onClick);
+		targetWindow.removeEventListener('pagehide', dispose);
+	};
+	targetWindow.addEventListener('pagehide', dispose, { once: true });
+	return dispose;
+}
+
 export function applyReleaseNotesTokenization(targetDocument: Document, update: IReleaseNotesTokenization): void {
 	const scrollingElement = targetDocument.scrollingElement;
 	const scrollTop = scrollingElement?.scrollTop ?? 0;
@@ -1175,4 +1490,4 @@ export function applyReleaseNotesTokenization(targetDocument: Document, update: 
 		scrollingElement.scrollLeft = scrollLeft;
 	}
 }
-/* eslint-enable no-restricted-syntax */
+/* eslint-enable eslint-js/no-restricted-syntax */

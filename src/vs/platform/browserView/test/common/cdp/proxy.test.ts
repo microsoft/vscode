@@ -255,6 +255,38 @@ suite('CDPBrowserProxy', () => {
 		]);
 	});
 
+	test('removing a worker target detaches explicit and child sessions and rejects further access', async () => {
+		const { proxy } = createProxy();
+		const page = new TestTarget(createTargetInfo('page'));
+		const worker = new TestTarget(createTargetInfo('worker', 'worker'));
+		proxy.registerTarget(page);
+		proxy.registerTarget(worker);
+		await proxy.sendCommand('Target.setDiscoverTargets', { discover: true });
+		const parent = await proxy.sendCommand('Target.attachToTarget', { targetId: 'page', flatten: true }) as { sessionId: string };
+		const explicit = await proxy.sendCommand('Target.attachToTarget', { targetId: 'worker', flatten: true }) as { sessionId: string };
+		const child = new TestConnection('child', 'worker', parent.sessionId);
+		proxy.notifySessionCreated(child, false);
+		const events: CDPEvent[] = [];
+		store.add(proxy.onEvent(event => events.push(event)));
+
+		worker.close();
+
+		await assert.rejects(proxy.sendCommand('Runtime.evaluate', {}, explicit.sessionId), /Session not found/);
+		await assert.rejects(proxy.sendCommand('Runtime.evaluate', {}, child.sessionId), /Session not found/);
+		await assert.rejects(proxy.sendCommand('Target.attachToTarget', { targetId: 'worker', flatten: true }), /Unable to resolve target/);
+		assert.deepStrictEqual({
+			targets: await proxy.sendCommand('Target.getTargets'),
+			events,
+		}, {
+			targets: { targetInfos: [page.targetInfo] },
+			events: [
+				{ method: 'Target.detachedFromTarget', params: { sessionId: explicit.sessionId, targetId: 'worker' }, sessionId: undefined },
+				{ method: 'Target.detachedFromTarget', params: { sessionId: child.sessionId, targetId: 'worker' }, sessionId: parent.sessionId },
+				{ method: 'Target.targetDestroyed', params: { targetId: 'worker' }, sessionId: undefined },
+			],
+		});
+	});
+
 	test('auto-attaches each registered or created target once', async () => {
 		const { browserTarget, proxy } = createProxy();
 		await proxy.sendCommand('Target.setAutoAttach', { autoAttach: true, flatten: true });

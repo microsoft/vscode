@@ -61,7 +61,8 @@ suite('ExtHostTreeViews registration lifetime', () => {
 		service.createTreeView('remaining', { treeDataProvider: new Provider() }, nullExtensionDescription);
 		await disposeView();
 		const children = await service.$getChildren('remaining');
-		const item = children?.[0][1];
+		const group = children?.[0];
+		const item = Array.isArray(group) ? group[1] : undefined;
 		assert.deepStrictEqual({
 			removed,
 			label: typeof item === 'object' ? item.label?.label : undefined
@@ -93,7 +94,8 @@ suite('ExtHostTreeViews registration lifetime', () => {
 		await pending.complete();
 		await oldDisposal;
 		const children = await service.$getChildren('replaced');
-		const item = children?.[0][1];
+		const group = children?.[0];
+		const item = Array.isArray(group) ? group[1] : undefined;
 		assert.deepStrictEqual({
 			removed,
 			label: typeof item === 'object' ? item.label?.label : undefined

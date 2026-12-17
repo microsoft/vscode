@@ -30,8 +30,11 @@ export const IMAGE_PREVIEW_FILE_PATTERN = '*.{jpg,jpe,jpeg,png,bmp,gif,ico,webp,
 export const VIDEO_PREVIEW_FILE_PATTERN = '*.{mp4,webm}';
 export const AUDIO_PREVIEW_FILE_PATTERN = '*.{mp3,wav,ogg,oga}';
 
+export const SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID = 'imagePreview.selectZoomLevel';
+
 export const VIDEO_PREVIEW_AUTO_PLAY_SETTING = 'mediaPreview.video.autoPlay';
 export const VIDEO_PREVIEW_LOOP_SETTING = 'mediaPreview.video.loop';
+export const IMAGE_PREVIEW_ZOOM_TOOLBAR_SETTING = 'mediaPreview.image.zoomToolbar.enabled';
 
 const gitLfsPointerPrefix = 'version https://git-lfs.github.com/spec/v1';
 const gitLfsPointerMaxSize = 1024;

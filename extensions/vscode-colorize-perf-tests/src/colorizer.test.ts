@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs';
-import 'mocha';
 import { basename, join, normalize } from 'path';
 import { commands, ConfigurationTarget, Uri, workspace } from 'vscode';
 
