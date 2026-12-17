@@ -9,6 +9,7 @@ import { EventType as TouchEventType } from '../../../../base/browser/touch.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { isDefined } from '../../../../base/common/types.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
@@ -193,11 +194,16 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 	/**
 	 * The boundary that a sash lies on. Sashes of the window's grid lie on an edge of the chat, or of a custom view in its
 	 * place, also while the part beyond that edge is collapsed: the Sessions list is to its left, the side pane to its
-	 * right and the bottom panel below it. The sash of docked Details lies on an edge of Details within the side pane.
-	 * Sashes within the content of a part, such as between the chats of the session grid, move no boundary.
+	 * right and the bottom panel below it. While the editor or the bottom panel is maximized and hides the chat, the parts
+	 * that remain take its place: the Sessions list is left of all of them, the side pane right of the panel when the
+	 * panel is centered below the chat, and a panel across the whole width below the side pane. The sash of docked Details
+	 * lies on an edge of Details within the side pane. Sashes within the content of a part, such as between the chats of
+	 * the session grid, move no boundary.
 	 */
 	private getBoundary(sash: HTMLElement): LayoutBoundary | undefined {
 		const chat = this.getPartRect(Parts.SESSIONS_PART) ?? this.getPartRect(Parts.CUSTOM_VIEW_GRID_PART);
+		const sidePane = this.getPartRect(Parts.EDITOR_PART);
+		const panel = this.getPartRect(Parts.PANEL_PART);
 		const details = this.getPartRect(Parts.AUXILIARYBAR_PART);
 		const rect = sash.getBoundingClientRect();
 		const x = rect.left + rect.width / 2;
@@ -210,18 +216,21 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 
 		const inPart = (part: LayoutPart) => !!this.layoutService.getContainer(mainWindow, part)?.contains(sash);
 		if (!LAYOUT_PARTS.some(inPart)) {
-			if (!chat) {
-				return undefined;
-			}
-			if (vertical && overlapsVertically(chat)) {
-				if (near(x, chat.left)) {
+			const panelCentered = this.layoutService.getPanelAlignment() === 'center';
+			if (vertical) {
+				const content = [chat, sidePane, panel].filter(isDefined);
+				if (content.some(overlapsVertically) && near(x, Math.min(...content.map(part => part.left)))) {
 					return 'sessionsList';
 				}
-				if (near(x, chat.right)) {
+				const chatColumn = chat ?? (panelCentered ? panel : undefined);
+				if (chatColumn && overlapsVertically(chatColumn) && near(x, chatColumn.right)
+					|| sidePane && overlapsVertically(sidePane) && near(x, sidePane.left)) {
 					return 'sidePane';
 				}
+				return undefined;
 			}
-			if (!vertical && overlapsHorizontally(chat) && near(y, chat.bottom)) {
+			const abovePanel = chat ?? (panelCentered ? undefined : sidePane);
+			if (abovePanel && overlapsHorizontally(abovePanel) && near(y, abovePanel.bottom)) {
 				return 'panel';
 			}
 			return undefined;

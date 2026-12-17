@@ -58,6 +58,7 @@ suite('Sessions - Layout telemetry', () => {
 			[Parts.CUSTOM_VIEW_GRID_PART, customView],
 		]);
 		const hidden = new Set<Parts>([Parts.CUSTOM_VIEW_GRID_PART]);
+		const state = { panelAlignment: 'center' as 'center' | 'justify', editorMaximized: false };
 
 		let dimension: IDimension = { width: 1000, height: 600 };
 		const onDidLayoutMainContainer = disposables.add(new Emitter<IDimension>());
@@ -73,7 +74,8 @@ suite('Sessions - Layout telemetry', () => {
 			}
 			override isVisible(part: Parts): boolean { return !hidden.has(part); }
 			override isSidePaneVisible(): boolean { return !hidden.has(Parts.EDITOR_PART); }
-			override isEditorMaximized(): boolean { return false; }
+			override isEditorMaximized(): boolean { return state.editorMaximized; }
+			override getPanelAlignment() { return state.panelAlignment; }
 		};
 		const events: { name: string; data: unknown }[] = [];
 		const telemetryService = new class extends mock<ITelemetryService>() {
@@ -84,7 +86,7 @@ suite('Sessions - Layout telemetry', () => {
 			dimension = size;
 			onDidLayoutMainContainer.fire(size);
 		};
-		return { parts: { sessionsList, chat, panel, sidePane, details, customView }, sashes, sash, hidden, events, resizeWindow };
+		return { container, parts: { sessionsList, chat, panel, sidePane, details, customView }, sashes, sash, hidden, state, events, resizeWindow };
 	}
 
 	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
@@ -188,6 +190,55 @@ suite('Sessions - Layout telemetry', () => {
 		assert.deepStrictEqual(boundariesMoved(events), [
 			{ ...sizes, sessionsListWidth: 280, chatWidth: 416, boundary: 'panel', reset: true },
 			{ ...sizes, sessionsListWidth: 300, chatWidth: 0, boundary: 'sessionsList', reset: false },
+		]);
+	});
+
+	test('recognizes the boundaries beside a maximized editor or bottom panel, which hide the chat', async () => {
+		const { container, parts, sash, hidden, state, events } = createLayout();
+
+		// The editor maximized over the Sessions list and the chat, above a bottom panel across the whole width.
+		state.panelAlignment = 'justify';
+		state.editorMaximized = true;
+		hidden.add(Parts.SIDEBAR_PART).add(Parts.SESSIONS_PART);
+		place(parts.sidePane, 4, 40, 996, 356);
+		place(parts.details, 850, 0, 146, 356);
+		place(parts.panel, 4, 400, 996, 200);
+		await gesture(sash(container, 'horizontal', 4, 396, 996, 4), () => {
+			parts.sidePane.style.height = parts.details.style.height = '256px';
+			Object.assign(parts.panel.style, { top: '300px', height: '300px' });
+		});
+		// The collapsed Sessions list's sash lies at the left edge of the window.
+		await gesture(sash(container, 'vertical', 0, 40, 4, 560), () => {
+			hidden.delete(Parts.SIDEBAR_PART);
+			Object.assign(parts.sidePane.style, { left: '284px', width: '716px' });
+			Object.assign(parts.panel.style, { left: '284px', width: '716px' });
+		});
+		// With the panel centered, it stays in the column of the chat, left of the maximized editor.
+		state.panelAlignment = 'center';
+		hidden.add(Parts.SIDEBAR_PART);
+		place(parts.panel, 4, 40, 300, 560);
+		place(parts.sidePane, 308, 40, 692, 560);
+		place(parts.details, 546, 0, 146, 560);
+		await gesture(sash(container, 'vertical', 304, 40, 4, 560), () => {
+			parts.panel.style.width = '350px';
+			Object.assign(parts.sidePane.style, { left: '358px', width: '642px' });
+		});
+		// The bottom panel maximized, beside the Sessions list.
+		state.editorMaximized = false;
+		hidden.delete(Parts.SIDEBAR_PART);
+		hidden.add(Parts.EDITOR_PART).add(Parts.AUXILIARYBAR_PART);
+		place(parts.panel, 284, 40, 716, 560);
+		await gesture(sash(container, 'vertical', 280, 40, 4, 560), () => {
+			parts.sessionsList.style.width = '300px';
+			Object.assign(parts.panel.style, { left: '304px', width: '696px' });
+		});
+
+		const sizes = { windowWidth: 1000, windowHeight: 600, chatWidth: 0, reset: false };
+		assert.deepStrictEqual(boundariesMoved(events), [
+			{ ...sizes, sessionsListWidth: 0, sidePaneWidth: 996, detailsWidth: 146, detailsHeight: 256, panelHeight: 300, editorMaximized: true, boundary: 'panel' },
+			{ ...sizes, sessionsListWidth: 280, sidePaneWidth: 716, detailsWidth: 146, detailsHeight: 256, panelHeight: 300, editorMaximized: true, boundary: 'sessionsList' },
+			{ ...sizes, sessionsListWidth: 0, sidePaneWidth: 642, detailsWidth: 146, detailsHeight: 560, panelHeight: 560, editorMaximized: true, boundary: 'sidePane' },
+			{ ...sizes, sessionsListWidth: 300, sidePaneWidth: 0, detailsWidth: 0, detailsHeight: 0, panelHeight: 560, editorMaximized: false, boundary: 'sessionsList' },
 		]);
 	});
 
