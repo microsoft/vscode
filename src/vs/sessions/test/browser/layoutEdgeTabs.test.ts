@@ -253,7 +253,7 @@ suite('Sessions - Layout edge tabs', () => {
 		});
 	});
 
-	test('shows a tab only while the pointer rests on the sash of its boundary or near the tab, until it moves elsewhere', async () => {
+	test('shows a tab only while the pointer rests near the sash of its boundary or near the tab, until it moves elsewhere', async () => {
 		const { tabs, parts, leftTab, rightTab } = createTabs();
 		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
 		const movePointer = (x: number, y: number, buttons = 0) => {
@@ -265,8 +265,9 @@ suite('Sessions - Layout edge tabs', () => {
 			return shown();
 		};
 
-		// The sashes reach 2px either side of the boundaries at 280px and 700px. The tabs span 273px to 287px and 693px to
-		// 707px across, and 332px to 352px and 332px to 372px down; the pointer shows them within 24px of that.
+		// The pointer shows a tab within 14px either side of its boundary at 280px or 700px, 2px of sash and 12px more. The tabs
+		// span 273px to 287px and 693px to 707px across, and 332px to 352px and 332px to 372px down; the pointer shows them
+		// within 24px of that.
 		const steps = {
 			inTheChat: movePointer(500, 300),
 			onTheSessionsListSashNearTheTop: movePointer(281, 60),
@@ -275,10 +276,10 @@ suite('Sessions - Layout edge tabs', () => {
 			nearTheTab: movePointer(728, 390),
 			pastTheHoverAreaOfTheTab: movePointer(735, 360),
 			nearTheHiddenTab: movePointer(672, 312),
-			besideTheSashAwayFromTheTab: movePointer(710, 100),
+			nearTheSashAwayFromTheTab: movePointer(712, 100),
 			onTheScrollbarOfTheChatBesideTheSash: movePointer(690, 200),
-			justBesideTheSash: movePointer(697, 200),
-			onTheSashWithAButtonPressed: movePointer(700, 200, 1),
+			pastTheHoverAreaOfTheSash: movePointer(716, 100),
+			nearTheSashWithAButtonPressed: movePointer(690, 200, 1),
 			boundaryMovedAwayFromThePointer: (() => {
 				movePointer(700, 200);
 				// Such as after Widen Chat moved the boundary to its other stop.
@@ -298,10 +299,10 @@ suite('Sessions - Layout edge tabs', () => {
 			nearTheTab: 'right',
 			pastTheHoverAreaOfTheTab: 'none',
 			nearTheHiddenTab: 'right',
-			besideTheSashAwayFromTheTab: 'none',
-			onTheScrollbarOfTheChatBesideTheSash: 'none',
-			justBesideTheSash: 'none',
-			onTheSashWithAButtonPressed: 'none',
+			nearTheSashAwayFromTheTab: 'right',
+			onTheScrollbarOfTheChatBesideTheSash: 'right',
+			pastTheHoverAreaOfTheSash: 'none',
+			nearTheSashWithAButtonPressed: 'none',
 			boundaryMovedAwayFromThePointer: 'none',
 			outOfTheWindow: 'right, then none',
 		});

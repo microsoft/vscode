@@ -181,7 +181,10 @@ function contains(rect: IRect, point: { readonly x: number; readonly y: number }
 	return point.x >= rect.left - margin && point.x <= rect.right + margin && point.y >= rect.top - margin && point.y <= rect.bottom + margin;
 }
 
-/** The size of the sashes, of which the pointer shows a tab within half on either side of its boundary. */
+/**
+ * The size of the sashes, of which the pointer shows a tab within half, plus {@link LayoutEdgeTabs.SASH_HOVER_MARGIN}, on
+ * either side of its boundary.
+ */
 const SASH_SIZE_SETTING = 'workbench.sash.size';
 /** The delay of the hover feedback of the sashes, after which a tab shows together with its sash's hover color. */
 const SASH_HOVER_DELAY_SETTING = 'workbench.sash.hoverDelay';
@@ -219,7 +222,7 @@ function keepClear(top: number, height: number, left: number, right: number, ext
  * pane, move the boundary of the side pane between its stops, and restore a maximized side pane. They are pointer
  * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
  * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher. A tab shows
- * only while the pointer rests on the sash of its boundary or near the tab, so that it does not cover the content beside
+ * only while the pointer rests near the sash of its boundary or near the tab, so that it does not cover the content beside
  * the boundary.
  */
 export class LayoutEdgeTabs extends Disposable {
@@ -228,9 +231,14 @@ export class LayoutEdgeTabs extends Disposable {
 	static readonly HANDLE_CLEARANCE = 12;
 	/**
 	 * How far around a tab the pointer shows it and keeps it showing, so that it is easy to find below the grip of the sash
-	 * and to hit, while the rest of the boundary only takes the sash and leaves the content beside it alone.
+	 * and to hit, while the rest of the boundary only takes the area around the sash and leaves the content beside it alone.
 	 */
 	static readonly HOVER_MARGIN = 24;
+	/**
+	 * How far on either side of the sash of a boundary, anywhere along it, the pointer shows the boundary's tab, so that it
+	 * does not take aiming at the sash. The sash itself keeps its size.
+	 */
+	static readonly SASH_HOVER_MARGIN = 12;
 	/** A boundary at most this far from an edge of the window takes in the rest of the way, which the pointer stops at. */
 	static readonly WINDOW_EDGE_SNAP = 8;
 	/** How long the pointer may be over a frame before it counts as gone, unless the frame reports it, as webviews do. */
@@ -488,9 +496,9 @@ export class LayoutEdgeTabs extends Disposable {
 		tab.style.left = `${Math.round(left - origin.left)}px`;
 		tab.style.top = `${Math.round(top - origin.top)}px`;
 
-		// The sash is centered on the boundary, between the chat's scrollbar and the side pane.
+		// The sash is centered on the boundary; the area around it reaches over the chat's scrollbar and into the side pane.
 		const sashSize = clamp(this.configurationService.getValue<number>(SASH_SIZE_SETTING) ?? 4, 4, 20);
-		const reach = sashSize / 2;
+		const reach = sashSize / 2 + LayoutEdgeTabs.SASH_HOVER_MARGIN;
 		// The pointer stops at the edges of a maximized window.
 		const sashLeft = x - reach - origin.left <= LayoutEdgeTabs.WINDOW_EDGE_SNAP ? origin.left : x - reach;
 		const sashRight = origin.right - (x + reach) <= LayoutEdgeTabs.WINDOW_EDGE_SNAP ? origin.right : x + reach;
