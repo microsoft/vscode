@@ -2802,10 +2802,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const currentElement = item.currentElement;
 		if (dom.findParentWithClass(item.rowContainer, 'monaco-tree-sticky-row') && isRequestVM(currentElement)) {
 			this.listWidget.reveal(currentElement, 0);
-			const realTemplate = this.listWidget.getTemplateDataForRequestId(currentElement.id);
-			if (realTemplate) {
-				this.clickedRequest(realTemplate);
-			}
 			return;
 		}
 		this.clickedRequest(item);
