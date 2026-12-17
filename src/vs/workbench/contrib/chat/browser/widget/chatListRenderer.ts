@@ -3621,7 +3621,12 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private getRequestMarkdown(element: IChatRequestViewModel, explicitFileOrImageVariables = element.variables.filter(isExplicitFileOrImageVariableEntry), inlineAttachmentParts?: ReadonlySet<number>): MarkdownString | undefined {
 		const markdown = isChatFollowup(element.message)
 			? new MarkdownString(element.message.message)
-			: this.markdownDecorationsRenderer.convertParsedRequestToMarkdown(element.sessionResource, linkSessionMentions(this.getRenderedRequestMessage(element.message, element.variables), this._sessionLinkDetector), inlineAttachmentParts);
+			: this.markdownDecorationsRenderer.convertParsedRequestToMarkdown(
+				element.sessionResource,
+				linkSessionMentions(this.getRenderedRequestMessage(element.message, element.variables), this._sessionLinkDetector),
+				inlineAttachmentParts,
+				element.attachedContext ?? element.variables,
+			);
 		const attachmentSummary = !element.messageText.trim() && !explicitFileOrImageVariables.length
 			? getExplicitFileOrImageAttachmentSummary(element.variables)
 			: undefined;
