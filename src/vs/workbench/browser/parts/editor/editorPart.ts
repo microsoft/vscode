@@ -1368,7 +1368,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		const openPartAtPosition = (position: Position) => {
 			if (!this.layoutService.isVisible(Parts.PANEL_PART) && position === this.layoutService.getPanelPosition()) {
 				this.layoutService.setPartHidden(false, Parts.PANEL_PART);
-			} else if (!this.layoutService.isVisible(Parts.AUXILIARYBAR_PART) && position === (this.layoutService.getSideBarPosition() === Position.RIGHT ? Position.LEFT : Position.RIGHT)) {
+			} else if (!this.layoutService.isVisible(Parts.AUXILIARYBAR_PART) && position === this.layoutService.getAuxiliaryBarPosition()) {
 				this.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
 			}
 		};

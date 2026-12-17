@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { COMPACT_FLOATING_PANEL_MARGIN, COMPACT_FLOATING_PANEL_OUTER_MARGIN, FLOATING_PANEL_INNER_MARGIN, FLOATING_PANEL_MARGIN, getFloatingEditorVerticalMargins, getFloatingOuterEdgeOwners, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPanelMargin, getFloatingPanelOuterMargin, getFloatingSidebarSiblingToEditorStatus, isFloatingTopEdgeExposed, type PanelAlignment, Parts, Position } from '../../browser/layoutService.js';
+import { COMPACT_FLOATING_PANEL_MARGIN, COMPACT_FLOATING_PANEL_OUTER_MARGIN, FLOATING_PANEL_INNER_MARGIN, FLOATING_PANEL_MARGIN, getFloatingEditorVerticalMargins, getFloatingOuterEdgeOwners, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPanelMargin, getFloatingPanelOuterMargin, getFloatingSidebarSiblingToEditorStatus, isFloatingTopEdgeExposed, isHorizontalBarNextToEditor, resolveAuxiliaryBarPosition, type PanelAlignment, Parts, Position } from '../../browser/layoutService.js';
 import { TestLayoutService } from '../../../../test/browser/workbenchTestServices.js';
 
 suite('LayoutService - isFloatingTopEdgeExposed', () => {
@@ -76,6 +76,7 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 		floatingPanelsEnabled = true;
 		modernUICompact = false;
 		sideBarPosition = Position.LEFT;
+		auxiliaryBarPosition: Position | undefined;
 		panelPosition = Position.BOTTOM;
 		visibleParts = new Set<Parts>();
 		chatPartPosition: Position.LEFT | Position.RIGHT | undefined;
@@ -83,6 +84,7 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 		override isFloatingPanelsEnabled(): boolean { return this.floatingPanelsEnabled; }
 		override isModernUICompact(): boolean { return this.modernUICompact; }
 		override getSideBarPosition(): Position { return this.sideBarPosition; }
+		override getAuxiliaryBarPosition(): Position { return this.auxiliaryBarPosition ?? super.getAuxiliaryBarPosition(); }
 		override getChatPartPosition(): Position.LEFT | Position.RIGHT { return this.chatPartPosition ?? super.getChatPartPosition(); }
 		override getPanelPosition(): Position { return this.panelPosition; }
 		override isVisible(part: Parts): boolean { return this.visibleParts.has(part); }
@@ -140,6 +142,13 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 			chatPartOnly: owners(s => { s.visibleParts = new Set([Parts.CHAT_PART, Parts.EDITOR_PART]); }),
 			chatPartOnlySideBarRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.visibleParts = new Set([Parts.CHAT_PART, Parts.EDITOR_PART]); }),
 			chatPartInsideVerticalPanel: owners(s => { s.panelPosition = Position.LEFT; s.visibleParts = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.EDITOR_PART]); }),
+
+			// Both side bars on the left: the activity bar still owns the left edge, and the editor owns the right.
+			bothSideBarsLeft: owners(s => { s.auxiliaryBarPosition = Position.LEFT; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART]); }),
+			// Both on the right: the editor owns the left edge and the activity bar the right edge.
+			bothSideBarsRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.auxiliaryBarPosition = Position.RIGHT; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART]); }),
+			// A secondary side bar alone on the left still spans the window when every other card is hidden.
+			secondarySideBarOnlyOnLeft: owners(s => { s.auxiliaryBarPosition = Position.LEFT; s.visibleParts = new Set([Parts.AUXILIARYBAR_PART]); }),
 		};
 
 		assert.deepStrictEqual(actual, {
@@ -159,6 +168,9 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 			chatPartOnly: { left: Parts.CHAT_PART, right: Parts.EDITOR_PART },
 			chatPartOnlySideBarRight: { left: Parts.EDITOR_PART, right: Parts.CHAT_PART },
 			chatPartInsideVerticalPanel: { left: Parts.PANEL_PART, right: Parts.EDITOR_PART },
+			bothSideBarsLeft: { left: Parts.ACTIVITYBAR_PART, right: Parts.EDITOR_PART },
+			bothSideBarsRight: { left: Parts.EDITOR_PART, right: Parts.ACTIVITYBAR_PART },
+			secondarySideBarOnlyOnLeft: { left: Parts.AUXILIARYBAR_PART, right: Parts.AUXILIARYBAR_PART },
 		});
 	});
 });
@@ -240,9 +252,11 @@ suite('LayoutService - getFloatingSidebarSiblingToEditorStatus', () => {
 
 	class SiblingStatusLayoutService extends TestLayoutService {
 		sideBarPosition = Position.LEFT;
+		auxiliaryBarPosition: Position | undefined;
 		panelAlignment: PanelAlignment = 'center';
 
 		override getSideBarPosition(): Position { return this.sideBarPosition; }
+		override getAuxiliaryBarPosition(): Position { return this.auxiliaryBarPosition ?? super.getAuxiliaryBarPosition(); }
 		override getPanelAlignment(): PanelAlignment { return this.panelAlignment; }
 	}
 
@@ -268,6 +282,12 @@ suite('LayoutService - getFloatingSidebarSiblingToEditorStatus', () => {
 			rightAlignSidebarLeft: siblingStatus(s => { s.sideBarPosition = Position.LEFT; s.panelAlignment = 'right'; }),
 			// right alignment, sidebar on RIGHT: sidebar IS sibling, aux bar is NOT
 			rightAlignSidebarRight: siblingStatus(s => { s.sideBarPosition = Position.RIGHT; s.panelAlignment = 'right'; }),
+			// Both bars on the left share a side, so they share a sibling flag too.
+			bothLeftCenter: siblingStatus(s => { s.auxiliaryBarPosition = Position.LEFT; s.panelAlignment = 'center'; }),
+			bothLeftJustify: siblingStatus(s => { s.auxiliaryBarPosition = Position.LEFT; s.panelAlignment = 'justify'; }),
+			bothLeftAlignLeft: siblingStatus(s => { s.auxiliaryBarPosition = Position.LEFT; s.panelAlignment = 'left'; }),
+			bothLeftAlignRight: siblingStatus(s => { s.auxiliaryBarPosition = Position.LEFT; s.panelAlignment = 'right'; }),
+			bothRightAlignRight: siblingStatus(s => { s.sideBarPosition = Position.RIGHT; s.auxiliaryBarPosition = Position.RIGHT; s.panelAlignment = 'right'; }),
 		};
 
 		assert.deepStrictEqual(actual, {
@@ -279,6 +299,50 @@ suite('LayoutService - getFloatingSidebarSiblingToEditorStatus', () => {
 			leftAlignSidebarRight: { sideBar: false, auxBar: true },
 			rightAlignSidebarLeft: { sideBar: false, auxBar: true },
 			rightAlignSidebarRight: { sideBar: true, auxBar: false },
+			bothLeftCenter: { sideBar: false, auxBar: false },
+			bothLeftJustify: { sideBar: true, auxBar: true },
+			bothLeftAlignLeft: { sideBar: true, auxBar: true },
+			bothLeftAlignRight: { sideBar: false, auxBar: false },
+			bothRightAlignRight: { sideBar: true, auxBar: true },
+		});
+	});
+});
+
+suite('LayoutService - secondary side bar position', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('opposite stays across from the primary side bar, and left or right pins it', () => {
+		assert.deepStrictEqual({
+			unset: resolveAuxiliaryBarPosition(Position.LEFT, undefined),
+			opposite: resolveAuxiliaryBarPosition(Position.RIGHT, 'opposite'),
+			left: resolveAuxiliaryBarPosition(Position.RIGHT, 'left'),
+			right: resolveAuxiliaryBarPosition(Position.LEFT, 'right'),
+			unknown: resolveAuxiliaryBarPosition(Position.LEFT, 'beside'),
+		}, {
+			unset: Position.RIGHT,
+			opposite: Position.LEFT,
+			left: Position.LEFT,
+			right: Position.RIGHT,
+			unknown: Position.RIGHT,
+		});
+	});
+
+	test('a horizontal bar is beside the editor only for justify and for its own alignment side', () => {
+		assert.deepStrictEqual({
+			center: isHorizontalBarNextToEditor(true, 'center'),
+			justify: isHorizontalBarNextToEditor(false, 'justify'),
+			leftOnLeft: isHorizontalBarNextToEditor(true, 'left'),
+			leftOnRight: isHorizontalBarNextToEditor(false, 'left'),
+			rightOnLeft: isHorizontalBarNextToEditor(true, 'right'),
+			rightOnRight: isHorizontalBarNextToEditor(false, 'right'),
+		}, {
+			center: false,
+			justify: true,
+			leftOnLeft: true,
+			leftOnRight: false,
+			rightOnLeft: false,
+			rightOnRight: true,
 		});
 	});
 });

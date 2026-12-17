@@ -145,7 +145,11 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'),
+				ContextKeyExpr.or(
+					ContextKeyExpr.equals(`config.${LayoutSettings.SECONDARY_SIDE_BAR_LOCATION}`, 'left'),
+					ContextKeyExpr.and(
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.SECONDARY_SIDE_BAR_LOCATION}`, 'right'),
+						ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'))),
 				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 0
@@ -165,7 +169,11 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'),
+				ContextKeyExpr.or(
+					ContextKeyExpr.equals(`config.${LayoutSettings.SECONDARY_SIDE_BAR_LOCATION}`, 'right'),
+					ContextKeyExpr.and(
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.SECONDARY_SIDE_BAR_LOCATION}`, 'left'),
+						ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'))),
 				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 2

@@ -96,6 +96,8 @@ suite('Workbench layout sash endpoints', () => {
 		Object.assign(layout, {
 			workbenchGrid: grid, titleBarPartView, bannerPartView, activityBarPartView, sideBarPartView,
 			editorPartView, panelPartView, auxiliaryBarPartView, statusBarPartView, chatPartView, chatPartHidden: false,
+			// Unset location keeps the secondary side bar opposite the primary, matching the grid above.
+			configurationService: { getValue: () => undefined },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: number | string }) => values.get(key.name) ?? key.defaultValue,
 				setRuntimeValue: (key: { name: string }, value: number | string) => values.set(key.name, value),

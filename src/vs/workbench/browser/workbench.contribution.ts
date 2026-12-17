@@ -636,8 +636,21 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'type': 'string',
 				'enum': ['left', 'right'],
 				'default': 'left',
-				'description': localize('sideBarLocation', "Controls the location of the primary side bar and activity bar. They can either show on the left or right of the workbench. The secondary side bar will show on the opposite side of the workbench."),
+				'description': localize('sideBarLocation', "Controls the location of the primary side bar and activity bar. They can either show on the left or right of the workbench."),
 				agentsWindow: { default: 'left', readOnly: true },
+				layoutOverridable: true
+			},
+			'workbench.secondarySideBar.location': {
+				'type': 'string',
+				'enum': ['opposite', 'left', 'right'],
+				'default': 'opposite',
+				'enumDescriptions': [
+					localize('workbench.secondarySideBar.location.opposite', "Show the secondary side bar on the opposite side from the primary side bar."),
+					localize('workbench.secondarySideBar.location.left', "Show the secondary side bar on the left, beside the primary side bar when that is also on the left."),
+					localize('workbench.secondarySideBar.location.right', "Show the secondary side bar on the right, beside the primary side bar when that is also on the right.")
+				],
+				'markdownDescription': localize('secondarySideBarLocation', "Controls which side the secondary side bar is on. {0} keeps it across from the primary side bar. {1} or {2} pins it to that side, so both side bars can sit side by side. The activity bar stays with the primary side bar, and the secondary side bar sits on the editor side of it. The bottom panel is unchanged: set its alignment to {3} to span the full window width.", '`opposite`', '`left`', '`right`', '`justify`'),
+				agentsWindow: { default: 'opposite', readOnly: true },
 				layoutOverridable: true
 			},
 			'workbench.panel.showLabels': {
