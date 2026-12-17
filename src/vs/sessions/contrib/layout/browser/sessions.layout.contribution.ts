@@ -110,7 +110,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 			default: false,
 			scope: ConfigurationScope.WINDOW,
 			tags: ['experimental'],
-			markdownDescription: localize('layoutEdgeTabs.description', "Controls whether the desktop Agents window shows tabs on the boundaries of the chat that hide and show the Sessions list and the side panel, and swap the widths of the chat and the side panel. The same actions are available as commands. Use {0} to choose where the tabs sit.", '`#sessions.layoutEdgeTabs.position#`'),
+			markdownDescription: localize('layoutEdgeTabs.description', "Controls whether the desktop Agents window shows tabs on the boundaries of the chat that hide and show the Sessions list and the side panel, and swap the widths of the chat and the side panel. A tab shows while the pointer rests near its boundary, after the delay of {1}. The same actions are available as commands. Use {0} to choose where the tabs sit.", '`#sessions.layoutEdgeTabs.position#`', '`#workbench.sash.hoverDelay#`'),
 		},
 		[SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING]: {
 			type: 'string',

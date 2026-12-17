@@ -12,6 +12,7 @@ import { toDisposable } from '../../../base/common/lifecycle.js';
 import { constObservable } from '../../../base/common/observable.js';
 import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { IMenuService } from '../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -261,6 +262,65 @@ suite('Sessions - Layout edge tabs', () => {
 			unregistered: '310px',
 		});
 	});
+
+	test('shows a tab only while the pointer rests near it or anywhere along its boundary', async () => {
+		const { tabs, parts, leftTab, rightTab } = createTabs();
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const movePointer = (x: number, y: number) => {
+			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerType: 'mouse', bubbles: true }));
+			return shown();
+		};
+
+		// The tabs span 273px to 287px on the Sessions list boundary and 693px to 707px on the side pane boundary.
+		const steps = {
+			inTheChat: movePointer(500, 300),
+			nearTheTopOfTheSessionsListBoundary: movePointer(290, 60),
+			onTheSidePaneTab: movePointer(700, 300),
+			pastTheRevealMargin: movePointer(716, 300),
+			backNearTheSidePaneBoundary: movePointer(714, 580),
+			boundaryMovedAwayFromThePointer: (() => {
+				// Such as after Widen Chat moved the boundary to its other stop.
+				parts.get(Parts.SESSIONS_PART)!.style.cssText = 'position: absolute; left: 280px; top: 40px; width: 570px; height: 560px;';
+				parts.get(Parts.EDITOR_PART)!.style.cssText = 'position: absolute; left: 850px; top: 40px; width: 150px; height: 560px;';
+				tabs.layout();
+				return shown();
+			})(),
+			outsideTheWindow: (() => {
+				const nearTheMovedBoundary = movePointer(850, 300);
+				mainWindow.document.documentElement.dispatchEvent(new MouseEvent('mouseleave'));
+				return `${nearTheMovedBoundary}, then ${shown()}`;
+			})(),
+		};
+
+		assert.deepStrictEqual(steps, {
+			inTheChat: 'none',
+			nearTheTopOfTheSessionsListBoundary: 'left',
+			onTheSidePaneTab: 'right',
+			pastTheRevealMargin: 'none',
+			backNearTheSidePaneBoundary: 'right',
+			boundaryMovedAwayFromThePointer: 'none',
+			outsideTheWindow: 'right, then none',
+		});
+	});
+
+	test('shows a tab after the hover delay of the sashes, or right away when a touch presses near it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { configurationService, leftTab, rightTab } = createTabs();
+		await configurationService.setUserConfiguration('workbench.sash.hoverDelay', 300);
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const point = (type: string, pointerType: string, x: number) => mainWindow.document.body.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 300, pointerType, bubbles: true }));
+
+		point('pointermove', 'mouse', 280);
+		const atFirst = shown();
+		await timeout(200);
+		const before = shown();
+		// Moving along the boundary keeps the delay running.
+		point('pointermove', 'mouse', 284);
+		await timeout(100);
+		const after = shown();
+		point('pointerdown', 'touch', 700);
+
+		assert.deepStrictEqual({ atFirst, before, after, touch: shown() }, { atFirst: 'none', before: 'none', after: 'left', touch: 'right' });
+	}));
 
 	test('runs the layout command of each segment', async () => {
 		const { tabs, state, calls, rightTab } = createTabs();

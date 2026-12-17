@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/layoutEdgeTabs.css';
-import { $, append, DisposableResizeObserver, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
+import { $, addDisposableListener, append, DisposableResizeObserver, EventType, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
 import { ActionsOrientation } from '../../base/browser/ui/actionbar/actionbar.js';
 import { createInstantHoverDelegate } from '../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { IAction, toAction } from '../../base/common/actions.js';
+import { disposableTimeout } from '../../base/common/async.js';
 import { Codicon } from '../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { clamp } from '../../base/common/numbers.js';
@@ -163,6 +164,15 @@ interface IVerticalExtent {
 	readonly bottom: number;
 }
 
+/** Where the pointer reveals a tab, in client coordinates. */
+interface IRevealZone extends IVerticalExtent {
+	readonly left: number;
+	readonly right: number;
+}
+
+/** The delay of the hover feedback of the sashes, after which a tab shows together with its sash's hover color. */
+const SASH_HOVER_DELAY_SETTING = 'workbench.sash.hoverDelay';
+
 /** Space between a tab and a control that it keeps clear of. */
 const KEEP_CLEAR_GAP = 8;
 
@@ -195,7 +205,8 @@ function keepClear(top: number, height: number, left: number, right: number, ext
  * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
  * pane, move the boundary of the side pane between its stops, and restore a maximized side pane. They are pointer
  * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
- * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher.
+ * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher. A tab shows
+ * only while the pointer rests near it or its boundary, so that it does not cover the content beside the boundary.
  */
 export class LayoutEdgeTabs extends Disposable {
 
@@ -203,6 +214,8 @@ export class LayoutEdgeTabs extends Disposable {
 	static readonly TOP_INSET = 48;
 	/** Distance of tabs at the bottom from the bottom of their boundary, beside the chat input. */
 	static readonly BOTTOM_INSET = 24;
+	/** How far beside a tab the pointer reveals it, along its whole boundary, which takes in the sash. */
+	static readonly REVEAL_MARGIN = 8;
 
 	private readonly element: HTMLElement;
 	private readonly leftTab: HTMLElement;
@@ -211,6 +224,12 @@ export class LayoutEdgeTabs extends Disposable {
 	private readonly rightToolBar: WorkbenchToolBar;
 	private readonly scheduledLayout = this._register(new MutableDisposable());
 	private readonly keptClearObservations = this._register(new DisposableMap<HTMLElement>());
+	private readonly revealZones = new Map<HTMLElement, IRevealZone>();
+	private readonly scheduledReveal = this._register(new MutableDisposable());
+	/** The last position of the pointer in the window, in client coordinates, or undefined while it is outside. */
+	private pointer: { readonly x: number; readonly y: number } | undefined;
+	/** The tab whose reveal zone the pointer is in. */
+	private tabNearPointer: HTMLElement | undefined;
 	private renderedTabs: string | undefined;
 
 	constructor(
@@ -289,12 +308,29 @@ export class LayoutEdgeTabs extends Disposable {
 			scheduleLayout();
 		}));
 
+		// The pointer reveals a tab near it, so the window's pointer reaches the tabs before any handler can consume it.
+		const targetWindow = getWindow(container);
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_MOVE, (e: PointerEvent) => this.trackPointer({ x: e.clientX, y: e.clientY }, false), true));
+		// Touch and pens cannot hover, so pressing near a boundary reveals its tab right away.
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer({ x: e.clientX, y: e.clientY }, e.pointerType !== 'mouse'), true));
+		this._register(addDisposableListener(targetWindow.document.documentElement, EventType.MOUSE_LEAVE, () => this.trackPointer(undefined, false)));
+
 		this.layout();
 	}
 
 	/** Shows the tabs for the current layout and places them on the boundaries of the chat. */
 	layout(): void {
 		this.scheduledLayout.clear();
+		this.revealZones.clear();
+		try {
+			this.layoutTabs();
+		} finally {
+			// A tab that moved away from the pointer, such as after one of its segments moved its boundary, hides.
+			this.updateRevealedTab(false);
+		}
+	}
+
+	private layoutTabs(): void {
 		const tabs = this.getTabs();
 		// A maximized side pane covers the chat, so its tab sits at its own left edge.
 		const anchor = tabs && this.getPartRect(tabs.left ? Parts.SESSIONS_PART : Parts.EDITOR_PART);
@@ -414,6 +450,47 @@ export class LayoutEdgeTabs extends Disposable {
 		top = keepClear(top, height, left, left + width, extent, keptClear);
 		tab.style.left = `${Math.round(left - origin.left)}px`;
 		tab.style.top = `${Math.round(top - origin.top)}px`;
+		this.revealZones.set(tab, { left: left - LayoutEdgeTabs.REVEAL_MARGIN, right: left + width + LayoutEdgeTabs.REVEAL_MARGIN, top: extent.top, bottom: extent.bottom });
+	}
+
+	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, revealImmediately: boolean): void {
+		this.pointer = pointer;
+		this.updateRevealedTab(revealImmediately);
+	}
+
+	/**
+	 * Reveals the tab whose zone the pointer is in, after the delay of the sashes' hover feedback unless
+	 * `revealImmediately`, and hides the other one.
+	 */
+	private updateRevealedTab(revealImmediately: boolean): void {
+		const pointer = this.pointer;
+		let near: HTMLElement | undefined;
+		for (const [tab, zone] of this.revealZones) {
+			if (pointer && pointer.x >= zone.left && pointer.x <= zone.right && pointer.y >= zone.top && pointer.y <= zone.bottom) {
+				near = tab;
+				break;
+			}
+		}
+		for (const tab of [this.leftTab, this.rightTab]) {
+			if (tab !== near) {
+				tab.classList.remove('revealed');
+			}
+		}
+		if (near === this.tabNearPointer && !revealImmediately) {
+			return;
+		}
+		this.tabNearPointer = near;
+		this.scheduledReveal.clear();
+		if (!near || near.classList.contains('revealed')) {
+			return;
+		}
+		const tab = near;
+		const delay = revealImmediately ? 0 : this.configurationService.getValue<number>(SASH_HOVER_DELAY_SETTING) ?? 0;
+		if (delay > 0) {
+			this.scheduledReveal.value = disposableTimeout(() => tab.classList.add('revealed'), delay);
+		} else {
+			tab.classList.add('revealed');
+		}
 	}
 
 	private async run(action: LayoutEdgeTabAction): Promise<void> {
