@@ -10,6 +10,8 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { getByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
+import { ModelSourceAuthRequiredReason, ModelSourceStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createModelRouterModelMeta } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { PolicyState, SessionModelInfo, MODEL_IS_HIDDEN_META_KEY } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -17,7 +19,10 @@ import { withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, with
 import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { withModelHiddenMeta, withModelResponsesCapabilityMeta } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
-import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
+import { MODEL_GATEWAY_VENDOR } from '../../../common/modelGateway.js';
+import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
+import { hasVisibleByokModelsTargetingSessionType } from '../../../browser/agentSessions/sessionTypeAvailability.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
 import { AgentHostModelRouterStatusService, getModelRouterModelSourceId } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 
@@ -948,6 +953,35 @@ suite('AgentHostLanguageModelProvider', () => {
 			{ identifier: 'claude:@provider=copilot:claude-opus-4.6', name: 'Claude Opus 4.6', group: { id: 'copilot' } },
 			{ identifier: 'claude:@provider=anthropic:claude-opus-4.6', name: 'Claude Opus 4.6', group: { id: 'anthropic' } },
 		]);
+	});
+
+	test('gateway groups use the source name and show sign-in guidance after rejection', async () => {
+		const provider = createProvider();
+		const id = getByokModelSourceId('copilotcli', { vendor: MODEL_GATEWAY_VENDOR, group: 'example' });
+		const models = [{ ...makeModel('gateway/model'), modelSourceId: id }];
+		const source = { id, provider: 'copilotcli', displayName: 'Enterprise' };
+		provider.updateModels(models, [{ ...source, state: { kind: ModelSourceStatus.Ready } }]);
+		const [ready] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		const label = languageModelSourcePresentationRegistry.get(ready.metadata.vendor, ready.metadata.modelGroup!.sourceId!)?.label;
+		provider.updateModels(models, [{ ...source, state: { kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Rejected } }]);
+		const [rejected] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		provider.updateModels([]);
+		assert.deepStrictEqual([label, ready.metadata.warningText, rejected.metadata.warningText?.gateway, languageModelSourcePresentationRegistry.get(ready.metadata.vendor, id)], [
+			'Enterprise', undefined, 'Run Chat: Manage Model Gateways to sign in again.', undefined,
+		]);
+	});
+
+	test('a visible gateway model needs no extension model alias to satisfy signed-out chat', async () => {
+		const provider = createProvider();
+		const modelSourceId = getByokModelSourceId('copilotcli', { vendor: MODEL_GATEWAY_VENDOR, group: 'gateway' });
+		provider.updateModels([{ ...makeModel('gateway/model'), modelSourceId }]);
+		const [model] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		const visible = (hidden: boolean) => hasVisibleByokModelsTargetingSessionType(upcastPartial<ILanguageModelsService>({
+			getLanguageModelIds: () => [model.identifier],
+			lookupLanguageModel: id => id === model.identifier ? model.metadata : undefined,
+			isModelHidden: () => hidden,
+		}), 'agent-host-copilotcli');
+		assert.deepStrictEqual([visible(false), visible(true)], [true, false]);
 	});
 
 	test('carries the BYOK model identifier from _meta so the Manage Models toggle can be honoured', async () => {
