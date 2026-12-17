@@ -86,12 +86,12 @@ export interface ILayoutEdgeTabs {
 
 /**
  * The tabs on the boundaries of the chat, whose segments move a boundary in the direction of their chevron. The
- * boundary of the Sessions list hides or shows it. The boundary of the side pane has three stops: the left one, where
- * the side pane is wide, the right one, where it is narrow, and the right edge of the window, where it is closed. Its
- * tab offers the two stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to
- * the last one. While the side pane shows no editor content or the two widths do not fit, the boundary can only move
- * to the edge, and back from it: a closed side pane that would reopen that way only opens. The title of the side
- * pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
+ * boundary of the Sessions list hides or shows it. The boundary of the side pane has three stops: the editor stop on
+ * the left, where the side pane is wide enough for editor content, the panel stop on the right, where it is as narrow
+ * as its Details or editor content allow, and the right edge of the window, where it is closed. Its tab offers the two
+ * stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to the last one. Only
+ * where the window is too narrow for both stops can the boundary just move to the edge, and back from it. The title
+ * of the side pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
 	const close = (double: boolean): ILayoutEdgeTabSegment => ({ action: LayoutEdgeTabAction.CloseSidePanel, double, linked: state.sessionsListHiddenForSidePane });
