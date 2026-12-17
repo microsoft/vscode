@@ -393,6 +393,8 @@ export interface IChatInputPartOptions {
 	 * When true, the secondary toolbar (permissions picker) is hidden.
 	 */
 	isSessionsWindow?: boolean;
+	/** The incoming chat has not yet supplied its saved model selection. */
+	isSessionLoading?: IObservable<boolean>;
 	/**
 	 * Whether it shows its session's working set: as set, also while {@link isSessionsWindow} is set; unset, where it renders
 	 * the working set ({@link renderWorkingSet}) outside a sessions window's chat. Never in the Agents window.
@@ -920,8 +922,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._inlineAttachments?.project()?.text ?? this._inputEditor.getValue();
 	}
 
-	setHistoryKey(historyKey: string | undefined): void {
-		this.history.setHistoryKey(historyKey);
+	setHistoryKey(historyKey: string | undefined, additionalHistoryKey?: string): void {
+		this.history.setHistoryKey(historyKey, additionalHistoryKey);
 	}
 
 	readonly dnd: ChatDragAndDrop;
@@ -1807,6 +1809,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	private _createModelPickerDelegate(): IModelPickerDelegate {
 		return {
+			isSessionLoading: this.options.isSessionLoading,
 			currentModel: this._currentLanguageModel,
 			setModel: (model: ILanguageModelChatMetadataAndIdentifier) => {
 				const previousModelIdentifier = this._currentLanguageModel.get()?.identifier;
@@ -3056,6 +3059,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._chatInputTodoListWidget.value?.hasTodos() ?? false;
 	}
 
+	/** Capture the input before it is cleared so a host can commit it to history after accepting the send. */
+	prepareHistoryEntry(): () => void {
+		return this.history.prepareAppend(this._getFilteredEntry(this.getCurrentInputState()));
+	}
+
 	/**
 	 * Reset the input and update history.
 	 * @param userQuery If provided, this will be added to the history. Followups and programmatic queries should not be passed.
@@ -3994,7 +4002,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.chatInputOverlay = dom.$('.chat-input-overlay');
 		this.chatCustomizationMigrationNoticeContainer = elements.chatCustomizationMigrationNoticeContainer;
 		container.append(this.container);
-		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container);
+		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container, {
+			container: elements.inputContainer,
+			editor: elements.editorContainer,
+			focus: () => this.focus(),
+		});
 		this.container.append(this.chatInputOverlay);
 		this.container.classList.toggle('compact', this.options.renderStyle === 'compact');
 

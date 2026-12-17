@@ -12,7 +12,7 @@
 	"include": [
 		"src/**/*",
 		"../../src/vscode-dts/vscode.d.ts",
-		"../../src/vscode-dts/vscode.proposed.agentEditorComments.d.ts",
+		"../../src/vscode-dts/vscode.proposed.commentThreadsView.d.ts",
 		"../../src/vscode-dts/vscode.proposed.customEditorDiffs.d.ts",
 		"../../src/vscode-dts/vscode.proposed.customEditorInitialMode.d.ts",
 		"../../src/vscode-dts/vscode.proposed.customTextEditorNavigation.d.ts",

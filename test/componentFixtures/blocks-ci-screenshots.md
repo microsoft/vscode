@@ -124,7 +124,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/659e581a45960e0a2fd631e70025b7bcd52aca62381ef547e9dd7633d9471d30)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionAttachedContext/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/ff65a91a9efaf5b7388579153a46c0aabe6bd4244d1d402898e4ec72de1a5964)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/c60fa59bdc418682a11e569c65bbf13dc0435e8d899dba446de2cd5e696b6377)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionAutoModel/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/07dacc96d204f2f16001ed8bbfacd5a74386862cc85c7ea285d3b1c8bc9f765d)
@@ -142,7 +142,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/feceb62461ee0a460dcea8e6f52256d953b1fe74bd26934d206c0209282c1c87)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionPhoneAttachedContext/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/f635bba4ec647ebbd32208b0cee565eaa30076ae57c382a3eac655ad35457d42)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/04b5aa26f93b246106e92cbad7fe5faeaec64cb190b798993e6c41afd916990f)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionPhoneWelcomePhrase/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/4c1697c1ae1558258334cd6a6cd3f3ff783620183313e04d2131e9ece45354e4)

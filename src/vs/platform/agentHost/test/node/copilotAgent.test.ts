@@ -12544,6 +12544,67 @@ suite('CopilotAgent', () => {
 			}
 		});
 
+		for (const close of ['chat deletion', 'failed chat deletion', 'agent shutdown'] as const) {
+			test(`stops an isolated history read between pages on ${close}`, async () => {
+				const pageStarted = new DeferredPromise<void>();
+				const finishPage = new DeferredPromise<void>();
+				const cursors: (string | undefined)[] = [];
+				const session = AgentSession.uri('copilotcli', 'closing-isolated-history');
+				const sdkSessionId = AgentSession.id(session);
+				const { agent, clients, options, launches } = setup(undefined, [sdkSession(sdkSessionId, process.cwd())], [], undefined, {
+					onClientCreated: client => {
+						if (close === 'failed chat deletion') {
+							client.deleteSession = async () => { throw new Error('Local delete failed'); };
+						}
+						client.rpc.sessions.readPersistedEvents = async ({ cursor }) => {
+							cursors.push(cursor);
+							pageStarted.complete();
+							await finishPage.p;
+							return { events: [], cursor: 'next', hasMore: cursor === undefined, cursorStatus: 'ok' };
+						};
+					},
+				});
+				const chat = defaultChatUri(session);
+				const credentials = { getCredential: () => { assert.fail('History must not request a credential'); } };
+				const context = { ...exactChatContext(session, chat, session), credentials };
+				afterTest(() => disposeAgent(agent));
+
+				await agent.materializeChat(chat, context, undefined);
+				const read = assert.rejects(agent.chats.getMessages(chat, context), isCancellationError);
+				try {
+					await pageStarted.p;
+					let closed = false;
+					const teardown = close === 'agent shutdown' ? agent.shutdown() : agent.chats.disposeChat(chat, context);
+					const closing = (close === 'failed chat deletion' ? assert.rejects(teardown, /Local delete failed/) : teardown).then(() => { closed = true; });
+					await timeout(0);
+					const whilePageInFlight = { closed, stops: clients.map(client => client.stopCallCount) };
+					finishPage.complete();
+					await Promise.all([read, closing]);
+
+					assert.deepStrictEqual({
+						whilePageInFlight,
+						cursors,
+						stops: clients.map(client => client.stopCallCount),
+						modes: options.map(option => option.mode),
+						launches: launches.length,
+						deleted: clients.flatMap(client => client.deletedSessionIds),
+					}, {
+						whilePageInFlight: { closed: false, stops: [0] },
+						cursors: [undefined],
+						stops: close === 'agent shutdown' ? [1] : [1, 1],
+						modes: close === 'agent shutdown' ? ['empty'] : ['empty', 'empty'],
+						launches: 0,
+						deleted: close === 'chat deletion' ? [sdkSessionId] : [],
+					});
+					if (close === 'failed chat deletion') {
+						assert.deepStrictEqual(await agent.chats.getMessages(chat, context), []);
+					}
+				} finally {
+					finishPage.complete();
+				}
+			});
+		}
+
 		for (const failure of ['expired', 'repeated', 'rpc'] as const) {
 			test(`fails an isolated ${failure} history read explicitly and stops its storage client`, async () => {
 				let failed = false;
@@ -31336,6 +31397,46 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a send queued on a cold peer before its deletion runs first instead of deadlocking the deletion', async () => {
+			const client = new TestCopilotClient([]);
+			const agent = createTestAgent(disposables, { sessionDataService: disposables.add(new TestSessionDataService()), copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'dispose-during-cold-peer-send');
+			const chatUri = URI.parse(buildChatUri(session, 'peer-a'));
+			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
+			await agent.materializeChat(chatUri, session, JSON.stringify({ sdkSessionId: 'peer-sdk-id' }));
+			const sends: string[] = [];
+			(agent as unknown as ChatInternals)._createAgentSession = (launchPlan, _dir, _ac, identity) => {
+				const built = makeFakeChatSession(session, launchPlan.sessionId, undefined, launchPlan.shellManager);
+				(built.fake as { chatChannelUri?: URI }).chatChannelUri = identity?.chatChannelUri;
+				const send = built.fake.send.bind(built.fake);
+				built.fake.send = async (prompt, ...rest) => {
+					sends.push(prompt);
+					return send(prompt, ...rest);
+				};
+				return built.fake;
+			};
+			// A send to a peer without a runtime waits for the session's customization sync before it resumes the peer.
+			const activeClient = (agent as unknown as { _getOrCreateActiveClient(session: URI, directory: URI | undefined): { readonly pluginController: { retryFailedClientSyncIfNeeded(): Promise<void> } } })._getOrCreateActiveClient(session, undefined);
+			const syncStarted = new DeferredPromise<void>();
+			const syncing = new DeferredPromise<void>();
+			const sync = stub(activeClient.pluginController, 'retryFailedClientSyncIfNeeded').callsFake(async () => {
+				syncStarted.complete();
+				await syncing.p;
+			});
+			disposables.add(toDisposable(() => sync.restore()));
+
+			const send = agent.chats.sendMessage(chatUri, 'hello peer', undefined, undefined, undefined, undefined, exactChatContext(session, chatUri));
+			await syncStarted.p;
+			const dispose = agent.chats.disposeChat(chatUri, exactChatContext(session, chatUri));
+			await timeout(0);
+			syncing.complete();
+			await Promise.all([send, dispose]);
+
+			assert.deepStrictEqual({ sends, deleted: client.deletedSessionIds, live: hasLiveChat(agent, chatUri) }, { sends: ['hello peer'], deleted: ['peer-sdk-id'], live: false });
+		});
+
 		test('createChat returns the existing backing without inferring a chat role from the resource', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });
@@ -31551,6 +31652,75 @@ suite('CopilotAgent', () => {
 				sentPrompts: ['side', 'follow-up'],
 				turns: ['t1', 't2'],
 				providerData: { sdkSessionId: 'side-sdk-id' },
+				inheritedTurnId: 't1',
+			});
+		});
+
+		test('createChat fork with deferRuntime defers runtime initialization until first send', async () => {
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'side-deferred-fork');
+			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
+			const sourceTurn: Turn = {
+				id: 't1',
+				state: TurnState.Complete,
+				message: { text: 'source', origin: { kind: MessageKind.User } },
+				responseParts: [],
+				usage: undefined,
+			};
+			const sideTurn: Turn = {
+				id: 't2',
+				state: TurnState.Complete,
+				message: { text: 'side', origin: { kind: MessageKind.User } },
+				responseParts: [],
+				usage: undefined,
+			};
+			const source = makeFakeChatSession(session, 'source-sdk', async () => [sourceTurn]);
+			setDefaultSessionStub(agent, AgentSession.id(session), source.fake, defaultChatUri(session));
+			const internals = agent as unknown as ChatInternals;
+			internals._forkSdkChat = async () => ({ sessionId: 'side-deferred-sdk-id', inheritedTurnId: 't1' });
+			let createSessionCalls = 0;
+			let sideRecorder: IFakeChatRecorder | undefined;
+			internals._createAgentSession = (launchPlan, _directory, _activeClient, identity) => {
+				createSessionCalls++;
+				const side = makeFakeChatSession(session, launchPlan.sessionId, async () => (
+					sideRecorder && sideRecorder.sends.length > 0 ? [sourceTurn, sideTurn] : [sourceTurn]
+				), launchPlan.shellManager);
+				Object.assign(side.fake, { resourceUri: identity?.resource, workingDirectory: launchPlan.workingDirectory });
+				sideRecorder = side.rec;
+				return side.fake;
+			};
+
+			const chatUri = URI.parse(buildChatUri(session, 'peer-side-deferred'));
+			const result = await agent.chats.createChat(chatUri, exactChatContext(session, chatUri), {
+				fork: {
+					source: URI.parse(buildDefaultChatUri(session)),
+					turnId: 't1',
+					independentQueue: true,
+					deferRuntime: true,
+				},
+				workingDirectories: [URI.file('/workspace')],
+			});
+			const sessionsCreatedDuringCreate = createSessionCalls;
+
+			await agent.chats.sendMessage(chatUri, 'side', undefined, undefined, 't2', undefined, exactChatContext(session, chatUri));
+			const turns = await agent.chats.getMessages(chatUri, exactChatContext(session, chatUri));
+
+			assert.deepStrictEqual({
+				sessionsCreatedDuringCreate,
+				sessionsCreatedAfterSend: createSessionCalls,
+				sentPrompts: sideRecorder?.sends.map(send => send.prompt),
+				turns: turns.map(turn => turn.id),
+				providerData: result ? JSON.parse(result.providerData!) : undefined,
+				inheritedTurnId: result?.inheritedTurnId,
+			}, {
+				sessionsCreatedDuringCreate: 0,
+				sessionsCreatedAfterSend: 1,
+				sentPrompts: ['side'],
+				turns: ['t1', 't2'],
+				providerData: { sdkSessionId: 'side-deferred-sdk-id' },
 				inheritedTurnId: 't1',
 			});
 		});

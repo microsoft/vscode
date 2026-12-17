@@ -62,6 +62,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Policy-owned allow-lists constrain native Domain permissions without enabling sandboxing.
 	// Browser controls remain unchanged; runtime-native browser policy integration is deferred.
 	ChatAgentAllowedNetworkDomains: { status: 'partial' },
+	// Native Domain rules do not share the workbench filter's local-address deny equivalence;
+	// matching that class in the Copilot runtime requires SDK support.
 	ChatAgentDeniedNetworkDomains: { status: 'partial' },
 
 	// #endregion
