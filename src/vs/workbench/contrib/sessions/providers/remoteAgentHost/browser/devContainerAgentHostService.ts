@@ -727,8 +727,9 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 		const store = new DisposableStore();
 		const connectOnDemand = async () => {
 			this._skippedFolders.delete(key);
-			// Running containers are listed before this window had a session in their folder, so it may not trust the folder yet.
-			if (this._runningFolders.has(key) && !this._storedConnections.has(key) && !await this._workspaceTrustRequestService.requestResourcesTrust({
+			// Running containers are listed before this window had a session in their folder, so it may not trust the folder yet,
+			// and the folder's trust can be revoked after its sessions started.
+			if (!await this._workspaceTrustRequestService.requestResourcesTrust({
 				uri: workspaceUri,
 				message: localize('devContainerAgentHost.trustFolder', "An agent session will be able to read files, run commands, and make changes in this folder."),
 			})) {
