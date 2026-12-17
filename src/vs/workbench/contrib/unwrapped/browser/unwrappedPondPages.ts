@@ -147,9 +147,14 @@ export function unwrappedPondPages(history: IUnwrappedHistory, chapters: readonl
 				? count === 1 ? localize('unwrapped.pond.save', "1 save") : localize('unwrapped.pond.saves', "{0} saves", formatUnwrappedNumber(count))
 				: count === 1 ? localize('unwrapped.pond.turn', "1 chat turn") : localize('unwrapped.pond.turns', "{0} chat turns", formatUnwrappedNumber(count));
 			const year12 = months(daily, year, last, describe);
-			const note = saves
-				? localize('unwrapped.pond.year.noteSaves', "Each moon is a month, as full as the days you saved something.")
-				: localize('unwrapped.pond.year.note', "Each moon is a month, as full as the days you showed up.");
+			// Someone who started partway through the year sees why the first moons are dark.
+			const first = year12.months.findIndex(month => month.fullness > 0);
+			const started = first >= 3 ? new Date(year, first, 1).toLocaleDateString(undefined, { month: 'long' }) : undefined;
+			const note = started
+				? localize('unwrapped.pond.year.noteStarted', "Each moon is a month. Yours began to fill in {0}.", started)
+				: saves
+					? localize('unwrapped.pond.year.noteSaves', "Each moon is a month, as full as the days you saved something.")
+					: localize('unwrapped.pond.year.note', "Each moon is a month, as full as the days you showed up.");
 			pages.push({
 				id: 'year', label: chapter.label, title: chapter.title,
 				value: chapter.value, amount: chapter.amount, format: chapter.format, caption: chapter.caption,
@@ -253,8 +258,12 @@ function chapterPage(chapter: IUnwrappedChapter, history: IUnwrappedHistory): IU
 				text: text(note),
 			};
 		}
-		case 'longest':
-			return { ...base, scene: pondHourglassScene(), text: text() };
+		case 'longest': {
+			// A few minutes is not a marathon, so short runs get a title that fits.
+			const short = (snapshot.longestTurnMs ?? 0) < 10 * 60_000;
+			const title = short ? localize('unwrapped.pond.longest.short', "Short and sweet.") : chapter.title;
+			return { ...base, title, scene: pondHourglassScene(), text: text().replace(chapter.title, title) };
+		}
 		case 'models': {
 			const total = snapshot.models.reduce((sum, model) => sum + model.count, 0) || 1;
 			return {
@@ -287,7 +296,7 @@ function chapterPage(chapter: IUnwrappedChapter, history: IUnwrappedHistory): IU
 					{ label: localize('unwrapped.pond.commits.added', "{0} lines added", formatUnwrappedCompact(added)), tone: PondTone.green },
 					{ label: localize('unwrapped.pond.commits.removed', "{0} removed", formatUnwrappedCompact(removed)), tone: PondTone.red },
 				],
-				scene: pondTreeScene(added + removed ? removed / (added + removed) : 0),
+				scene: pondTreeScene(added + removed ? removed / (added + removed) : 0, git?.commits ?? 0),
 				text: text(),
 			};
 		}

@@ -632,7 +632,7 @@ export function unwrappedChapters(snapshot: IUnwrappedSnapshot, github?: IUnwrap
 			id: 'rhythm', label: localize('unwrapped.chapter.rhythm', "Your Rhythm"),
 			title: rhythmTitle(peak),
 			value: formatHour(peak),
-			caption: snapshot.peakParallelSessions === undefined
+			caption: snapshot.peakParallelSessions === undefined || snapshot.peakParallelSessions <= 1
 				? localize('unwrapped.rhythm.caption', "local hour when the most turns started")
 				: localize('unwrapped.rhythm.captionParallel', "local hour when the most turns started · up to {0} sessions active at once", n(snapshot.peakParallelSessions)),
 			hours: snapshot.hours,

@@ -438,8 +438,10 @@ export interface IPondLantern {
 /** Lanterns over the water, one per model, as big as its share of your turns. Your favorite burns brightest. */
 export function pondLanternsScene(lanterns: readonly IPondLantern[]): IPondScene {
 	const shown = lanterns.slice(0, 4);
+	// Everyone else's models float farther off, small and unlabeled, so the count on the page shows.
+	const others = lanterns.slice(4, 16);
 	const max = Math.max(0.0001, ...shown.map(item => item.share));
-	const slots = [{ x: 0.36, y: 0.42 }, { x: 0.74, y: 0.2 }, { x: 0.18, y: 0.78 }, { x: 0.66, y: 0.7 }];
+	const slots = [{ x: 0.3, y: 0.3 }, { x: 0.74, y: 0.12 }, { x: 0.26, y: 0.84 }, { x: 0.72, y: 0.66 }];
 	const geometry = (frame: IPondFrame, i: number) => {
 		const { u, time, reduced } = frame;
 		const art = frame.layout.art;
@@ -456,6 +458,15 @@ export function pondLanternsScene(lanterns: readonly IPondLantern[]): IPondScene
 		paint(frame) {
 			const { pixels, u, reduced } = frame;
 			frame.stars(30, 71);
+			const art = frame.layout.art;
+			others.forEach((_, i) => {
+				const appear = reduced ? 1 : pondEaseOut((frame.t - 0.9 - i * 0.06) / 0.6);
+				const x = art.x + (0.08 + 0.84 * pondHash(i, 1, 79)) * art.width;
+				const y = art.y + (0.06 + 0.5 * pondHash(i, 2, 79)) * art.height + (reduced ? 0 : Math.sin(frame.time * 0.7 + i) * 0.6 * u);
+				if (appear > 0.2 && !frame.quiet(x, y, 4)) {
+					pixels.disk(x, y, 0.9 * u * appear, d => d < 0.6 ? PondTone.rim : PondTone.haze);
+				}
+			});
 			shown.forEach((lantern, i) => {
 				const appear = reduced ? 1 : pondEaseOut((frame.t - 0.2 - i * 0.18) / 0.9);
 				if (appear <= 0) {
@@ -505,9 +516,8 @@ export function pondLanternsScene(lanterns: readonly IPondLantern[]): IPondScene
 				if (appear < 0.5) {
 					return;
 				}
-				const { x, y, w, h } = geometry(frame, i);
-				const right = x < frame.width * 0.55;
-				frame.label(lantern.label, x + (right ? 1 : -1) * (w / 2 + 2.4 * u), y - h * 0.12, 3.1 * u, i === 0 ? PondTone.bright : PondTone.mid, right ? 'left' : 'right', i === 0 ? 600 : 400);
+				const { x, y, h } = geometry(frame, i);
+				frame.label(lantern.label, Math.max(18 * u, Math.min(frame.width - 18 * u, x)), y + h / 2 + 4.4 * u, 3 * u, i === 0 ? PondTone.bright : PondTone.mid, 'center', i === 0 ? 600 : 400);
 			});
 		},
 		describe(frame, x, y) {
@@ -668,8 +678,10 @@ export function pondKoiScene(koi: readonly IPondKoi[]): IPondScene {
  * A folder tree: a bonsai of glyphs on a rock in the lake. Its leaves are the lines you added, in green, and the
  * lines you removed fall from it in red and land on the water.
  */
-export function pondTreeScene(removedShare: number): IPondScene {
-	const depthLimit = 5;
+export function pondTreeScene(removedShare: number, commits = 400): IPondScene {
+	// A few commits grow a sapling, and thousands a full tree.
+	const size = pondClamp(Math.log10(Math.max(1, commits)) / Math.log10(3000));
+	const depthLimit = 2 + Math.round(size * 4);
 	const fallInterval = 1.6 - 1.2 * pondClamp(removedShare);
 	const fallTime = 1.9;
 	const life = 3.4;
@@ -711,7 +723,7 @@ export function pondTreeScene(removedShare: number): IPondScene {
 			};
 			const leaves: { x: number; y: number; id: number }[] = [];
 			const available = rockTop - Math.max(frame.top, frame.layout.ceiling) - 3 * u;
-			const trunk = Math.min(13 * u, available / 3.4, frame.layout.anchorSpan / 2.6) * grow;
+			const trunk = Math.min(13 * u, available / 3.4, frame.layout.anchorSpan / 2.6) * grow * (0.55 + 0.45 * size);
 			const branch = (x: number, y: number, angle: number, length: number, depth: number, id: number) => {
 				angle += (0.012 + 0.014 * depth) * Math.sin(time * 0.5 * (depth % 2 ? 2 : 1) + id * 0.7 + depth * 0.9);
 				const x1 = x + Math.cos(angle) * length;
