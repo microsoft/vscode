@@ -243,6 +243,19 @@ export default defineThemedFixtureGroup({ path: 'chat/modelRouters/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderRouters(context, { routers: [dailyDriver], width: 420, height: 700 }),
 	}),
+	/** A page too short for the stacked ways to start a router keeps room for routers, and scrolls. Shown scrolled to its routers. */
+	Short: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderRouters(context, {
+			routers: [dailyDriver], width: 400, height: 300,
+			interact: container => {
+				const list = container.querySelector<HTMLElement>('.model-routers-list');
+				if (list) {
+					list.scrollTop = list.scrollHeight;
+				}
+			},
+		}),
+	}),
 	/** A remote agent's routers are files on its machine, so they are written and changed in a chat. */
 	Remote: defineComponentFixture({
 		labels: { kind: 'screenshot' },

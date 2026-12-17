@@ -9,6 +9,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { Separator } from '../../../../../../base/common/actions.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -792,6 +793,31 @@ suite('ModelRoutersWidget', () => {
 		moreActions('broken').click();
 		await last;
 		assert.deepStrictEqual(menus, ['Daily Driver', 'broken']);
+	});
+
+	test('a router menu that waits on its file does not open over the menu under an Edit button opened after it', async () => {
+		const { container, fileService, onDidShowMenu } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/broken.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\n'));
+		const menus: string[][] = [];
+		store.add(onDidShowMenu(labels => menus.push(labels)));
+		container.querySelector<HTMLElement>('[aria-label="More Actions for broken"]')!.click();
+		container.querySelector<HTMLElement>('[aria-label="More Ways to Edit Daily Driver"]')!.click();
+		// The file is read again after the menu asked for it, so the menu has had its file once this settles.
+		await fileService.readFile(file);
+		await timeout(0);
+		assert.deepStrictEqual(menus, [['Edit with AI...']]);
+	});
+
+	test('a page too short for the ways to start a router keeps room for routers, and scrolls', () => {
+		const { widget, container } = createWidget();
+		widget.layout(100, 400);
+		const list = container.querySelector<HTMLElement>('.model-routers-list')!;
+		assert.deepStrictEqual({
+			tree: container.querySelector<HTMLElement>('.model-routers-tree')!.style.height,
+			page: container.querySelector<HTMLElement>('.model-routers-list-scrollable')!.style.height,
+			scrolls: list.style.overflowY,
+		}, { tree: '186px', page: '100px', scrolls: 'auto' });
 	});
 
 	test('a router whose file does not read as a router has no Edit... on its menu, as the form can\'t show it', async () => {

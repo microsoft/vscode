@@ -226,11 +226,14 @@
 
 /** The form for a new router: a centred column, which scrolls when it is taller than the page **/
 
+/* The list and the form each scroll with the workbench's scrollbar, which sits in the page's right padding. */
+.model-routers-widget .model-routers-list-scrollable,
 .model-routers-widget .model-routers-form-scrollable {
 	height: 100%;
 	margin-inline-end: calc(-1 * var(--vscode-spacing-size240));
 }
 
+.model-routers-widget .model-routers-list,
 .model-routers-widget .model-routers-form-viewport {
 	height: 100%;
 	padding-inline-end: var(--vscode-spacing-size240);
@@ -238,6 +241,7 @@
 	scrollbar-width: none;
 }
 
+.model-routers-widget .model-routers-list::-webkit-scrollbar,
 .model-routers-widget .model-routers-form-viewport::-webkit-scrollbar {
 	display: none;
 }

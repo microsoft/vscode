@@ -5,7 +5,7 @@
 
 import './media/modelRoutersWidget.css';
 import * as DOM from '../../../../../base/browser/dom.js';
-import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../../../../base/browser/contextmenu.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/button/button.js';
@@ -50,6 +50,27 @@ const ROUTER_TEMPLATE_ID = 'modelRouter';
 const ROUTE_TEMPLATE_ID = 'modelRouterRoute';
 /** The page is padded on its right as much as the editor pads it on its left. */
 const PADDING_RIGHT = 24;
+/** The room the routers keep in a page too short for what is above them, which then scrolls. */
+const MIN_TREE_HEIGHT = 3 * ROUTER_ROW_HEIGHT;
+
+/**
+ * Makes `viewport` scroll with the workbench's scrollbar, which sits in the page's right padding rather than over
+ * what the page holds. `sync` brings the scrollbar up to date once the viewport, or what it holds, has changed size.
+ */
+function appendScrollable(parent: HTMLElement, viewport: HTMLElement, className: string, store: DisposableStore): { readonly element: HTMLElement; sync(): void } {
+	const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className }));
+	parent.appendChild(scrollable.getDomNode());
+	// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
+	viewport.style.overflowY = 'auto';
+	// The scrollbar follows where the browser scrolled to. Measuring first would put back an offset that a shorter page no longer has.
+	const sync = () => {
+		const scrollTop = viewport.scrollTop;
+		scrollable.scanDomNode();
+		scrollable.setScrollPosition({ scrollTop });
+	};
+	store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
+	return { element: scrollable.getDomNode(), sync };
+}
 /** How many routers there are before the page offers to search them. Fewer are all in sight. */
 const SEARCH_MIN_ROUTERS = 4;
 
@@ -216,7 +237,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 	constructor(
 		private readonly actions: IModelRouterRowActions,
 		private readonly hoverService: IHoverService,
-		private readonly contextMenuService: IContextMenuService,
+		private readonly contextMenuProvider: IContextMenuProvider,
 	) { }
 
 	renderTemplate(container: HTMLElement): IModelRouterTemplate {
@@ -278,20 +299,20 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		}
 		const options = { ...defaultButtonStyles, secondary: true, small: true };
 		if (others.length) {
-			const button = template.elementDisposables.add(new ButtonWithDropdown(template.edit, { ...options, contextMenuProvider: this.contextMenuService, addPrimaryActionToDropdown: false, actions: others }));
+			const button = template.elementDisposables.add(new ButtonWithDropdown(template.edit, { ...options, contextMenuProvider: this.contextMenuProvider, addPrimaryActionToDropdown: false, actions: others }));
 			button.label = primary.label;
 			// Named after the label is set, which would name the button after itself.
 			button.primaryButton.setAriaLabel(primary.tooltip);
 			const moreWays = localize('modelRouters.editOptions', "More Ways to Edit {0}", item.name);
 			button.dropdownButton.setTitle(moreWays);
 			button.dropdownButton.setAriaLabel(moreWays);
-			template.elementDisposables.add(button.onDidClick(() => primary.run()));
+			template.elementDisposables.add(button.onDidClick(() => primary.run().catch(onUnexpectedError)));
 			template.editButtons = [button.primaryButton, button.dropdownButton];
 		} else {
 			const button = template.elementDisposables.add(new Button(template.edit, options));
 			button.label = primary.label;
 			button.setAriaLabel(primary.tooltip);
-			template.elementDisposables.add(button.onDidClick(() => primary.run()));
+			template.elementDisposables.add(button.onDidClick(() => primary.run().catch(onUnexpectedError)));
 			template.elementDisposables.add(toDisposable(() => button.element.remove()));
 			template.editButtons = [button];
 		}
@@ -380,7 +401,10 @@ export class ModelRoutersWidget extends Disposable {
 	readonly element = $('.model-routers-widget');
 
 	private readonly viewModel: ModelRoutersViewModel;
+	/** What the page lists, which scrolls in `listContainer` when the page is too short for it. */
 	private readonly listPage: HTMLElement;
+	private readonly listContainer: HTMLElement;
+	private readonly syncListScrollbar: () => void;
 	/** The ways to start a new router, which lead the page whether or not it lists any. */
 	private readonly startButtons: Button[] = [];
 	private readonly startHint: HTMLElement;
@@ -420,7 +444,10 @@ export class ModelRoutersWidget extends Disposable {
 		super();
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
 
-		this.listPage = DOM.append(this.element, $('.model-routers-list'));
+		this.listPage = $('.model-routers-list');
+		const list = appendScrollable(this.element, this.listPage, 'model-routers-list-scrollable', this._store);
+		this.listContainer = list.element;
+		this.syncListScrollbar = list.sync;
 		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize('modelRouters.description', "A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.");
 
 		const createTitle = DOM.append(this.listPage, $('h3.model-routers-section-title', undefined, localize('modelRouters.createTitle', "Create a Router")));
@@ -466,7 +493,13 @@ export class ModelRoutersWidget extends Disposable {
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
 			getEditActions: item => this.getEditActions(item),
 			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
-		}, hoverService, contextMenuService);
+		}, hoverService, {
+			// The menu under an Edit button is asked for after any router menu that is still reading its file, which then does not open over it.
+			showContextMenu: delegate => {
+				this.menuRequest++;
+				contextMenuService.showContextMenu(delegate);
+			},
+		});
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<ModelRouterTreeEntry>,
 			'ModelRoutersTree',
@@ -517,19 +550,23 @@ export class ModelRoutersWidget extends Disposable {
 	layout(height: number, width: number): void {
 		this.size = { height, width };
 		this.formPage.style.height = `${height}px`;
+		this.listContainer.style.height = `${height}px`;
 		if (this.openForm) {
 			this.openForm.layout();
 			return;
 		}
-		if (this.treeContainer.style.display === 'none') {
-			return;
+		if (this.treeContainer.style.display !== 'none') {
+			if (this.searchRow.style.display !== 'none') {
+				this.searchInput.layout();
+			}
+			// What is above the routers, wherever the page is scrolled to.
+			const above = this.treeContainer.getBoundingClientRect().top - this.listPage.getBoundingClientRect().top + this.listPage.scrollTop;
+			// The routers get what the page has left. A page too short for what is above them keeps room for some, and scrolls.
+			const treeHeight = Math.max(MIN_TREE_HEIGHT, Math.floor(height - above));
+			this.treeContainer.style.height = `${treeHeight}px`;
+			this.tree.layout(treeHeight, width - PADDING_RIGHT);
 		}
-		if (this.searchRow.style.display !== 'none') {
-			this.searchInput.layout();
-		}
-		const treeHeight = Math.max(0, height - (this.treeContainer.getBoundingClientRect().top - this.element.getBoundingClientRect().top));
-		this.treeContainer.style.height = `${treeHeight}px`;
-		this.tree.layout(treeHeight, width - PADDING_RIGHT);
+		this.syncListScrollbar();
 	}
 
 	focus(): void {
@@ -624,31 +661,20 @@ export class ModelRoutersWidget extends Disposable {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
-		// The form scrolls with the workbench's scrollbar, which sits in the page's right padding rather than over the fields.
 		const viewport = $('.model-routers-form-viewport');
-		const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className: 'model-routers-form-scrollable' }));
-		this.formPage.appendChild(scrollable.getDomNode());
-		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
-		viewport.style.overflowY = 'auto';
+		const { sync } = appendScrollable(this.formPage, viewport, 'model-routers-form-scrollable', store);
 		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
 		this.formFile = existing?.file;
-		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
-		const sync = () => {
-			const scrollTop = viewport.scrollTop;
-			scrollable.scanDomNode();
-			scrollable.setScrollPosition({ scrollTop });
-		};
 		// The form grows as routes are added and as its fields wrap, and shrinks with the page.
 		const resizeObserver = store.add(new DOM.DisposableResizeObserver('ModelRoutersWidget.form', sync, DOM.getWindow(this.formPage)));
 		store.add(resizeObserver.observe(viewport));
 		store.add(resizeObserver.observe(form.element));
-		store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
 		store.add(form.onDidCancel(() => this.hideForm()));
 		store.add(form.onDidSave(file => {
 			this.hideForm();
 			status(existing ? localize('modelRouters.saved', "Saved {0}", basename(file)) : localize('modelRouters.created', "Created {0}", basename(file)));
 		}));
-		this.listPage.style.display = 'none';
+		this.listContainer.style.display = 'none';
 		this.formPage.style.display = '';
 		form.focus();
 	}
@@ -660,7 +686,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.form.clear();
 		DOM.clearNode(this.formPage);
 		this.formPage.style.display = 'none';
-		this.listPage.style.display = '';
+		this.listContainer.style.display = '';
 		this.render();
 		this.focus();
 	}
