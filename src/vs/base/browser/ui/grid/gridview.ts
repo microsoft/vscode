@@ -1514,12 +1514,54 @@ export class GridView implements IDisposable {
 			const linked = depth === 1 && this.disposable2x2.value ? this.root.children[1 - location[0]] : undefined;
 			const sashIndex = before ? index - 1 : index;
 			const delta = before ? -amount : amount;
+
+			// Nested splits would otherwise scale with their side of the boundary and move their own boundaries
+			const restoreNestedSizes: (() => void)[] = [];
+			this.keepNestedSizes(parent.children[sashIndex], true, restoreNestedSizes);
+			this.keepNestedSizes(parent.children[sashIndex + 1], false, restoreNestedSizes);
+
 			parent.resizeSash(sashIndex, delta);
 			if (linked instanceof BranchNode) {
 				linked.resizeSash(sashIndex, delta);
 			}
+			for (const restore of restoreNestedSizes) {
+				restore();
+			}
 			this.trySet2x2();
 			return;
+		}
+	}
+
+	/**
+	 * Remember the sizes of the splits inside a node next to a moving boundary, and add how to restore
+	 * them afterwards, so that only the views along the moving edge change size. The restores are added
+	 * outermost first, as restoring a split lays out the splits inside it again.
+	 *
+	 * @param node A node next to the boundary, whose children are laid out across it.
+	 * @param atEnd Whether the boundary is at the end of the node, rather than its start.
+	 */
+	private keepNestedSizes(node: Node, atEnd: boolean, restores: (() => void)[]): void {
+		if (!(node instanceof BranchNode)) {
+			return;
+		}
+
+		for (const split of node.children) {
+			if (!(split instanceof BranchNode)) {
+				continue;
+			}
+
+			const sizes = split.children.map((_, index) => split.getChildSize(index));
+			restores.push(() => {
+				// Move the sashes back starting at the far edge, leaving the change to the child at the boundary
+				for (let i = 0; i < sizes.length - 1; i++) {
+					const sash = atEnd ? i : sizes.length - 2 - i;
+					const delta = atEnd ? sizes[sash] - split.getChildSize(sash) : split.getChildSize(sash + 1) - sizes[sash + 1];
+					if (delta !== 0) {
+						split.resizeSash(sash, delta);
+					}
+				}
+			});
+			this.keepNestedSizes(split.children[atEnd ? sizes.length - 1 : 0], atEnd, restores);
 		}
 	}
 

@@ -201,6 +201,24 @@ suite('Grid', function () {
 		assert.deepStrictEqual(views.map(view => view.size), [[225, 600], [375, 250], [300, 600], [375, 350]]);
 	});
 
+	test('directional resize of an ancestor boundary keeps nested splits in place', () => {
+		// (A above (B | C)) | (D above (E | F)), resizing E to the left moves the middle boundary
+		const views = [0, 1, 2, 3, 4, 5].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+		const [a, b, c, d, e, f] = views;
+		const grid = store.add(new Grid(a));
+		container.appendChild(grid.element);
+		grid.layout(1200, 600);
+		grid.addView(d, 600, a, Direction.Right);
+		grid.addView(b, 300, a, Direction.Down);
+		grid.addView(c, 300, b, Direction.Right);
+		grid.addView(e, 300, d, Direction.Down);
+		grid.addView(f, 300, e, Direction.Right);
+		grid.distributeViewSizes();
+
+		grid.resizeViewInDirection(e, Direction.Left, 60);
+		assert.deepStrictEqual(views.map(view => view.width), [540, 300, 240, 660, 360, 300]);
+	});
+
 	test('directional resize keeps the shared sash of a 2x2 grid linked', () => {
 		const views = [0, 1, 2, 3].map(() => store.add(new TestView(50, 1000, 50, 1000)));
 		const grid = store.add(new Grid(views[0]));
