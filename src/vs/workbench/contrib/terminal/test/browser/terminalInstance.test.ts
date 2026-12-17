@@ -637,6 +637,14 @@ suite('Workbench - TerminalInstance', () => {
 			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
 
 			strictEqual(instance.shellType, undefined);
+			onTitleChange('kiro: Fix Parser Bug');
+			strictEqual(instance.shellType, GeneralShellType.Kiro);
+		});
+
+		test('should detect Kiro agent shell type from an OSC title with a status prefix', async () => {
+			const instance = await createTerminalInstance() as TerminalInstance;
+			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
+
 			onTitleChange('\u25D0 kiro: Fix Parser Bug');
 			strictEqual(instance.shellType, GeneralShellType.Kiro);
 		});
