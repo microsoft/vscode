@@ -461,7 +461,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: sessionsListConfigurationProperties[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING],
 		[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: {
 			type: 'boolean',
-			default: false,
+			default: true,
 			scope: ConfigurationScope.WINDOW,
 			description: localize('sessions.chat.remoteEnvironments.sharingMethodDescriptions', "Controls whether the This Computer section of the Remote Environments editor describes each connection method below its name and, while sharing, says how to connect from another device."),
 			tags: ['experimental'],
