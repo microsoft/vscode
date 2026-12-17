@@ -82,6 +82,7 @@ export class CopilotSessionWrapper extends Disposable {
 	private readonly _lifetime = new StopWatch();
 	private _beforeDisconnect: (() => Promise<void>) | undefined;
 	launchNextActionPrediction: NextActionPredictionOptions | undefined;
+	githubToken: string | undefined;
 
 	constructor(
 		readonly session: CopilotSession,

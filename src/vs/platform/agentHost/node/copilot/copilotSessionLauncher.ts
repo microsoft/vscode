@@ -1557,6 +1557,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			models: config.inference?.models && [...config.inference.models],
 		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
 		wrapper.launchNextActionPrediction = nextActionPrediction;
+		wrapper.githubToken = plan.githubCredentials.usesStaticToken ? config.github?.token : undefined;
 		return wrapper;
 	}
 

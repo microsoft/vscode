@@ -936,6 +936,7 @@ export interface ICopilotAgentSessionOptions {
 	readonly clientSnapshot?: IActiveClientSnapshot;
 	/** Called when the runtime rewrites this session's history in place: a compaction, a truncation or a rewind. */
 	readonly onHistoryRewritten?: () => void;
+	readonly onDidAttachWrapper?: () => void;
 	/** Called when the host instructions of a send reach the agent: the runtime has taken the prompt that carries them. */
 	readonly onHostInstructionsDelivered?: () => void;
 	/** Built-in plugin directories registered with the runtime, whose resources the agent reads like applied plugins. */
@@ -1880,6 +1881,8 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	get hasActiveSubagents(): boolean { return this._subagents.hasActiveAgents; }
 	get usesStaticGitHubToken(): boolean { return this._launchPlan.accountContext === undefined && this._launchPlan.githubCredentials.usesStaticToken; }
+	get heldGitHubToken(): string | undefined { return this._wrapper?.githubToken; }
+	get launchClient(): CopilotSessionLaunchPlan['client'] { return this._launchPlan.client; }
 
 	installSandboxCertificate(scopeId: string): Promise<void> {
 		return this._sandbox.installCertificate(scopeId);
@@ -2565,6 +2568,7 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _reasoningSummaryOmitted = false;
 	private readonly _onSessionEvent: ((event: SessionEvent) => void) | undefined;
+	private readonly _onDidAttachWrapper: (() => void) | undefined;
 	private readonly _startSessionSync: ICopilotAgentSessionOptions['startSessionSync'];
 	private readonly _stopSessionSync: ICopilotAgentSessionOptions['stopSessionSync'];
 	private readonly _canvasByInstanceId = new Map<string, ICanvasProjectionEntry>();
@@ -2831,6 +2835,7 @@ export class CopilotAgentSession extends Disposable {
 			this._register(directRequestWaits(event => this._showLocalModelDirectRequestWait(event)));
 		}
 		this._onSessionEvent = options.onSessionEvent;
+		this._onDidAttachWrapper = options.onDidAttachWrapper;
 		this._startSessionSync = options.startSessionSync;
 		this._stopSessionSync = options.stopSessionSync;
 		this._sandbox = this._register(this._instantiationService.createInstance(CopilotSessionSandbox, {
@@ -5805,6 +5810,7 @@ export class CopilotAgentSession extends Disposable {
 			this._subscribeToEvents(this._wrapperDisposables);
 			this._subscribeToSdkEvents(this._wrapperDisposables);
 			this._attachNextActionPrediction(wrapper);
+			this._onDidAttachWrapper?.();
 			this._readCommittedAutoTier(wrapper);
 			this._subscribeForMemoInvalidation(this._wrapperDisposables);
 			this._subscribeForInstructionsCollectedTelemetry(this._wrapperDisposables);
@@ -7031,10 +7037,12 @@ export class CopilotAgentSession extends Disposable {
 		if (!this.usesStaticGitHubToken) {
 			throw new Error('Cannot replace isolated or provider-backed GitHub credentials');
 		}
-		const result = await this._wrapper.session.rpc.gitHubAuth.setCredentials({
+		const wrapper = this._wrapper;
+		const result = await wrapper.session.rpc.gitHubAuth.setCredentials({
 			credentials: { type: 'token', host, token },
 		});
 		if (result.success) {
+			wrapper.githubToken = token;
 			this._launchPlan.githubCredentials.updateStaticToken(token);
 		}
 		return result;

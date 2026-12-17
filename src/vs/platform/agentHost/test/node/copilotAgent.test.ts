@@ -10783,6 +10783,62 @@ suite('CopilotAgent', () => {
 			});
 		}
 
+		test('a virtual workspace on its own runtime gets the GitHub token it missed while launching, across a shared runtime restart', async () => {
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			const { agent, clients, options, launches } = setup(undefined, [], [], undefined, {
+				beforeCreateSession: async () => {
+					launching.complete();
+					await launch.p;
+				},
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'virtual-sign-in');
+			const chat = defaultChatUri(session);
+			const directory = URI.parse('vscode-vfs://github/microsoft/vscode');
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const registered = agent.chats.prepareTurn!(chat, 'turn', [directory], exactChatContext(session, chat, session));
+			await launching.p;
+			await agent.authenticate('https://api.github.com', 'host-token');
+			await agent.refreshModels();
+			await (agent as unknown as { _requestClientRestart(reason: string): Promise<boolean> })._requestClientRestart('test');
+			launch.complete();
+			await registered;
+			await agent.authenticate('https://api.github.com', 'host-token');
+			assert.deepStrictEqual({
+				updates: launches.map(launch => launch.runtime.gitHubCredentialUpdates.map(update => update.credentials.token)),
+				sharedStops: clients.filter((_, index) => !options[index].sessionFs).reduce((stops, client) => stops + client.stopCallCount, 0),
+			}, { updates: [['host-token']], sharedStops: 1 });
+		});
+
+		test('a chat with its own GitHub credential sends its first turn while a host sign-in is still running', async () => {
+			const copilotApiService = new TestCopilotApiService();
+			const signInRunning = new DeferredPromise<void>();
+			const signInDone = new DeferredPromise<void>();
+			const { agent, launches } = setup(undefined, [], [], undefined, { copilotApiService });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'host');
+			await agent.refreshModels();
+			copilotApiService.resolveCopilotSkuHandler = async () => {
+				signInRunning.complete();
+				await signInDone.p;
+				return undefined;
+			};
+			const signIn = agent.authenticate('https://api.github.com', 'host-rotated');
+			await signInRunning.p;
+			const session = AgentSession.uri('copilotcli', 'scoped-first-turn');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const sent = await raceTimeout(agent.chats.sendMessage(chat, 'first', [directory], undefined, 'turn', undefined, context).then(() => true), 1_000);
+			signInDone.complete();
+			await signIn;
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)?.chatSession.discardActiveTurn();
+			assert.deepStrictEqual({ sent, sends: launches.map(launch => launch.runtime.sendCalls) }, { sent: true, sends: [1] });
+		});
+
 		test('Microsoft shared-context rollout leaves explicitly scoped conversation credentials unchanged', async () => {
 			const { agent, options, launches, authenticationService } = setup(undefined, [], [], { [CopilotCliConfigKey.M365Enabled]: true });
 			afterTest(() => disposeAgent(agent));
@@ -13013,6 +13069,151 @@ suite('CopilotAgent', () => {
 		await timeout(0);
 		assert.deepStrictEqual(duringTurn, { stops: 0, disposed: false });
 		assert.deepStrictEqual({ stops: client.stopCallCount, disposed: session.disposed }, { stops: 1, disposed: true });
+	});
+
+	for (const order of ['before', 'after'] as const) {
+		test(`a session that registers while a sign-in runs gets the token it missed, in order with a sign-in queued ${order} its registration`, async () => {
+			const client = new TestCopilotClient([]);
+			const runtime = new MockCopilotSession('launching');
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			client.createSession = async () => {
+				launching.complete();
+				await launch.p;
+				return runtime as unknown as CopilotSession;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()) });
+			const signInStarted = new DeferredPromise<void>();
+			const signInGate = new DeferredPromise<void>();
+			const live = {
+				hasActiveTurn: false,
+				async updateGitHubCredentials() {
+					signInStarted.complete();
+					await signInGate.p;
+					return { success: true };
+				},
+				dispose() { },
+			} satisfies ICredentialUpdateSession;
+			afterTest(() => disposeAgent(agent));
+			await agent.listChatsToMigrate();
+			setDefaultSessionStub(agent, 'live', live);
+			const session = AgentSession.uri('copilotcli', 'launching');
+			const chat = defaultChatUri(session);
+			const directory = URI.file('/workspace');
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const registered = agent.chats.prepareTurn!(chat, 'turn', [directory], exactChatContext(session, chat, session));
+			await launching.p;
+			const signIn = agent.authenticate('https://api.github.com', 'T');
+			await signInStarted.p;
+			const queuedFirst = order === 'after' ? agent.authenticate('https://api.github.com', 'T2') : undefined;
+			launch.complete();
+			await registered;
+			const later = queuedFirst ?? agent.authenticate('https://api.github.com', 'T2');
+			signInGate.complete();
+			await Promise.all([signIn, later]);
+			await agent.authenticate('https://api.github.com', 'T2');
+			assert.deepStrictEqual(runtime.gitHubCredentialUpdates.map(update => update.credentials.token), order === 'before' ? ['T', 'T2'] : ['T2']);
+		});
+	}
+
+	for (const failure of ['rejected', 'throws'] as const) {
+		test(`the first turn of a session whose GitHub token update during sign-in is ${failure} runs on the session the runtime restart resumes`, async () => {
+			const client = new TestCopilotClient([]);
+			const runtime = new MockCopilotSession('launching');
+			const resumed = new MockCopilotSession('launching');
+			const sends: string[] = [];
+			runtime.rpc.gitHubAuth.setCredentials = async () => {
+				if (failure === 'throws') {
+					throw new Error('runtime unavailable');
+				}
+				return { success: false, copilotUserResolved: false };
+			};
+			runtime.send = async () => { sends.push('replaced runtime'); return ''; };
+			resumed.send = async () => { sends.push('resumed runtime'); return ''; };
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			client.createSession = async () => {
+				launching.complete();
+				await launch.p;
+				return runtime as unknown as CopilotSession;
+			};
+			client.resumeSession = async () => resumed as unknown as CopilotSession;
+			const copilotApiService = new TestCopilotApiService();
+			const signInRunning = new DeferredPromise<void>();
+			const signInDone = new DeferredPromise<void>();
+			copilotApiService.resolveCopilotSkuHandler = async () => {
+				signInRunning.complete();
+				await signInDone.p;
+				return undefined;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, sessionDataService: disposables.add(new TestSessionDataService()) });
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'launching');
+			const chat = defaultChatUri(session);
+			const directory = URI.file('/workspace');
+			const context = exactChatContext(session, chat, session);
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const prepared = agent.chats.prepareTurn!(chat, 'turn', [directory], context);
+			await launching.p;
+			const signIn = agent.authenticate('https://api.github.com', 'T');
+			await signInRunning.p;
+			launch.complete();
+			await prepared;
+			const sent = agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, context);
+			signInDone.complete();
+			await Promise.all([signIn, sent]);
+			assert.deepStrictEqual({ sends, stops: client.stopCallCount }, { sends: ['resumed runtime'], stops: 1 });
+		});
+	}
+
+	test('the first turn of a session that registers while a sign-in is still running waits for its GitHub token', async () => {
+		const client = new TestCopilotClient([]);
+		const runtime = new MockCopilotSession('launching');
+		const calls: unknown[] = [];
+		const sendStarted = new DeferredPromise<void>();
+		(runtime.rpc.options as { update(params: { execution?: { nextActionPrediction?: unknown } }): Promise<{ success: boolean }> }).update = async params => {
+			if (params.execution?.nextActionPrediction) {
+				calls.push('options');
+			}
+			return { success: true };
+		};
+		const setCredentials = runtime.rpc.gitHubAuth.setCredentials;
+		runtime.rpc.gitHubAuth.setCredentials = async params => { calls.push(`credential ${params.credentials.token}`); return setCredentials(params); };
+		const send = runtime.send.bind(runtime);
+		runtime.send = async () => { calls.push('send'); sendStarted.complete(); return send(); };
+		const launching = new DeferredPromise<void>();
+		const launch = new DeferredPromise<void>();
+		client.createSession = async () => {
+			launching.complete();
+			await launch.p;
+			return runtime as unknown as CopilotSession;
+		};
+		const copilotApiService = new TestCopilotApiService();
+		const signInRunning = new DeferredPromise<void>();
+		const signInDone = new DeferredPromise<void>();
+		copilotApiService.resolveCopilotSkuHandler = async () => {
+			signInRunning.complete();
+			await signInDone.p;
+			return undefined;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, sessionDataService: disposables.add(new TestSessionDataService()) });
+		afterTest(() => disposeAgent(agent));
+		const session = AgentSession.uri('copilotcli', 'launching');
+		const chat = defaultChatUri(session);
+		const directory = URI.file('/workspace');
+		const context = exactChatContext(session, chat, session);
+		await provisionSession(agent, { session, workingDirectories: [directory] });
+		const prepared = agent.chats.prepareTurn!(chat, 'turn', [directory], context);
+		await launching.p;
+		const signIn = agent.authenticate('https://api.github.com', 'T');
+		await signInRunning.p;
+		launch.complete();
+		await prepared;
+		const sent = agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, context);
+		await raceTimeout(sendStarted.p, 200);
+		signInDone.complete();
+		await Promise.all([signIn, sent]);
+		assert.deepStrictEqual(calls, ['options', 'credential T', 'send']);
 	});
 
 	test('serializes concurrent changed auth tokens so the final session credentials use the latest token', async () => {

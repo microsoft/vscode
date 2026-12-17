@@ -1598,6 +1598,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	/** Called the first time the session starts root work. */
 	onHistoryRewritten?: () => void;
 	onHostInstructionsDelivered?: () => void;
+	onDidAttachWrapper?: () => void;
 	/** The shared Computer Use permission setup the agent hands to the session. */
 	computerUsePermissionSetup?: () => CopilotComputerUsePermissionSetup | undefined;
 	/** The client's plugins, as `plugins.list` reports them. */
@@ -1718,7 +1719,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	let launchedRuntime: ICopilotSessionRuntime | undefined;
 	const logService = options?.logService ?? new NullLogService();
 	const sessionLauncher: ICopilotSessionLauncher = {
-		launch: async (_plan, runtime) => {
+		launch: async (plan, runtime) => {
 			const imageGenerationEnabled = rootValues[CopilotCliConfigKey.ImageGeneration] === true;
 			const imageGenerationWatermark = rootValues[CopilotCliConfigKey.ImageGenerationWatermark] === true;
 			options?.beforeLaunch?.(rootValues);
@@ -1733,6 +1734,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			const wrapper = new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
 			// As the launcher leaves it when the runtime takes the default-off option.
 			wrapper.launchNextActionPrediction = { enabled: false };
+			wrapper.githubToken = plan.githubCredentials.usesStaticToken ? plan.githubCredentials.sdkSessionOptions.token : undefined;
 			return wrapper;
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
@@ -2044,6 +2046,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			shellManager: options?.shellManager,
 			clientSnapshot: options?.clientSnapshot,
 			onHistoryRewritten: options?.onHistoryRewritten,
+			onDidAttachWrapper: options?.onDidAttachWrapper,
 			onHostInstructionsDelivered: options?.onHostInstructionsDelivered,
 			builtinPluginDirectories: options?.builtinPluginDirectories,
 			getUserMcpServers: options?.getUserMcpServers ?? (options?.getUserMcpServerNames ? async () => Object.fromEntries(
@@ -4648,6 +4651,31 @@ suite('CopilotAgentSession', () => {
 			result: { success: true, copilotUserResolved: true },
 			updates: [{ credentials: { type: 'token', host: 'github.com', token: 'updated-token' } }],
 		});
+	});
+
+	test('a relaunched SDK session holds the token it launched with, not one its replaced session took later, and asks to be reconciled', async () => {
+		let attaches = 0;
+		const { session, mockSession } = await createAgentSession(disposables, { githubToken: 'T0', onDidAttachWrapper: () => attaches++ });
+		const setCredentials = mockSession.rpc.gitHubAuth.setCredentials;
+		const replacedSessionTakes = new DeferredPromise<void>();
+		let calls = 0;
+		mockSession.rpc.gitHubAuth.setCredentials = async params => {
+			if (calls++ === 0) {
+				await replacedSessionTakes.p;
+			}
+			return setCredentials(params);
+		};
+		const late = session.updateGitHubCredentials('github.com', 'T1');
+		session.markTelemetryRevocationRequiresRestart();
+		await session.revalidateTelemetryBeforeRegistration();
+		replacedSessionTakes.complete();
+		await late;
+		const held = session.heldGitHubToken;
+		// As the agent's reconcile does for each attached SDK session.
+		if (session.heldGitHubToken !== 'T1') {
+			await session.updateGitHubCredentials('github.com', 'T1');
+		}
+		assert.deepStrictEqual({ attaches, held, updates: mockSession.gitHubCredentialUpdates.map(update => update.credentials?.token), now: session.heldGitHubToken }, { attaches: 2, held: 'T0', updates: ['T1', 'T1'], now: 'T1' });
 	});
 
 	test('a session signed in with a Microsoft account takes no GitHub token replacement', async () => {
