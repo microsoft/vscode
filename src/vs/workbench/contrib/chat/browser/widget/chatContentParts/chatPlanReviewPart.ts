@@ -383,6 +383,15 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			closeButton.element.classList.add('chat-card-icon-button', 'chat-card-icon-button-padded', 'chat-plan-review-title-button', 'chat-plan-review-title-icon-button', 'chat-plan-review-feedback-close');
 			closeButton.label = `$(${Codicon.closeSmall.id})`;
 			this._register(closeButton.onDidClick(() => this.exitFeedbackMode()));
+
+			// Capture before the feedback buttons consume Escape.
+			this._register(dom.addDisposableListener(section, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
+				if (this._isFeedbackMode && !this._isSubmitted && !e.isComposing && new StandardKeyboardEvent(e).equals(KeyCode.Escape)) {
+					e.preventDefault();
+					e.stopPropagation();
+					void this.exitFeedbackMode();
+				}
+			}, true));
 		}
 
 		// Inline comments list — wrapped in a Monaco scrollable for a styled
@@ -996,6 +1005,9 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		this._isFeedbackMode = false;
 		if (this._feedbackSection) {
+			if (dom.isAncestorOfActiveElement(this._feedbackSection)) {
+				this._reviewButton?.focus();
+			}
 			dom.hide(this._feedbackSection);
 		}
 		this.domNode.classList.remove('chat-plan-review-feedback-mode');
