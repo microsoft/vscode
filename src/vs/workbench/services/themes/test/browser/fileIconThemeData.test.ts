@@ -278,7 +278,7 @@ suite('FileIconThemeData', () => {
 		].map(async path => {
 			const pixels = await rasterizeIcon(directory, path, 160);
 			const alpha = (x: number, y: number) => pixels[(y * 160 + x) * 4 + 3];
-			return [alpha(0, 0), alpha(10, 10)];
+			return [alpha(10, 10), alpha(20, 20)];
 		}));
 		const typescriptPixels = await rasterizeIcon(directory, 'images-color/typescript.svg');
 		const typescriptPixelAt = (x: number, y: number) => Array.from(typescriptPixels.slice((y * 160 + x) * 4, (y * 160 + x) * 4 + 4));
@@ -290,9 +290,9 @@ suite('FileIconThemeData', () => {
 		].map(alphaBounds));
 
 		assert.ok(cssTiles.every(({ width, height, centerX }) => width >= 138 && width <= 142 && height >= 138 && height <= 142 && Math.abs(centerX - 80) <= 1));
-		assert.ok(logoTiles.every(({ width, height, centerX }) => width === 160 && height === 160 && centerX === 80));
+		assert.deepStrictEqual(logoTiles, Array.from({ length: 4 }, () => ({ width: 140, height: 140, centerX: 80, bottom: 150 })));
 		assert.deepStrictEqual(roundedCorners, Array.from({ length: 4 }, () => [0, 255]));
-		assert.deepStrictEqual([typescriptPixelAt(80, 20), typescriptPixelAt(60, 80), javascriptPixelAt(80, 20), javascriptPixelAt(75, 80)], [
+		assert.deepStrictEqual([typescriptPixelAt(80, 20), typescriptPixelAt(50, 70), javascriptPixelAt(80, 20), javascriptPixelAt(65, 70)], [
 			[49, 121, 198, 255], [254, 254, 254, 255], [248, 224, 31, 255], [0, 0, 0, 255],
 		]);
 		assert.ok(Math.max(...wordmarks.map(({ height }) => height)) - Math.min(...wordmarks.map(({ height }) => height)) <= 4);
@@ -353,7 +353,7 @@ suite('FileIconThemeData', () => {
 				let tileDifferences = 0;
 				for (let y = 0; y < size; y++) {
 					for (let x = 0; x < size; x++) {
-						if (y >= size * 3 / 8 && x >= size * 3 / 16) {
+						if (y >= size * 5 / 16 && x >= size * 2 / 16) {
 							continue;
 						}
 						const offset = (y * size + x) * 4 + 3;
@@ -365,10 +365,10 @@ suite('FileIconThemeData', () => {
 				if (tileDifferences > Math.max(1, Math.ceil(size / 32))) {
 					failures.push(`${paths[index + 1]} at ${size}px: ${tileDifferences} tile pixels differ`);
 				}
-				for (const [letter, left] of [3, 9].entries()) {
+				for (const [letter, left] of [2, 8].entries()) {
 					let colorPixels = 0;
 					let cutoutPixels = 0;
-					for (let y = size * 7 / 16; y < size * 15 / 16; y++) {
+					for (let y = size * 6 / 16; y < size * 14 / 16; y++) {
 						for (let x = size * left / 16; x < size * (left + 6) / 16; x++) {
 							const offset = (y * size + x) * 4;
 							colorPixels += (index === 0 ? icons[index][offset] < 128 : icons[index][offset] > 150) ? 1 : 0;

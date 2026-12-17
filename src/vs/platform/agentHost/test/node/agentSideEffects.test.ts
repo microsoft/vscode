@@ -6725,7 +6725,7 @@ suite('AgentSideEffects', () => {
 					pendingConfirmations: stateManager.getSessionState(defaultChatUri)?.activeTurn?.responseParts.filter(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.PendingConfirmation).length,
 				}, {
 					response: autoApproved
-						? { approved: true, context: { decisionSource: 'host_policy' } }
+						? { approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting } }
 						: { approved: false, context: { decisionSource: 'unattended_fallback', userNotAvailable: true } },
 					pendingConfirmations: 0,
 				});
@@ -6902,7 +6902,7 @@ suite('AgentSideEffects', () => {
 			assert.deepStrictEqual(
 				state.activeTurn?.responseParts.map(p => p.kind === ResponsePartKind.ToolCall ? { meta: p.toolCall._meta, options: p.toolCall.status === ToolCallStatus.PendingConfirmation ? p.toolCall.options?.map(option => option.id) : undefined } : undefined),
 				[
-					{ meta: undefined, options: ['allow-once', 'allow-session-rules:["Shell(foo *)"]', 'allow-session-rules:["Shell(foo --bar)"]', 'allow-always-rules:["Shell(foo *)"]', 'allow-always-rules:["Shell(foo --bar)"]', 'skip'] },
+					{ meta: undefined, options: ['allow-once', 'allow-session-rules:["Shell(foo *)"]', 'allow-session-rules:["Shell(foo --bar)"]', 'allow-always-rules:["Shell(foo *)"]', 'allow-always-rules:["Shell(foo --bar)"]', 'allow-session-rules:["Shell"]', 'skip'] },
 					{ meta: { 'agentHost.sandboxBypass': true }, options: ['allow-once', 'skip'] },
 					{ meta: undefined, options: ['allow-once', 'skip'] },
 				]);
@@ -7136,7 +7136,7 @@ suite('AgentSideEffects', () => {
 			sideEffects.handleAction(chatUri, confirmation, 'test-client', undefined, undefined, false, 7);
 
 			assert.deepStrictEqual(responses, [
-				['tc-peer-perm', true, { decisionSource: 'human_response', selectedOptionId: 'allow-session', origin: { clientId: 'test-client', clientSeq: 7 } }],
+				['tc-peer-perm', true, { decisionSource: 'human_response', selectedOptionId: 'allow-session', confirmed: ToolCallConfirmationReason.UserAction, origin: { clientId: 'test-client', clientSeq: 7 } }],
 			]);
 			assert.deepStrictEqual(stateManager.getSessionState(sessionUri.toString())?.config?.values[SessionConfigKey.Permissions], { allow: ['write'], deny: [] });
 		});
@@ -9815,7 +9815,7 @@ suite('AgentSideEffects', () => {
 				responses,
 				permissions: stateManager.getSessionState(sessionUri.toString())?.config?.values.permissions,
 			}, {
-				responses: [['sampling-1', true, { selectedOptionId: 'allow-sampling-always', origin: undefined }]],
+				responses: [['sampling-1', true, { selectedOptionId: 'allow-sampling-always', confirmed: ToolCallConfirmationReason.UserAction, origin: undefined }]],
 				permissions: undefined,
 			});
 		});

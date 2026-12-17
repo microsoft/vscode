@@ -576,6 +576,7 @@ export class AgentHostPeerChatStore implements IAgentHostPeerChatPersistenceServ
 					const pending = patches.get(chatUri);
 					const chat = pending?.chat ?? snapshot.chats.find(row => row.chat === chatUri);
 					if (!chat) {
+						this._logService.warn(`[AgentHostPeerChatStore] Missing normalized chat: catalogSession=${snapshot.session}, chat=${chatUri}, defaultChat=${snapshot.header?.defaultChatUri}, revision=${snapshot.header?.revision}, provisional=${snapshot.provisional}, chatCount=${snapshot.chats.length}`);
 						throw new Error(`Cannot persist metadata for missing normalized chat ${chatUri}`);
 					}
 					const patch = this._metadataPatch({ ...chat, metadata: pending?.patch.metadata ?? chat.metadata }, key, value);

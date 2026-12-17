@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { codexAccountRateLimitsFromResponse, codexAccountStateFromResponse } from '../../../node/codex/codexAccountState.js';
-import type { RateLimitWindow } from '../../../node/codex/protocol/generated/v2/RateLimitWindow.js';
+import type { RateLimitWindow } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('CodexAccountState', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

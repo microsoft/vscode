@@ -48,7 +48,7 @@ async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: (widget: 
 
 	const newFocus = widget.getFocus();
 
-	if (selection.length > 1 || !equals(focus, selection) || equals(focus, newFocus)) {
+	if (!newFocus.length || selection.length > 1 || !equals(focus, selection) || equals(focus, newFocus)) {
 		return;
 	}
 
@@ -67,10 +67,9 @@ async function navigate(widget: WorkbenchListWidget | undefined, updateFocusFn: 
 
 	if (listFocus.length) {
 		widget.reveal(listFocus[0]);
+		widget.setAnchor(listFocus[0]);
+		ensureDOMFocus(widget);
 	}
-
-	widget.setAnchor(listFocus[0]);
-	ensureDOMFocus(widget);
 }
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({

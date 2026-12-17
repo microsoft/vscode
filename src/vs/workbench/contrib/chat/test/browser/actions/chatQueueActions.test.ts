@@ -309,7 +309,7 @@ suite('Suggested request actions', () => {
 		assert.deepStrictEqual(taken, ['second:d1']);
 	});
 
-	test('Discard on the draft\'s row reports it dismissed as Escape does', () => {
+	test('Discard on the draft\'s row reports it dismissed with no reason', () => {
 		const resolved: unknown[] = [];
 		const instantiationService = new TestInstantiationService();
 		instantiationService.stub(IChatSuggestedRequestService, upcastPartial<IChatSuggestedRequestService>({
@@ -321,6 +321,6 @@ suite('Suggested request actions', () => {
 		// A queued request is no draft, even with a draft's id.
 		instantiationService.invokeFunction(accessor => new ChatDiscardSuggestedRequestAction().run(accessor, { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Queued }));
 		instantiationService.invokeFunction(accessor => new ChatDiscardSuggestedRequestAction().run(accessor, row));
-		assert.deepStrictEqual(resolved, [['d1', 'discarded', { reason: 'escape' }]]);
+		assert.deepStrictEqual(resolved, [['d1', 'discarded']]);
 	});
 });

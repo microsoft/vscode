@@ -19,10 +19,11 @@ jobs:
     # The scan stops localizing after its own time budget (below) and still
     # writes a report; this is the hard stop if anything hangs.
     timeout-minutes: 180
-    # id-token: write requests the OIDC token that authenticates the upload to the screenshot service
+    # The upload job, not this one, gets the OIDC token, so that the dependencies installed here cannot request one.
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      fixture_count: ${{ steps.prepare_upload.outputs.fixture_count }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,37 +187,15 @@ jobs:
           UPLOAD_DIR: /tmp/css-order-upload
           RANDOM_SHA: ${{ steps.random_sha.outputs.sha }}
 
-      - name: Get OIDC token
-        id: oidc
+      - name: Upload CSS order upload payload
         if: steps.prepare_upload.outputs.fixture_count != '0'
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
-            | jq -r .value)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Upload CSS order images to service
-        if: steps.prepare_upload.outputs.fixture_count != '0'
-        run: |
-          set +e
-          STATUS=$(curl -sS -o /tmp/css-order-upload.out -w '%{http_code}' \
-            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
-            -H "Content-Type: application/zip" \
-            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
-            --data-binary @"$GITHUB_WORKSPACE/css-order-screenshots.zip")
-          CURL_EXIT=$?
-          set -e
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- links in report may not resolve."
-          elif [ "${STATUS:0:1}" != "2" ]; then
-            echo "::warning::Screenshot service returned HTTP $STATUS -- links in report may not resolve."
-            cat /tmp/css-order-upload.out || true
-          else
-            echo "Uploaded CSS order images (HTTP $STATUS)."
-          fi
-        env:
-          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: css-order-screenshots
+          path: css-order-screenshots.zip
+          compression-level: 0
+          retention-days: 1
 
       - name: Stop serve-out
         if: always()
@@ -250,3 +229,53 @@ jobs:
             head -c "$MAX_BYTES" "$REPORT" | sed '$d' >> "$GITHUB_STEP_SUMMARY"
             printf '\n\n> Report truncated to fit the job summary. Download the `css-order-report` artifact for the full report.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  upload:
+    name: Upload CSS order images
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.outputs.fixture_count != '' && needs.scan.outputs.fixture_count != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # id-token: write requests the OIDC token that authenticates the upload to the screenshot service
+    permissions:
+      id-token: write
+    steps:
+      - name: Download CSS order upload payload
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: css-order-screenshots
+          path: css-order-upload
+
+      - name: Get OIDC token
+        id: oidc
+        if: steps.download.outcome == 'success'
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload CSS order images to service
+        if: steps.oidc.outputs.token
+        run: |
+          set +e
+          STATUS=$(curl -sS -o /tmp/css-order-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$GITHUB_WORKSPACE/css-order-upload/css-order-screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- links in report may not resolve."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- links in report may not resolve."
+            cat /tmp/css-order-upload.out || true
+          else
+            echo "Uploaded CSS order images (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}

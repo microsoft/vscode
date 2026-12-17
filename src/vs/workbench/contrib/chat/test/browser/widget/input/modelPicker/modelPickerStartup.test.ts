@@ -78,6 +78,7 @@ suite('Model picker startup rendering', () => {
 		}
 		let models = initial ? [initial] : [];
 		const selected = observableValue<ILanguageModelChatMetadataAndIdentifier | undefined>('selected', initial);
+		const isSessionLoading = observableValue('isSessionLoading', false);
 		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(IOpenerService, {});
 		instantiationService.stub(ITelemetryService, {});
@@ -116,6 +117,7 @@ suite('Model picker startup rendering', () => {
 		instantiationService.stub(IChatPhoneInputPresenter, {});
 
 		const delegate: IModelPickerDelegate = {
+			isSessionLoading,
 			currentModel: selected,
 			getModels: () => models,
 			setModel: value => selected.set(value, undefined),
@@ -134,6 +136,8 @@ suite('Model picker startup rendering', () => {
 		phone.render(phoneContainer);
 
 		return {
+			isSessionLoading,
+			canOpen: () => desktop.canOpenWithFilter(),
 			publish(model: ILanguageModelChatMetadataAndIdentifier) {
 				models = [model];
 				registered.set(model.identifier, model.metadata);
@@ -164,6 +168,30 @@ suite('Model picker startup rendering', () => {
 
 	test('empty startup names Copilot Fusion without an effort readout', () => {
 		assert.deepStrictEqual(createPickers().read(), pending);
+	});
+
+	test('restoring a session shows Models without the provisional name or tier until binding completes', () => {
+		const pickers = createPickers(autoModel(), 'registered');
+		pickers.isSessionLoading.set(true, undefined);
+		const loading = pickers.read();
+		const canOpenDuringRestore = pickers.canOpen();
+		pickers.publish(autoModel(true));
+		const binding = pickers.read();
+		pickers.isSessionLoading.set(false, undefined);
+		const placeholder = {
+			desktop: 'Models',
+			desktopAria: 'Models',
+			configuration: undefined,
+			phone: 'Models',
+			phoneAria: 'Pick Mode and Model, Agent, Models',
+		};
+		assert.deepStrictEqual({ loading, binding, restored: pickers.read(), canOpenDuringRestore, canOpenAfterRestore: pickers.canOpen() }, {
+			loading: placeholder,
+			binding: placeholder,
+			restored: { ...pending, configuration: 'Standard' },
+			canOpenDuringRestore: false,
+			canOpenAfterRestore: true,
+		});
 	});
 
 	test('cached legacy Auto hides Efficiency until live Fusion metadata arrives', () => {

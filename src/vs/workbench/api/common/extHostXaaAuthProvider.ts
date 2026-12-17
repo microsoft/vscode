@@ -6,6 +6,7 @@
 import type * as vscode from 'vscode';
 import { stringHash } from '../../../base/common/hash.js';
 import { buildIdJagExchangeBody, buildResourceRedemptionBody, fetchAuthorizationServerMetadata, getClaimsFromJWT, IAuthorizationJWTClaims, IAuthorizationTokenResponse, isAuthorizationTokenResponse } from '../../../base/common/oauth.js';
+import { URI } from '../../../base/common/uri.js';
 import { DynamicAuthProvider } from './extHostAuthentication.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,6 +29,15 @@ interface IResourceCacheEntry {
 	/** Fallback identity (the IdP login account) for sessions built from this token, used when the resource token has no id_token of its own. */
 	readonly account: vscode.AuthenticationSessionAccountInformation;
 	readonly created_at: number;
+}
+
+/**
+ * The id of the XAA provider of an issuer. There is one provider per issuer, so that it can be
+ * reused across many enterprise-managed servers. A provider made with
+ * {@link XaaifyAuthProvider} must be constructed with this id.
+ */
+export function getXaaAuthProviderId(issuer: URI): string {
+	return `xaa:${issuer.toString(true)}`;
 }
 
 /** Cache key for resource-scoped tokens. Exported for testing. */
@@ -98,11 +108,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		constructor(...args: any[]) {
 			super(...args);
-			// `authorizationServer` is exposed as a readonly field by the base class — use it
-			// directly instead of indexing into `args` so this can't silently break if the
-			// base constructor signature changes.
 			const issuer = this.authorizationServer;
-			this.id = `xaa:${issuer.toString(true)}`;
 			this._logger.trace(`[XAA] Provider constructed for issuer ${issuer.toString(true)}. authorization_endpoint=${this._serverMetadata.authorization_endpoint}, token_endpoint=${this._serverMetadata.token_endpoint}`);
 		}
 

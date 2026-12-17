@@ -3,15 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, EventHelper, EventType, getWindow, isAncestorOfActiveElement, setVisibility } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventHelper, EventType, getWindow, isAncestorOfActiveElement, setVisibility } from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { toAction } from '../../../../../base/common/actions.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -86,8 +89,12 @@ export interface IAgentsBannerOptions {
 	 * None of the triggers depends on whether the user hid the graphic. The trigger of a setting that the user configured isn't
 	 * logged, since their value overrides the one the experiment assigns.
 	 *
-	 * While `shownDesign` is {@link AgentsWindowGraphicVariant.Banner}, the button is the banner's primary action.
-	 * While a graphic is shown, the banner's context menu offers to hide it with `hide`.
+	 * While `shownDesign` is {@link AgentsWindowGraphicVariant.Banner}, the button is the banner's primary action, and a close action
+	 * in the banner's corner hides it with `hide`. While a graphic is shown, the banner's context menu also offers to hide it.
+	 *
+	 * The banner shows its "New" badge until a week after the user first saw it or until they open the Agents window with the button:
+	 * `markBannerSeen` is called whenever the banner is shown while `isExposed` is true, and `markAgentsWindowOpened` when the button
+	 * opens the Agents window.
 	 */
 	readonly graphic?: {
 		readonly element: HTMLElement;
@@ -97,6 +104,8 @@ export interface IAgentsBannerOptions {
 		readonly isExposed: IObservable<boolean>;
 		readonly bannerCopyResolved: IObservable<boolean>;
 		hide(): void;
+		markBannerSeen(): void;
+		markAgentsWindowOpened(): void;
 	};
 	/**
 	 * Shows the card selected by {@link ChatConfiguration.WelcomePageSignInStyle} before the button while the button offers sign-in,
@@ -142,6 +151,21 @@ export function createAgentsBanner(
 		...(options.signInCard ? [options.signInCard.element] : []),
 		button,
 	);
+	if (options.graphic) {
+		const graphic = options.graphic;
+		// The page shows the close action while the banner is hovered or has focus.
+		const close = append(element, $('.agents-banner-close'));
+		const closeBar = disposables.add(new ActionBar(close));
+		closeBar.push(toAction({
+			id: 'agentsBanner.hideGraphic',
+			label: getHideLabel(),
+			class: ThemeIcon.asClassName(Codicon.close),
+			run: () => hideFromBanner({ action: 'hideGraphic', hide: () => graphic.hide() }, isAncestorOfActiveElement(element), button, telemetryService),
+		}), { icon: true, label: false });
+		disposables.add(autorun(reader => {
+			setVisibility(graphic.shownDesign.read(reader) === AgentsWindowGraphicVariant.Banner, close);
+		}));
+	}
 	const visible = observableValue<boolean>('agentsBannerVisible', false);
 	const updateVisibility = () => {
 		const isVisible = isAgentsWindowAvailable(chatEntitlementService, configurationService);
@@ -181,7 +205,13 @@ export function createAgentsBanner(
 	});
 
 	if (options.graphic) {
-		const { design, signedIn, isExposed, bannerCopyResolved } = options.graphic;
+		const graphic = options.graphic;
+		const { design, signedIn, isExposed, bannerCopyResolved } = graphic;
+		disposables.add(autorun(reader => {
+			if (visible.read(reader) && isExposed.read(reader) && graphic.shownDesign.read(reader) === AgentsWindowGraphicVariant.Banner) {
+				graphic.markBannerSeen();
+			}
+		}));
 		disposables.add(autorun(reader => {
 			if (!visible.read(reader) || !signedIn.read(reader) || !isExposed.read(reader)) {
 				return;
@@ -253,10 +283,32 @@ export function createAgentsBanner(
 		}
 
 		telemetryService.publicLog2<AgentsBannerClickedEvent, AgentsBannerClickedClassification>('agentsBanner.clicked', { source: 'welcomePage', action: 'openAgentsWindow' });
+		options.graphic?.markAgentsWindowOpened();
 		commandService.executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.WelcomeTryOut }).catch(onUnexpectedError);
 	}));
 
 	return { element, disposables, visible, shownSignInCard };
+}
+
+/** Something that the banner shows and the user can hide, with the `action` that telemetry reports for hiding it. */
+interface IHideable {
+	readonly action: string;
+	hide(): void;
+}
+
+function getHideLabel(): string {
+	return localize('agentsBanner.hide', "Hide");
+}
+
+/**
+ * Hides what the banner shows. When the banner had focus, the button keeps it, even if the page moves it.
+ */
+function hideFromBanner(hideable: IHideable, hadFocus: boolean, button: HTMLButtonElement, telemetryService: ITelemetryService): void {
+	telemetryService.publicLog2<AgentsBannerClickedEvent, AgentsBannerClickedClassification>('agentsBanner.clicked', { source: 'welcomePage', action: hideable.action });
+	hideable.hide();
+	if (hadFocus) {
+		button.focus();
+	}
 }
 
 /**
@@ -264,8 +316,8 @@ export function createAgentsBanner(
  * or the context menu key in it, offers to hide it. The button stays. When the menu was opened from the keyboard, the button keeps
  * focus, even if the page moves it.
  */
-function registerHideContextMenu(element: HTMLElement, button: HTMLButtonElement, getHideable: () => { readonly action: string; hide(): void } | undefined, contextMenuService: IContextMenuService, telemetryService: ITelemetryService, disposables: DisposableStore): void {
-	const showContextMenu = (hideable: { readonly action: string; hide(): void }, mouseEvent: StandardMouseEvent | undefined) => {
+function registerHideContextMenu(element: HTMLElement, button: HTMLButtonElement, getHideable: () => IHideable | undefined, contextMenuService: IContextMenuService, telemetryService: ITelemetryService, disposables: DisposableStore): void {
+	const showContextMenu = (hideable: IHideable, mouseEvent: StandardMouseEvent | undefined) => {
 		const hadFocus = isAncestorOfActiveElement(element);
 		contextMenuService.showContextMenu({
 			getAnchor: () => mouseEvent ?? button,
@@ -273,14 +325,8 @@ function registerHideContextMenu(element: HTMLElement, button: HTMLButtonElement
 			autoSelectItem: !mouseEvent,
 			getActions: () => [toAction({
 				id: `agentsBanner.${hideable.action}`,
-				label: localize('agentsBanner.hide', "Hide"),
-				run: () => {
-					telemetryService.publicLog2<AgentsBannerClickedEvent, AgentsBannerClickedClassification>('agentsBanner.clicked', { source: 'welcomePage', action: hideable.action });
-					hideable.hide();
-					if (hadFocus) {
-						button.focus();
-					}
-				},
+				label: getHideLabel(),
+				run: () => hideFromBanner(hideable, hadFocus, button, telemetryService),
 			})],
 		});
 	};

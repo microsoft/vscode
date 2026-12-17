@@ -132,6 +132,7 @@ function createInitialState(storageScope: BrowserViewStorageScope, audiences: IB
 		elementSelectionState: { active: false, options: {} },
 		isAreaSelectionActive: false,
 		device: undefined,
+		colorScheme: undefined,
 		audiences,
 	};
 }
