@@ -17338,6 +17338,25 @@ suite('AgentHostChatContribution', () => {
 				});
 			}
 
+			test('shows the last known model of an opened settled child without timing or credits', async () => {
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1);
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].message.model = { id: 'gpt-5.5' };
+				childState.turns.push({ ...childState.turns[0], id: 'followup', usage: { model: 'gemini-4-neon' } });
+				const { pills } = await open();
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+				const data = pills[0].toolSpecificData;
+				assert.deepStrictEqual({
+					model: data?.kind === 'subagent' ? [data.modelId, data.modelName] : undefined,
+					subscriptions: childSubscriptions(),
+				}, { model: ['agent-host-copilot:gemini-4-neon', 'gemini-4-neon'], subscriptions: [child] });
+			});
+
 			for (const duration of [undefined, 0]) {
 				test(`restores metadata from a child opened before its parent (duration: ${duration})`, async () => {
 					const scenario = seed(1);
@@ -17832,14 +17851,14 @@ suite('AgentHostChatContribution', () => {
 				}, { presentation: { credits: 2.5, startedAt: undefined, duration: undefined }, subscriptions: [child] });
 			}));
 
-			test('retains observed credits and zero duration but not after the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			test('retains the observed model, credits and zero duration until the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const scenario = seed(1, SessionStatus.InProgress);
 				await scenario.open();
 				const { children, agentHostService, fire, sessionHandler, resource, parentChat } = scenario;
 				const child = children[0].resource;
 				agentHostService.fireAction({
 					channel: child,
-					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
+					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { model: 'claude-sonnet-4.6', inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
 					serverSeq: 99, origin: undefined,
 				});
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { status: SessionStatus.Idle } });
@@ -17851,23 +17870,28 @@ suite('AgentHostChatContribution', () => {
 				await timeout(0);
 				const primaryChatResource = getSubagentEditorResource({ parentSessionResource: resource.toString(), chatResource: parentChat });
 				assert.ok(primaryChatResource);
-				const readTiming = async () => {
+				const readPresentation = async () => {
 					const session = await sessionHandler.provideChatSessionContent(primaryChatResource, CancellationToken.None);
 					const pill = session.history.flatMap(item => item.type === 'response' ? item.parts : [])
 						.find((part): part is ChatToolInvocation => part instanceof ChatToolInvocation && part.toolCallId === 'launch-0');
 					const data = pill?.toolSpecificData;
-					const result = data?.kind === 'subagent' ? { startedAt: data.startedAt, duration: data.duration, credits: data.credits } : undefined;
+					const result = data?.kind === 'subagent' ? {
+						startedAt: data.startedAt, duration: data.duration, credits: data.credits, modelId: data.modelId, modelName: data.modelName,
+					} : undefined;
 					session.dispose();
 					return result;
 				};
-				const sameSnapshot = await readTiming();
+				const sameSnapshot = await readPresentation();
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { modifiedAt: '2026-10-19T00:02:00.000Z' } });
-				const changedSnapshot = await readTiming();
+				const changedSnapshot = await readPresentation();
 				assert.deepStrictEqual({
 					sameSnapshot, changedSnapshot, subscriptions: scenario.childSubscriptions(),
 				}, {
-					sameSnapshot: { startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5 },
-					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined },
+					sameSnapshot: {
+						startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5,
+						modelId: 'agent-host-copilot:claude-sonnet-4.6', modelName: 'claude-sonnet-4.6',
+					},
+					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined, modelId: undefined, modelName: undefined },
 					subscriptions: [child],
 				});
 			}));

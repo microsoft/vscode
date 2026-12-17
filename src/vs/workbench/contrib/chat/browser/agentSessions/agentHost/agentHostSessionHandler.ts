@@ -5,7 +5,7 @@
 
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageReplacedTurn, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageSystemInitiatedLabel, readAgentMessageRoundTripMetadata } from '../../../../../../platform/agentHost/common/meta/agentMessageMeta.js';
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
-import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
+import { readUsageInfoMeta, readAgentContextUsage, readChatUsage, readLocalModelTurnExecution } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
@@ -1458,6 +1458,19 @@ function markSettledSubagentOpenable(data: IChatSubagentToolInvocationData, stat
 	delete data.hasStarted;
 }
 
+function updateSubagentModel(data: IChatSubagentToolInvocationData, model: ITurnModelInfo | undefined): boolean {
+	if (!model || (data.modelName === model.modelName && data.modelId === model.modelId
+		&& equals(data.modelConfiguration, model.modelConfiguration)
+		&& equals(data.runtimeModelConfiguration, model.runtimeModelConfiguration))) {
+		return false;
+	}
+	data.modelId = model.modelId;
+	data.modelName = model.modelName;
+	data.modelConfiguration = model.modelConfiguration;
+	data.runtimeModelConfiguration = model.runtimeModelConfiguration;
+	return true;
+}
+
 /** The client projection of the attachments of a pending message in the host's state. */
 interface IRemotePendingVariableData {
 	readonly message: Message;
@@ -1593,7 +1606,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _additionalChatSubscriptions = new Map<string, IReference<IAgentSubscription<ChatState>>>();
 	private readonly _subagentChatSubscriptionHolds = new Map<string, number>();
 	private readonly _subagentObservationsByChat = new Map<string, Set<SubagentChatObservation>>();
-	/** Retains observed timing and credits, not transcripts, across parent-view recreation. */
+	/** Retains observed pill metadata, not transcripts, across parent-view recreation. */
 	private readonly _subagentPresentation = new LRUCache<string, {
 		readonly modifiedAt: string;
 		readonly turnCount: number;
@@ -1601,6 +1614,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		readonly startedAt?: number;
 		readonly duration?: number;
 		readonly credits?: number;
+		/** Resolve the name on restore so it reflects current model registrations and Auto explainability. */
+		readonly model?: { readonly selection: ModelSelection | undefined; readonly usage: UsageInfo | undefined };
 	}>(1000);
 	private readonly _subagentPresentationChanged = observableSignal(this);
 
@@ -4899,16 +4914,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const modelsChanged = observableSignalFromEvent(this, this._languageModelsService.onDidChangeLanguageModels);
 			store.add(autorun(reader => {
 				modelsChanged.read(reader);
-				// Hold off while the treatment is unknown: naming the routed model
-				// cannot be taken back once it is on screen.
-				const hideAutoExplainability = this._hideAutoExplainability.read(reader);
-				if (hideAutoExplainability === undefined) {
-					return;
-				}
 				const selection = turn$.read(reader)?.message.model;
-				const modelInfo = this._createTurnModelLookup(opts.sessionResource, selection?.id, hideAutoExplainability)
-					.toBilledModelInfo?.(usage$.read(reader));
-				const model = modelInfo && { ...modelInfo, modelConfiguration: selection?.config };
+				const model = this._getSubagentModel(opts.sessionResource, selection, usage$.read(reader), reader);
 				if (model && !equals(model, modelObservable.read(undefined))) {
 					transaction(tx => modelObservable.set(model, tx));
 				}
@@ -5753,13 +5760,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (isSettledDeferred && childChat && invocation.toolSpecificData?.kind === 'subagent' && !isPhase) {
 			this._subagentPresentationChanged.read(reader);
 			const presentation = this._subagentPresentation.get(childChat.resource);
-			if (presentation?.modifiedAt === childChat.modifiedAt
-				&& (invocation.toolSpecificData.startedAt !== presentation.startedAt || invocation.toolSpecificData.duration !== presentation.duration
-					|| invocation.toolSpecificData.credits !== presentation.credits)) {
-				invocation.toolSpecificData.startedAt = presentation.startedAt;
-				invocation.toolSpecificData.duration = presentation.duration;
-				invocation.toolSpecificData.credits = presentation.credits;
-				invocation.notifyToolSpecificDataChanged();
+			if (presentation?.modifiedAt === childChat.modifiedAt) {
+				const data = invocation.toolSpecificData;
+				const model = presentation.model && this._getSubagentModel(opts.sessionResource, presentation.model.selection, presentation.model.usage, reader);
+				const modelChanged = updateSubagentModel(data, model);
+				if (modelChanged || data.startedAt !== presentation.startedAt || data.duration !== presentation.duration || data.credits !== presentation.credits) {
+					data.startedAt = presentation.startedAt;
+					data.duration = presentation.duration;
+					data.credits = presentation.credits;
+					invocation.notifyToolSpecificDataChanged();
+				}
 			}
 		}
 
@@ -5806,14 +5816,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const perInvocationModel = observableValue<ITurnModelInfo | undefined>('subagentInvocationModel', undefined);
 		observationStore.add(autorun(reader => {
 			const model = perInvocationModel.read(reader);
-			if (model && invocation.toolSpecificData?.kind === 'subagent'
-				&& (invocation.toolSpecificData.modelName !== model.modelName || invocation.toolSpecificData.modelId !== model.modelId
-					|| !equals(invocation.toolSpecificData.modelConfiguration, model.modelConfiguration)
-					|| !equals(invocation.toolSpecificData.runtimeModelConfiguration, model.runtimeModelConfiguration))) {
-				invocation.toolSpecificData.modelId = model.modelId;
-				invocation.toolSpecificData.modelName = model.modelName;
-				invocation.toolSpecificData.modelConfiguration = model.modelConfiguration;
-				invocation.toolSpecificData.runtimeModelConfiguration = model.runtimeModelConfiguration;
+			if (invocation.toolSpecificData?.kind === 'subagent' && updateSubagentModel(invocation.toolSpecificData, model)) {
 				invocation.notifyToolSpecificDataChanged();
 			}
 		}));
@@ -6828,14 +6831,26 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 	}
 
-	/** Shares known child timing and credits with deferred parent pills without retaining the transcript. */
+	private _getSubagentModel(sessionResource: URI, selection: ModelSelection | undefined, usage: UsageInfo | undefined, reader?: IReader): ITurnModelInfo | undefined {
+		// Never reveal the routed model before we know whether Auto explainability is hidden.
+		const hideAutoExplainability = this._hideAutoExplainability.read(reader);
+		if (hideAutoExplainability === undefined) {
+			return undefined;
+		}
+		const model = this._createTurnModelLookup(sessionResource, selection?.id, hideAutoExplainability).toBilledModelInfo?.(usage);
+		return model && { ...model, modelConfiguration: selection?.config };
+	}
+
+	/** Shares known child timing, credits and model with deferred parent pills without retaining the transcript. */
 	private _updateSubagentPresentation(childChatUri: string, state: ISessionWithDefaultChat, credits: number, hasMoreHistory: boolean, timing = getSubagentTiming(state)): boolean {
 		if (state.activeTurn) {
 			return this._subagentPresentation.delete(childChatUri);
 		}
 		const catalogChat = state.chats.find(chat => chat.resource === childChatUri);
 		const hasTiming = timing.startedAt !== undefined && timing.duration !== undefined;
-		if (!catalogChat || (!hasTiming && credits <= 0)) {
+		const modelTurn = state.turns.findLast(turn => turn.message.model || turn.usage?.model
+			|| readUsageInfoMeta(turn.usage).autoModeResolved || readLocalModelTurnExecution(turn.usage));
+		if (!catalogChat || (!hasTiming && credits <= 0 && !modelTurn)) {
 			return false;
 		}
 		const previous = this._subagentPresentation.get(childChatUri);
@@ -6850,6 +6865,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			startedAt: hasTiming ? timing.startedAt : sameRevision?.startedAt,
 			duration: hasTiming ? timing.duration : sameRevision?.duration,
 			credits: credits > 0 ? credits : sameRevision?.credits,
+			model: modelTurn ? { selection: modelTurn.message.model, usage: modelTurn.usage } : sameRevision?.model,
 		};
 		if (equals(previous, presentation)) {
 			return false;
@@ -6873,22 +6889,12 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (typeof turnCredits === 'number') {
 				credits += turnCredits;
 			}
-			const turnModel = this._createTurnModelLookup(sessionResource, turn.message.model?.id).toBilledModelInfo?.(turn.usage);
-			if (turnModel) {
-				model = { ...turnModel, modelConfiguration: turn.message.model?.config };
-			}
+			model = this._getSubagentModel(sessionResource, turn.message.model, turn.usage) ?? model;
 		}
 		if (credits > 0) {
 			part.toolSpecificData.credits = credits;
 		}
-		// Overwrite rather than fill in: a name persisted under one explainability
-		// assignment must not outlive a change to that assignment.
-		if (model) {
-			part.toolSpecificData.modelId = model.modelId;
-			part.toolSpecificData.modelName = model.modelName;
-			part.toolSpecificData.modelConfiguration = model.modelConfiguration;
-			part.toolSpecificData.runtimeModelConfiguration = model.runtimeModelConfiguration;
-		}
+		updateSubagentModel(part.toolSpecificData, model);
 		const timing = getSubagentTiming(childState);
 		part.toolSpecificData.hasStarted = !!childState.activeTurn || childState.turns.length > 0;
 		part.toolSpecificData.isChatAvailable = true;
