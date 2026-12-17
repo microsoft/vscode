@@ -260,9 +260,8 @@ export class LinkDetector implements ILinkDetector {
 
 			if (uri.scheme === Schemas.file) {
 				const path = await this.pathService.path;
-				const fileUri = fileLinkToUri(uri, path.sep);
-				const exists = await this.fileService.exists(fileUri);
-				if (!exists) {
+				const fileUri = await this.resolveFile(fileLinkToUri(uri, path.sep));
+				if (!fileUri) {
 					return;
 				}
 
@@ -313,15 +312,29 @@ export class LinkDetector implements ILinkDetector {
 		const link = this.createLink(text);
 		link.tabIndex = 0;
 		const uri = URI.file(osPath.normalize(path));
-		this.fileService.stat(uri).then(stat => {
-			if (stat.isDirectory) {
-				return;
+		this.resolveFile(uri).then(resolved => {
+			if (resolved) {
+				this.decorateLink(link, resolved, fulltext, hoverBehavior, (preserveFocus: boolean) => this.editorService.openEditor({ resource: resolved, options: { ...options, preserveFocus } }));
 			}
-			this.decorateLink(link, uri, fulltext, hoverBehavior, (preserveFocus: boolean) => this.editorService.openEditor({ resource: uri, options: { ...options, preserveFocus } }));
-		}).catch(() => {
-			// If the uri can not be resolved we should not spam the console with error, remain quite #86587
 		});
 		return link;
+	}
+
+	/**
+	 * Returns the given file, or in a remote window preferably its remote
+	 * counterpart, if it exists and is not a directory (#111143).
+	 */
+	private async resolveFile(uri: URI): Promise<URI | undefined> {
+		const remoteAuthority = this.environmentService.remoteAuthority;
+		const candidates = remoteAuthority && !uri.authority ? [uri.with({ scheme: Schemas.vscodeRemote, authority: remoteAuthority }), uri] : [uri];
+		for (const candidate of candidates) {
+			// If the uri can not be resolved we should not spam the console with error, remain quiet #86587
+			const stat = await this.fileService.stat(candidate).catch(() => undefined);
+			if (stat && !stat.isDirectory) {
+				return candidate;
+			}
+		}
+		return undefined;
 	}
 
 	private createLink(text: string): HTMLElement {
