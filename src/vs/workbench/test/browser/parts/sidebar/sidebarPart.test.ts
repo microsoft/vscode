@@ -15,14 +15,9 @@ import { TestLayoutService, workbenchInstantiationService } from '../../workbenc
 
 class TestSidebarLayoutService extends TestLayoutService {
 	sideBarPosition = Position.LEFT;
-	auxiliaryBarPosition: Position | undefined;
 
 	override getSideBarPosition(): Position {
 		return this.sideBarPosition;
-	}
-
-	override getAuxiliaryBarPosition(): Position {
-		return this.auxiliaryBarPosition ?? super.getAuxiliaryBarPosition();
 	}
 }
 
@@ -69,45 +64,6 @@ suite('SidebarPart', () => {
 		captureState();
 
 		part.dispose();
-		captureState();
-
-		assert.deepStrictEqual(states, [
-			[false, true],
-			[true, false],
-			[false, false],
-		]);
-	});
-
-	test('marks the sash between side bars that share a side', () => {
-		const instantiationService = workbenchInstantiationService(undefined, store);
-		const layoutService = new TestSidebarLayoutService();
-		instantiationService.stub(IWorkbenchLayoutService, layoutService);
-		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
-
-		const part = store.add(instantiationService.createInstance(SidebarPart));
-		const container = document.createElement('div');
-		const leftSash = store.add(new Sash(container, { getVerticalSashLeft: () => 0 }, { orientation: Orientation.VERTICAL }));
-		const rightSash = store.add(new Sash(container, { getVerticalSashLeft: () => 0 }, { orientation: Orientation.VERTICAL }));
-		const leftSashElement = container.children.item(0);
-		const rightSashElement = container.children.item(1);
-		const states: boolean[][] = [];
-		const captureState = () => states.push([
-			leftSashElement?.classList.contains('side-bar-pair-sash') ?? false,
-			rightSashElement?.classList.contains('side-bar-pair-sash') ?? false,
-		]);
-
-		// Secondary sits on the editor side of the primary: right edge when both are left, left edge when both are right.
-		layoutService.auxiliaryBarPosition = Position.LEFT;
-		part.setBoundarySashes({ left: leftSash, right: rightSash });
-		captureState();
-
-		layoutService.sideBarPosition = Position.RIGHT;
-		layoutService.auxiliaryBarPosition = Position.RIGHT;
-		part.setBoundarySashes({ left: leftSash, right: rightSash });
-		captureState();
-
-		layoutService.auxiliaryBarPosition = Position.LEFT;
-		part.setBoundarySashes({ left: leftSash, right: rightSash });
 		captureState();
 
 		assert.deepStrictEqual(states, [

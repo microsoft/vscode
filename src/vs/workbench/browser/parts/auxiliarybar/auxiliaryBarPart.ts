@@ -23,7 +23,6 @@ import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/co
 import { ToggleAuxiliaryBarAction } from './auxiliaryBarActions.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { LayoutPriority } from '../../../../base/browser/ui/splitview/splitview.js';
-import { MoveSecondarySideBarLeftAction, MoveSecondarySideBarRightAction } from '../../actions/layoutActions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { AbstractPaneCompositePart, CompositeBarPosition } from '../paneCompositePart.js';
 import { ActionsOrientation, IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -327,8 +326,6 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 	}
 
 	private fillExtraContextMenuActions(actions: IAction[]): void {
-		const auxiliaryBarOnRight = this.layoutService.getAuxiliaryBarPosition() === Position.RIGHT;
-
 		if (this.getCompositeBarPosition() === CompositeBarPosition.TITLE) {
 			const viewsSubmenuAction = this.getViewsSubmenuAction();
 			if (viewsSubmenuAction) {
@@ -339,6 +336,8 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 
 		const activityBarPositionMenu = this.menuService.getMenuActions(MenuId.ActivityBarPositionMenu, this.contextKeyService, { shouldForwardArgs: true, renderShortTitle: true });
 		const positionActions = getContextMenuActions(activityBarPositionMenu).secondary;
+		const secondarySideBarPositionMenu = this.menuService.getMenuActions(MenuId.SecondarySideBarPositionMenu, this.contextKeyService);
+		const secondarySideBarPositionActions = getContextMenuActions(secondarySideBarPositionMenu).secondary;
 
 		const toggleShowLabelsAction = toAction({
 			id: 'workbench.action.auxiliarybar.toggleShowLabels',
@@ -347,15 +346,10 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 			run: () => this.configurationService.updateValue('workbench.secondarySideBar.showLabels', !this.configuration.showLabels)
 		});
 
-		const moveSecondarySideBar = auxiliaryBarOnRight ? MoveSecondarySideBarLeftAction : MoveSecondarySideBarRightAction;
 		actions.push(...[
 			new Separator(),
 			new SubmenuAction('workbench.action.panel.position', localize('activity bar position', "Activity Bar Position"), positionActions),
-			toAction({
-				id: moveSecondarySideBar.ID,
-				label: auxiliaryBarOnRight ? localize('move second side bar left', "Move Secondary Side Bar Left") : localize('move second side bar right', "Move Secondary Side Bar Right"),
-				run: () => this.commandService.executeCommand(moveSecondarySideBar.ID)
-			}),
+			new SubmenuAction(MenuId.SecondarySideBarPositionMenu.id, localize('secondarySideBarPosition', "Secondary Side Bar Position"), secondarySideBarPositionActions),
 			toggleShowLabelsAction,
 			toAction({ id: ToggleAuxiliaryBarAction.ID, label: localize('hide second side bar', "Hide Secondary Side Bar"), run: () => this.commandService.executeCommand(ToggleAuxiliaryBarAction.ID) })
 		]);

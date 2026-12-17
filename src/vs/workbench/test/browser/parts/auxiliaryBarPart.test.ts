@@ -15,13 +15,16 @@ import { timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
-import { AuxiliaryBarMaximizedContext, AuxiliaryBarMaximizeHiddenContext, ChatPartEnabledContext, ChatPartVisibleContext } from '../../../common/contextkeys.js';
+import { isICommandActionToggleInfo } from '../../../../platform/action/common/action.js';
+import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
+import { AuxiliaryBarMaximizedContext, AuxiliaryBarMaximizeHiddenContext, ChatPartEnabledContext, ChatPartVisibleContext, IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import '../../../browser/actions/layoutActions.js';
 import '../../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
 import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
+import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation, ViewContainerLocationToString } from '../../../common/views.js';
+import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { AuxiliaryBarPart } from '../../../browser/parts/auxiliarybar/auxiliaryBarPart.js';
 import { workbenchInstantiationService } from '../workbenchTestServices.js';
 
@@ -235,6 +238,34 @@ suite('Auxiliary Bar - Maximize action', () => {
 			claim: { menu: false, maximize: false, toggle: false },
 			restoreWhileMaximized: { menu: true, maximize: false, toggle: true },
 		});
+	});
+});
+
+suite('Auxiliary Bar - Position menu', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('shares the same position choices in the title and Appearance menus', () => {
+		const context = store.add(new ContextKeyService(new TestConfigurationService()));
+		context.createKey('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar));
+		const sessionsWindow = IsSessionsWindowContext.bindTo(context);
+		const menus = [MenuId.ViewContainerTitleContext, MenuId.MenubarAppearanceMenu];
+		const visible = (menu: MenuId) => MenuRegistry.getMenuItems(menu).filter(item => context.contextMatchesRules(item.when));
+
+		assert.deepStrictEqual(menus.map(menu => visible(menu).some(item => isISubmenuItem(item) && item.submenu === MenuId.SecondarySideBarPositionMenu)), [true, true]);
+		sessionsWindow.set(true);
+		assert.deepStrictEqual(menus.map(menu => visible(menu).some(item => isISubmenuItem(item) && item.submenu === MenuId.SecondarySideBarPositionMenu)), [false, false]);
+	});
+
+	test('keeps all three choices available and checks the configured one', () => {
+		for (const location of [undefined, 'opposite', 'left', 'right']) {
+			const context = store.add(new ContextKeyService(new TestConfigurationService({ [LayoutSettings.SECONDARY_SIDE_BAR_LOCATION]: location })));
+			const choices = MenuRegistry.getMenuItems(MenuId.SecondarySideBarPositionMenu)
+				.filter(isIMenuItem)
+				.filter(item => context.contextMatchesRules(item.when));
+			assert.deepStrictEqual(choices.map(({ command }) => command.title), ['Opposite', 'Left', 'Right']);
+			const checked = choices.filter(({ command: { toggled } }) => toggled && context.contextMatchesRules(isICommandActionToggleInfo(toggled) ? toggled.condition : toggled));
+			assert.deepStrictEqual(checked.map(({ command }) => command.id), [`workbench.action.moveSecondarySideBar${location === 'left' ? 'Left' : location === 'right' ? 'Right' : 'Opposite'}`]);
+		}
 	});
 });
 

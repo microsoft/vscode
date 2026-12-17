@@ -107,8 +107,6 @@ enum LayoutClasses {
 	EDITOR_AREA_HIDDEN_BY_CHAT = 'editor-hidden-by-chat',
 	PANEL_HIDDEN = 'nopanel',
 	AUXILIARYBAR_HIDDEN = 'noauxiliarybar',
-	// Both side bars share a side, so the sash between them stays visible.
-	AUXILIARYBAR_SAME_SIDE = 'auxiliarybar-same-side',
 	ACTIVITYBAR_HIDDEN = 'noactivitybar',
 	STATUSBAR_HIDDEN = 'nostatusbar',
 	// Set when no grid row sits above the middle section (both the title bar and the
@@ -797,12 +795,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Move activity bar and side bars
 		this.adjustPartPositions(position, panelAlignment, panelPosition);
-		this.updateAuxiliaryBarSameSideClass();
-	}
-
-	/** Marks when the secondary side bar shares a side with the primary side bar. */
-	private updateAuxiliaryBarSameSideClass(): void {
-		this.mainContainer.classList.toggle(LayoutClasses.AUXILIARYBAR_SAME_SIDE, this.getSideBarPosition() === this.getAuxiliaryBarPosition());
+		this.updateSashEndpoints();
 	}
 
 	private updateWindowBorder(skipLayout = false) {
@@ -2431,7 +2424,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.isEditorHiddenByChat() ? LayoutClasses.EDITOR_AREA_HIDDEN_BY_CHAT : undefined,
 			!this.isVisible(Parts.PANEL_PART) ? LayoutClasses.PANEL_HIDDEN : undefined,
 			!this.isVisible(Parts.AUXILIARYBAR_PART) ? LayoutClasses.AUXILIARYBAR_HIDDEN : undefined,
-			this.getSideBarPosition() === this.getAuxiliaryBarPosition() ? LayoutClasses.AUXILIARYBAR_SAME_SIDE : undefined,
 			!this.isVisible(Parts.ACTIVITYBAR_PART) ? LayoutClasses.ACTIVITYBAR_HIDDEN : undefined,
 			!this.isVisible(Parts.STATUSBAR_PART) ? LayoutClasses.STATUSBAR_HIDDEN : undefined,
 			isFloatingTopEdgeExposed(this, mainWindow) ? LayoutClasses.TOP_WINDOW_EDGE : undefined,
@@ -3332,8 +3324,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		if (panelPosition === side && this.isVisible(Parts.PANEL_PART)) {
 			neighbours.push(this.panelPartView);
 		}
-		const auxiliaryBarSide = sideBarSide === Position.LEFT ? Position.RIGHT : Position.LEFT;
-		if (auxiliaryBarSide === side && this.isVisible(Parts.AUXILIARYBAR_PART)) {
+		if (this.getAuxiliaryBarPosition() === side && this.isVisible(Parts.AUXILIARYBAR_PART)) {
 			neighbours.push(this.auxiliaryBarPartView);
 		}
 		if (sideBarSide === side && this.isVisible(Parts.SIDEBAR_PART)) {

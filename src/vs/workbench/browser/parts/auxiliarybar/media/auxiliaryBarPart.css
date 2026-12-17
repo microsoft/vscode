@@ -114,16 +114,3 @@
 .monaco-workbench .auxiliarybar.pane-composite-part > .title.has-composite-bar > .title-actions .monaco-action-bar .action-item {
 	max-width: 150px;
 }
-
-.monaco-workbench.auxiliarybar-same-side:not(.nosidebar):not(.noauxiliarybar) .monaco-sash.vertical.side-bar-pair-sash::before {
-	background: var(--vscode-editorGroup-border, var(--vscode-contrastBorder));
-}
-
-.monaco-workbench.hc-black.auxiliarybar-same-side:not(.nosidebar):not(.noauxiliarybar) .monaco-sash.vertical.side-bar-pair-sash::before,
-.monaco-workbench.hc-light.auxiliarybar-same-side:not(.nosidebar):not(.noauxiliarybar) .monaco-sash.vertical.side-bar-pair-sash::before {
-	background: var(--vscode-contrastBorder);
-}
-
-.monaco-workbench.auxiliarybar-same-side:not(.nosidebar):not(.noauxiliarybar) .monaco-sash.vertical.side-bar-pair-sash:is(.hover, .active)::before {
-	background: var(--vscode-sash-hoverBorder);
-}

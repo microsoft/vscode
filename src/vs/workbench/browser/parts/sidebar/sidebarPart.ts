@@ -38,7 +38,6 @@ import { VisibleViewContainersTracker } from '../visibleViewContainersTracker.js
 import { Extensions } from '../../panecomposite.js';
 
 const PRIMARY_SIDE_BAR_SASH_CLASS = 'primary-sidebar-sash';
-const SIDE_BAR_PAIR_SASH_CLASS = 'side-bar-pair-sash';
 
 export class SidebarPart extends AbstractPaneCompositePart {
 
@@ -72,7 +71,6 @@ export class SidebarPart extends AbstractPaneCompositePart {
 	private readonly activityBarPart = this._register(this.instantiationService.createInstance(ActivitybarPart, this.location, this));
 	private readonly visibleViewContainersTracker: VisibleViewContainersTracker;
 	private readonly primarySideBarSashClassDisposable = this._register(new MutableDisposable());
-	private readonly sideBarPairSashDisposable = this._register(new MutableDisposable());
 
 	//#endregion
 
@@ -197,13 +195,8 @@ export class SidebarPart extends AbstractPaneCompositePart {
 		super.setBoundarySashes?.(sashes);
 
 		this.primarySideBarSashClassDisposable.clear();
-		this.sideBarPairSashDisposable.clear();
-		const sideBarOnLeft = this.layoutService.getSideBarPosition() === SideBarPosition.LEFT;
-		const editorFacingSash = sideBarOnLeft ? sashes.right : sashes.left;
-		this.primarySideBarSashClassDisposable.value = editorFacingSash?.addClass(PRIMARY_SIDE_BAR_SASH_CLASS);
-		if (this.layoutService.getSideBarPosition() === this.layoutService.getAuxiliaryBarPosition()) {
-			this.sideBarPairSashDisposable.value = editorFacingSash?.addClass(SIDE_BAR_PAIR_SASH_CLASS);
-		}
+		const primarySideBarSash = this.layoutService.getSideBarPosition() === SideBarPosition.LEFT ? sashes.right : sashes.left;
+		this.primarySideBarSashClassDisposable.value = primarySideBarSash?.addClass(PRIMARY_SIDE_BAR_SASH_CLASS);
 	}
 
 	protected override getTitleAreaDropDownAnchorAlignment(): AnchorAlignment {
