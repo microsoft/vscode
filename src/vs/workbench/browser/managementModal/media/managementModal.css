@@ -694,6 +694,11 @@
 	min-height: 0;
 }
 
+.management-modal .management-modal-nav[hidden],
+.management-modal.narrow .management-modal-nav[hidden] {
+	display: none;
+}
+
 /* Narrow: stack the navigation, collection and details so every control stays reachable. */
 
 .management-modal.narrow {

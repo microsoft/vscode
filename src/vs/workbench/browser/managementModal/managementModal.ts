@@ -489,6 +489,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			this.navigationItems.set(entry.id, { item: entry, element, count });
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.chooseNavigation(entry.id)));
 		}
+		// One destination is nowhere to navigate to: its space goes to the collection.
+		navigation.hidden = this.navigationItems.size < 2;
 
 		// Main column: the filter bar, the page and the details over it.
 		this.main = dom.append(this.domNode, dom.$('.management-modal-main'));

@@ -264,6 +264,16 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
+	test('a single destination has no navigation to show, and focus goes to the search', () => {
+		const { container, widget } = create({ navigation: { ariaLabel: 'Sections', initial: 'all', items: [{ kind: 'collection', id: 'all', label: 'All items', icon: Codicon.listFlat }] } });
+		widget.focus();
+		assert.deepStrictEqual({
+			navigation: container.querySelector<HTMLElement>('.management-modal-nav')!.hidden,
+			rows: widget.visibleRows.length,
+			focused: dom.getActiveElement() === widget.searchInputElement,
+		}, { navigation: true, rows: 3, focused: true });
+	});
+
 	test('sorts by a column in its natural direction first, then reverses, and marks the sorted header', () => {
 		const { names, sortButton, header } = create();
 		sortButton('Size').click();
