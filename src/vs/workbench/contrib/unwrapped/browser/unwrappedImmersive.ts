@@ -813,7 +813,17 @@ export class UnwrappedImmersive extends Disposable {
 		const edge = stands ? blocks.filter(box => left(box) && box.y + box.height > horizon - 220).reduce((right, box) => Math.max(right, box.x + box.width), 0) : 0;
 		const free = edge ? { left: edge + 10, right: width - 8 } : { left: 12, right: width - 12 };
 		const water = blocks.filter(box => box.y >= horizon - 2).reduce((top, box) => Math.min(top, box.y - 10), unwrappedCardHeight);
-		this.gameLine.style.top = `${Math.max(horizon + 24, water - 26)}px`;
+		// The game line goes at the foot of the largest open stretch of water, clear of any words there.
+		const below = blocks.filter(box => box.y + box.height > horizon).map(box => [box.y - 6, box.y + box.height + 6]).sort((a, b) => a[0] - b[0]);
+		let gapTop = horizon + 8;
+		let gap = { top: gapTop, bottom: gapTop };
+		for (const [start, end] of [...below, [unwrappedCardHeight - 10, unwrappedCardHeight]]) {
+			if (start - gapTop > gap.bottom - gap.top) {
+				gap = { top: gapTop, bottom: start };
+			}
+			gapTop = Math.max(gapTop, end);
+		}
+		this.gameLine.style.top = `${Math.max(gap.top + 4, gap.bottom - 24)}px`;
 		const ceiling = blocks.filter(box => box.y + box.height <= horizon - 2 && box.x < free.right && box.x + box.width > free.left).reduce((y, box) => Math.max(y, box.y + box.height + 8), skyTop);
 		this.pond.setCalm(calm);
 		this.pond.setSafeTop(best.y);
