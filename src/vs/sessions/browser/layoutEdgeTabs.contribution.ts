@@ -307,7 +307,11 @@ export class LayoutEdgeTabs extends Disposable {
 
 		const origin = this.container.getBoundingClientRect();
 		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
-		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()].map(element => element.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
+		// Chats in auxiliary windows register their controls too, measured in their own window's viewport.
+		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()]
+			.filter(element => element.ownerDocument === this.container.ownerDocument)
+			.map(element => element.getBoundingClientRect())
+			.filter(rect => rect.width > 0 && rect.height > 0);
 		if (!tabs.left) {
 			this.leftTab.classList.add('hidden');
 			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position, keptClear);

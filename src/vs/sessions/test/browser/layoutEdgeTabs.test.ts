@@ -230,16 +230,25 @@ suite('Sessions - Layout edge tabs', () => {
 		const above = await placedAfterResize(turnSwitcher);
 		turnSwitcher.style.display = 'none';
 		const hidden = await placedAfterResize(turnSwitcher);
+		// A turn switcher in another window, such as an auxiliary window, at the same position in its own viewport.
+		const otherDocument = append(container, $<HTMLIFrameElement>('iframe')).contentDocument!;
+		const otherTurnSwitcher = otherDocument.body.appendChild(otherDocument.createElement('div'));
+		otherTurnSwitcher.style.cssText = 'position: absolute; left: 285px; top: 290px; width: 16px; height: 60px;';
+		const otherRegistration = layoutEdgeTabsService.keepClearOf(otherTurnSwitcher);
+		await nextFrame();
+		const otherWindow = leftTab.style.top;
+		otherRegistration.dispose();
 		turnSwitcher.style.display = '';
 		registration.dispose();
 		await nextFrame();
 
 		// The tab in the middle of the Sessions list boundary spans 273px to 287px and 310px to 330px.
-		assert.deepStrictEqual({ below, movedAway, above, hidden, unregistered: leftTab.style.top }, {
+		assert.deepStrictEqual({ below, movedAway, above, hidden, otherWindow, unregistered: leftTab.style.top }, {
 			below: '358px',
 			movedAway: '310px',
 			above: '282px',
 			hidden: '310px',
+			otherWindow: '310px',
 			unregistered: '310px',
 		});
 	});
