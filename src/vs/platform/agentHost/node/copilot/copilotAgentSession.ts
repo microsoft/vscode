@@ -2349,7 +2349,7 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _mcpServerLogs: CopilotMcpServerLogs;
 	/** Workspace-trust reconciliations in flight, which {@link destroySession} lets finish before disconnecting. */
 	private readonly _projectExtensionTrustReconciliations = new Set<Promise<void>>();
-	/** Set once {@link destroySession} starts: trust reconciliation sends a retiring runtime no further requests. */
+	/** Set once {@link destroySession} starts: a retiring runtime is sent no further trust or MCP enablement requests. */
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
@@ -5691,7 +5691,12 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._markMcpLaunchConfigurationDirty();
 			this._reconcileMcpSkillEnablement();
-			this._reconcileMcpServerEnablement().catch(error => this._logService.error(error, `[Copilot:${this.sessionId}] Failed to reconcile MCP enablement after customizations changed`));
+			this._reconcileMcpServerEnablement().catch(error => {
+				// A runtime that retired meanwhile rejects requests as it disconnects.
+				if (!this._retiring) {
+					this._logService.error(error, `[Copilot:${this.sessionId}] Failed to reconcile MCP enablement after customizations changed`);
+				}
+			});
 		}));
 		this._subscribeToPermissionConfigChanges();
 		await this._initializeSdkWrapper(token);
@@ -9878,8 +9883,15 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private async _doReconcileMcpServerEnablement(recorder?: IAgentProviderSendStageRecorder): Promise<void> {
+		// A retiring runtime is disconnecting, with no MCP servers left to reconcile.
+		if (this._retiring) {
+			return;
+		}
 		this._markMcpLaunchConfigurationDirty();
 		const { servers } = await measureAgentProviderOperation(recorder, 'mcpList', () => this._wrapper.session.rpc.mcp.listConfigured());
+		if (this._retiring) {
+			return;
+		}
 		this._markMcpLaunchConfigurationDirty();
 		const desiredEnablement = this._getDesiredMcpServerEnablementByName(servers.map(server => server.name), false);
 		if (desiredEnablement.size === 0) {
@@ -9893,6 +9905,9 @@ export class CopilotAgentSession extends Disposable {
 		};
 		let changed = false;
 		for (const [serverName, desired] of desiredEnablement) {
+			if (this._retiring) {
+				return;
+			}
 			const enabled = observedEnablement.get(serverName);
 			try {
 				if (desired) {
@@ -9919,13 +9934,16 @@ export class CopilotAgentSession extends Disposable {
 					changed = true;
 				}
 			} catch (e) {
+				if (this._retiring) {
+					return;
+				}
 				this._logService.error(e, `[Copilot:${this.sessionId}] Failed to ${desired ? 'enable' : 'disable'} MCP server ${serverName}`);
 				if (!desired) {
 					throw e;
 				}
 			}
 		}
-		if (changed) {
+		if (changed && !this._retiring) {
 			this._seedMcpServersFromRpc();
 		}
 	}

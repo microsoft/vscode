@@ -941,6 +941,13 @@ class CopilotSessionLifetime {
 		return resume;
 	}
 
+	/** Resolves once no release of this lifetime is pending or running. */
+	async whenReleased(): Promise<void> {
+		while (this._reopened) {
+			await this._reopened.p;
+		}
+	}
+
 	async acquire(): Promise<IDisposable | undefined> {
 		while (!this._isDisposing && !this._isPermanentlyClosed) {
 			const reopened = this._reopened;
@@ -7988,6 +7995,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	readonly chats: IAgentChats = {
 		awaitsTurnStartCheckpoint: true,
+		// A released peer chat resumes lazily on its next send (`CopilotSessionLifetime.resumePeer`).
+		releasesIndividualChats: true,
 		prepareChat: (chat: URI, context: URI | IAgentChatContext): Promise<IAgentPrepareChatResult> => this._prepareChat(chat, context),
 		getInputRestriction: (chat: URI): ErrorInfo | undefined => this._readOnlyChatInputErrors.get(chat.toString()),
 		prepareTurn: (chat: URI, turnId: string, workingDirectories: readonly URI[] | undefined, context: URI | IAgentChatContext): Promise<void> => this._prepareTurn(chat, turnId, workingDirectories, context),
@@ -11529,6 +11538,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (target.hasActiveTurn) {
 			return false;
 		}
+		if (target.hasActiveSubagents) {
+			this._logService.info(`[Copilot:${target.sessionId}] Deferring release while a subagent is running`);
+			return false;
+		}
 		if (await target.hasRunningDetachedShells()) {
 			this._logService.info(`[Copilot:${target.sessionId}] Deferring idle release while a detached shell is running`);
 			return false;
@@ -11760,6 +11773,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const token = cancellation.token;
 		try {
 			await this._queueChat(context.lifetimeId, context.sequencerKey, operation, async enterUnboundedPhase => {
+				// A release in progress keeps the chat's runtime until it has disconnected: the turn resumes the chat after it.
+				await this._sessionLifetimes.get(context.lifetimeId)?.whenReleased();
 				if (token.isCancellationRequested) {
 					throw new CancellationError();
 				}

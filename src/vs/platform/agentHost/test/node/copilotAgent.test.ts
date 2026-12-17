@@ -5936,6 +5936,7 @@ suite('CopilotAgent', () => {
 		interface IAnchorInternalsAnchor { readonly directory: URI; readonly _workspaceDirectories: readonly URI[]; readonly _discovered: { readonly value: { readonly _discovery: { readonly _onDidChange: Emitter<void> } } | undefined } }
 		interface IAnchorInternalsController {
 			liveAnchorKeys(): readonly string[];
+			refreshDiscovery(): Promise<void>;
 			acquireAnchor(directory: URI, additionalDirectories: readonly URI[], workspaceless: boolean): IReference<IAnchorInternalsAnchor>;
 			getCustomizationsSettled(): Promise<readonly Customization[]>;
 			readonly _anchors: ReadonlyMap<string, { readonly anchor: IAnchorInternalsAnchor }>;
@@ -6056,6 +6057,8 @@ suite('CopilotAgent', () => {
 					await agent.materializeChat(main, exactChatContext(session, main, session), JSON.stringify({ sdkSessionId: mainSdkSessionId }));
 				},
 				context: (chat: URI) => exactChatContext(session, chat, isEqual(chat, main) ? session : chat),
+				/** The fake SDK session backing the chat's runtime. */
+				sdkSession: (chat: URI) => sdkSessions.get(getPeerChatStub(agent, chat)!.sessionId)!,
 				/** What the chat's SDK session was launched with. */
 				applied: (chat: URI) => summarize(getPeerChatStub(agent, chat)!.appliedSnapshot),
 				/** The session's published customizations (`SessionState.customizations`). */
@@ -6371,6 +6374,90 @@ suite('CopilotAgent', () => {
 				afterSession: [],
 				finalized: undefined,
 			});
+		});
+
+		test('a peer is released once no subagent runs, and stops scanning its folder until it resumes, so an archived peer\'s removed worktree is not scanned', async () => {
+			const fixture = await createAnchorFixture(false);
+			afterTest(() => fixture.dispose());
+			const { agent, client, session, f1, f2 } = fixture;
+			const peer = await fixture.createPeer('peer-f2', f2);
+			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const controller = (agent as unknown as AnchorInternals)._activeClients.get(session)!.pluginController;
+			// The folders the runtime is asked to scan for hooks and MCP servers, which fail for a folder that is gone.
+			const scanned = new Set<string>();
+			const discoverHooks = client.discoverHooks;
+			client.discoverHooks = async params => {
+				params.projectPaths?.forEach(path => scanned.add(path));
+				return discoverHooks(params);
+			};
+			const discoverMcp = client.discoverMcp;
+			client.discoverMcp = async params => {
+				if (params.workingDirectory) {
+					scanned.add(params.workingDirectory);
+				}
+				return discoverMcp(params);
+			};
+			const rescan = async () => {
+				scanned.clear();
+				await controller.refreshDiscovery();
+				return [...scanned].sort();
+			};
+			const whileLive = { anchors: [...controller.liveAnchorKeys()].sort(), scanned: await rescan() };
+			// Like a running turn or detached shell, a running subagent keeps the chat from being released.
+			const peerRuntime = getPeerChatStub(agent, peer)!;
+			const shells = stub(peerRuntime, 'hasRunningDetachedShells').resolves(false);
+			const subagent = stub(peerRuntime, 'hasActiveSubagents').get(() => true);
+			const releasableWithSubagent = await agent.chats.canReleaseChat!(peer, fixture.context(peer));
+			subagent.restore();
+			const releasable = await agent.chats.canReleaseChat!(peer, fixture.context(peer));
+			shells.restore();
+
+			await agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
+			const afterRelease = { anchors: [...controller.liveAnchorKeys()], scanned: await rescan() };
+
+			await agent.chats.sendMessage(peer, 'Continue in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const afterResume = { anchors: [...controller.liveAnchorKeys()].sort(), scanned: await rescan(), agents: fixture.applied(peer).agents };
+
+			assert.deepStrictEqual({ whileLive, releasableWithSubagent, releasable, afterRelease, afterResume }, {
+				whileLive: { anchors: [f1.toString(), f2.toString()].sort(), scanned: [f1.fsPath, f2.fsPath].sort() },
+				releasableWithSubagent: false,
+				releasable: true,
+				afterRelease: { anchors: [f1.toString()], scanned: [f1.fsPath] },
+				afterResume: { anchors: [f1.toString(), f2.toString()].sort(), scanned: [f1.fsPath, f2.fsPath].sort(), agents: ['f2-agent'] },
+			});
+		});
+
+		test('a send arriving while a peer\'s runtime is released waits for the release, then resumes the peer', async () => {
+			const fixture = await createAnchorFixture(false);
+			afterTest(() => fixture.dispose());
+			const { agent, f2 } = fixture;
+			const peer = await fixture.createPeer('peer-f2', f2);
+			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
+			const sdk = fixture.sdkSession(peer);
+			const launchesBefore = fixture.launches.length;
+			const disconnectStarted = new DeferredPromise<void>();
+			const disconnecting = new DeferredPromise<void>();
+			const disconnect = stub(sdk, 'disconnect').callsFake(async () => {
+				disconnectStarted.complete();
+				await disconnecting.p;
+			});
+			disposables.add(toDisposable(() => disconnect.restore()));
+
+			const release = agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
+			await disconnectStarted.p;
+			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
+			await timeout(10);
+			const sendsWhileDisconnecting = sdk.sendCalls;
+			disconnecting.complete();
+			await release;
+			await send;
+
+			assert.deepStrictEqual({
+				sendsWhileDisconnecting,
+				sends: sdk.sendCalls,
+				resumed: fixture.launches.slice(launchesBefore).map(launch => launch.sdkSessionId),
+				live: getPeerChatStub(agent, peer) !== undefined,
+			}, { sendsWhileDisconnecting: 1, sends: 2, resumed: [sdk.sessionId], live: true });
 		});
 
 		test('a peer\'s folder-only MCP server still appears in the session\'s list (MCP runtime state is published by every chat)', async () => {
