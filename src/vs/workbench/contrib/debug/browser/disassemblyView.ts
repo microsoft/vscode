@@ -73,7 +73,7 @@ export interface IDisassembledInstructionEntry {
 }
 
 // Special entry as a placeholer when disassembly is not available
-export const disassemblyNotAvailable: IDisassembledInstructionEntry = {
+const disassemblyNotAvailable: IDisassembledInstructionEntry = {
 	allowBreakpoint: false,
 	isBreakpointSet: false,
 	isBreakpointEnabled: false,
@@ -86,25 +86,6 @@ export const disassemblyNotAvailable: IDisassembledInstructionEntry = {
 		instruction: localize('instructionNotAvailable', "Disassembly not available.")
 	},
 };
-
-/**
- * Whether the disassembly needs to be cleared and reloaded in order to
- * display the given instruction reference.
- *
- * Instruction references are opaque handles that may point at unrelated
- * memory regions (e.g. different processes or address spaces in a
- * multi-process debug session, or per-stack-frame references as handed out
- * by gdb). When the target `instructionReference` differs from the reference
- * the currently rendered instructions were loaded from, we cannot assume the
- * two regions are contiguous, so the view has to be cleared and reloaded
- * rather than splicing new rows in next to stale ones from the previous
- * region (#291640, #291642).
- */
-export function shouldReloadDisassembly(currentEntry: IDisassembledInstructionEntry | undefined, instructionReference: string): boolean {
-	return currentEntry !== undefined
-		&& currentEntry !== disassemblyNotAvailable
-		&& currentEntry.instructionReference !== instructionReference;
-}
 
 export class DisassemblyView extends EditorPane {
 
@@ -391,16 +372,6 @@ export class DisassemblyView extends EditorPane {
 			return false;
 		}
 
-		// When the target instructionReference points at a different memory
-		// region than the one currently rendered, clear and reload instead of
-		// splicing new rows in next to stale ones from the previous region
-		// (#291640, #291642). See `shouldReloadDisassembly` for details.
-		if (this._disassembledInstructions && this._disassembledInstructions.length > 0
-			&& shouldReloadDisassembly(this._disassembledInstructions.row(0), instructionReference)) {
-			this.reloadDisassembly(instructionReference, offset, focus ?? false);
-			return true;
-		}
-
 		let addr = this._referenceToMemoryAddress.get(instructionReference);
 		if (addr === undefined) {
 			await this.loadDisassembledInstructions(instructionReference, 0, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 2);
@@ -491,6 +462,12 @@ export class DisassemblyView extends EditorPane {
 		}
 
 		if (session && resultEntries && this._disassembledInstructions) {
+			// Instruction references are opaque and may point into unrelated memory, so
+			// never mix instructions loaded from different references (#291640, #291642).
+			if (resultEntries.length && this._disassembledInstructions.length && this._disassembledInstructions.row(0).instructionReference !== instructionReference) {
+				this.clear();
+			}
+
 			const newEntries: IDisassembledInstructionEntry[] = [];
 
 			let lastLocation: DebugProtocol.Source | undefined;
@@ -623,7 +600,7 @@ export class DisassemblyView extends EditorPane {
 	/**
 	 * Clears the table and reload instructions near the target address
 	 */
-	private reloadDisassembly(instructionReference: string, offset: number, focus: boolean = true) {
+	private reloadDisassembly(instructionReference: string, offset: number) {
 		if (!this._disassembledInstructions) {
 			return;
 		}
@@ -651,11 +628,9 @@ export class DisassemblyView extends EditorPane {
 
 				this._disassembledInstructions!.reveal(targetIndex, 0.5);
 
-				if (focus) {
-					// Focus the target address on reload, or arrow key navigation would look terrible
-					this._disassembledInstructions!.domFocus();
-					this._disassembledInstructions!.setFocus([targetIndex]);
-				}
+				// Always focus the target address on reload, or arrow key navigation would look terrible
+				this._disassembledInstructions!.domFocus();
+				this._disassembledInstructions!.setFocus([targetIndex]);
 			}
 			this._loadingLock = false;
 		});

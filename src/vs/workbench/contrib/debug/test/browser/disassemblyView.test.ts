@@ -18,7 +18,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { breakpoint, debugStackframe } from '../../browser/debugIcons.js';
-import { disassemblyNotAvailable, DisassemblyView, DisassemblyViewContribution, IDisassembledInstructionEntry, shouldReloadDisassembly } from '../../browser/disassemblyView.js';
+import { DisassemblyView, DisassemblyViewContribution } from '../../browser/disassemblyView.js';
 import { IDebugService, IDebugSession, IStackFrame, IThread, IViewModel, State } from '../../common/debug.js';
 import { DisassemblyViewInput } from '../../common/disassemblyViewInput.js';
 import { createMockDebugModel } from './mockDebugModel.js';
@@ -214,52 +214,7 @@ suite('Debug - Disassembly View', () => {
 		delayedDisassembly.complete([{ address: '0x4000', instruction: 'nop' }]);
 		navigationResults.push(await cancelledNavigation);
 
-		assert.deepStrictEqual([navigationResults, view.focusedAddressAndOffset?.address], [[true, false, false, false], 0x2000n]);
-	});
-
-	suite('shouldReloadDisassembly', () => {
-		function createEntry(instructionReference: string, address: bigint, instructionOffset = 0): IDisassembledInstructionEntry {
-			return {
-				allowBreakpoint: true,
-				isBreakpointSet: false,
-				isBreakpointEnabled: false,
-				instructionReference,
-				instructionReferenceOffset: 0,
-				instructionOffset,
-				address,
-				instruction: {
-					address: `0x${address.toString(16)}`,
-					instruction: 'nop'
-				},
-			};
-		}
-
-		test('reloads when the instruction reference targets a different memory region (#291640)', () => {
-			// e.g. a multi-process session where each process has its own
-			// address space: the currently loaded instructions belong to
-			// another region, so they must not be spliced next to the new ones.
-			const loadedFromOtherRegion = createEntry('process1!0x1000', 0x1000n);
-			assert.strictEqual(shouldReloadDisassembly(loadedFromOtherRegion, 'process2!0x1000'), true);
-		});
-
-		test('reloads when stepping between frames with different instruction references (#291642)', () => {
-			// gdb hands out a different (opaque) instructionReference for every
-			// stack frame. Instructions loaded for the previous frame's
-			// reference are still cached in the view; navigating to the new
-			// frame's reference must trigger a full reload instead of reusing
-			// them, even if the underlying bytes overlap.
-			const cachedFromPreviousFrame = createEntry('frame-1-ref', 0x4000n);
-			assert.strictEqual(shouldReloadDisassembly(cachedFromPreviousFrame, 'frame-2-ref'), true);
-		});
-
-		test('does not reload when the instruction reference is unchanged', () => {
-			const entry = createEntry('frame-1-ref', 0x4000n);
-			assert.strictEqual(shouldReloadDisassembly(entry, 'frame-1-ref'), false);
-		});
-
-		test('does not reload when nothing was loaded yet', () => {
-			assert.strictEqual(shouldReloadDisassembly(undefined, 'frame-1-ref'), false);
-			assert.strictEqual(shouldReloadDisassembly(disassemblyNotAvailable, 'frame-1-ref'), false);
-		});
+		// Navigating to another instruction reference replaces, rather than extends, the loaded instructions
+		assert.deepStrictEqual([navigationResults, view.getReferenceAddress(currentReference), view.getReferenceAddress('0x4000')], [[true, false, false, false], undefined, 0x4000n]);
 	});
 });
