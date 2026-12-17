@@ -1,0 +1,151 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { $, append, IDimension } from '../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { AgentWorkbenchLayout } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
+import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { LayoutTelemetryContribution } from '../../browser/layoutTelemetry.js';
+
+suite('Sessions - Layout telemetry', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function place(element: HTMLElement, left: number, top: number, width: number, height: number): HTMLElement {
+		element.style.cssText = `position: absolute; left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px;`;
+		return element;
+	}
+
+	function createLayout() {
+		// A 1000x600 window: the Sessions list, the chat above the bottom panel, and the side pane with Details on its right.
+		const container = append(mainWindow.document.body, $('.monaco-workbench'));
+		container.style.cssText = 'position: fixed; left: 0; top: 0; width: 1000px; height: 600px;';
+		disposables.add(toDisposable(() => container.remove()));
+		const sessionsList = place(append(container, $('div')), 0, 40, 280, 560);
+		const chat = place(append(container, $('div')), 284, 40, 416, 400);
+		const panel = place(append(container, $('div')), 284, 444, 416, 156);
+		const sidePane = place(append(container, $('div')), 704, 40, 296, 560);
+		const details = place(append(sidePane, $('div')), 150, 0, 146, 560);
+		const sash = (parent: HTMLElement, orientation: 'vertical' | 'horizontal', left: number, top: number, width: number, height: number) => place(append(parent, $(`.monaco-sash.${orientation}`)), left, top, width, height);
+		const sashes = {
+			sessionsList: sash(container, 'vertical', 280, 40, 4, 560),
+			sidePane: sash(container, 'vertical', 700, 40, 4, 560),
+			panel: sash(container, 'horizontal', 284, 440, 416, 4),
+			details: sash(sidePane, 'vertical', 146, 0, 4, 560),
+			// Between two chats of the session grid, within the chat area.
+			chatGroups: sash(chat, 'vertical', 206, 0, 4, 400),
+		};
+		const parts = new Map([
+			[Parts.SIDEBAR_PART, sessionsList],
+			[Parts.SESSIONS_PART, chat],
+			[Parts.PANEL_PART, panel],
+			[Parts.EDITOR_PART, sidePane],
+			[Parts.AUXILIARYBAR_PART, details],
+		]);
+
+		let dimension: IDimension = { width: 1000, height: 600 };
+		const onDidLayoutMainContainer = disposables.add(new Emitter<IDimension>());
+		const layoutService = new class extends mock<IAgentWorkbenchLayoutService>() {
+			override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Desktop;
+			override readonly mainContainer = container;
+			override get mainContainerDimension() { return dimension; }
+			override readonly onDidLayoutMainContainer = onDidLayoutMainContainer.event;
+			override getContainer(targetWindow: Window): HTMLElement;
+			override getContainer(targetWindow: Window, part: Parts): HTMLElement | undefined;
+			override getContainer(_targetWindow: Window, part?: Parts): HTMLElement | undefined {
+				return part === undefined ? container : parts.get(part);
+			}
+			override isVisible(): boolean { return true; }
+			override isSidePaneVisible(): boolean { return true; }
+			override isEditorMaximized(): boolean { return false; }
+		};
+		const events: { name: string; data: unknown }[] = [];
+		const telemetryService = new class extends mock<ITelemetryService>() {
+			override publicLog2(name: string, data?: unknown): void { events.push({ name, data }); }
+		};
+		disposables.add(new LayoutTelemetryContribution(layoutService, telemetryService));
+		const resizeWindow = (size: IDimension) => {
+			dimension = size;
+			onDidLayoutMainContainer.fire(size);
+		};
+		return { parts: { sessionsList, chat, panel, sidePane, details }, sashes, events, resizeWindow };
+	}
+
+	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+	test('reports each sash gesture that moves a boundary between parts, with the sizes it leaves', async () => {
+		const { parts, sashes, events } = createLayout();
+		const gesture = async (sash: HTMLElement, layout: () => void, options?: { readonly doubleClick?: boolean }) => {
+			sash.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+			layout();
+			sash.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+			if (options?.doubleClick) {
+				sash.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			}
+			await nextFrame();
+			await nextFrame();
+		};
+
+		await gesture(sashes.sessionsList, () => {
+			parts.sessionsList.style.width = '300px';
+			Object.assign(parts.chat.style, { left: '304px', width: '396px' });
+		});
+		// A sash within the chat area moves no boundary, whatever the layout does meanwhile.
+		await gesture(sashes.chatGroups, () => parts.chat.style.width = '390px');
+		// A click that leaves the boundary in place.
+		await gesture(sashes.sidePane, () => { });
+		// The second click of a double-click resets the boundary.
+		await gesture(sashes.sidePane, () => {
+			parts.chat.style.width = '346px';
+			Object.assign(parts.sidePane.style, { left: '654px', width: '346px' });
+		}, { doubleClick: true });
+		await gesture(sashes.details, () => Object.assign(parts.details.style, { left: '100px', width: '246px' }));
+		await gesture(sashes.panel, () => Object.assign(parts.panel.style, { top: '344px', height: '256px' }));
+
+		const sizes = { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 300, panelHeight: 156, editorMaximized: false };
+		assert.deepStrictEqual(events.map(event => event.name === 'vscodeAgents.layout/boundaryMoved' ? event.data : event), [
+			{ ...sizes, chatWidth: 396, sidePaneWidth: 296, detailsWidth: 146, boundary: 'sessionsList', reset: false },
+			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 146, boundary: 'sidePane', reset: true },
+			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 246, boundary: 'details', reset: false },
+			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 246, panelHeight: 256, boundary: 'panel', reset: false },
+		]);
+	});
+
+	test('reports the window size once per window session, after the user adjusted it and kept it for a few seconds', () => runWithFakedTimers({}, async () => {
+		const { events, resizeWindow } = createLayout();
+		const delay = LayoutTelemetryContribution.WINDOW_SIZE_SETTLE_DELAY;
+
+		// Layouts at the size the window opened at are no adjustment.
+		resizeWindow({ width: 1000, height: 600 });
+		await timeout(delay + 1);
+		const unchanged = events.length;
+		resizeWindow({ width: 1200, height: 700 });
+		await timeout(delay - 1);
+		// Still resizing.
+		resizeWindow({ width: 1000, height: 600 });
+		await timeout(delay - 1);
+		const whileResizing = events.length;
+		await timeout(2);
+		resizeWindow({ width: 1400, height: 800 });
+		await timeout(delay + 1);
+
+		assert.deepStrictEqual({ unchanged, whileResizing, events }, {
+			unchanged: 0,
+			whileResizing: 0,
+			events: [{
+				name: 'vscodeAgents.layout/windowSizeAdjusted',
+				data: { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 280, chatWidth: 416, sidePaneWidth: 296, detailsWidth: 146, panelHeight: 156, editorMaximized: false, fullScreen: false },
+			}],
+		});
+	}));
+});
