@@ -17,14 +17,11 @@ import { IContextMenuService } from '../../../../../platform/contextview/browser
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { IDiscardEditsConfirmedContext } from '../chatEditing/chatEditingActions.js';
 
 /**
- * Action view item for the "Restore Checkpoint" action that adds an inline
- * confirmation affordance: when the current request (and the requests after it)
- * have edits that would be discarded, the first click does not restore but
- * instead turns the button into a "Confirm" button with an adjacent "Cancel"
- * button. A second click on "Confirm" runs the restore, while "Cancel" (or
- * losing focus / pressing Escape) reverts the button to its default state.
+ * Action view item for checkpoint actions that adds an inline confirmation
+ * affordance before discarding edits.
  *
  * This gives a lightweight, in-place warning for sessions (such as agent host
  * sessions) where the modal removal-confirmation dialog does not apply.
@@ -39,6 +36,8 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 		action: MenuItemAction,
 		options: IMenuEntryActionViewItemOptions | undefined,
 		private readonly _needsConfirmation: (context: unknown) => boolean,
+		private readonly _cancelLabel: string,
+		private readonly _confirmTooltip: string,
 		@IKeybindingService keybindingService: IKeybindingService,
 		@INotificationService notificationService: INotificationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
@@ -59,10 +58,9 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 		// the ActionBar roving-tabindex pattern; keyboard users can use Escape to
 		// cancel the inline confirmation.
 		cancelButton.tabIndex = -1;
-		dom.reset(cancelButton, ...renderLabelWithIcons(`$(close)`));
-		const cancelLabel = localize('chat.restoreCheckpoint.cancelTooltip', "Cancel restoring this checkpoint");
-		cancelButton.title = cancelLabel;
-		cancelButton.setAttribute('aria-label', cancelLabel);
+		dom.reset(cancelButton, ...renderLabelWithIcons(`$(close-compact)`));
+		cancelButton.title = this._cancelLabel;
+		cancelButton.setAttribute('aria-label', this._cancelLabel);
 		this._register(dom.addDisposableListener(cancelButton, dom.EventType.CLICK, e => {
 			dom.EventHelper.stop(e, true);
 			this._setConfirming(false);
@@ -82,8 +80,7 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 			}
 			if (this._confirming) {
 				dom.EventHelper.stop(e, true);
-				this._setConfirming(false);
-				void super.onClick(new MouseEvent('click'));
+				void this._runConfirmed(new MouseEvent('click'));
 				return;
 			}
 			if (this._needsConfirmation(this._context)) {
@@ -98,8 +95,7 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 
 	override async onClick(event: MouseEvent): Promise<void> {
 		if (this._confirming) {
-			this._setConfirming(false);
-			return super.onClick(event);
+			return this._runConfirmed(event);
 		}
 
 		if (this._needsConfirmation(this._context)) {
@@ -110,6 +106,22 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 		}
 
 		return super.onClick(event);
+	}
+
+	/**
+	 * Runs the action and lets it know that discarding edits was confirmed in place, so that it
+	 * does not ask again.
+	 */
+	private _runConfirmed(event: MouseEvent): Promise<void> {
+		this._setConfirming(false);
+		const context = this._context;
+		this._context = { item: context, discardEditsConfirmed: true } satisfies IDiscardEditsConfirmedContext;
+		try {
+			// Reads the context before it first yields.
+			return super.onClick(event);
+		} finally {
+			this._context = context;
+		}
 	}
 
 	private _setConfirming(value: boolean): void {
@@ -158,7 +170,7 @@ export class ChatRestoreCheckpointActionViewItem extends MenuEntryActionViewItem
 
 	protected override getTooltip(): string {
 		if (this._confirming) {
-			return localize('chat.restoreCheckpoint.confirmTooltip', "Confirm restoring this checkpoint and discarding later edits");
+			return this._confirmTooltip;
 		}
 		return super.getTooltip();
 	}

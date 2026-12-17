@@ -10,16 +10,15 @@ import { localize } from '../../../../../../../nls.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { defaultButtonStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { IChatAutomationConfiguredData, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../../common/chatService/chatService.js';
-import { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../../aiCustomization/aiCustomizationManagement.js';
 import { IChatCodeBlockInfo } from '../../../chat.js';
 import { IChatContentPartRenderContext } from '../chatContentParts.js';
 import { BaseChatToolInvocationSubPart } from './chatToolInvocationSubPart.js';
 import '../media/chatSessionCreatedResult.css';
 
 /**
- * Renders a deterministic automation create/update result as a secondary
- * button that opens and focuses the affected automation.
+ * Renders an Automation create/update result, with navigation where the Automations view is available.
  */
 export class ChatAutomationConfiguredResultSubPart extends BaseChatToolInvocationSubPart {
 
@@ -32,6 +31,7 @@ export class ChatAutomationConfiguredResultSubPart extends BaseChatToolInvocatio
 		_context: IChatContentPartRenderContext,
 		_renderer: IMarkdownRenderer,
 		@ICommandService private readonly commandService: ICommandService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 		super(toolInvocation);
 
@@ -39,6 +39,10 @@ export class ChatAutomationConfiguredResultSubPart extends BaseChatToolInvocatio
 		const label = data.operation === 'created'
 			? localize('automationConfigured.created', "Created an automation: {0}", data.automationName)
 			: localize('automationConfigured.updated', "Edited an automation: {0}", data.automationName);
+		if (!environmentService.isSessionsWindow) {
+			this.domNode.textContent = label;
+			return;
+		}
 		// `ButtonWithIcon` keeps the `codicon-*` classes off the button root, where they would restyle the label text.
 		const button = this._register(new ButtonWithIcon(this.domNode, {
 			...defaultButtonStyles,
@@ -47,11 +51,9 @@ export class ChatAutomationConfiguredResultSubPart extends BaseChatToolInvocatio
 		}));
 		button.element.classList.add('chat-open-session-button');
 		button.label = label;
-		button.icon = Codicon.watch;
+		button.icon = Codicon.calendar;
 		this._register(button.onDidClick(() => this.commandService.executeCommand(
-			AICustomizationManagementCommands.OpenEditor,
-			AICustomizationManagementSection.Automations,
-			data.automationId,
+			'sessionsView.manageAutomations',
 		)));
 	}
 }

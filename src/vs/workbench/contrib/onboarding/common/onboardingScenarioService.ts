@@ -3,6 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
+import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IOnboardingScenario, OnboardingOutcome } from './onboardingScenario.js';
@@ -38,11 +41,17 @@ export const ONBOARDING_ENABLED_CONFIG = 'onboarding.enabled';
  */
 export const ONBOARDING_DEVELOPER_MODE_CONFIG = 'onboarding.developerMode';
 
+/** Developer override for a scenario's experiment-selected variation. */
+export const ONBOARDING_DEVELOPER_MODE_VARIATIONS_CONFIG = 'onboarding.developerModeVariations';
+
 /**
  * The shape of the {@link ONBOARDING_DEVELOPER_MODE_CONFIG} setting: a map of
  * scenario/tour id to whether developer mode is enabled for that scenario.
  */
 export type OnboardingDeveloperMode = { readonly [scenarioId: string]: boolean };
+
+/** The shape of the {@link ONBOARDING_DEVELOPER_MODE_VARIATIONS_CONFIG} setting. */
+export type OnboardingDeveloperModeVariations = { readonly [scenarioId: string]: string };
 
 /**
  * Whether onboarding developer mode is enabled for the given scenario/tour id.
@@ -54,6 +63,15 @@ export function isOnboardingDeveloperModeEnabled(configurationService: IConfigur
 	return typeof value === 'object' && value !== null && value[scenarioId] === true;
 }
 
+export function getOnboardingDeveloperModeVariation(configurationService: IConfigurationService, scenarioId: string): string | undefined {
+	if (!isOnboardingDeveloperModeEnabled(configurationService, scenarioId)) {
+		return undefined;
+	}
+	const value = configurationService.getValue<OnboardingDeveloperModeVariations | undefined>(ONBOARDING_DEVELOPER_MODE_VARIATIONS_CONFIG);
+	const variation = typeof value === 'object' && value !== null ? value[scenarioId] : undefined;
+	return typeof variation === 'string' && variation.length > 0 ? variation : undefined;
+}
+
 /**
  * The presentation-agnostic onboarding engine. It decides *when* and *whether*
  * a scenario runs (eligibility, scheduling, once-per-user persistence) and
@@ -62,6 +80,9 @@ export function isOnboardingDeveloperModeEnabled(configurationService: IConfigur
 export interface IOnboardingScenarioService {
 	readonly _serviceBrand: undefined;
 
+	/** Whether a scenario is queued or presenting, so other onboarding surfaces can wait for it. */
+	readonly isPresenting: IObservable<boolean>;
+
 	/**
 	 * Begin watching scenario eligibility. Automatic scenarios may start as soon
 	 * as they become eligible. Safe to call multiple times (no-op after first).
@@ -69,11 +90,10 @@ export interface IOnboardingScenarioService {
 	start(): void;
 
 	/**
-	 * Run a scenario on demand, bypassing the once-per-user gate and the global
-	 * `onboarding.enabled` setting. Used by command triggers and the (future)
-	 * tutorial page. Still serialized with any in-flight scenario.
+	 * Run on demand, bypassing the once-per-user and `onboarding.enabled` gates but serialized with other scenarios.
+	 * Cancellation aborts the queued or active run (including joined callers) and waits for presentation cleanup.
 	 */
-	runScenario(id: string): Promise<OnboardingOutcome>;
+	runScenario(id: string, token?: CancellationToken): Promise<OnboardingOutcome>;
 
 	/**
 	 * All registered scenarios (across presentation kinds). Useful for a tutorial
@@ -84,9 +104,19 @@ export interface IOnboardingScenarioService {
 	/** Whether the scenario has already been shown to the user. */
 	hasBeenShown(id: string): boolean;
 
-	/** Clear the "shown" state for a single scenario (developer/testing aid). */
+	/**
+	 * Fires with the scenario id when an experiment scenario reaches its would-show moment, in
+	 * every arm, right after its assignment context starts flowing into telemetry. May fire
+	 * repeatedly for the same scenario.
+	 */
+	readonly onDidReachWouldShow: Event<string>;
+
+	/** Checks eligibility before a pre-tour nudge and records experiment exposure in both arms. A reader tracks assignment resolution. */
+	shouldShowNudge(id: string, reader?: IReader): boolean;
+
+	/** Clear persisted and in-memory "shown" state so a single scenario can be retried. */
 	reset(id: string): void;
 
-	/** Clear the "shown" state for all scenarios (developer/testing aid). */
+	/** Clear persisted "shown" state for all scenarios without resetting developer-mode replay guards. */
 	resetAll(): void;
 }

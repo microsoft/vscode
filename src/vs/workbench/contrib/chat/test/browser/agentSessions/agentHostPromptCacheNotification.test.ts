@@ -24,7 +24,7 @@ suite('AgentHostPromptCacheNotification', () => {
 	});
 
 	test('shows an experiment-gated notification for the expired session resource', async () => {
-		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z') });
+		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const notificationService = new TestNotificationService();
 		const storageService = store.add(new InMemoryStorageService());
 		const contribution = store.add(new AgentHostPromptCacheNotification(
@@ -41,18 +41,24 @@ suite('AgentHostPromptCacheNotification', () => {
 
 		assert.deepStrictEqual([...notificationService.notifications.values()].map(notification => ({
 			message: notification.message,
+			description: typeof notification.description === 'string' ? notification.description : notification.description?.value,
 			actions: notification.actions.map(action => action.label),
+			muteCommandId: notification.mute?.commandId,
+			autoDismissOnMessage: notification.autoDismissOnMessage,
 			sessionResources: notification.sessionResources?.map(resource => resource.toString()),
 		})), [{
 			message: 'This chat\'s prompt cache is stale',
-			actions: ['Don\'t Show Again', 'Learn More', 'Start New Chat'],
+			description: 'The next prompt will incur increased cost. Consider starting a new chat. [Learn more](https://code.visualstudio.com/docs/agents/agent-troubleshooting/cache-explorer#_why-prompt-caching-matters)',
+			actions: ['Start New Chat'],
+			muteCommandId: 'workbench.action.chat.disablePromptCacheExpirationNotification',
+			autoDismissOnMessage: true,
 			sessionResources: [sessionResource.toString()],
 		}]);
 		clock.restore();
 	});
 
-	test('does not show before ten minutes after expiration', async () => {
-		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z') });
+	test('does not show before expiration', async () => {
+		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const notificationService = new TestNotificationService();
 		const contribution = store.add(new AgentHostPromptCacheNotification(
 			notificationService,
@@ -66,13 +72,13 @@ suite('AgentHostPromptCacheNotification', () => {
 		await Promise.resolve();
 
 		assert.strictEqual(notificationService.notifications.size, 0);
-		subscription.setValue(createState('2026-07-24T11:49:59.999Z'));
+		subscription.setValue(createState('2026-07-24T11:59:59.999Z'));
 		assert.strictEqual(notificationService.notifications.size, 1);
 		clock.restore();
 	});
 
-	test('shows immediately after the ten-minute boundary', async () => {
-		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z') });
+	test('shows at the expiration boundary', async () => {
+		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const notificationService = new TestNotificationService();
 		const contribution = store.add(new AgentHostPromptCacheNotification(
 			notificationService,
@@ -85,7 +91,7 @@ suite('AgentHostPromptCacheNotification', () => {
 		store.add(contribution.trackSession(sessionResource, subscription));
 		await Promise.resolve();
 
-		await clock.tickAsync(11 * 60 * 1000);
+		await clock.tickAsync(60 * 1000 - 1);
 		assert.strictEqual(notificationService.notifications.size, 0);
 		await clock.tickAsync(1);
 		assert.strictEqual(notificationService.notifications.size, 1);
@@ -93,7 +99,7 @@ suite('AgentHostPromptCacheNotification', () => {
 	});
 
 	test('preserves dismissal until the cache expiration changes', async () => {
-		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z') });
+		const clock = sinon.useFakeTimers({ now: new Date('2026-07-24T12:00:00.000Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const notificationService = new TestNotificationService();
 		const contribution = store.add(new AgentHostPromptCacheNotification(
 			notificationService,
@@ -141,6 +147,7 @@ class TestNotificationService implements IChatInputNotificationService {
 	getActiveNotification(): IChatInputNotification | undefined {
 		return [...this.notifications.values()].find(notification => !this.dismissed.has(notification.id));
 	}
+	refresh(): void { }
 	handleMessageSent(): void { }
 	announceRendered(): void { }
 }
@@ -180,6 +187,7 @@ function createAssignmentService(enabled: boolean): IWorkbenchAssignmentService 
 		_serviceBrand: undefined,
 		onDidRefetchAssignments: Event.None,
 		getCurrentExperiments: async () => [],
+		getTreatmentWithAssignment: async () => ({ value: undefined, hasAssignment: Promise.resolve(false) }),
 		addTelemetryAssignmentFilter(_filter: IAssignmentFilter): void { },
 		getTreatment: async <T extends string | number | boolean>() => enabled as T,
 	};

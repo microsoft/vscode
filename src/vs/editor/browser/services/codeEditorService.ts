@@ -57,10 +57,10 @@ export interface ICodeEditorService {
 	getTransientModelProperties(model: ITextModel): [string, unknown][] | undefined;
 
 	getActiveCodeEditor(): ICodeEditor | null;
-	openCodeEditor(input: ITextResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean): Promise<ICodeEditor | null>;
+	openCodeEditor(input: ITextResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean, modal?: boolean): Promise<ICodeEditor | null>;
 	registerCodeEditorOpenHandler(handler: ICodeEditorOpenHandler): IDisposable;
 }
 
 export interface ICodeEditorOpenHandler {
-	(input: ITextResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean): Promise<ICodeEditor | null>;
+	(input: ITextResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean, modal?: boolean): Promise<ICodeEditor | null>;
 }

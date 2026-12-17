@@ -9,13 +9,16 @@ import { ConfigKey, IConfigurationService } from '../../../platform/configuratio
 import { DocumentId } from '../../../platform/inlineEdits/common/dataTypes/documentId';
 import { Edits, RootedEdit } from '../../../platform/inlineEdits/common/dataTypes/edit';
 import { RootedLineEdit } from '../../../platform/inlineEdits/common/dataTypes/rootedLineEdit';
-import { SpeculativeRequestsAutoExpandEditWindowLines, SpeculativeRequestsCursorPlacement, SpeculativeRequestsEnablement } from '../../../platform/inlineEdits/common/dataTypes/xtabPromptOptions';
+import { isRejectedEditMemoryEnabled, RejectedEditsCacheScope, SpeculativeRequestsAutoExpandEditWindowLines, SpeculativeRequestsCursorPlacement, SpeculativeRequestsEnablement } from '../../../platform/inlineEdits/common/dataTypes/xtabPromptOptions';
 import { InlineEditRequestLogContext, type MarkdownLoggable } from '../../../platform/inlineEdits/common/inlineEditLogContext';
+import { IInlineEditsModelService } from '../../../platform/inlineEdits/common/inlineEditsModelService';
+import { resolveModelConfigValue } from '../../../platform/inlineEdits/common/modelConfigurationResolution';
 import { IObservableDocument, ObservableWorkspace } from '../../../platform/inlineEdits/common/observableWorkspace';
+import { withoutOtherSensitiveFiles } from '../../../platform/inlineEdits/common/sensitiveFiles';
 import { IStatelessNextEditModelTelemetry, IStatelessNextEditProvider, IStatelessNextEditTelemetry, NoNextEditReason, StatelessNextEditDocument, StatelessNextEditRequest, StatelessNextEditResult, StatelessNextEditTelemetryBuilder, StreamedEdit } from '../../../platform/inlineEdits/common/statelessNextEditProvider';
 import { autorunWithChanges } from '../../../platform/inlineEdits/common/utils/observable';
 import { DocumentHistory, HistoryContext, IHistoryContextProvider } from '../../../platform/inlineEdits/common/workspaceEditTracker/historyContextProvider';
-import { IXtabHistoryEditEntry, IXtabHistoryEntry, NesXtabHistoryTracker } from '../../../platform/inlineEdits/common/workspaceEditTracker/nesXtabHistoryTracker';
+import { IXtabHistoryEditEntry, IXtabHistoryEntry, IXtabHistoryRejectedEditEntry, NesXtabHistoryTracker } from '../../../platform/inlineEdits/common/workspaceEditTracker/nesXtabHistoryTracker';
 import { ILogger, ILogService, LogTarget } from '../../../platform/log/common/logService';
 import { CapturingToken } from '../../../platform/requestLogger/common/capturingToken';
 import { IRequestLogger, LoggedRequestKind } from '../../../platform/requestLogger/common/requestLogger';
@@ -179,7 +182,6 @@ function getSourcePatchIndex(cachedEdit: CachedOrRebasedEdit): number | undefine
 }
 
 export interface NESInlineCompletionContext extends vscode.InlineCompletionContext {
-	enforceCacheDelay: boolean;
 	changeHint?: NesChangeHint;
 }
 
@@ -189,12 +191,17 @@ export enum NesOutcome {
 	Ignored = 'ignored',
 }
 
+export interface IRejectionOptions {
+	/** False when part of the rejected edit was outside the visible editor area, so the user could not have seen all of it. */
+	readonly wasFullyVisible?: boolean;
+}
+
 export interface INextEditProvider<T extends INextEditResult, TTelemetry, TData = void> extends IDisposable {
 	readonly ID: string;
 	getNextEdit(docId: DocumentId, context: NESInlineCompletionContext, logContext: InlineEditRequestLogContext, cancellationToken: CancellationToken, telemetryBuilder: TTelemetry, data?: TData): Promise<T>;
 	handleShown(suggestion: T): void;
 	handleAcceptance(docId: DocumentId, suggestion: T): void;
-	handleRejection(docId: DocumentId, suggestion: T): void;
+	handleRejection(docId: DocumentId, suggestion: T, options?: IRejectionOptions): void;
 	handleIgnored(docId: DocumentId, suggestion: T, supersededBy: INextEditResult | undefined): void;
 	lastRejectionTime: number;
 	lastTriggerTime: number;
@@ -248,6 +255,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		private readonly _historyContextProvider: IHistoryContextProvider,
 		private readonly _xtabHistoryTracker: NesXtabHistoryTracker,
 		private readonly _debugRecorder: DebugRecorder | undefined,
+		@IInlineEditsModelService private readonly _modelService: IInlineEditsModelService,
 		@IConfigurationService private readonly _configService: IConfigurationService,
 		@ISnippyService private readonly _snippyService: ISnippyService,
 		@ILogService private readonly _logService: ILogService,
@@ -537,7 +545,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 
 		telemetryBuilder.setHasNextEdit(true);
 
-		const delay = this.computeMinimumResponseDelay({ triggerTime, isRebasedCachedEdit, isSubsequentCachedEdit, isFromSpeculativeRequest, enforceCacheDelay: context.enforceCacheDelay }, logger);
+		const delay = this.computeMinimumResponseDelay({ triggerTime, isRebasedCachedEdit, isSubsequentCachedEdit, isFromSpeculativeRequest }, logger);
 		if (delay > 0) {
 			await timeout(delay);
 			if (cancellationToken.isCancellationRequested) {
@@ -601,6 +609,30 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		return nesConfigs;
 	}
 
+	/**
+	 * History for a request in `docId`. Leaves out other documents that commonly hold secrets,
+	 * see {@link withoutOtherSensitiveFiles}.
+	 */
+	private _getHistoryContext(docId: DocumentId): HistoryContext | undefined {
+		const historyContext = this._historyContextProvider.getHistoryContext(docId);
+		if (!historyContext) {
+			return undefined;
+		}
+		const documents = withoutOtherSensitiveFiles(historyContext.documents, docId);
+		return documents.length === historyContext.documents.length ? historyContext : new HistoryContext(documents);
+	}
+
+	/**
+	 * Edit and rejected-edit history for a request in `docId`. Leaves out other documents that
+	 * commonly hold secrets, see {@link withoutOtherSensitiveFiles}.
+	 */
+	private _getXtabHistory(docId: DocumentId): { xtabEditHistory: IXtabHistoryEntry[]; rejectedEditHistory: IXtabHistoryRejectedEditEntry[] } {
+		return {
+			xtabEditHistory: withoutOtherSensitiveFiles(this._xtabHistoryTracker.getHistory(), docId),
+			rejectedEditHistory: withoutOtherSensitiveFiles(this._xtabHistoryTracker.getRejectedEditHistory(), docId),
+		};
+	}
+
 	private _processDoc(doc: DocumentHistory): ProcessedDoc {
 		const documentLinesBeforeEdit = doc.lastEdit.base.getLines();
 
@@ -635,7 +667,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 	private async fetchNextEdit(req: NextEditFetchRequest, doc: IObservableDocument, nesConfigs: INesConfigs, shouldExpandEditWindow: boolean, parentLogger: ILogger, telemetryBuilder: LlmNESTelemetryBuilder, cancellationToken: CancellationToken): Promise<Result<CachedOrRebasedEdit, NoNextEditReason>> {
 		const curDocId = doc.id;
 		const logger = parentLogger.createSubLogger('fetchNextEdit');
-		const historyContext = this._historyContextProvider.getHistoryContext(curDocId);
+		const historyContext = this._getHistoryContext(curDocId);
 
 		if (!historyContext) {
 			return Result.error(new NoNextEditReason.Unexpected(new Error('DocumentMissingInHistoryContext')));
@@ -701,7 +733,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 				telemetryBuilder.setStatelessNextEditTelemetry(nextEditResult.telemetry);
 				if (speculativeRequest) {
 					const firstEdit = await requestToReuse.firstEdit.p;
-					return firstEdit.map(val => ({ ...val, isFromSpeculativeRequest: true }));
+					return firstEdit.map(val => ({ ...val, isFromSpeculativeRequest: true, baseCacheEntry: val.baseCacheEntry ?? val }));
 				}
 				return nextEditResult.nextEdit.isError() ? nextEditResult.nextEdit : requestToReuse.firstEdit.p;
 			} else {
@@ -861,7 +893,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 
 		const projectedDocuments = historyContext.documents.map(doc => this._processDoc(doc));
 
-		const xtabEditHistory = this._xtabHistoryTracker.getHistory();
+		const { xtabEditHistory, rejectedEditHistory } = this._getXtabHistory(curDocId);
 
 		const firstEdit = new DeferredPromise<Result<CachedOrRebasedEdit, NoNextEditReason>>();
 
@@ -883,6 +915,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 			logContext.recordingBookmark,
 			recording,
 			req.providerRequestStartDateTime,
+			rejectedEditHistory,
 		);
 		let nextEditResult: StatelessNextEditResult | undefined;
 
@@ -1125,15 +1158,11 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		return disposables;
 	}
 
-	private computeMinimumResponseDelay({ triggerTime, isRebasedCachedEdit, isSubsequentCachedEdit, isFromSpeculativeRequest, enforceCacheDelay }: { triggerTime: number; isRebasedCachedEdit: boolean; isSubsequentCachedEdit: boolean; isFromSpeculativeRequest: boolean; enforceCacheDelay: boolean }, logger: ILogger): number {
+	private computeMinimumResponseDelay({ triggerTime, isRebasedCachedEdit, isSubsequentCachedEdit, isFromSpeculativeRequest }: { triggerTime: number; isRebasedCachedEdit: boolean; isSubsequentCachedEdit: boolean; isFromSpeculativeRequest: boolean }, logger: ILogger): number {
 
-		if (!enforceCacheDelay) {
-			logger.trace('[minimumDelay] no minimum delay enforced due to enforceCacheDelay being false');
-			return 0;
-		}
-
-		const cacheDelay = this._configService.getExperimentBasedConfig(ConfigKey.TeamInternal.InlineEditsCacheDelay, this._expService);
-		const rebasedCacheDelay = this._configService.getExperimentBasedConfig(ConfigKey.TeamInternal.InlineEditsRebasedCacheDelay, this._expService);
+		const modelConfig = this._modelService.selectedModelConfiguration();
+		const cacheDelay = resolveModelConfigValue(this._configService, this._expService, ConfigKey.TeamInternal.InlineEditsCacheDelay, modelConfig.cacheDelay);
+		const rebasedCacheDelay = resolveModelConfigValue(this._configService, this._expService, ConfigKey.TeamInternal.InlineEditsRebasedCacheDelay, modelConfig.rebasedCacheDelay);
 		const subsequentCacheDelay = this._configService.getExperimentBasedConfig(ConfigKey.TeamInternal.InlineEditsSubsequentCacheDelay, this._expService);
 		const speculativeRequestDelay = this._configService.getExperimentBasedConfig(ConfigKey.TeamInternal.InlineEditsSpeculativeRequestDelay, this._expService);
 
@@ -1271,7 +1300,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		// not cancel earlier so the prior speculative stays available for reuse
 		// while the new one is being constructed.
 
-		const historyContext = this._historyContextProvider.getHistoryContext(docId);
+		const historyContext = this._getHistoryContext(docId);
 		if (!historyContext) {
 			logger.trace('no history context for speculative request');
 			return;
@@ -1385,8 +1414,13 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 			}
 		});
 
-		const xtabEditHistory = this._xtabHistoryTracker.getHistory();
-		const suggestedEdit: IXtabHistoryEditEntry = { kind: 'edit', docId: curDocId, edit: rootedEdit };
+		const { xtabEditHistory, rejectedEditHistory } = this._getXtabHistory(curDocId);
+		// Keep the request-local suggestion last without advancing the tracker's ordinal.
+		const suggestedEditOrdinal = Math.max(
+			xtabEditHistory.at(-1)?.ordinal ?? -1,
+			rejectedEditHistory.at(-1)?.ordinal ?? -1,
+		) + 1;
+		const suggestedEdit: IXtabHistoryEditEntry = { kind: 'edit', docId: curDocId, ordinal: suggestedEditOrdinal, edit: rootedEdit };
 		xtabEditHistory.push(suggestedEdit);
 
 		const firstEdit = new DeferredPromise<Result<CachedOrRebasedEdit, NoNextEditReason>>();
@@ -1426,6 +1460,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 			undefined, // recordingBookmark
 			recording,
 			undefined, // providerRequestStartDateTime
+			rejectedEditHistory,
 		);
 
 		logContext.setRequestInput(nextEditRequest);
@@ -1589,7 +1624,7 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		}
 	}
 
-	public handleRejection(docId: DocumentId, suggestion: NextEditResult) {
+	public handleRejection(docId: DocumentId, suggestion: NextEditResult, options?: IRejectionOptions) {
 		assertType(suggestion.result, '@ulugbekna: undefined edit cannot be rejected?');
 
 		// The user rejected the suggestion, so the speculative request (which
@@ -1602,7 +1637,18 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 			// we can argue that the user had the time to review this
 			// so it wasn't an accidental rejection
 			this._rejectionCollector.reject(docId, suggestion.result.edit);
-			this._nextEditCache.rejectedNextEdit(suggestion.source.headerRequestId);
+			const modelConfiguration = this._modelService.selectedModelConfiguration();
+			const rejectedEditMemoryEnabled = isRejectedEditMemoryEnabled(modelConfiguration);
+			// Skipping rejections the user could not fully see is a separate option so that it applies the same way to every mode.
+			const unseen = modelConfiguration.memory?.rejectedEditsOnlyFullyVisible === true && options?.wasFullyVisible === false;
+			if (rejectedEditMemoryEnabled && !unseen) {
+				this._xtabHistoryTracker.recordRejectedEdit(suggestion.result.targetDocumentId ?? docId, suggestion.result.documentBeforeEdits, suggestion.result.edit);
+			}
+			const cacheScope = rejectedEditMemoryEnabled ? modelConfiguration.memory?.rejectedEditsCacheScope : undefined;
+			if (cacheScope !== RejectedEditsCacheScope.None) {
+				const onlyRejectedEntry = cacheScope === RejectedEditsCacheScope.Edit ? suggestion.result.cacheEntry : undefined;
+				this._nextEditCache.rejectedNextEdit(suggestion.source.headerRequestId, onlyRejectedEntry);
+			}
 		}
 
 		this._lastRejectionTime = Date.now();
@@ -1635,7 +1681,11 @@ export class NextEditProvider extends Disposable implements INextEditProvider<Ne
 		if (suggestion.result === undefined || suggestion.result.edit === undefined) {
 			return;
 		}
-		this._snippyService.handlePostInsertion(docId.toUri(), suggestion.result.documentBeforeEdits, suggestion.result.edit);
+		try {
+			await this._snippyService.handlePostInsertion(docId.toUri(), suggestion.result.documentBeforeEdits, suggestion.result.edit);
+		} catch (error) {
+			this._logService.error(error, 'Snippy post-insertion check failed');
+		}
 	}
 
 	private _addLiveLogContextEntry(logContext: InlineEditRequestLogContext, debugNameOverride?: string): void {

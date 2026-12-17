@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as vscode from 'vscode';
 import { l10n } from 'vscode';
 import {
 	AgentTask,
@@ -15,18 +14,18 @@ import {
 	AgentTaskGitHubResourceData,
 	AgentTaskListEventsResponse,
 	AgentTaskListResponse,
+	AgentTaskRepository,
+	AgentTaskSession,
 	AgentTaskSessionEvent,
-	AgentTaskState,
 	AgentTaskSteerRequest,
 	RequestType,
 } from '@vscode/copilot-api';
 import { IAuthenticationService } from '../../../platform/authentication/common/authentication';
 import { ICAPIClientService } from '../../../platform/endpoint/common/capiClient';
 import { GithubRepoId } from '../../../platform/git/common/gitService';
-import { SessionInfo } from '../../../platform/github/common/githubAPI';
-import { IOctoKitService } from '../../../platform/github/common/githubService';
+import { AuthOptions, IOctoKitService } from '../../../platform/github/common/githubService';
 import { ILogService } from '../../../platform/log/common/logService';
-import { ICloudBackendInstrumentation } from './cloudBackendTelemetry';
+import { CloudTaskTelemetry, ICloudBackendInstrumentation } from './cloudBackendTelemetry';
 import {
 	ITaskApiClient,
 	ListTaskEventsOptions,
@@ -34,64 +33,63 @@ import {
 } from '../common/taskApiTypes';
 import {
 	CloudDelegationResult,
+	CloudAgentBackend,
 	CloudSessionData,
-	CloudSessionIdentity,
 	CreateCloudSessionParams,
-	FollowUpResult,
 	PullArtifactRef,
-	TaskCloudAgentBackend,
 	TaskContent,
+	TaskEventRead,
 } from '../vscode/cloudAgentBackend';
-import { extractTitle, SessionIdForPr, SessionIdForTask } from '../vscode/copilotCodingAgentUtils';
-
-const TASK_SESSION_POLL_INTERVAL_MS = 2_000;
-const TASK_SESSION_POLL_TIMEOUT_MS = 60_000;
-
-function mapTaskStateToSessionState(state: AgentTaskState): SessionInfo['state'] {
-	switch (state) {
-		case 'queued':
-			return 'queued';
-		case 'in_progress':
-		case 'idle':
-		case 'waiting_for_user':
-			return 'in_progress';
-		case 'completed':
-			return 'completed';
-		case 'failed':
-		case 'timed_out':
-		case 'cancelled':
-			return 'failed';
-	}
-}
+import { extractTitle } from '../vscode/copilotCodingAgentUtils';
 
 /**
  * Agent integration slugs that identify the Copilot cloud coding agent. CMC/CAPI returns
  * `copilot-developer`; the monolith uses `copilot-swe-agent` for the same agent. Tasks owned by
  * any other surface — `copilot-developer-cli` (Copilot CLI), `vscode-chat` (VS Code) or
  * `jetbrains-chat` (JetBrains) — are local clients mirrored into Mission Control and must not
- * appear in the cloud sessions list. See github-ui `agent-helpers.ts` (`isCopilotCodingAgent`) and
- * `agent-profile.ts`.
+ * appear in the cloud sessions list. Sandboxes and local AHP environments can share a cloud
+ * slug, so their environment metadata must also be checked.
  */
 const CLOUD_CODING_AGENT_SLUGS: ReadonlySet<string> = new Set(['copilot-developer', 'copilot-swe-agent']);
 
-/**
- * The owning agent integration of a task. Mirrors CMC's internal `TaskCollaborator`
- * (`agent_collaborators`), which first-party CAPI tokens receive but `@vscode/copilot-api`'s
- * `AgentTask` does not yet model. Only `slug` is needed to identify the client surface.
- */
-interface TaskAgentCollaborator {
-	readonly slug?: string;
+interface TaskClient {
+	readonly integration_id: string;
+	readonly slug: string;
+	readonly creator: boolean;
 }
 
 /**
- * Whether a task is owned by the Copilot cloud coding agent rather than a local client surface
- * (Copilot CLI / VS Code / JetBrains). The owning surface is identified by the agent integration
- * slug on the task's `agent_collaborators`; tasks without a recognized cloud slug are treated as
- * non-cloud and excluded from the cloud sessions list.
+ * CMC task metadata not yet modeled by `@vscode/copilot-api`'s `AgentTask`.
  */
-export function isCloudCodingAgentTask(task: AgentTask): boolean {
-	const collaborators = (task as AgentTask & { readonly agent_collaborators?: readonly TaskAgentCollaborator[] }).agent_collaborators;
-	return collaborators?.some(c => typeof c.slug === 'string' && CLOUD_CODING_AGENT_SLUGS.has(c.slug)) ?? false;
+interface TaskWithEnvironment extends AgentTask {
+	readonly current_environment?: { readonly kind?: string } | null;
+	readonly clients?: readonly TaskClient[];
+}
+
+/** Additional fields on the task detail response not yet declared by the API client. */
+interface TaskWithAutomation extends AgentTaskGetResponse {
+	readonly automation_id?: string | null;
+	readonly automation_revision_id?: string | null;
+	readonly custom_agent?: { readonly is_automation?: boolean } | null;
+	readonly repository?: AgentTaskRepository & { readonly full_name?: string };
+	readonly sessions?: readonly (AgentTaskSession & { readonly event_content?: string })[];
+}
+
+function isAutomationTask(task: TaskWithAutomation): boolean {
+	return (typeof task.automation_id === 'string' && !!task.automation_id) || task.custom_agent?.is_automation === true;
+}
+
+/**
+ * Whether a task belongs in the cloud coding agent list rather than a sandbox/AHP provider or
+ * local client surface. Missing environment metadata preserves compatibility with older tasks;
+ * a recognized cloud agent slug is still required.
+ */
+export function isCloudCodingAgentTask(task: TaskWithEnvironment): boolean {
+	const environmentKind = task.current_environment?.kind;
+	if (environmentKind === 'managed-sandbox' || environmentKind === 'user-local' || task.compute?.provider === 'sandboxes') {
+		return false;
+	}
+	return task.agent_collaborators?.some(c => typeof c.slug === 'string' && CLOUD_CODING_AGENT_SLUGS.has(c.slug)) ?? false;
 }
 
 function findPullArtifact(task: AgentTask): (AgentTaskArtifact & { data: AgentTaskGitHubResourceData }) | undefined {
@@ -110,31 +108,6 @@ function findBranchArtifact(task: AgentTask): (AgentTaskArtifact & { data: Agent
 			&& a.type === 'branch'
 			&& typeof (a.data as AgentTaskBranchResourceData).head_ref === 'string',
 	);
-}
-
-/** Convert a Task into the SessionInfo shape the existing UI layer expects. */
-function taskToSessionInfo(task: AgentTask): SessionInfo {
-	return {
-		id: task.id,
-		name: task.name ?? '',
-		user_id: task.creator?.id ?? 0,
-		agent_id: 0,
-		logs: '',
-		logs_blob_id: '',
-		state: mapTaskStateToSessionState(task.state),
-		owner_id: task.owner?.id ?? 0,
-		repo_id: task.repository?.id ?? 0,
-		resource_type: 'task',
-		resource_id: 0,
-		last_updated_at: task.updated_at ?? task.created_at,
-		created_at: task.created_at,
-		completed_at: task.state === 'completed' ? (task.updated_at ?? task.created_at) : '',
-		event_type: 'task',
-		workflow_run_id: 0,
-		premium_requests: 0,
-		error: task.state === 'failed' ? 'Task failed' : null,
-		resource_global_id: '',
-	};
 }
 
 /**
@@ -207,44 +180,44 @@ function taskToDiffRefs(
 	return { owner: repo.owner, repo: repo.name, baseRef: branch.data.base_ref, headRef: branch.data.head_ref };
 }
 
-/**
- * Cloud agent backend backed by Mission Control's Task API (v2). Selected via the
- * `github.copilot.chat.cloudAgentBackend.version` setting set to `v2`. HTTP requests
- * route through {@link TaskApiHttpClient} below, which uses `ICAPIClientService` for
- * GHE-aware URL construction and auth.
- */
-export class TaskApiBackend implements TaskCloudAgentBackend {
+function taskToSessionData(task: TaskWithEnvironment & { readonly automation_id?: string | null }, repo: CloudSessionData['repo']): CloudSessionData {
+	return {
+		taskId: task.id,
+		eventType: 'event_type' in task && typeof task.event_type === 'string' ? task.event_type : undefined,
+		application: task.clients?.find(client => client.creator === true)?.slug,
+		...(typeof task.automation_id === 'string' && task.automation_id ? { automationId: task.automation_id } : {}),
+		title: task.name ?? '',
+		state: task.state,
+		createdAt: task.created_at,
+		updatedAt: task.updated_at,
+		completedAt: task.state === 'completed' ? (task.updated_at ?? task.created_at) : undefined,
+		pullArtifact: taskToPullArtifactRef(task),
+		diffRefs: taskToDiffRefs(task, repo),
+		repo,
+	};
+}
 
-	readonly kind = 'task' as const;
+/**
+ * Cloud agent backend backed by Mission Control's Task API. HTTP requests route through
+ * {@link TaskApiHttpClient}, which uses `ICAPIClientService` for GHE-aware URL construction and auth.
+ */
+export class TaskApiBackend implements CloudAgentBackend {
 
 	constructor(
 		private readonly _taskApiClient: ITaskApiClient,
 		private readonly _logService: ILogService,
 		private readonly _octoKitService: IOctoKitService,
 		private readonly _instrumentation: ICloudBackendInstrumentation,
+		private readonly _taskTelemetry?: CloudTaskTelemetry,
 	) { }
 
-	parseSessionId(resource: vscode.Uri): CloudSessionIdentity | undefined {
-		const taskParsed = SessionIdForTask.parse(resource);
-		if (taskParsed) {
-			return { type: 'task', taskId: taskParsed.taskId };
-		}
-		// Fall back to PR parsing for backward compat with sessions created under v1.
-		const prParsed = SessionIdForPr.parse(resource);
-		const prNumber = prParsed?.prNumber ?? SessionIdForPr.parsePullRequestNumber(resource);
-		if (prParsed || prNumber) {
-			return { type: 'pr', prNumber, sessionIndex: prParsed?.sessionIndex };
-		}
-		return undefined;
-	}
-
-	async createSession(params: CreateCloudSessionParams, _stream: vscode.ChatResponseStream, _token: vscode.CancellationToken): Promise<CloudDelegationResult> {
+	async createSession(params: CreateCloudSessionParams): Promise<CloudDelegationResult> {
 		const request: AgentTaskCreateRequest = {
 			prompt: params.prompt,
 			event_content: params.prompt,
 			problem_statement: params.problemStatement,
 			base_ref: params.baseRef,
-			// v2 default: don't auto-create a PR. The provider surfaces a "Create pull
+			// Tasks do not auto-create a PR. The provider surfaces a "Create pull
 			// request" toolbar action in the chat input when the task completes without an
 			// attached pull artifact, so the user can opt in. See
 			// `CopilotCloudSessionsProvider.handleCreatePullRequestForTaskCommand`.
@@ -270,16 +243,14 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 		// resolves it asynchronously via `resolvePullArtifactWithRetry` so creation isn't
 		// gated on PR materialization. PR-less tasks are first-class in the Task API.
 		return {
-			kind: 'task',
 			taskId: task.id,
 			taskUrl: task.html_url ?? '',
 			title: task.name ?? extractTitle(params.prompt, params.problemStatement) ?? params.title ?? 'Copilot task',
 			sessionId: task.id,
-			pullArtifact: taskToPullArtifactRef(task),
 		};
 	}
 
-	async fetchSessionList(repoIds: GithubRepoId[] | undefined, isAgentWorkspace: boolean, _refresh: boolean): Promise<CloudSessionData[]> {
+	async fetchSessionList(repoIds: GithubRepoId[] | undefined, isAgentWorkspace: boolean): Promise<CloudSessionData[]> {
 		const listOpts: ListTasksOptions = { per_page: 100 };
 		const tasksWithRepo: { task: AgentTask; repo: CloudSessionData['repo'] }[] = [];
 
@@ -287,10 +258,19 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 		// active workspace's repositories, so always use the global user-scoped list there.
 		if (isAgentWorkspace || !repoIds || repoIds.length === 0) {
 			// The global `agents/tasks` endpoint is already scoped to the authenticated user, so
-			// no creator filter is needed here.
-			const response = await this._taskApiClient.listTasks(listOpts);
-			for (const task of response.tasks) {
-				tasksWithRepo.push({ task, repo: undefined });
+			// no creator filter is needed here. Match the repo-scoped branch below and degrade
+			// gracefully on a transient Task API failure (e.g. HTTP 500): log, route the error
+			// through structured instrumentation, and return no sessions instead of letting the
+			// rejection escape as an unhandled error.
+			try {
+				const response = await this._taskApiClient.listTasks(listOpts);
+				for (const task of response.tasks) {
+					tasksWithRepo.push({ task, repo: undefined });
+				}
+			} catch (e: unknown) {
+				this._logService.warn(`Failed to fetch global cloud task list: ${e}`);
+				this._instrumentation.operationFailed('fetchSessionList', e);
+				return [];
 			}
 		} else {
 			// The repo-scoped endpoint returns every collaborator's tasks by default. Scope it to
@@ -355,15 +335,35 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 				.filter(({ task }) => !task.archived_at && isCloudCodingAgentTask(task))
 				.map(async ({ task, repo }): Promise<CloudSessionData> => {
 					const resolvedRepo = await resolveRepo(task, repo);
-					return {
-						latestSession: taskToSessionInfo(task),
-						pullArtifact: taskToPullArtifactRef(task),
-						diffRefs: taskToDiffRefs(task, resolvedRepo),
-						repo: resolvedRepo,
-						taskState: task.state,
-					};
+					return taskToSessionData(task, resolvedRepo);
 				}),
 		);
+	}
+
+	private async readTaskDetail(taskId: string): Promise<TaskWithAutomation> {
+		// Capture the slot before awaiting: an old account's response may finish after a clear.
+		const attribution = this._taskTelemetry?.forTask(taskId);
+		const task = await this._taskApiClient.getTask(taskId);
+		// Origin is intrinsic to the task. An overlapping read lacking the optional
+		// automation fields must not overwrite positive evidence from another read.
+		if (attribution && task.id === taskId && attribution.taskOrigin !== 'automation') {
+			attribution.taskOrigin = isAutomationTask(task) ? 'automation' : 'regular';
+		}
+		return task;
+	}
+
+	async fetchSession(taskId: string): Promise<CloudSessionData> {
+		const task = await this.readTaskDetail(taskId);
+		if (task.id !== taskId || !isCloudCodingAgentTask(task)) {
+			throw new Error(l10n.t('Task {0} is not a Copilot cloud session.', taskId));
+		}
+		const repositoryId = task.repository?.id;
+		const repo = parseRepoFromTaskUrl(task.html_url)
+			?? (repositoryId === undefined ? undefined : await this._octoKitService.getRepositoryById(repositoryId, {}).catch(e => {
+				this._logService.warn(`Failed to resolve repository ${repositoryId} for task ${task.id}: ${e}`);
+				return undefined;
+			}));
+		return taskToSessionData(task, repo);
 	}
 
 	/**
@@ -382,7 +382,7 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 
 	async fetchTaskContent(taskId: string): Promise<TaskContent | undefined> {
 		try {
-			const task = await this._taskApiClient.getTask(taskId);
+			const task = await this.readTaskDetail(taskId);
 			return {
 				task,
 				turns: [],
@@ -395,7 +395,32 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 		}
 	}
 
-	async fetchTaskEvents(taskId: string): Promise<readonly AgentTaskSessionEvent[]> {
+	async getInitialAutomationPrompt(task: TaskWithAutomation): Promise<string | undefined> {
+		const automationId = task.automation_id;
+		if (!isAutomationTask(task)) {
+			return undefined;
+		}
+		const eventContent = task.sessions?.[0]?.event_content;
+		if (typeof eventContent === 'string' && eventContent.trim()) {
+			return eventContent;
+		}
+		if (automationId) {
+			try {
+				const nwo = task.repository?.full_name?.split('/');
+				const repo = nwo?.length === 2 ? { owner: nwo[0], name: nwo[1] } : await this._resolveRepoForTask(task, {});
+				if (repo) {
+					const revision = task.automation_revision_id;
+					return await this._octoKitService.getAutomationPrompt(repo.owner, repo.name, automationId, revision && revision !== 'unknown' ? revision : undefined) ?? '';
+				}
+			} catch {
+				// Never log the response or substitute today's definition for a failed revision lookup.
+				this._logService.warn('Could not load the initial automation prompt for cloud task history.');
+			}
+		}
+		return '';
+	}
+
+	async fetchTaskEvents(taskId: string): Promise<TaskEventRead> {
 		const perPage = 100;
 		const events: AgentTaskSessionEvent[] = [];
 		try {
@@ -404,82 +429,30 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 				const batch = response.events;
 				events.push(...batch);
 				if (batch.length === 0 || batch.length < perPage || (typeof response.total === 'number' && events.length >= response.total)) {
-					break;
+					return { events, complete: typeof response.total !== 'number' || events.length >= response.total };
 				}
 			}
-			return events;
 		} catch (e) {
 			this._logService.warn(`Failed to fetch events for task ${taskId}: ${e}`);
 			this._instrumentation.operationFailed('fetchEvents', e);
-			return events;
+			return { events, complete: false };
 		}
 	}
 
-	async waitForTaskUpdate(taskId: string, since: { turnCount: number; updatedAt?: string }, token?: vscode.CancellationToken): Promise<TaskContent | undefined> {
-		const startTime = Date.now();
-		while (Date.now() - startTime < TASK_SESSION_POLL_TIMEOUT_MS && !(token?.isCancellationRequested)) {
-			try {
-				const task = await this._taskApiClient.getTask(taskId);
-				const turnCount = task.sessions?.length ?? 0;
-				// Fire when any observable changed: a new turn was added, the task's
-				// `updated_at` advanced (covers in-place state transitions), or the latest
-				// turn left the in-progress/queued region.
-				const updatedAtChanged = since.updatedAt && task.updated_at && task.updated_at !== since.updatedAt;
-				const latestTurnState = task.sessions?.[turnCount - 1]?.state;
-				const latestTurnSettled = latestTurnState && latestTurnState !== 'in_progress' && latestTurnState !== 'queued' && latestTurnState !== 'idle' && latestTurnState !== 'waiting_for_user';
-				if (turnCount > since.turnCount || updatedAtChanged || latestTurnSettled) {
-					// First turn appearing (baseline had none) is the v2 "session activated" signal —
-					// the task has started producing output. Mirrors v1's PR-ready activation.
-					if (since.turnCount === 0 && turnCount >= 1) {
-						const createdAtMs = task.created_at ? Date.parse(task.created_at) : NaN;
-						this._instrumentation.sessionActivated(Number.isNaN(createdAtMs) ? 0 : Math.max(0, Date.now() - createdAtMs));
-					}
-					return {
-						task,
-						turns: [],
-						pullArtifact: taskToPullArtifactRef(task),
-					};
-				}
-			} catch (e) {
-				this._logService.warn(`Failed to poll task ${taskId}: ${e}`);
-				this._instrumentation.operationFailed('pollUpdate', e);
-			}
-			await new Promise(resolve => setTimeout(resolve, TASK_SESSION_POLL_INTERVAL_MS));
-		}
-		return undefined;
-	}
-
-	async sendFollowUpToTask(taskId: string, prompt: string): Promise<FollowUpResult | undefined> {
+	async sendFollowUpToTask(taskId: string, prompt: string): Promise<boolean> {
 		try {
 			await this._taskApiClient.steerTask(taskId, { content: prompt, type: 'user_message' });
 			this._instrumentation.followUp('success');
-			return {};
+			return true;
 		} catch (e) {
 			this._logService.error(`Failed to steer task ${taskId}: ${e}`);
 			this._instrumentation.followUp('failure', e);
-			return undefined;
-		}
-	}
-
-	async findTaskIdForPullRequest(owner: string, repo: string, prNumber: number): Promise<string | undefined> {
-		try {
-			const response = await this._taskApiClient.listTasksForRepo(owner, repo, {
-				artifact_type: 'pull',
-				artifact_id: prNumber,
-				sort: 'created_at',
-				direction: 'desc',
-				per_page: 1,
-			});
-			return response.tasks[0]?.id;
-		} catch (e) {
-			this._logService.warn(`Failed to find task for ${owner}/${repo}#${prNumber}: ${e}`);
-			this._instrumentation.operationFailed('findTaskForPullRequest', e);
-			return undefined;
+			return false;
 		}
 	}
 
 	async createPullRequestForTask(task: AgentTaskGetResponse): Promise<AgentTaskCreatePullRequestResponse> {
-		const repo = await this._resolveRepoForTask(task);
+		const repo = await this._resolveRepoForTask(task, { createIfNone: { detail: l10n.t('Sign in to GitHub to create a pull request.') } });
 		if (!repo) {
 			throw new Error(l10n.t('Unable to determine the repository for this task.'));
 		}
@@ -496,14 +469,14 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 	 * absent the Task API only exposes the numeric `repository.id`, which we resolve to a
 	 * name-with-owner via the GitHub REST repositories-by-id endpoint.
 	 */
-	private async _resolveRepoForTask(task: AgentTaskGetResponse): Promise<{ owner: string; name: string } | undefined> {
+	private async _resolveRepoForTask(task: AgentTaskGetResponse, authOptions: AuthOptions): Promise<{ owner: string; name: string } | undefined> {
 		const fromUrl = parseRepoFromTaskUrl(task.html_url);
 		if (fromUrl) {
 			return fromUrl;
 		}
 		const repoId = (task.repository as { id?: number } | undefined)?.id;
 		if (typeof repoId === 'number') {
-			const resolved = await this._octoKitService.getRepositoryById(repoId, { createIfNone: { detail: l10n.t('Sign in to GitHub to create a pull request.') } });
+			const resolved = await this._octoKitService.getRepositoryById(repoId, authOptions);
 			if (resolved) {
 				return resolved;
 			}
@@ -515,7 +488,7 @@ export class TaskApiBackend implements TaskCloudAgentBackend {
 
 /**
  * Error thrown by {@link TaskApiHttpClient} for non-2xx Task API responses. Carries the HTTP
- * `status` so backend catch sites can surface it to telemetry (the per-backend-version guardrail dimension).
+ * `status` so backend catch sites can surface it to telemetry.
  */
 export class TaskApiError extends Error {
 	constructor(message: string, readonly status: number, readonly action: string) {
@@ -529,7 +502,7 @@ export class TaskApiError extends Error {
  * `ICAPIClientService.makeRequest({...}, { type: RequestType.AgentTask, ... })`.
  * The CAPI client maps the `action` discriminator to a URL under `api.github.com/agents/...`
  * (GHE-aware via the shared `dotcomAPIURL`). Auth is the same permissive GitHub
- * session used by `IOctoKitService` for Jobs API calls.
+ * session used by the GitHub service.
  */
 export class TaskApiHttpClient implements ITaskApiClient {
 
@@ -625,25 +598,9 @@ export class TaskApiHttpClient implements ITaskApiClient {
 		}
 		return result;
 	}
-
-	async archiveTask(_owner: string, _repo: string, taskId: string): Promise<AgentTask> {
-		const task = await this._request<AgentTask>('POST', 'archive', { taskId });
-		if (!task) {
-			throw new Error(l10n.t('Task API archiveTask returned an empty response.'));
-		}
-		return task;
-	}
-
-	async unarchiveTask(_owner: string, _repo: string, taskId: string): Promise<AgentTask> {
-		const task = await this._request<AgentTask>('POST', 'unarchive', { taskId });
-		if (!task) {
-			throw new Error(l10n.t('Task API unarchiveTask returned an empty response.'));
-		}
-		return task;
-	}
 }
 
-type AgentTaskRequestAction = 'create' | 'list' | 'list-for-repo' | 'get' | 'events' | 'steer' | 'create-pr' | 'archive' | 'unarchive';
+type AgentTaskRequestAction = 'create' | 'list' | 'list-for-repo' | 'get' | 'events' | 'steer' | 'create-pr';
 
 function toSearchParams(opts: ListTasksOptions | ListTaskEventsOptions | undefined): Record<string, string | number | boolean> | undefined {
 	if (!opts) {

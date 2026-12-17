@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { OperatingSystem } from '../../../../../../base/common/platform.js';
@@ -35,6 +36,9 @@ import { PromptsConfig } from '../../../common/promptSyntax/config/config.js';
 import { AGENTS_SOURCE_FOLDER, CLAUDE_RULES_SOURCE_FOLDER, INSTRUCTION_FILE_EXTENSION, INSTRUCTIONS_DEFAULT_SOURCE_FOLDER, LEGACY_MODE_DEFAULT_SOURCE_FOLDER, PROMPT_DEFAULT_SOURCE_FOLDER, PROMPT_FILE_EXTENSION } from '../../../common/promptSyntax/config/promptFileLocations.js';
 import { INSTRUCTIONS_LANGUAGE_ID, PROMPT_LANGUAGE_ID } from '../../../common/promptSyntax/promptTypes.js';
 import { IAgentSkill, ICustomAgent, IPromptsService, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
+import { ChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsServiceImpl.js';
+import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
+import { IAgenticSkillsService, NullAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
 import { PromptsService } from '../../../common/promptSyntax/service/promptsServiceImpl.js';
 import { mockFiles, TestInMemoryFileSystemProviderWithRealPath } from './testUtils/mockFilesystem.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
@@ -51,6 +55,8 @@ import { IContextKeyService } from '../../../../../../platform/contextkey/common
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { IChatSessionsService } from '../../../common/chatSessionsService.js';
+import { MockChatSessionsService } from '../mockChatSessionsService.js';
 
 suite('ComputeAutomaticInstructions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -68,6 +74,7 @@ suite('ComputeAutomaticInstructions', () => {
 
 	setup(async () => {
 		instaService = disposables.add(new TestInstantiationService());
+		instaService.stub(IChatSessionsService, new MockChatSessionsService());
 		instaService.stub(ILogService, new NullLogService());
 
 		workspaceContextService = new TestContextService();
@@ -200,9 +207,11 @@ suite('ComputeAutomaticInstructions', () => {
 
 		instaService.stub(IAgentPluginService, {
 			plugins: observableValue('testPlugins', []),
-			enablementModel: { readEnabled: () => 2 /* EnabledProfile */, setEnabled: () => { }, remove: () => { } },
+			enablementModel: { readEnabled: () => 2 /* EnabledProfile */, readProfileEnabled: () => true, setEnabled: () => { }, remove: () => { } },
 		});
 
+		instaService.stub(IAgenticSkillsService, new NullAgenticSkillsService());
+		instaService.stub(IChatExtensionCustomizationsService, disposables.add(instaService.createInstance(ChatExtensionCustomizationsService)));
 		service = disposables.add(instaService.createInstance(PromptsService));
 		instaService.stub(IPromptsService, service);
 	});
@@ -803,6 +812,47 @@ suite('ComputeAutomaticInstructions', () => {
 			assert.ok(paths.includes(referencedUri.path), 'Should include referenced instruction');
 		});
 
+		test('should resolve user home references', async () => {
+			const rootFolderUri = URI.file('/user-home-reference-test');
+			const referencedUri = URI.file('/home/user/referenced.instructions.md');
+
+			workspaceContextService.setWorkspace(testWorkspace(rootFolderUri));
+
+			await mockFiles(fileService, [
+				{
+					path: '/user-home-reference-test/.github/instructions/main.instructions.md',
+					contents: [
+						'---',
+						'description: \'Main instructions\'',
+						'applyTo: "**/*.ts"',
+						'---',
+						'Main instructions #file:~/referenced.instructions.md',
+					]
+				},
+				{
+					path: referencedUri.path,
+					contents: [
+						'---',
+						'description: \'Referenced instructions\'',
+						'---',
+						'Referenced content',
+					]
+				},
+			]);
+
+			const contextComputer = instaService.createInstance(ComputeAutomaticInstructions, ChatModeKind.Agent, undefined, undefined, localSessionType);
+			const variables = new ChatRequestVariableSet();
+			variables.add(toFileVariableEntry(URI.joinPath(rootFolderUri, 'src/file.ts')));
+
+			await contextComputer.collect(variables, CancellationToken.None);
+
+			const paths = variables.asArray()
+				.filter(v => isPromptFileVariableEntry(v))
+				.map(v => isPromptFileVariableEntry(v) ? v.value.path : undefined);
+
+			assert.ok(paths.includes(referencedUri.path), 'Should include instruction referenced from the user home');
+		});
+
 		test('should not add non-workspace references', async () => {
 			const rootFolderName = 'non-workspace-ref-test';
 			const rootFolder = `/${rootFolderName}`;
@@ -940,6 +990,7 @@ suite('ComputeAutomaticInstructions', () => {
 			assert.ok(telemetryEvent, 'Should emit telemetry event');
 			const data = telemetryEvent.data as InstructionsCollectionEvent;
 			assert.deepStrictEqual(data, {
+				provider: undefined,
 				applyingInstructionsCount: 1,
 				referencedInstructionsCount: 0,
 				agentInstructionsCount: 2,
@@ -2147,9 +2198,9 @@ suite('ComputeAutomaticInstructions', () => {
 				onCancellationRequested: Event.None
 			};
 
-			// Should handle cancellation gracefully
-			await contextComputer.collect(variables, cancelledToken);
-			assert.ok(true, 'Should handle cancellation without errors');
+			// Cancellation surfaces as an error rather than an empty result, so it
+			// can never be mistaken for "no instructions" and cached.
+			await assert.rejects(contextComputer.collect(variables, cancelledToken), CancellationError);
 		});
 	});
 

@@ -182,6 +182,7 @@ const listSmoothScrolling = 'workbench.list.smoothScrolling';
 const mouseWheelScrollSensitivityKey = 'workbench.list.mouseWheelScrollSensitivity';
 const fastScrollSensitivityKey = 'workbench.list.fastScrollSensitivity';
 const treeExpandMode = 'workbench.tree.expandMode';
+const treeAutoCollapseCheckedFolders = 'workbench.tree.autoCollapseCheckedFolders';
 const treeStickyScroll = 'workbench.tree.enableStickyScroll';
 const treeStickyScrollMaxElements = 'workbench.tree.stickyScrollMaxItemCount';
 
@@ -1170,8 +1171,8 @@ function workbenchTreeDataPreamble<T, TFilterData, TOptions extends IAbstractTre
 			expandOnlyOnTwistieClick: options.expandOnlyOnTwistieClick ?? (configurationService.getValue<'singleClick' | 'doubleClick'>(treeExpandMode) === 'doubleClick'),
 			contextViewProvider: contextViewService as IContextViewProvider,
 			findWidgetStyles: defaultFindWidgetStyles,
-			enableStickyScroll: Boolean(configurationService.getValue(treeStickyScroll)),
-			stickyScrollMaxItemCount: Number(configurationService.getValue(treeStickyScrollMaxElements)),
+			enableStickyScroll: options.enableStickyScroll ?? Boolean(configurationService.getValue(treeStickyScroll)),
+			stickyScrollMaxItemCount: options.stickyScrollMaxItemCount ?? Number(configurationService.getValue(treeStickyScrollMaxElements)),
 		} as TOptions
 	};
 }
@@ -1321,11 +1322,11 @@ class WorkbenchTreeInternals<TInput, T, TFilterData> {
 				if (e.affectsConfiguration(treeExpandMode) && options.expandOnlyOnTwistieClick === undefined) {
 					newOptions = { ...newOptions, expandOnlyOnTwistieClick: configurationService.getValue<'singleClick' | 'doubleClick'>(treeExpandMode) === 'doubleClick' };
 				}
-				if (e.affectsConfiguration(treeStickyScroll)) {
+				if (e.affectsConfiguration(treeStickyScroll) && options.enableStickyScroll === undefined) {
 					const enableStickyScroll = configurationService.getValue<boolean>(treeStickyScroll);
 					newOptions = { ...newOptions, enableStickyScroll };
 				}
-				if (e.affectsConfiguration(treeStickyScrollMaxElements)) {
+				if (e.affectsConfiguration(treeStickyScrollMaxElements) && options.stickyScrollMaxItemCount === undefined) {
 					const stickyScrollMaxItemCount = Math.max(1, configurationService.getValue<number>(treeStickyScrollMaxElements));
 					newOptions = { ...newOptions, stickyScrollMaxItemCount };
 				}
@@ -1480,6 +1481,11 @@ configurationRegistry.registerConfiguration({
 			enum: ['singleClick', 'doubleClick'],
 			default: 'singleClick',
 			description: localize('expand mode', "Controls how tree folders are expanded when clicking the folder names. Note that some trees and lists might choose to ignore this setting if it is not applicable."),
+		},
+		[treeAutoCollapseCheckedFolders]: {
+			type: 'boolean',
+			default: false,
+			description: localize('auto collapse checked folders', "Controls whether folders in trees are automatically collapsed when all their sub-items have been checked. This setting applies to tree views that support checkboxes."),
 		},
 		[treeStickyScroll]: {
 			type: 'boolean',

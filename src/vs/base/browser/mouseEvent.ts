@@ -165,9 +165,7 @@ export class StandardWheelEvent {
 			} else if (e.type === 'wheel') {
 				// Modern wheel event
 				// https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent
-				const ev = <WheelEvent><unknown>e;
-
-				if (ev.deltaMode === ev.DOM_DELTA_LINE) {
+				if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) {
 					// the deltas are expressed in lines
 					if (browser.isFirefox && !platform.isMacintosh) {
 						this.deltaY = -e.deltaY / 3;
@@ -182,7 +180,7 @@ export class StandardWheelEvent {
 			// horizontal delta scroll
 			if (typeof e1.wheelDeltaX !== 'undefined') {
 				if (browser.isSafari && platform.isWindows) {
-					this.deltaX = - (e1.wheelDeltaX / 120);
+					this.deltaX = -(e1.wheelDeltaX / 120);
 				} else if (shouldFactorDPR) {
 					// Refs https://github.com/microsoft/vscode/issues/146403#issuecomment-1854538928
 					this.deltaX = e1.wheelDeltaX / (120 * devicePixelRatio);
@@ -194,9 +192,7 @@ export class StandardWheelEvent {
 			} else if (e.type === 'wheel') {
 				// Modern wheel event
 				// https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent
-				const ev = <WheelEvent><unknown>e;
-
-				if (ev.deltaMode === ev.DOM_DELTA_LINE) {
+				if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) {
 					// the deltas are expressed in lines
 					if (browser.isFirefox && !platform.isMacintosh) {
 						this.deltaX = -e.deltaX / 3;
