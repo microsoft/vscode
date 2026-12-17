@@ -36,6 +36,8 @@ const parseError = {
 			serverDate: parse.optional(parse.string),
 			requestId: parse.optional(parse.string),
 			retryAfterSeconds: parse.optional(parse.nonNegativeNumber),
+			connectorConflict: parse.optional(parse.oneOf('connectionChanged', 'consentInProgress')),
+			ssoRequired: parse.optional(parse.boolean),
 			ssoAuthorizationUrl: parse.optional(parse.string),
 		})),
 	}),

@@ -29,6 +29,8 @@ import { GitHubService } from '../../../../../../platform/github/common/githubSe
 import { GitHubAuthorizationContext, GitHubCredentialChange, GitHubRequestError } from '../../../../../../platform/github/common/githubTypes.js';
 import { createConnectorPlugin } from '../../../../../../platform/github/test/common/connectorsFixtures.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { NoOpNotification } from '../../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import product from '../../../../../../platform/product/common/product.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -36,7 +38,8 @@ import { NullTelemetryService } from '../../../../../../platform/telemetry/commo
 import { TestDataTelemetryService } from '../../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
 import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../../services/github/common/githubService.js';
-import { CopilotConnectorsMarketplaceProvider, CopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
+import { notifyConnectorError } from '../../../browser/aiCustomization/connectorPresentation.js';
+import { CopilotConnectorsError, CopilotConnectorsMarketplaceProvider, CopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 
 function catalogResponse(
 	status: ConnectorPlugin['connection']['status'],
@@ -177,7 +180,7 @@ suite('CopilotConnectorsService', () => {
 				if (response.ready) {
 					await (typeof response.ready === 'function' ? response.ready() : response.ready);
 				}
-				const body = response.body === undefined ? '' : JSON.stringify(response.body);
+				const body = typeof response.body === 'string' ? response.body : response.body === undefined ? '' : JSON.stringify(response.body);
 				return new Response(response.status === 204 || response.status === 304 ? null : body, { status: response.status ?? 200, headers: response.headers });
 			},
 		}, new NullLogService(), NullTelemetryService));
@@ -1562,6 +1565,161 @@ suite('CopilotConnectorsService', () => {
 			requests: 152,
 		});
 	}));
+
+	async function connectFailure(fixture: ReturnType<typeof createFixture>): Promise<CopilotConnectorsError> {
+		try {
+			await fixture.service.connect('mail', CancellationToken.None);
+		} catch (error) {
+			assert.ok(error instanceof CopilotConnectorsError);
+			return error;
+		}
+		assert.fail('Expected a connection failure');
+	}
+
+	test('callers share a single connection and can independently stop waiting', async () => {
+		const reached = new DeferredPromise<void>();
+		const response = new DeferredPromise<void>();
+		const fixture = createFixture([
+			connectionResponse('not_connected'),
+			{ body: { status: 'Connected', provisioning_state: 'Succeeded' }, ready: () => { void reached.complete(); return response.p; } },
+			connectionResponse('connected'),
+		]);
+		const first = store.add(new CancellationTokenSource());
+		const second = store.add(new CancellationTokenSource());
+		const cancelled = assert.rejects(fixture.service.connect('mail', first.token), isCancellationError);
+		await reached.p;
+		const joined = fixture.service.connect('mail', second.token);
+		first.cancel();
+		await cancelled;
+		await response.complete();
+		await joined;
+		assert.deepStrictEqual([fixture.requests.map(request => request.type), fixture.service.connectors[0]?.connectionStatus], [
+			['GET', 'PUT', 'GET'], 'connected',
+		]);
+	});
+
+	test('cancelling the last caller stops the shared connection request', async () => {
+		const reached = new DeferredPromise<void>();
+		const response = new DeferredPromise<void>();
+		const fixture = createFixture([
+			connectionResponse('not_connected'),
+			{ ready: () => { void reached.complete(); return response.p; } },
+		]);
+		const first = store.add(new CancellationTokenSource());
+		const second = store.add(new CancellationTokenSource());
+		const requests = [first, second].map(source => assert.rejects(fixture.service.connect('mail', source.token), isCancellationError));
+		await reached.p;
+		first.cancel();
+		const afterFirst = fixture.requestTokens[1].isCancellationRequested;
+		second.cancel();
+		await Promise.all(requests);
+		await response.complete();
+		assert.deepStrictEqual([afterFirst, fixture.requestTokens[1].isCancellationRequested, fixture.requests.map(request => request.type)], [false, true, ['GET', 'PUT']]);
+	});
+
+	test('an interrupted client request without caller cancellation is a visible failure', async () => {
+		const fixture = createFixture([]);
+		fixture.gitHubService.acquireAccountApiClient = async () => { throw new CancellationError(); };
+		const error = await connectFailure(fixture);
+		assert.deepStrictEqual([error.message, error.recovery], ['Copilot connectors could not be reached. Check your connection and try again.', undefined]);
+	});
+
+	test('a changed connection offers one explicit retry and shares the retry result', async () => {
+		const fixture = createFixture([
+			{ body: catalogResponse('not_connected') },
+			{ status: 409, body: 'Connection changed; retry the request\n' },
+			{ body: catalogResponse('not_connected') },
+			{ status: 409, body: 'Consent already in progress\n' },
+		]);
+		const error = await connectFailure(fixture);
+		const notifications = new TestNotificationService();
+		const prompt = spy(notifications, 'prompt');
+		let retry: Promise<CopilotConnectorsError> | undefined;
+		notifyConnectorError(notifications, error, error.message, { run: () => { retry = connectFailure(fixture); }, token: CancellationToken.None });
+		const choices = prompt.firstCall.args[2];
+		assert.deepStrictEqual([choices.map(choice => choice.label), fixture.requests.map(request => request.type)], [['Retry'], ['GET', 'PUT']]);
+		choices[0].run();
+		const [consent, joined] = await Promise.all([retry, connectFailure(fixture)]);
+		assert.strictEqual(joined, consent);
+		assert.deepStrictEqual([consent?.message, consent?.recovery, fixture.requests.map(request => request.type), fixture.opened], [
+			'Authorization is already in progress. Finish it in your browser.', undefined, ['GET', 'PUT', 'GET', 'PUT'], [],
+		]);
+	});
+
+	test('another Connect dismisses the stale Retry prompt even when started elsewhere', async () => {
+		const fixture = createFixture([
+			{ body: catalogResponse('not_connected') },
+			{ status: 409, body: 'Connection changed; retry the request\n' },
+			{ body: catalogResponse('connected') },
+		]);
+		const error = await connectFailure(fixture);
+		const handle = new NoOpNotification();
+		const close = spy(handle, 'close');
+		const notifications = new class extends TestNotificationService {
+			override prompt() { return handle; }
+		}();
+		notifyConnectorError(notifications, error, error.message, { run: assert.fail, token: CancellationToken.None });
+		await fixture.service.connect('mail', CancellationToken.None);
+		assert.deepStrictEqual([close.callCount, fixture.requests.map(request => request.type)], [1, ['GET', 'PUT', 'GET']]);
+	});
+
+	test('SSO without a URL signs in with the refused account and scopes without reconnecting', async () => {
+		const fixture = createFixture([
+			{ body: catalogResponse('not_connected') },
+			{ status: 403, body: { error: 'sso_required', message: 'private', sso_owner: { id: 123 } }, headers: { 'X-GitHub-SSO': 'required' } },
+			{ body: catalogResponse('not_connected') },
+		]);
+		const error = await connectFailure(fixture);
+		const notifications = new TestNotificationService();
+		const prompt = spy(notifications, 'prompt');
+		notifyConnectorError(notifications, error, 'Could not connect Mail.', { run: assert.fail, token: CancellationToken.None });
+		const [, message, choices] = prompt.firstCall.args;
+		assert.match(String(message), /GitHub single sign-on/);
+		await Promise.all([choices[0].run(), choices[0].run()]);
+		assert.deepStrictEqual({
+			choices: choices.map(choice => choice.label), signIns: fixture.consentCalls, opened: fixture.opened, methods: fixture.requests.map(request => request.type), status: fixture.service.connectors[0]?.connectionStatus,
+		}, {
+			choices: ['Sign In to GitHub Again'], signIns: [['github', fixture.initialSession.scopes, { account: fixture.initialSession.account }]], opened: [], methods: ['GET', 'PUT', 'GET'], status: 'not_connected',
+		});
+	});
+
+	for (const outcome of ['cancelled', 'denied', 'wrong-account', 'account-switch']) {
+		test(`SSO sign-in ${outcome} does not replay the request or expose authentication errors`, async () => {
+			const fixture = createFixture([{ status: 403, body: { error: 'sso_required' } }]);
+			fixture.authenticationService.createSession = async () => {
+				switch (outcome) {
+					case 'cancelled': throw new CancellationError();
+					case 'denied': throw new Error('private');
+					case 'wrong-account': return { ...fixture.initialSession, account: { id: 'other', label: 'other' } };
+					default:
+						fixture.setAccount({ ...fixture.initialAccount, accountName: 'other', sessionId: 'other-session' });
+						return fixture.initialSession;
+				}
+			};
+			const error = await connectFailure(fixture);
+			const notifications = new TestNotificationService();
+			const prompt = spy(notifications, 'prompt');
+			const failures = spy(notifications, 'error');
+			notifyConnectorError(notifications, error, error.message);
+			await prompt.firstCall.args[2][0].run();
+			const expected = outcome === 'denied' ? ['Could not sign in to GitHub.']
+				: outcome === 'wrong-account' ? ['Authorize connectors with the same GitHub account that you use for GitHub Copilot.'] : [];
+			assert.deepStrictEqual([failures.args.map(([message]) => message), fixture.requests.map(request => request.type)], [expected, ['GET']]);
+		});
+	}
+
+	test('a supplied SSO page stays out of the error message and recovery expires on account change', async () => {
+		const page = 'https://github.com/orgs/example/sso?authorization_request=sample';
+		const fixture = createFixture([{ status: 403, body: { error: 'sso_required', sso_url: page } }]);
+		fixture.setSessions([{ ...fixture.initialSession, scopes: ['read:user'] }]);
+		await assert.rejects(fixture.service.getConnectors(CancellationToken.None), error => {
+			assert.ok(error instanceof CopilotConnectorsError && error.recovery?.kind === 'sso');
+			assert.ok(!error.message.includes('sample'));
+			const recovery = error.recovery;
+			fixture.setAccount(null);
+			return !!recovery.authorize && recovery.context.isCancellationRequested;
+		});
+	});
 
 	test('reports failed connection actions with bounded diagnostics', async () => {
 		const fixture = createFixture([

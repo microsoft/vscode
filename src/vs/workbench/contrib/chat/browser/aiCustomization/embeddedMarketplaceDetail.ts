@@ -7,7 +7,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -28,6 +28,7 @@ import { defaultButtonStyles } from '../../../../../platform/theme/browser/defau
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { CustomizationMarketplaceInstallState, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { renderCustomizationDetailLink, renderCustomizationMarketplaceIcon } from './aiCustomizationPresentation.js';
+import { notifyConnectorError } from './connectorPresentation.js';
 
 const $ = DOM.$;
 const maxRepresentativeQueries = 3;
@@ -61,6 +62,7 @@ export class EmbeddedMarketplaceDetail extends Disposable {
 	private readonly factsEl: HTMLElement;
 	private readonly readmeEl: HTMLElement;
 	private readonly readmeContentEl: HTMLElement;
+	private readonly lifetimeToken = cancelOnDispose(this._store);
 	private readonly renderDisposables = this._register(new DisposableStore());
 	private readonly installActionDisposables = this._register(new DisposableStore());
 	private readonly readmeRenderDisposables = this._register(new DisposableStore());
@@ -474,7 +476,7 @@ export class EmbeddedMarketplaceDetail extends Disposable {
 		if (!action) {
 			return;
 		}
-		this.installActionDisposables.add(button.onDidClick(async () => {
+		const run = async () => {
 			try {
 				await action();
 				if (state.kind === 'installed') {
@@ -496,9 +498,18 @@ export class EmbeddedMarketplaceDetail extends Disposable {
 					: state.kind === 'missing'
 						? localize('marketplaceDetail.reconnectError', "Could not reconnect {0}. {1}", resource.displayName, getErrorMessage(error))
 						: localize('marketplaceDetail.connectError', "Could not connect {0}. {1}", resource.displayName, getErrorMessage(error));
-				this.notificationService.error(message);
+				notifyConnectorError(this.notificationService, error, message, state.kind === 'available' || state.kind === 'missing' ? {
+					token: this.lifetimeToken,
+					marketplace: { service: this.installService, resource, kind: state.kind },
+					run: () => {
+						if (this.installService.getInstallState(resource).kind === state.kind) {
+							void run();
+						}
+					},
+				} : undefined);
 			}
-		}));
+		};
+		this.installActionDisposables.add(button.onDidClick(run));
 	}
 
 	private appendFact(label: string, value: string | HTMLElement): HTMLElement {

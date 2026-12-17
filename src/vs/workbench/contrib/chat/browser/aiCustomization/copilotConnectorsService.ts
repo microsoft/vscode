@@ -5,7 +5,7 @@
 
 import { distinct } from '../../../../../base/common/arrays.js';
 import { disposableTimeout, raceCancellationError, timeout } from '../../../../../base/common/async.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenPool, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { asGitHubAccount, IDefaultAccount, IGitHubDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -60,8 +60,12 @@ interface IConnectorConnectionPollState {
 	observedPending: boolean;
 }
 
+type ConnectorRecovery =
+	| { readonly kind: 'retry'; readonly context: CancellationToken; readonly onDidRetry: Event<void> }
+	| { readonly kind: 'sso'; readonly context: CancellationToken; readonly signIn: () => Promise<void>; readonly authorize?: () => Promise<boolean> };
+
 export class CopilotConnectorsError extends Error {
-	constructor(message: string, readonly statusCode?: number) {
+	constructor(message: string, readonly statusCode?: number, readonly recovery?: ConnectorRecovery) {
 		super(message);
 	}
 }
@@ -233,6 +237,9 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 	private readonly enabledListeners = this._register(new MutableDisposable<DisposableStore>());
 	private readonly apiClient = this._register(new MutableDisposable<IReference<IGitHubAccountClient>>());
 	private authorizationPromise: Promise<AuthenticationSession> | undefined;
+	private readonly ssoSignIns = new Map<string, Promise<void>>();
+	private readonly connecting = new Map<string, { readonly promise: Promise<void>; readonly cancellation: CancellationTokenPool }>();
+	private readonly onDidStartConnect = this._register(new Emitter<string>());
 	private enabled = false;
 	private accountIdentity: string | undefined;
 	private authenticationAccountId: string | undefined;
@@ -443,40 +450,60 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 		}
 	}
 
-	async connect(name: string, token: CancellationToken): Promise<void> {
-		await this.trackConnectionAction('connect', name, async () => {
-			let accountIdentity: string | undefined;
-			let pollState: IConnectorConnectionPollState | undefined;
-			for (let resets = 0; ; resets++) {
-				await this.authorize(token);
-				const operation = await this.createOperation(token);
-				try {
-					const currentIdentity = this.getCurrentAccountIdentity();
-					if (resets === 0) {
-						accountIdentity = currentIdentity;
-					} else if (currentIdentity !== accountIdentity) {
-						throw new CancellationError();
+	connect(name: string, token: CancellationToken): Promise<void> {
+		return this.trackConnectionAction('connect', name, () => {
+			CancellationToken.throwIfCanceled(token);
+			let pending = this.connecting.get(name);
+			if (!pending || pending.cancellation.token.isCancellationRequested) {
+				// Chat, Browse and the Agent Host can share a consent flow. Stop only when all callers cancel.
+				const cancellation = new CancellationTokenPool();
+				const promise = this.doConnect(name, cancellation.token).finally(() => {
+					if (this.connecting.get(name)?.promise === promise) {
+						this.connecting.delete(name);
 					}
-					pollState ??= await this.requestConnection(name, operation.token);
-					if (!pollState) {
-						return;
-					}
-					await this.pollConnection(name, pollState, operation.token);
-					return;
-				} catch (error) {
-					// Authentication session changes (such as the connector authorization created above or a token
-					// refresh) reset the catalog context and cancel its operations. For the same account, keep
-					// connecting with a fresh operation instead of abandoning a consent the user may still complete.
-					if (!isCancellationError(error) || token.isCancellationRequested || !operation.cacheToken.isCancellationRequested ||
-						resets >= maxConnectCatalogResets || !this.isEnabled() || this._store.isDisposed ||
-						accountIdentity !== this.getCurrentAccountIdentity()) {
-						throw error;
-					}
-				} finally {
-					operation.dispose();
-				}
+					cancellation.dispose();
+				});
+				pending = { promise, cancellation };
+				this.connecting.set(name, pending);
+				this.onDidStartConnect.fire(name);
 			}
+			pending.cancellation.add(token);
+			return raceCancellationError(pending.promise, token);
 		});
+	}
+
+	private async doConnect(name: string, token: CancellationToken): Promise<void> {
+		let accountIdentity: string | undefined;
+		let pollState: IConnectorConnectionPollState | undefined;
+		for (let resets = 0; ; resets++) {
+			await this.authorize(token);
+			const operation = await this.createOperation(token);
+			try {
+				const currentIdentity = this.getCurrentAccountIdentity();
+				if (resets === 0) {
+					accountIdentity = currentIdentity;
+				} else if (currentIdentity !== accountIdentity) {
+					throw new CancellationError();
+				}
+				pollState ??= await this.requestConnection(name, operation.token);
+				if (!pollState) {
+					return;
+				}
+				await this.pollConnection(name, pollState, operation.token);
+				return;
+			} catch (error) {
+				// Authentication session changes (such as the connector authorization created above or a token
+				// refresh) reset the catalog context and cancel its operations. For the same account, keep
+				// connecting with a fresh operation instead of abandoning a consent the user may still complete.
+				if (!isCancellationError(error) || token.isCancellationRequested || !operation.cacheToken.isCancellationRequested ||
+					resets >= maxConnectCatalogResets || !this.isEnabled() || this._store.isDisposed ||
+					accountIdentity !== this.getCurrentAccountIdentity()) {
+					throw error;
+				}
+			} finally {
+				operation.dispose();
+			}
+		}
 	}
 
 	/**
@@ -496,7 +523,8 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 		const document = await this.withClient(
 			await this.getAuthentication(token, true),
 			token,
-			(client, cancellationToken, deadline) => client.connectors.connect(name, cancellationToken, { caller: 'copilotConnectors.connect', deadline })
+			(client, cancellationToken, deadline) => client.connectors.connect(name, cancellationToken, { caller: 'copilotConnectors.connect', deadline }),
+			{ connectName: name }
 		);
 		const consentLink = parseHttpsUri(document.consent_link);
 		if (consentLink && !await this.openerService.open(consentLink)) {
@@ -758,11 +786,11 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 					cancellationToken,
 					{ caller: 'copilotConnectors.query', deadline, priority }
 				),
-				true
+				{ readOnly: true }
 			);
 			return { document, scoped };
 		} catch (error) {
-			if (!token.isCancellationRequested && !scoped && error instanceof CopilotConnectorsError && error.statusCode === 403) {
+			if (!token.isCancellationRequested && !scoped && error instanceof CopilotConnectorsError && error.statusCode === 403 && !error.recovery) {
 				throw new CopilotConnectorsError(localize('copilotConnectors.catalogScopeRollout', "The connector catalog is unavailable for this account (HTTP 403)."), 403);
 			}
 			throw error;
@@ -773,7 +801,7 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 		authentication: ICopilotConnectorsAuthentication | undefined,
 		token: CancellationToken,
 		task: (client: IGitHubAccountClient, cancellationToken: CancellationToken, deadline: number) => Promise<T>,
-		readOnly = false,
+		{ readOnly = false, connectName }: { readonly readOnly?: boolean; readonly connectName?: string } = {},
 	): Promise<T> {
 		if (!authentication) {
 			throw connectorSignInRequired();
@@ -823,11 +851,67 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
-			this.logService.error('[CopilotConnectorsService] Request failed', error);
-			throw toCopilotConnectorsError(error, cancellation.token.isCancellationRequested);
+			const failure = this.requestError(error, cancellation.token.isCancellationRequested, selectedSession.id, connectName);
+			this.logService.error('[CopilotConnectorsService] Request failed', failure.message);
+			throw failure;
 		} finally {
 			lifetime.dispose();
 		}
+	}
+
+	private requestError(error: unknown, timedOut: boolean, sessionId: string, connectName: string | undefined): CopilotConnectorsError {
+		const context = this.catalogContext.value?.token;
+		if (!timedOut && context && error instanceof GitHubRequestError) {
+			const metadata = error.responseMetadata;
+			if (connectName !== undefined && error.statusCode === 409 && metadata?.connectorConflict === 'connectionChanged') {
+				const onDidRetry = Event.signal(Event.filter(this.onDidStartConnect.event, name => name === connectName));
+				return new CopilotConnectorsError(localize('copilotConnectors.connectionChanged', "The connection changed. Try connecting again."), 409, { kind: 'retry', context, onDidRetry });
+			}
+			if (error.statusCode === 409 && metadata?.connectorConflict === 'consentInProgress') {
+				return new CopilotConnectorsError(localize('copilotConnectors.consentInProgress', "Authorization is already in progress. Finish it in your browser."), 409);
+			}
+			if (error.statusCode === 403 && metadata?.ssoRequired) {
+				const url = metadata.ssoAuthorizationUrl;
+				return new CopilotConnectorsError(localize('copilotConnectors.ssoRequired', "Copilot connectors require GitHub single sign-on (SSO). Use the same GitHub account to authorize SSO for the organization or enterprise that provides Copilot."), 403, {
+					kind: 'sso', context,
+					signIn: () => this.signInForSso(sessionId, context),
+					authorize: url ? () => this.openerService.open(url, { openExternal: true, allowCommands: false, allowContributedOpeners: false }) : undefined,
+				});
+			}
+		}
+		return toCopilotConnectorsError(error, timedOut);
+	}
+
+	private async signInForSso(sessionId: string, context: CancellationToken): Promise<void> {
+		CancellationToken.throwIfCanceled(context);
+		let pending = this.ssoSignIns.get(sessionId);
+		if (!pending) {
+			pending = this.doSignInForSso(sessionId, context).finally(() => this.ssoSignIns.delete(sessionId));
+			this.ssoSignIns.set(sessionId, pending);
+		}
+		return pending;
+	}
+
+	private async doSignInForSso(sessionId: string, context: CancellationToken): Promise<void> {
+		const authentication = await this.getAuthentication(context, true);
+		const session = authentication?.sessions.find(candidate => candidate.id === sessionId);
+		if (!authentication || !session || context.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		// Replace the refused credential with the same scopes, without requesting connector consent.
+		const replacement = await this.authenticationService.createSession(authentication.account.authenticationProvider.id, session.scopes, { account: session.account });
+		const current = asGitHubAccount(this.defaultAccountService.currentDefaultAccount);
+		if (!this.isEnabled() || this._store.isDisposed || current?.authenticationProvider.id !== authentication.account.authenticationProvider.id || current.accountName !== authentication.account.accountName) {
+			throw new CancellationError();
+		}
+		if (replacement.account.id !== session.account.id) {
+			throw new CopilotConnectorsError(localize('copilotConnectors.wrongAccount', "Authorize connectors with the same GitHub account that you use for GitHub Copilot."));
+		}
+		// The session change normally invalidates the old context. Restore the catalog, not the mutation.
+		if (!context.isCancellationRequested) {
+			this.resetCatalogContext();
+		}
+		await this.refresh(CancellationToken.None);
 	}
 
 	private async getAuthentication(token: CancellationToken, requireAuthentication: boolean): Promise<ICopilotConnectorsAuthentication | undefined> {

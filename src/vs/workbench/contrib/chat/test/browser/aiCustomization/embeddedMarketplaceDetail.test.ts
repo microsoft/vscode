@@ -7,8 +7,9 @@ import assert from 'assert';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { bufferToStream, VSBuffer } from '../../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IRequestContext } from '../../../../../../base/parts/request/common/request.js';
@@ -17,9 +18,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceSources } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
+import { INotificationService, NoOpNotification, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
 import { IRequestService } from '../../../../../../platform/request/common/request.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { CopilotConnectorsError } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { EmbeddedMarketplaceDetail } from '../../../browser/aiCustomization/embeddedMarketplaceDetail.js';
 import { CustomizationMarketplaceInstallState, ICustomizationMarketplaceInstallService } from '../../../common/customizationMarketplaceInstallService.js';
 
@@ -42,6 +44,7 @@ suite('EmbeddedMarketplaceDetail', () => {
 		const installChangeEmitter = store.add(new Emitter<void>());
 		let installState = actions.installState ?? { kind: 'available' };
 		const errors: string[] = [];
+		let promptOpen = false;
 		let requestCount = 0;
 		let installCount = 0;
 		let repairCount = 0;
@@ -59,6 +62,13 @@ suite('EmbeddedMarketplaceDetail', () => {
 			}
 		}());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() {
+			override prompt() {
+				promptOpen = true;
+				return new class extends NoOpNotification {
+					override close() { promptOpen = false; }
+				}();
+			}
+
 			override error(message: NotificationMessage | NotificationMessage[]): void {
 				errors.push(String(message));
 			}
@@ -111,6 +121,7 @@ suite('EmbeddedMarketplaceDetail', () => {
 			getCancelCount: () => cancelCount,
 			getOpenedExternal: () => openedExternal.map(resource => typeof resource === 'string' ? resource : resource.toString()),
 			getErrors: () => errors,
+			isPromptOpen: () => promptOpen,
 			getQueryHovers: () => queryHovers,
 		};
 	}
@@ -407,6 +418,29 @@ suite('EmbeddedMarketplaceDetail', () => {
 			afterCancel: [{ label: 'Connect', enabled: true }],
 			errors: [],
 		});
+	});
+
+	test('closes Retry when Connect becomes unavailable or the detail is disposed', async () => {
+		const resource: ICustomizationMarketplaceResource = {
+			sourceId: 'connectors', identifier: 'mail', displayName: 'Mail', description: 'Search mail.',
+			mediaType: CustomizationMarketplaceMediaType.McpServer, tags: [], capabilities: [], representativeQueries: [],
+			installation: { kind: 'copilotConnector', name: 'mail' },
+		};
+		const { detail, parent, setInstallState, isPromptOpen } = render(resource, undefined, {
+			install: async () => { throw new CopilotConnectorsError('Connection changed', 409, { kind: 'retry', context: CancellationToken.None, onDidRetry: Event.None }); },
+		});
+		const connect = async () => {
+			parent.querySelector<HTMLElement>('.embedded-detail-title-actions .monaco-button')?.click();
+			await timeout(0);
+			assert.ok(isPromptOpen());
+		};
+		await connect();
+		setInstallState({ kind: 'installed', target: { kind: 'copilotConnector', name: 'mail' } });
+		assert.ok(!isPromptOpen());
+		setInstallState({ kind: 'available' });
+		await connect();
+		detail.dispose();
+		assert.ok(!isPromptOpen());
 	});
 
 	test('does not report an error when connecting a Copilot connector is cancelled', async () => {

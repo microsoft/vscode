@@ -1145,10 +1145,9 @@ export class GitHubTransport extends Disposable implements IGitHubTransport {
 	private _httpError(prefix: string, response: Response, body: string, requestUrl: string): GitHubRequestError {
 		const detail = formatErrorBody(body);
 		const message = `${prefix} - ${response.status} ${response.statusText}${detail ? ` - ${detail}` : ''}`;
-		const ssoAuthorizationUrl = parseSsoAuthorizationUrl(response.headers.get('x-github-sso'), requestUrl);
 		return new GitHubRequestError(message, classifyHttpError(response, body), response.status, body, undefined, response.statusText, {
 			...this._responseMetadata(response),
-			...(ssoAuthorizationUrl ? { ssoAuthorizationUrl } : {}),
+			...parseSsoHeader(response.headers.get('x-github-sso'), requestUrl),
 		});
 	}
 
@@ -1255,18 +1254,18 @@ function classifyHttpError(response: Response, body: string): RequestErrorKind {
 	}
 }
 
-/**
- * Reads where GitHub lets the user authorize the credential of a refused
- * request for an organization's or enterprise's SAML single sign-on, from an
- * `X-GitHub-SSO: required; url=<page>` header. Only a secure single sign-on
- * page of the host the request went to, or of the web host its `api.` host
- * serves, is accepted.
- */
-function parseSsoAuthorizationUrl(header: string | null, requestUrl: string): string | undefined {
+function parseSsoHeader(header: string | null, requestUrl: string): GitHubResponseMetadata | undefined {
 	const directives = header?.split(';').map(directive => directive.trim()) ?? [];
-	const value = directives[0]?.toLowerCase() === 'required'
-		? directives.find(directive => directive.toLowerCase().startsWith('url='))?.slice('url='.length)
-		: undefined;
+	if (directives[0]?.toLowerCase() !== 'required') {
+		return undefined;
+	}
+	const value = directives.find(directive => directive.toLowerCase().startsWith('url='))?.slice('url='.length);
+	const ssoAuthorizationUrl = validateSsoAuthorizationUrl(value, requestUrl);
+	return ssoAuthorizationUrl ? { ssoRequired: true, ssoAuthorizationUrl } : { ssoRequired: true };
+}
+
+/** Accept only a secure SSO page on the request host or the web host served by its `api.` host. */
+export function validateSsoAuthorizationUrl(value: string | undefined, requestUrl: string): string | undefined {
 	if (!value) {
 		return undefined;
 	}
