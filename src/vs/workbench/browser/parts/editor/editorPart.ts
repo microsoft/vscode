@@ -152,6 +152,9 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	private readonly _onDidChangeGroupLocked = this._register(new Emitter<IEditorGroupView>());
 	readonly onDidChangeGroupLocked = this._onDidChangeGroupLocked.event;
 
+	private readonly _onWillChangeGroupMaximized = this._register(new Emitter<boolean>());
+	readonly onWillChangeGroupMaximized = this._onWillChangeGroupMaximized.event;
+
 	private readonly _onDidChangeGroupMaximized = this._register(new Emitter<boolean>());
 	readonly onDidChangeGroupMaximized = this._onDidChangeGroupMaximized.event;
 
@@ -850,6 +853,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		try {
 			if (this.hasMaximizedGroup() && !this.isGroupMaximized(group)) {
 				this.unmaximizeGroup();
+			}
+
+			if (!this._partOptions.autoExpandMinimizedGroups) {
+				return;
 			}
 
 			const viewSize = this.gridWidget.getViewSize(group);
@@ -1558,6 +1565,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		this._onDidChangeSizeConstraints.input = gridWidget.onDidChange;
 		this._onDidScroll.input = gridWidget.onDidScroll;
 		this.gridWidgetDisposables.clear();
+		this.gridWidgetDisposables.add(gridWidget.onWillChangeViewMaximized(maximized => this._onWillChangeGroupMaximized.fire(maximized)));
 		this.gridWidgetDisposables.add(gridWidget.onDidChangeViewMaximized(maximized => this._onDidChangeGroupMaximized.fire(maximized)));
 
 		this.onDidSetGridWidget.fire(undefined);

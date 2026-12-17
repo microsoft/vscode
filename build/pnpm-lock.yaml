@@ -372,11 +372,11 @@ importers:
   rspack:
     dependencies:
       '@vscode/component-explorer':
-        specifier: ^0.2.1-161
-        version: 0.2.1-161
+        specifier: ^0.2.1-219
+        version: 0.2.1-219
       '@vscode/component-explorer-webpack-plugin':
-        specifier: ^0.3.1-153
-        version: 0.3.1-153(@vscode/component-explorer@0.2.1-161)
+        specifier: ^0.3.1-213
+        version: 0.3.1-213(@vscode/component-explorer@0.2.1-219)
     devDependencies:
       '@rspack/cli':
         specifier: ^2.1.2
@@ -391,11 +391,11 @@ importers:
   vite:
     devDependencies:
       '@vscode/component-explorer':
-        specifier: ^0.2.1-161
-        version: 0.2.1-161
+        specifier: ^0.2.1-219
+        version: 0.2.1-219
       '@vscode/component-explorer-vite-plugin':
-        specifier: ^0.2.1-161
-        version: 0.2.1-161(@vscode/component-explorer@0.2.1-161)(rolldown-vite@7.3.1(@types/node@24.12.4)(esbuild@0.27.2))
+        specifier: ^0.2.1-226
+        version: 0.2.1-226(@vscode/component-explorer@0.2.1-219)(rolldown-vite@7.3.1(@types/node@24.12.4)(esbuild@0.27.2))
       '@vscode/rollup-plugin-esm-url':
         specifier: ^1.0.1-1
         version: 1.0.1-1(rollup@4.59.0)
@@ -1289,19 +1289,19 @@ packages:
     resolution: {integrity: sha512-yURCknZhvywvQItHMMmFSo+fq5arCUIyz/CVk7jD89MSai7dkaX8ufjCWp3NttLojoTVbcE72ri+be/TnEbMHw==}
     engines: {node: '>=20.0.0'}
 
-  '@vscode/component-explorer-vite-plugin@0.2.1-161':
-    resolution: {integrity: sha512-8M2DhCYf17g+gEci88fhrL9B1pkt4TZDxlWtINC5QLdzSnwOwvBZ/UdypgTafir+OsIm11yfoEsa1ELUUwlorg==}
+  '@vscode/component-explorer-vite-plugin@0.2.1-226':
+    resolution: {integrity: sha512-XhrKYYNWweXi6U6yh99Oqq9VQ18x+Wzt33MRm7iquhc94FC4/lHxwsPfzgBm5hVLHk4DzqgPl/zgsFOYf4xakQ==}
     peerDependencies:
       '@vscode/component-explorer': '*'
       vite: '*'
 
-  '@vscode/component-explorer-webpack-plugin@0.3.1-153':
-    resolution: {integrity: sha512-g+aWzuv+doD835zjHm7Ui2zNI9j8AvNRLEmOOWjnH67OvKsyMPkPCGvctyoqp8iOyOfI1bQiXWlUQDKgt5KLyg==}
+  '@vscode/component-explorer-webpack-plugin@0.3.1-213':
+    resolution: {integrity: sha512-yz6nT1hVlzOswUPFe6RBBPxeIXr08K+8hojrGExBeKwTJBogKNRt3jem8d+XWq72Es8iJs/seJT3vWrx2p8cbg==}
     peerDependencies:
       '@vscode/component-explorer': '*'
 
-  '@vscode/component-explorer@0.2.1-161':
-    resolution: {integrity: sha512-uu77irXrCz+WB/A8Pt9liKu7VZd+QAICfzeFInAgfOzGN1nFud4J7V9pb1A7uwNmAgIIcL6tX0MNpC4p8KuINg==}
+  '@vscode/component-explorer@0.2.1-219':
+    resolution: {integrity: sha512-/Zk23zIwovOLy+K8go7TfxzEJ544dNLGT0/KSaAamJx2dGVr7LtN8/ti0/PoIWqdZUfNR91/42BofXqWfVgS/Q==}
 
   '@vscode/rollup-plugin-esm-url@1.0.1-1':
     resolution: {integrity: sha512-vNmIR3ZyiwACUi8qnXhKNukoXaFkOM9skiqVOVHNKJTBb7kJS+evtyadrBc/fMm1y303WQWBNA90E7fCCsE2Sw==}
@@ -2455,10 +2455,6 @@ packages:
     resolution: {integrity: sha512-gLCeArryy2yNTRzTGKbZbloctj64jkZ57hj5zdraXue6aFgd6PmvVtEyiUU+hvU0v7q08oVv8r8ev0tRo6bvgw==}
     engines: {node: '>=0.10.0'}
 
-  tinyglobby@0.2.16:
-    resolution: {integrity: sha512-pn99VhoACYR8nFHhxqix+uvsbXineAasWm5ojXoN8xEwK5Kd3/TrhNn1wByuD52UxWRLy8pu+kRMniEi6Eq9Zg==}
-    engines: {node: '>=12.0.0'}
-
   tinyglobby@0.2.17:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
@@ -2527,6 +2523,18 @@ packages:
 
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
+
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
 
   wsl-utils@0.1.0:
     resolution: {integrity: sha512-h3Fbisa2nKGPxCpm89Hk33lBLsnaGBvctQopaBSOW/uIs6FTe1ATyAnKFJrzVs9vpGdsTe73WF3V4lIsk4Gacw==}
@@ -3399,18 +3407,23 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@vscode/component-explorer-vite-plugin@0.2.1-161(@vscode/component-explorer@0.2.1-161)(rolldown-vite@7.3.1(@types/node@24.12.4)(esbuild@0.27.2))':
+  '@vscode/component-explorer-vite-plugin@0.2.1-226(@vscode/component-explorer@0.2.1-219)(rolldown-vite@7.3.1(@types/node@24.12.4)(esbuild@0.27.2))':
     dependencies:
-      '@vscode/component-explorer': 0.2.1-161
-      tinyglobby: 0.2.16
+      '@vscode/component-explorer': 0.2.1-219
+      tinyglobby: 0.2.17
       vite: rolldown-vite@7.3.1(@types/node@24.12.4)(esbuild@0.27.2)
+      ws: 8.23.1
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
-  '@vscode/component-explorer-webpack-plugin@0.3.1-153(@vscode/component-explorer@0.2.1-161)':
+  '@vscode/component-explorer-webpack-plugin@0.3.1-213(@vscode/component-explorer@0.2.1-219)':
     dependencies:
-      '@vscode/component-explorer': 0.2.1-161
-      tinyglobby: 0.2.16
+      '@vscode/component-explorer': 0.2.1-219
+      tinyglobby: 0.2.17
 
-  '@vscode/component-explorer@0.2.1-161':
+  '@vscode/component-explorer@0.2.1-219':
     dependencies:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
@@ -4617,11 +4630,6 @@ snapshots:
   time-stamp@1.1.0:
     optional: true
 
-  tinyglobby@0.2.16:
-    dependencies:
-      fdir: 6.5.0(picomatch@4.0.4)
-      picomatch: 4.0.4
-
   tinyglobby@0.2.17:
     dependencies:
       fdir: 6.5.0(picomatch@4.0.4)
@@ -4708,6 +4716,8 @@ snapshots:
       isexe: 2.0.0
 
   wrappy@1.0.2: {}
+
+  ws@8.23.1: {}
 
   wsl-utils@0.1.0:
     dependencies:

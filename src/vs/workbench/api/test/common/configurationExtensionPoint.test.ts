@@ -7,11 +7,39 @@ import assert from 'assert';
 import { IJSONSchema } from '../../../../base/common/jsonSchema.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { getColorRegistry, workbenchColorsSchemaId } from '../../../../platform/theme/common/colorUtils.js';
 import { getIconRegistry, iconsSchemaId } from '../../../../platform/theme/common/iconRegistry.js';
+import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
+import { ExtensionMessageCollector, ExtensionsRegistry } from '../../../services/extensions/common/extensionsRegistry.js';
 import { workspaceConfigSchemaId } from '../../common/configurationExtensionPoint.js';
+
+suite('Configuration extension point', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('an extension cannot let named layouts define its settings', () => {
+		const configurationExtensionPoint = ExtensionsRegistry.getExtensionPoints().find(point => point.name === 'configuration')!;
+		const description = { ...nullExtensionDescription, identifier: new ExtensionIdentifier('test.layoutOverridable') };
+		const errors: string[] = [];
+		disposables.add(toDisposable(() => configurationExtensionPoint.acceptUsers([])));
+
+		configurationExtensionPoint.acceptUsers([{
+			description,
+			value: { properties: { 'layoutOverridableTest.setting': { type: 'boolean', default: true, layoutOverridable: true } } },
+			collector: new ExtensionMessageCollector(message => errors.push(message.message), description, 'configuration')
+		}]);
+
+		const property = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()['layoutOverridableTest.setting'];
+		assert.deepStrictEqual({ registered: !!property, layoutOverridable: property?.layoutOverridable, errors }, {
+			registered: true,
+			layoutOverridable: undefined,
+			errors: [`Extension 'test.layoutOverridable' CANNOT use the 'layoutOverridable' property on configuration 'layoutOverridableTest.setting'.`]
+		});
+	});
+});
 
 suite('Workspace file schema', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();

@@ -8,7 +8,7 @@ import { escapeRegExpCharacters } from '../../../../../../base/common/strings.js
 import { IAgentHostBuild } from '../../../../../../platform/agentHost/common/meta/agentHostUpgradeMeta.js';
 import { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { formatSSHProxyCommandExit } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
-import { WSL_INSTALL_SERVER_LIBRARIES_COMMAND, WSL_MUSL_SERVER_LIBRARIES } from '../../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
+import { formatWSLServerLibraryError, IWSLServerLibraryError, WSL_INSTALL_SERVER_LIBRARIES_COMMAND, WSL_MUSL_SERVER_LIBRARIES } from '../../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { canConnectToRemote, ICustomizationRemote, IRemoteTroubleshootingInfo } from './remotesModel.js';
 
 /** Actions the Troubleshoot Connection page can offer. */
@@ -45,6 +45,28 @@ const documentation: Record<ICustomizationRemote['kind'], { readonly label: stri
 	extension: troubleshootingDocumentation,
 	devContainer: troubleshootingDocumentation,
 };
+
+/** The platforms and system libraries that the VS Code server needs on Linux, including WSL. */
+const linuxPrerequisites = {
+	label: localize('remotes.linuxPrerequisites', "Linux prerequisites"),
+	href: 'https://code.visualstudio.com/docs/remote/linux#_remote-host-container-wsl-linux-prerequisites',
+};
+
+/** The VS Code CLI checks the server's glibc and libstdc++ requirements before starting it and reports failures in English. */
+const cliPrerequisitesFailed = /does not meet .*prerequisites|for GNU environments/i;
+
+/**
+ * Whether the server couldn't run because a system library is missing or too old. The error is read from the message
+ * {@link formatWSLServerLibraryError} localized where the connection runs, in the same language as this window.
+ */
+function getWSLServerLibraryError(error: string): IWSLServerLibraryError['kind'] | undefined {
+	const variants: readonly IWSLServerLibraryError[] = [
+		{ kind: 'outdated', library: '\u0000', detail: '\u0000' },
+		{ kind: 'outdated', library: undefined, detail: '\u0000' },
+		{ kind: 'missing', library: undefined, detail: '\u0000' },
+	];
+	return variants.find(variant => new RegExp(escapeRegExpCharacters(formatWSLServerLibraryError('\u0000', variant)).replaceAll('\u0000', '[\\s\\S]*?')).test(error))?.kind;
+}
 
 /**
  * The exit status and error output of a ProxyCommand that ended the connection. They're read from the message
@@ -165,11 +187,30 @@ function getSSHRemoteLogCommand(destination: string | undefined, remoteLog: stri
 	return destination && remoteLog && /^[\w.-]+(?:\/[\w.-]+)*$/.test(remoteLog) ? `ssh ${destination} tail -n 50 ${remoteLog}` : undefined;
 }
 
+/** Whether the remote is connecting, including a transport the protocol client is restoring. */
+function isConnectionAttempt(remote: ICustomizationRemote): boolean {
+	return RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus);
+}
+
+/**
+ * Whether a connection attempt follows a failure, such as an automatic retry, including one whose transport dropped
+ * during the handshake. Until the attempt ends, the troubleshooting page keeps explaining that failure instead of
+ * changing its layout for each attempt.
+ */
+export function isRetryingAfterFailure(remote: ICustomizationRemote, error: string | undefined): boolean {
+	return isConnectionAttempt(remote) && !!error;
+}
+
+/** Whether the remote is connecting or reconnecting without a failure to explain. */
+export function isConnectionPending(remote: ICustomizationRemote, error: string | undefined): boolean {
+	return isConnectionAttempt(remote) && !error;
+}
+
 /** The remote's state and connection error, explained per connection type with the actions that may unblock it. */
 export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info: IRemoteTroubleshootingInfo, error: string | undefined): IRemoteTroubleshootingGuide {
 	const status = remote.connectionStatus;
 	const connected = RemoteAgentHostConnectionStatus.isConnected(status);
-	const pending = RemoteAgentHostConnectionStatus.isConnecting(status) || RemoteAgentHostConnectionStatus.isReconnecting(status);
+	const pending = isConnectionPending(remote, error);
 	const incompatible = RemoteAgentHostConnectionStatus.isIncompatible(status);
 	const upgradeMethod = RemoteAgentHostConnectionStatus.isIncompatible(status) ? status.vscodeUpgradeMethod : undefined;
 	// Incompatible servers are explained per type, not by the error they report.
@@ -179,6 +220,8 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 	const actions: RemoteTroubleshootingAction[] = [];
 	let command: IRemoteTroubleshootingGuide['command'];
 	let primary: RemoteTroubleshootingAction | undefined;
+	// Set when the environment can't run the server, which only changing the environment fixes.
+	let unmetRequirement = false;
 	if (connected) {
 		primary = remote.pickerUnavailableReason && !remote.devContainerFolder ? undefined : 'newSession';
 		if (!remote.connectsWithHost) {
@@ -271,17 +314,26 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 							: localize('remotes.wslUnknown', "Unknown"),
 			});
 			if (!connected && !pending) {
+				const libraryError = failed ? getWSLServerLibraryError(error) : undefined;
 				if (notInstalled) {
 					guidance.push(localize('remotes.recoveryWSLInstalled', "This distribution isn't installed anymore. Check the installed distributions in PowerShell, or install it again."));
 					command = { label: localize('remotes.wslListCommand', "List installed distributions in PowerShell"), value: 'wsl --list --verbose' };
 				} else if (failed && /Unsupported WSL distro platform/i.test(error)) {
+					unmetRequirement = true;
 					guidance.push(localize('remotes.wslUnsupportedPlatform', "This distribution's platform isn't supported. Use an x64 or Arm64 Linux distribution."));
+				} else if (libraryError === 'outdated' || failed && cliPrerequisitesFailed.test(error)) {
+					unmetRequirement = true;
+					guidance.push(localize('remotes.wslOutdatedLibraries', "The distribution's system libraries don't meet the VS Code server's requirements, and restarting the distribution doesn't change that. Update its packages, or upgrade it to a release that meets the Linux prerequisites, then retry."));
 				} else if (failed && WSL_MUSL_SERVER_LIBRARIES.some(library => error.includes(library))) {
+					unmetRequirement = true;
 					// The library names and install command stay untranslated in the localized connection error.
 					guidance.push(localize('remotes.wslMissingLibraries', "The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don't install by default. Install them in the distribution as root, then retry."));
 					if (error.includes(WSL_INSTALL_SERVER_LIBRARIES_COMMAND) && /^[\w.-]+$/.test(remote.detail)) {
 						command = { label: localize('remotes.wslInstallLibrariesCommand', "Install libstdc++ in the distribution from PowerShell"), value: `wsl -d ${remote.detail} -u root ${WSL_INSTALL_SERVER_LIBRARIES_COMMAND}` };
 					}
+				} else if (libraryError === 'missing') {
+					unmetRequirement = true;
+					guidance.push(localize('remotes.wslMissingLibrary', "The VS Code server needs a system library that isn't installed in the distribution. Install the package that provides it as root, then retry."));
 				} else if (failed && /download|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|certificate/i.test(error)) {
 					guidance.push(localize('remotes.wslDownload', "The VS Code CLI or server couldn't be downloaded. This computer downloads the CLI and the distribution downloads the server, so check the internet connection and proxy settings of both, then retry."));
 				} else if (incompatible && !upgradeMethod || failed) {
@@ -290,7 +342,7 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 					guidance.push(localize('remotes.recoveryWSLConnect', "This distribution isn't running. Connect starts it."));
 				}
 			}
-			if (info.canRestartDistribution && !notInstalled && !pending && (connected || remote.availability === 'online' || failed || incompatible)) {
+			if (info.canRestartDistribution && !notInstalled && !pending && !unmetRequirement && (connected || remote.availability === 'online' || failed || incompatible)) {
 				actions.push('restartDistribution');
 			}
 			break;
@@ -419,6 +471,6 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 	actions.sort((a, b) => Number(destructiveActions.has(a)) - Number(destructiveActions.has(b)));
 	return {
 		facts, guidance, actions, ...(command ? { command } : {}), ...(primary ? { primary } : {}),
-		documentation: incompatible ? troubleshootingDocumentation : documentation[remote.kind],
+		documentation: incompatible ? troubleshootingDocumentation : unmetRequirement ? linuxPrerequisites : documentation[remote.kind],
 	};
 }

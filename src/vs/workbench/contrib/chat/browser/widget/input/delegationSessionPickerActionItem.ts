@@ -31,7 +31,7 @@ import { ISessionTypePickerDelegate } from '../../chat.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
 import { IChatInputPickerOptions } from './chatInputPickerActionItem.js';
 import { ISessionTypeItem, SessionTypePickerActionItem } from './sessionTargetPickerActionItem.js';
-import { IGitService } from '../../../../git/common/gitService.js';
+import { ISCMService } from '../../../../scm/common/scm.js';
 import { ILocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 
 /**
@@ -61,7 +61,7 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		@IAgentHostEnablementService agentHostEnablementService: IAgentHostEnablementService,
 		@IAgentSdkSetupService agentSdkSetupService: IAgentSdkSetupService,
 		@IChatHarnessSwitchFeedbackSurveyService harnessSwitchFeedbackSurveyService: IChatHarnessSwitchFeedbackSurveyService,
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
 		@IManagedSettingsService managedSettingsService: IManagedSettingsService,
 		@ILocalChatAvailabilityService localChatAvailabilityService: ILocalChatAvailabilityService,
 	) {
@@ -124,7 +124,7 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		if (this.delegate.hasGitRepository) {
 			return this.delegate.hasGitRepository();
 		}
-		return !Iterable.isEmpty(this.gitService.repositories);
+		return !Iterable.isEmpty(this.scmService.repositories);
 	}
 
 	protected override _isVisible(type: AgentSessionTarget): boolean {

@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
-import { IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
+import { HighlightedLabel, IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable } from '../../../../base/common/observable.js';
-import { truncateLongLines } from '../../../../base/common/strings.js';
+import { removeAnsiEscapeCodes, truncateLongLines } from '../../../../base/common/strings.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -17,7 +17,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IDebugSession, IExpressionValue } from '../common/debug.js';
 import { Expression, ExpressionContainer, Variable } from '../common/debugModel.js';
 import { ReplEvaluationResult } from '../common/replModel.js';
-import { IVariableTemplateData, splitExpressionOrScopeHighlights } from './baseDebugView.js';
+import { getExpressionHoverText, IVariableTemplateData, MAX_LINE_RENDER_LENGTH, splitExpressionOrScopeHighlights } from './baseDebugView.js';
 import { handleANSIOutput } from './debugANSIHandling.js';
 import { COPY_EVALUATE_PATH_ID, COPY_VALUE_ID } from './debugCommands.js';
 import { DebugLinkHoverBehavior, DebugLinkHoverBehaviorTypeData, ILinkDetector, LinkDetector } from './linkDetector.js';
@@ -36,6 +36,8 @@ export interface IRenderValueOptions {
 	hover?: false | IValueHoverOptions;
 	colorize?: boolean;
 	highlights?: IHighlight[];
+	/** Shows line breaks as `⏎` so multi-line values fit on one line. The hover keeps the original value. */
+	singleLine?: boolean;
 
 	/**
 	 * Indicates areas where VS Code implicitly always supported ANSI escape
@@ -54,11 +56,7 @@ export interface IRenderVariableOptions {
 }
 
 
-/**
- * Lines longer than this are truncated when rendered in debug views: a single huge
- * line can run text shaping out of memory and crash the window. Copy and Copy All keep the full value.
- */
-export const MAX_LINE_RENDER_LENGTH = 10_000;
+export { MAX_LINE_RENDER_LENGTH };
 const MAX_VALUE_RENDER_LENGTH_IN_VIEWLET = 1024;
 const booleanRegex = /^(true|false)$/i;
 const stringRegex = /^(['"]).*\1$/;
@@ -113,7 +111,7 @@ export class DebugExpressionRenderer {
 				}
 			}
 
-			data.label.set(text, highlights.name, variable.type && !displayType ? variable.type : variable.name);
+			data.label.set(text, highlights.name, getExpressionHoverText(variable));
 			data.name.classList.toggle('virtual', variable.presentationHint?.kind === 'virtual');
 			data.name.classList.toggle('internal', variable.presentationHint?.visibility === 'internal');
 		} else if (variable.value && typeof variable.name === 'string' && variable.name) {
@@ -134,6 +132,7 @@ export class DebugExpressionRenderer {
 			hover: { commands },
 			highlights: highlights.value,
 			colorize: true,
+			singleLine: true,
 			session: variable.getSession(),
 		});
 	}
@@ -199,10 +198,21 @@ export class DebugExpressionRenderer {
 			linkDetector = this.linkDetector.makeReferencedLinkDetector(locationReference, session);
 		}
 
+		// escapeNewLines shifts highlights in place, so copy them to keep the hover's highlights intact
+		const highlights = options.singleLine ? options.highlights?.map(h => ({ ...h })) : options.highlights;
+		let renderedValue = value;
+		if (options.singleLine) {
+			if (supportsANSI) {
+				HighlightedLabel.escapeNewLines(removeAnsiEscapeCodes(value), highlights ?? []);
+				renderedValue = HighlightedLabel.escapeNewLines(value, []);
+			} else {
+				renderedValue = HighlightedLabel.escapeNewLines(value, highlights ?? []);
+			}
+		}
 		if (supportsANSI) {
-			container.appendChild(handleANSIOutput(value, linkDetector, session ? session.root : undefined, options.highlights, hoverBehavior, maxLineLength || undefined));
+			container.appendChild(handleANSIOutput(renderedValue, linkDetector, session ? session.root : undefined, highlights, hoverBehavior, maxLineLength || undefined));
 		} else {
-			container.appendChild(linkDetector.linkify(value, hoverBehavior, false, session?.root, true, options.highlights));
+			container.appendChild(linkDetector.linkify(renderedValue, hoverBehavior, false, session?.root, true, highlights));
 		}
 
 		if (options.hover !== false) {

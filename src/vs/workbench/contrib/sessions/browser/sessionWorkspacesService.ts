@@ -8,9 +8,11 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { arrayEqualsC } from '../../../../base/common/equals.js';
 import { basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { isObject } from '../../../../base/common/types.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { isUriComponents, URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
@@ -26,11 +28,17 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { getOwnedSessionWorkspacesHome, getSessionWorkspaceUris, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, isSameSessionWorkspaceFolders, isSessionWorkspaceUri, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getOwnedSessionWorkspacesHome, getSessionWorkspaceUris, IRecentSessionWorkspace, isOwnedSessionWorkspaceFile, isSameSessionWorkspaceFolders, isSessionWorkspaceUri, IResolvedSessionWorkspaceFile, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, IWorkspaceRecency, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
 const STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES = 'sessions.forgottenRecentWorkspaceFiles';
+/**
+ * When each workspace was last used, by comparison key, apart from {@link STORAGE_KEY_WORKSPACES} so that versions that
+ * do not know it keep it as it is.
+ */
+const STORAGE_KEY_WORKSPACES_LAST_USED = 'sessions.workspacesLastUsed';
+const MAX_LAST_USED_WORKSPACES = 100;
 const MAX_UNOWNED_WORKSPACES = 50;
 const MAX_RECENT_WORKSPACE_FILES = 20;
 const MAX_WORKSPACE_FILE_SIZE = 1024 * 1024;
@@ -47,6 +55,10 @@ interface IStoredWorkspace {
 	/** The icon and color kept on this computer, when they could not be written to the file. */
 	readonly local?: ISessionWorkspaceAppearance;
 	readonly previousUris?: readonly UriComponents[];
+}
+
+function isSameLastUsed(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
+	return a.size === b.size && [...a].every(([key, time]) => b.get(key) === time);
 }
 
 /**
@@ -70,13 +82,22 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	/** The comparison keys of the recent workspace files that the user removed. */
 	private readonly _forgottenWorkspaceFiles = observableValue<ReadonlySet<string>>(this, new Set());
 
-	readonly recentWorkspaceFiles: IObservable<readonly IRecentSessionWorkspace[]> = derived(this, reader => {
+	/** When each workspace was last used, by comparison key, as {@link STORAGE_KEY_WORKSPACES_LAST_USED} has it. */
+	private readonly _lastUsed = observableValue<ReadonlyMap<string, number>>(this, new Map());
+
+	readonly recentWorkspaceFiles: IObservable<readonly IRecentSessionWorkspace[]> = derivedOpts({
+		owner: this,
+		// Recording a use that does not change which files are listed, or their order, changes nothing
+		equalsFn: arrayEqualsC<IRecentSessionWorkspace>((a, b) => this.uriIdentityService.extUri.isEqual(a.uri, b.uri) && this._isSameWorkspace(a, b)),
+	}, reader => {
 		if (!this.enabled.read(reader)) {
 			return [];
 		}
 		const extUri = this.uriIdentityService.extUri;
 		const managed = this._managedWorkspaces.read(reader);
 		const forgotten = this._forgottenWorkspaceFiles.read(reader);
+		const lastUsed = this._lastUsed.read(reader);
+		const used = (file: { readonly uri: URI }) => lastUsed.get(extUri.getComparisonKey(file.uri)) ?? -1;
 		return this.recentWorkspacesService.vsCodeRecentWorkspaceFiles.read(reader)
 			.filter(file =>
 				// A workspace file of one folder is listed as that folder already
@@ -87,6 +108,9 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				&& !managed.some(workspace => isSessionWorkspaceUri(workspace, file.uri, extUri))
 				// The folders of a remote VS Code window, which no session can work in here
 				&& file.folders.every(folder => this.fileService.hasProvider(folder)))
+			// Those used in the Agents window first, most recently used first, and the others in VS Code's history order, so
+			// that the limit keeps a file used here
+			.sort((a, b) => used(b) - used(a))
 			.slice(0, MAX_RECENT_WORKSPACE_FILES)
 			.map(file => this._withAppearance({ uri: file.uri, name: file.name, folders: [...file.folders], owned: false }, file));
 	});
@@ -144,6 +168,13 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		this.untitledWorkspacesHome = environmentService.untitledWorkspacesHome;
 		this.enabled = observableSessionWorkspacesEnabled(configurationService, productService);
 
+		this._lastUsed.set(this._readStoredLastUsed(), undefined);
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY_WORKSPACES_LAST_USED, this._store)(() => {
+			const lastUsed = this._readStoredLastUsed();
+			if (!isSameLastUsed(lastUsed, this._lastUsed.get())) {
+				this._lastUsed.set(lastUsed, undefined);
+			}
+		}));
 		this._managedWorkspaces.set(this._readStorage(), undefined);
 		// The windows of all profiles share the catalogue
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY_WORKSPACES, this._store)(e => {
@@ -373,7 +404,30 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspace = this._getManagedWorkspace(uri);
 		if (workspace) {
 			this._upsert(workspace);
+		} else if (this.getWorkspace(uri)) {
+			this._recordLastUsed(uri);
 		}
+	}
+
+	getRecencies(): ResourceMap<IWorkspaceRecency> {
+		const extUri = this.uriIdentityService.extUri;
+		const lastUsed = this._lastUsed.get();
+		const recencies = new ResourceMap<IWorkspaceRecency>(uri => extUri.getComparisonKey(uri));
+		// Most recently used first, also those that a version that did not record when used: none was used before the ones after it
+		const managed = this._managedWorkspaces.get();
+		let latest = 0;
+		for (let index = managed.length - 1; index >= 0; index--) {
+			latest = Math.max(latest, lastUsed.get(extUri.getComparisonKey(managed[index].uri)) ?? 0);
+			recencies.set(managed[index].uri, { lastUsed: latest });
+		}
+		const historyIndexes = new Map(this.recentWorkspacesService.vsCodeRecentWorkspaceFiles.get().map(file => [extUri.getComparisonKey(file.uri), file.historyIndex]));
+		for (const file of this.recentWorkspaceFiles.get()) {
+			const key = extUri.getComparisonKey(file.uri);
+			const used = lastUsed.get(key);
+			const historyIndex = historyIndexes.get(key);
+			recencies.set(file.uri, used !== undefined ? { lastUsed: used } : historyIndex !== undefined ? { historyIndex } : {});
+		}
+		return recencies;
 	}
 
 	refresh(): Promise<void> {
@@ -712,7 +766,10 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		if (index >= 0) {
 			workspaces[index] = workspace;
 		} else if (!this._wasRemoved([previousUri, workspace.uri], removals)) {
-			workspaces.unshift(workspace);
+			// Such as an edit of a workspace only VS Code's history has, which is no use of it: it lists where when it was last
+			// used puts it, not first
+			const lastUsed = this._lastUsed.get();
+			workspaces.splice(this._getRecencyIndex(workspaces, lastUsed.get(extUri.getComparisonKey(previousUri)) ?? lastUsed.get(extUri.getComparisonKey(workspace.uri)) ?? 0), 0, workspace);
 		} else {
 			return;
 		}
@@ -726,6 +783,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			this._movedUris.set(previousKey, workspace.uri);
 			this._movedUris.delete(extUri.getComparisonKey(workspace.uri));
 		}
+		this._moveLastUsed(previousUri, workspace.uri);
 		this._persist(capUnownedWorkspaces(workspaces));
 	}
 
@@ -751,11 +809,65 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		}
 	}
 
-	/** Puts `workspace` first, dropping the entry with its URI. */
+	/** Puts `workspace` first, dropping the entry with its URI, and records that it was used now. */
 	private _upsert(workspace: IRecentSessionWorkspace): void {
 		const extUri = this.uriIdentityService.extUri;
 		const workspaces = [workspace, ...this._managedWorkspaces.get().filter(candidate => !extUri.isEqual(candidate.uri, workspace.uri))];
+		this._recordLastUsed(workspace.uri);
 		this._persist(capUnownedWorkspaces(workspaces));
+	}
+
+	/** Where a workspace last used at `time` lists among `workspaces`: before the first one it was used no earlier than. */
+	private _getRecencyIndex(workspaces: readonly IRecentSessionWorkspace[], time: number): number {
+		const extUri = this.uriIdentityService.extUri;
+		const lastUsed = this._lastUsed.get();
+		// As getRecencies tells it: none was used before the ones after it
+		const recencies: number[] = [];
+		let latest = 0;
+		for (let index = workspaces.length - 1; index >= 0; index--) {
+			latest = Math.max(latest, lastUsed.get(extUri.getComparisonKey(workspaces[index].uri)) ?? 0);
+			recencies[index] = latest;
+		}
+		const index = recencies.findIndex(recency => recency <= time);
+		return index === -1 ? workspaces.length : index;
+	}
+
+	private _recordLastUsed(uri: URI): void {
+		const lastUsed = new Map(this._lastUsed.get());
+		const key = this.uriIdentityService.extUri.getComparisonKey(uri);
+		lastUsed.delete(key);
+		this._writeLastUsed(new Map([[key, Date.now()] as const, ...[...lastUsed].sort((a, b) => b[1] - a[1])].slice(0, MAX_LAST_USED_WORKSPACES)));
+	}
+
+	/** Keeps when a workspace was last used as its URI changes, such as an owned workspace file that a rename moved. */
+	private _moveLastUsed(previousUri: URI, uri: URI): void {
+		const extUri = this.uriIdentityService.extUri;
+		const previousKey = extUri.getComparisonKey(previousUri);
+		const key = extUri.getComparisonKey(uri);
+		const lastUsed = new Map(this._lastUsed.get());
+		const previous = lastUsed.get(previousKey);
+		if (previousKey === key || previous === undefined) {
+			return;
+		}
+		lastUsed.delete(previousKey);
+		lastUsed.set(key, Math.max(previous, lastUsed.get(key) ?? 0));
+		this._writeLastUsed(lastUsed);
+	}
+
+	private _writeLastUsed(lastUsed: ReadonlyMap<string, number>): void {
+		this._lastUsed.set(lastUsed, undefined);
+		this.storageService.store(STORAGE_KEY_WORKSPACES_LAST_USED, JSON.stringify(Object.fromEntries(lastUsed)), StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	/** The stored times, or none when they cannot be read, as the catalogue's own order still tells the recency of its workspaces. */
+	private _readStoredLastUsed(): Map<string, number> {
+		let stored: unknown;
+		try {
+			stored = this.storageService.getObject<Record<string, unknown>>(STORAGE_KEY_WORKSPACES_LAST_USED, StorageScope.APPLICATION, {});
+		} catch {
+			return new Map();
+		}
+		return new Map(isObject(stored) ? Object.entries(stored).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])) : []);
 	}
 
 	private _persist(workspaces: readonly IRecentSessionWorkspace[]): void {
