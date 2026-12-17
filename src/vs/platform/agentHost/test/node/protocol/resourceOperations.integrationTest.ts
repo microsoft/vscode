@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
@@ -34,7 +34,7 @@ suite('Protocol WebSocket - Resource Operations', function () {
 
 	setup(async function () {
 		this.timeout(getAgentHostE2ETestTimeout(10_000, 30_000));
-		testDirectory = mkdtempSync(join(tmpdir(), 'agent-host-resource-'));
+		testDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'agent-host-resource-')));
 		client = new TestProtocolClient(server.port);
 		await client.connect();
 		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: `resource-client-${++clientCounter}` });
