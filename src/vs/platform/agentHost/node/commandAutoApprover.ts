@@ -112,10 +112,11 @@ function classifyFileRedirect(redirectText: string, isPowerShell?: boolean): Fil
 const pwshFlagEqualsRegex = /(^|\s)(-{1,2}[\w-]+)=/g;
 
 // TODO: Remove once upstream tree-sitter PowerShell grammar is updated.
-function maskPwshFlagEquals(commandLine: string): { commandLine: string; equalsOffsets: ReadonlySet<number> } {
-	const equalsOffsets = new Set<number>();
+function maskPwshFlagEquals(commandLine: string): { commandLine: string; equalsOffsets: ReadonlyMap<number, boolean> } {
+	const equalsOffsets = new Map<number, boolean>();
 	const maskedCommandLine = commandLine.replace(pwshFlagEqualsRegex, (_match: string, pre: string, flag: string, offset: number) => {
-		equalsOffsets.add(offset + pre.length + flag.length);
+		const equalsOffset = offset + pre.length + flag.length;
+		equalsOffsets.set(equalsOffset, equalsOffset + 1 < commandLine.length && !/\s/.test(commandLine.charAt(equalsOffset + 1)));
 		return `${pre}${flag} `;
 	});
 	return { commandLine: maskedCommandLine, equalsOffsets };
