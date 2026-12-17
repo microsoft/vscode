@@ -27,7 +27,7 @@ import { applyingChatEditsFailedContextKey, isChatEditingActionContext } from '.
 import { ChatAgentVoteDirection, IChatService } from '../../common/chatService/chatService.js';
 import { isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../common/constants.js';
-import { IChatAccessibilityService, IChatWidgetService } from '../chat.js';
+import { IChatAccessibilityService, IChatWidgetService, showsResponseToolbar } from '../chat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 
 export const MarkHelpfulActionId = 'workbench.action.chat.markHelpful';
@@ -208,48 +208,51 @@ export function registerChatTitleActions(): DisposableStore {
 				? chatWidgetService.getAllWidgets().find(widget => isAncestorOfActiveElement(widget.domNode))
 				: undefined;
 			if (focusedWidget) {
-				if (focusedWidget.isLockedToCodingAgent || focusedWidget.isReadOnly) {
-					return;
-				}
-				item = focusedWidget.viewModel?.getItems().findLast(isResponseVM);
+				item = focusedWidget.viewModel?.getItems().at(-1);
 			} else if (!isResponseVM(item) && isChatEditingActionContext(item)) {
 				item = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
 			}
-			if (!isResponseVM(item) || !item.isComplete) {
+			if (!isResponseVM(item) || !showsResponseToolbar(item)) {
 				return;
 			}
 
 			const widget = focusedWidget ?? chatWidgetService.getWidgetBySessionResource(item.sessionResource);
-			if (!widget || !isEqual(item.sessionResource, widget.viewModel?.sessionResource)) {
+			if (!widget?.viewModel || widget.isLockedToCodingAgent || widget.isReadOnly || widget.isTranscriptProgressActive || !isEqual(item.sessionResource, widget.viewModel.sessionResource)) {
 				return;
 			}
 			const chatModel = chatService.getSession(item.sessionResource);
-			if (!chatModel || chatModel.requestInProgress.get()) {
+			if (!chatModel || chatModel !== widget.viewModel.model) {
 				return;
 			}
-			const chatRequests = chatModel.getRequests().filter(request => !request.shouldBeRemovedOnSend || request.shouldBeRemovedOnSend.afterUndoStop);
-			const itemIndex = chatRequests.findIndex(request => request.id === item.requestId);
-			if (itemIndex < 0 || (focusedWidget && itemIndex !== chatRequests.length - 1)) {
+			const canRetry = () => widget.viewModel?.model === chatModel && !chatModel.isReadOnly.get() && !chatModel.isInputBlocked.get() && !chatModel.requestInProgress.get();
+			const chatRequests = chatModel.getRequests();
+			const request = chatRequests.find(candidate => candidate.id === item.requestId);
+			if (!request || !canRetry() || chatRequests.some(candidate => candidate.shouldBeRemovedOnSend)) {
 				return;
 			}
 			const mode = widget.input.currentModeKind;
+			if ((focusedWidget || mode !== ChatModeKind.Ask) && request !== chatRequests.at(-1)) {
+				return;
+			}
+			if (focusedWidget) {
+				return focusedWidget.rerunLastRequest();
+			}
 			if (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent) {
-				const currentEditingSession = widget.viewModel?.model.editingSession;
+				const currentEditingSession = chatModel.editingSession;
 				if (!currentEditingSession) {
 					return;
 				}
 
-				const lastRequest = chatModel.getRequests().at(-1);
-				const canRetry = () => !chatModel.requestInProgress.get() && chatModel.getRequests().at(-1) === lastRequest && isEqual(widget.viewModel?.sessionResource, item.sessionResource);
-				const affectedRequests = new Set(chatRequests.slice(itemIndex).map(request => request.id));
-				const affectedEntries = currentEditingSession.entries.get().filter(entry => affectedRequests.has(entry.lastModifyingRequestId));
-				const shouldPrompt = affectedEntries.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRetry') === true;
+				const affectedEntries = currentEditingSession.entries.get().filter(entry => entry.lastModifyingRequestId === item.requestId);
+				const shouldPrompt = configurationService.getValue('chat.editing.confirmEditRequestRetry') === true && (affectedEntries.length > 0 || currentEditingSession.hasEditsInRequest(request.id));
 				const confirmation = shouldPrompt
 					? await dialogService.confirm({
-						title: localize('chat.retry.confirmation.title', "Do you want to retry this request?"),
-						message: affectedEntries.length === 1
-							? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(affectedEntries[0].modifiedURI))
-							: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", affectedEntries.length),
+						title: localize('chat.retryLast.confirmation.title2', "Do you want to retry your last request?"),
+						message: affectedEntries.length === 0
+							? localize('chat.retry.confirmation.edits', "This will undo file edits made since this request.")
+							: affectedEntries.length === 1
+								? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(affectedEntries[0].modifiedURI))
+								: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", affectedEntries.length),
 						primaryButton: localize('chat.retry.confirmation.primaryButton', "Yes"),
 						checkbox: { label: localize('chat.retry.confirmation.checkbox', "Don't ask again"), checked: false },
 						type: 'info'
@@ -264,17 +267,13 @@ export function registerChatTitleActions(): DisposableStore {
 					await configurationService.updateValue('chat.editing.confirmEditRequestRetry', false);
 				}
 
-				if (!canRetry()) {
+				if (!canRetry() || chatModel.getRequests().at(-1) !== request) {
 					return;
 				}
 				await currentEditingSession.restoreSnapshot(item.requestId, undefined);
-				if (!canRetry()) {
+				if (!canRetry() || chatModel.getRequests().at(-1) !== request) {
 					return;
 				}
-			}
-			const request = chatModel.getRequests().find(candidate => candidate.id === item.requestId);
-			if (!request) {
-				return;
 			}
 
 			chatAccessibilityService.acceptRequest(item.sessionResource);

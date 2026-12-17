@@ -249,6 +249,15 @@ export interface IChatContextMenuActionContext {
 	readonly responseSelection?: IResolvedResponseSelection;
 }
 
+/** Whether a response shows only system notifications that render their timing inline, which hide the response's toolbar. */
+export function isInlineTimingNotificationResponse(element: IChatResponseViewModel): boolean {
+	return element.response.value.length > 0 && element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+}
+
+export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
+	return element.isComplete && !isInlineTimingNotificationResponse(element);
+}
+
 export function isChatContextMenuActionContext(context: unknown): context is IChatContextMenuActionContext {
 	return typeof context === 'object' && context !== null && '$chatContextMenu' in context && context.$chatContextMenu === true;
 }

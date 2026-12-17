@@ -80,7 +80,7 @@ import { ClickAnimation } from '../../../../../base/browser/ui/animations/animat
 import { ForkConversationActionId } from '../actions/chatForkActions.js';
 import { MarkHelpfulActionId } from '../actions/chatTitleActions.js';
 import { focusChatModelFeedbackSurveyAction } from '../actions/chatModelFeedbackSurveyActions.js';
-import { ChatSuggestedRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatSuggestedRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService, isInlineTimingNotificationResponse } from '../chat.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { stripSystemNotificationWrapper } from '../chatRequestText.js';
 import { ChatModelFeedbackSurveyWidget } from '../feedbackSurvey/chatModelFeedbackSurveyWidget.js';
@@ -777,16 +777,6 @@ const mostRecentResponseClassName = 'chat-most-recent-response';
 /** Marks the last complete response while its toolbar has a persistent action, which keeps the toolbar visible also when other rows follow it. */
 const persistentFooterClassName = 'chat-persistent-footer';
 const progressScrollTargetClassName = 'chat-progress-scroll-target';
-
-/** Whether a response shows only system notifications that render their timing inline, which hide the response's toolbar. */
-export function isInlineTimingNotificationResponse(element: IChatResponseViewModel): boolean {
-	return element.response.value.length > 0 && element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
-}
-
-/** Whether a response shows its toolbar: it is complete, and not only system notifications with inline timing. */
-export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
-	return element.isComplete && !isInlineTimingNotificationResponse(element);
-}
 
 export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean): boolean {
 	const sessionType = getChatSessionType(sessionResource);
