@@ -16,6 +16,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { editorGutter } from '../../../../../editor/common/core/editorColorRegistry.js';
 import { isICommandActionToggleInfo } from '../../../../../platform/action/common/action.js';
+import '../../../../../platform/actionWidget/browser/actionWidget.css';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOverrides } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -42,13 +43,15 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { ColorThemeData } from '../../../../../workbench/services/themes/common/colorThemeData.js';
 import { IColorMap, IWorkbenchColorTheme, IWorkbenchThemeService } from '../../../../../workbench/services/themes/common/workbenchThemeService.js';
 import '../../../../browser/media/workbench.css';
-import { Menus } from '../../../../browser/menus.js';
-import { applyAgentsPartCardStyles } from '../../../../browser/parts/agentsPartCard.js';
-import { applySessionViewThemeColors } from '../../../../browser/parts/sessionBarStyles.js';
-import { SessionsChatBackgroundAvailableContext, SessionsChatBackgroundImageConfiguredContext } from '../../../../common/contextkeys.js';
-import { activeSessionViewBackground, activeSessionViewForeground, agentsBackground, agentsChatInputBackground, agentsChatInputForeground, agentsChatInputPlaceholderForeground, agentsDetailBackground, agentsPanelBackground, agentsPanelForeground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../../../../common/theme.js';
-import { AGENT_SESSIONS_CHAT_BACKGROUND_CODICONS_PRESET, AGENT_SESSIONS_PREFERRED_DARK_CHAT_BACKGROUND_IMAGE_LAYOUT_SETTING, AGENT_SESSIONS_PREFERRED_DARK_CHAT_BACKGROUND_IMAGE_SETTING, AGENT_SESSIONS_PREFERRED_LIGHT_CHAT_BACKGROUND_IMAGE_SETTING, SessionsChatBackgroundService } from '../../../../services/chatBackground/browser/chatBackgroundService.js';
-import { AGENT_SESSIONS_CHAT_BACKGROUND_IMAGE_TINT_SETTING, generateChatBackgroundTheme, getChatBackgroundImageColor, getChatBackgroundTintedColor, SessionsChatBackgroundTint, ToggleChatBackgroundTintAction } from '../../browser/chatBackgroundTint.js';
+import '../../../../browser/media/style.css';
+import { agentsActionPickerFocusBorder } from '../../../../../workbench/common/agentsColors.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { applyAgentsPartCardStyles } from '../../../../../workbench/browser/parts/sessions/agentsPartCard.js';
+import { applySessionViewThemeColors } from '../../../../../workbench/contrib/sessions/browser/parts/sessionBarStyles.js';
+import { SessionsChatBackgroundAvailableContext, SessionsChatBackgroundImageConfiguredContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { activeSessionViewBackground, activeSessionViewForeground, agentsBackground, agentsChatInputBackground, agentsChatInputForeground, agentsChatInputPlaceholderForeground, agentsDetailBackground, agentsPanelBackground, agentsPanelForeground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../../../../../workbench/contrib/sessions/common/theme.js';
+import { AGENT_SESSIONS_CHAT_BACKGROUND_CODICONS_PRESET, AGENT_SESSIONS_PREFERRED_DARK_CHAT_BACKGROUND_IMAGE_LAYOUT_SETTING, AGENT_SESSIONS_PREFERRED_DARK_CHAT_BACKGROUND_IMAGE_SETTING, AGENT_SESSIONS_PREFERRED_LIGHT_CHAT_BACKGROUND_IMAGE_SETTING, SessionsChatBackgroundService } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundService.js';
+import { AGENT_SESSIONS_CHAT_BACKGROUND_IMAGE_TINT_SETTING, generateChatBackgroundTheme, getChatBackgroundImageColor, getChatBackgroundTintedColor, SessionsChatBackgroundTint, ToggleChatBackgroundTintAction } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundTint.js';
 
 const backgroundColors = [agentsBackground, agentsPanelBackground, activeSessionViewBackground, inactiveSessionViewBackground, agentsChatInputBackground, editorBackground, inputBackground, menuBackground, quickInputBackground];
 const foregroundColors = [foreground, SIDE_BAR_FOREGROUND, descriptionForeground, agentsPanelForeground, activeSessionViewForeground, inactiveSessionViewForeground, agentsChatInputForeground, agentsChatInputPlaceholderForeground];
@@ -465,20 +468,20 @@ suite('Sessions Chat Background Tint', () => {
 		assert.strictEqual(colors[TERMINAL_BACKGROUND_COLOR], undefined);
 	});
 
-	for (const { type, background, foreground, hover } of [
-		{ type: ColorScheme.DARK, background: '#202122', foreground: '#bfbfbf', hover: '#ffffff14' },
-		{ type: ColorScheme.LIGHT, background: '#fafafd', foreground: '#202020', hover: '#00000014' },
+	for (const { type, background, foreground, hover, selection } of [
+		{ type: ColorScheme.DARK, background: '#202122', foreground: '#bfbfbf', hover: '#ffffff14', selection: '#6e245bf5' },
+		{ type: ColorScheme.LIGHT, background: '#fafafd', foreground: '#202020', hover: '#00000014', selection: '#00000018' },
 	]) {
 		test(`tints context-menu focus borders with visible contrast in ${type} themes`, () => {
 			const imageColor = Color.fromHex('#b83da8');
 			const results = ['#3994bc', '#3994bcb3'].map(border => {
 				const theme = createTheme(type, background, foreground);
-				theme.setCustomColors({ [menuSelectionBorder]: border, [listHoverBackground]: hover });
+				theme.setCustomColors({ [menuSelectionBorder]: border, [listHoverBackground]: hover, [menuSelectionBackground]: selection });
 				const originalBorder = theme.getColor(menuSelectionBorder)!;
 				theme.setTransientColors(generateChatBackgroundTheme(theme, imageColor));
 				const tintedBorder = theme.getColor(menuSelectionBorder)!;
 				const menuSurface = theme.getColor(menuBackground)!;
-				const selectedSurface = theme.getColor(listHoverBackground)!.makeOpaque(menuSurface);
+				const selectedSurface = theme.getColor(menuSelectionBackground)!.makeOpaque(menuSurface);
 				return {
 					hueMatchesImage: Math.abs(tintedBorder.hsla.h - imageColor.hsla.h) <= 1,
 					alphaPreserved: tintedBorder.rgba.a === originalBorder.rgba.a,
@@ -493,13 +496,121 @@ suite('Sessions Chat Background Tint', () => {
 		});
 	}
 
+	test('checks tinted menu focus contrast against the Agents panel backdrop', () => {
+		const theme = createTheme(ColorScheme.LIGHT, '#fafafd', '#202020');
+		theme.setCustomColors({
+			[agentsPanelBackground]: '#f5f5f5',
+			[menuSelectionBackground]: '#00000030',
+			[menuSelectionBorder]: '#0069cc',
+		});
+		theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#dd783a')));
+
+		const border = theme.getColor(menuSelectionBorder)!;
+		const panel = theme.getColor(agentsPanelBackground)!;
+		const selection = theme.getColor(menuSelectionBackground)!.makeOpaque(panel);
+		assert.ok(border.makeOpaque(selection).getContrastRatio(selection) >= 3);
+	});
+
+	test('recalculates the menu focus border against the restored selection fill', () => {
+		const theme = createTheme(ColorScheme.LIGHT, '#fafafd', '#202020');
+		theme.setCustomColors({
+			[agentsPanelBackground]: '#f5f5f5',
+			[menuSelectionBackground]: '#272727',
+			[menuSelectionForeground]: '#ffffff',
+			[menuSelectionBorder]: '#898989',
+		});
+		theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#99cc00')));
+
+		const fill = theme.getColor(menuSelectionBackground)!;
+		const border = theme.getColor(menuSelectionBorder)!;
+		assert.deepStrictEqual({
+			fill: fill.rgba,
+			readable: [fill, theme.getColor(menuBackground)!, theme.getColor(agentsPanelBackground)!].every(surface => border.getContrastRatio(surface) >= 3),
+		}, { fill: Color.fromHex('#272727').rgba, readable: true });
+	});
+
+	test('preserves text contrast on translucent menu selections when tinting the backdrop', () => {
+		const theme = createTheme(ColorScheme.LIGHT, '#fafafd', '#202020');
+		theme.setCustomColors({
+			[agentsPanelBackground]: '#ffffff',
+			[menuSelectionBackground]: '#0000001e',
+			[menuSelectionForeground]: '#5e5e5e',
+		});
+		theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#37525d')));
+
+		const text = theme.getColor(menuSelectionForeground)!;
+		assert.deepStrictEqual([menuBackground, agentsPanelBackground].map(backdrop => {
+			const selection = theme.getColor(menuSelectionBackground)!.makeOpaque(theme.getColor(backdrop)!);
+			return text.getContrastRatio(selection) >= 4.5;
+		}), [true, true]);
+	});
+
+	test('preserves inherited menu selection contrast without suppressing the list hover tint', () => {
+		const theme = createTheme(ColorScheme.LIGHT, '#ffffff', '#202020');
+		theme.setCustomColors({
+			[listHoverBackground]: '#ffffffc3',
+			[menuSelectionForeground]: '#646464',
+		});
+		const originalFill = theme.getColor(menuSelectionBackground)!;
+		theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#ee2222')));
+
+		const text = theme.getColor(menuSelectionForeground)!;
+		const fill = theme.getColor(menuSelectionBackground)!;
+		assert.deepStrictEqual({
+			listTinted: !theme.getColor(listHoverBackground)!.equals(originalFill),
+			readable: [menuBackground, agentsPanelBackground].map(backdrop => text.getContrastRatio(fill.makeOpaque(theme.getColor(backdrop)!)) >= 4.5),
+		}, { listTinted: true, readable: [true, true] });
+	});
+
+	test('paints a readable picker focus border when picker and menu fills need different colors', () => {
+		const theme = createTheme(ColorScheme.LIGHT, '#fafafd', '#202020');
+		theme.setCustomColors({
+			[agentsPanelBackground]: '#ffffff',
+			[menuSelectionBackground]: '#bfbfbf',
+			[listHoverBackground]: '#1e1e1e',
+			[listHoverForeground]: '#ffffff',
+			[menuSelectionBorder]: '#0069cc',
+		});
+		const host = append(mainWindow.document.body, $('.agent-sessions-workbench'));
+		disposables.add(toDisposable(() => host.remove()));
+		const widget = append(host, $('.action-widget'));
+		const row = append(append(widget, $('.monaco-list.keyboard-navigation')), $('.monaco-list-row.action.focused'));
+		const style = getWindow(row).getComputedStyle(row);
+		host.style.setProperty(asCssVariableName(menuSelectionBorder), '#0069cc');
+		const withoutTint = style.outlineColor;
+
+		theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#8dd800')));
+		for (const id of [agentsPanelBackground, listHoverBackground, menuSelectionBorder, agentsActionPickerFocusBorder]) {
+			host.style.setProperty(asCssVariableName(id), theme.getColor(id)!.toString());
+		}
+		const panel = theme.getColor(agentsPanelBackground)!;
+		const rowFill = Color.Format.CSS.parse(style.backgroundColor)!.makeOpaque(panel);
+		const outline = Color.Format.CSS.parse(style.outlineColor)!;
+		assert.deepStrictEqual({
+			withoutTint,
+			pickerContrast: outline.makeOpaque(rowFill).getContrastRatio(rowFill) >= 3,
+			usesPickerBorder: style.outlineColor === Color.Format.CSS.formatRGB(theme.getColor(agentsActionPickerFocusBorder)!),
+		}, { withoutTint: 'rgb(0, 105, 204)', pickerContrast: true, usesPickerBorder: true });
+	});
+
+	test('preserves explicit picker focus borders when tinting, including transparent borders', () => {
+		const originalBorders = ['#0069cc', '#00000000'];
+		const resolvedBorders = originalBorders.map(border => {
+			const theme = createTheme();
+			theme.setCustomColors({ [menuSelectionBorder]: '#3994bc', [agentsActionPickerFocusBorder]: border });
+			theme.setTransientColors(generateChatBackgroundTheme(theme, Color.fromHex('#b83da8')));
+			return theme.getColor(agentsActionPickerFocusBorder)!.rgba;
+		});
+		assert.deepStrictEqual(resolvedBorders, originalBorders.map(border => Color.fromHex(border).rgba));
+	});
+
 	test('paints the tinted focus border in a real menu and restores it when tinting is removed', () => {
 		const theme = createTheme();
-		theme.setCustomColors({ [menuSelectionBorder]: '#3994bc', [listHoverBackground]: '#ffffff14' });
+		theme.setCustomColors({ [menuSelectionBorder]: '#3994bc', [menuSelectionBackground]: '#ffffff14' });
 		const host = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench'));
 		disposables.add(toDisposable(() => host.remove()));
 		const updateMenuColors = () => {
-			for (const id of [menuBackground, menuSelectionBorder, listHoverBackground]) {
+			for (const id of [menuBackground, menuSelectionBorder, menuSelectionBackground]) {
 				host.style.setProperty(asCssVariableName(id), theme.getColor(id)!.toString());
 			}
 		};

@@ -38,8 +38,11 @@
   },
   "devDependencies": {
     "@types/minimatch": "^5.1.2",
+    "@types/mocha": "^10.0.10",
     "@types/node": "24.x",
-    "@types/which": "^3.0.0"
+    "@types/sinon": "^10.0.2",
+    "@types/which": "^3.0.0",
+    "sinon": "^12.0.1"
   },
   "main": "./out/npmMain",
   "browser": "./dist/browser/npmBrowserMain",
@@ -376,6 +379,17 @@
           "length": 8,
           "lineMatcher": "Did you mean (?:this|one of these)\\?((?:\\n.+?npm .+ #.+)+)",
           "offset": 2
+        }
+      },
+      {
+        "id": "ms-vscode.npm-audit",
+        "commandLineMatcher": "npm",
+        "commandExitResult": "success",
+        "outputMatcher": {
+          "anchor": "bottom",
+          "length": 20,
+          "lineMatcher": "vulnerabilit(?:y|ies)([\\s\\S]{0,2000})",
+          "offset": 0
         }
       }
     ]

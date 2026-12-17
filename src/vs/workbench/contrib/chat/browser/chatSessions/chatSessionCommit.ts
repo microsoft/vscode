@@ -18,6 +18,7 @@ import { ChatAgentLocation } from '../../common/constants.js';
 import { IChatArtifactsService } from '../../common/tools/chatArtifactsService.js';
 import { IChatTodoListService } from '../../common/tools/chatTodoListService.js';
 import { IChatWidgetService, isIChatViewViewContext } from '../chat.js';
+import { IChatViewHostService } from '../chatViewHost.js';
 import { IChatEditorOptions } from '../widgetHosts/editor/chatEditor.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
 
@@ -31,6 +32,7 @@ export async function commitChatSession(accessor: ServicesAccessor, chatSessionT
 	const chatSessionsService = accessor.get(IChatSessionsService);
 	const chatService = accessor.get(IChatService);
 	const chatWidgetService = accessor.get(IChatWidgetService);
+	const chatViewHostService = accessor.get(IChatViewHostService);
 	const chatTodoListService = accessor.get(IChatTodoListService);
 	const chatArtifactsService = accessor.get(IChatArtifactsService);
 	const chatDebugService = accessor.get(IChatDebugService);
@@ -79,11 +81,15 @@ export async function commitChatSession(accessor: ServicesAccessor, chatSessionT
 		// Prefetch the chat session content to make the subsequent editor swap quick
 		const newSession = await chatSessionsService.getOrCreateChatSession(modifiedResource, CancellationToken.None);
 
-		if (originalEditor) {
-			newSession.transferredState = originalEditor instanceof ChatEditorInput
-				? { editingSession: originalEditor.transferOutEditingSession(), inputState: originalModel?.object?.inputModel.toJSON() }
-				: undefined;
+		if (!originalEditor || originalEditor instanceof ChatEditorInput) {
+			const editingSession = originalEditor ? originalEditor.transferOutEditingSession() : originalModel?.object.editingSession;
+			const inputState = originalModel?.object.inputModel.toJSON();
+			if (editingSession || inputState) {
+				chatService.setSessionCommitState(newSession, { editingSession, inputState });
+			}
+		}
 
+		if (originalEditor) {
 			await editorService.replaceEditors([{
 				editor: originalEditor,
 				replacement: {
@@ -97,18 +103,10 @@ export async function commitChatSession(accessor: ServicesAccessor, chatSessionT
 			return;
 		}
 
-		// If chat editor is in the side panel, then those are not listed as editors.
-		// In that case we need to transfer editing session using the original model.
-		if (originalModel) {
-			newSession.transferredState = {
-				editingSession: originalModel.object.editingSession,
-				inputState: originalModel.object.inputModel.toJSON()
-			};
-		}
-
 		const chatViewWidget = chatWidgetService.getWidgetBySessionResource(originalResource);
 		if (chatViewWidget && isIChatViewViewContext(chatViewWidget.viewContext)) {
-			await chatWidgetService.openSession(modifiedResource, undefined, { preserveFocus: true });
+			// The session its first request made: a host reports it as such, not as one the user opened
+			await chatViewHostService.openSession(modifiedResource, { preserveFocus: true, commit: true });
 		} else if (!chatViewWidget) {
 			// No widget currently shows the original session — eagerly load the
 			// session so the transferred state set above is materialized into a

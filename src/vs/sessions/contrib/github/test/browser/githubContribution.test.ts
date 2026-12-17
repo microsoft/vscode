@@ -12,20 +12,24 @@ import { constObservable, IObservable, ISettableObservable, observableValue } fr
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { GitHubPullRequestModel } from '../../browser/models/githubPullRequestModel.js';
-import { GitHubPullRequestCIModel } from '../../browser/models/githubPullRequestCIModel.js';
-import { GitHubPullRequestReviewThreadsModel } from '../../browser/models/githubPullRequestReviewThreadsModel.js';
-import { GitHubPullRequestState, IGitHubPullRequest } from '../../common/types.js';
+import { GitHubPullRequestModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestModel.js';
+import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
+import { GitHubPullRequestReviewThreadsModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestReviewThreadsModel.js';
+import { GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import '../../../../../workbench/contrib/chat/browser/agentSessionsConfiguration.js';
 import { AUTO_DELETE_MARKED_AS_DONE_MERGED_SESSIONS_AFTER_DAYS_SETTING, AUTO_MARK_AS_DONE_MERGED_SESSIONS_AFTER_DAYS_SETTING, GitHubPullRequestPollingContribution } from '../../browser/github.contribution.js';
-import { AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY, AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_TAG } from '../../common/sessionLifecycleSettings.js';
-import { IGitHubService } from '../../browser/githubService.js';
-import { ChatInteractivity, IChat, IGitHubInfo, ISession, ISessionArtifact, ISessionCapabilities, ISessionChangeset, IChatCheckpoints, ISessionFileChange, ISessionWorkspace, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
-import { IActiveSession, ISessionsChangeEvent, ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
+import { AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY, AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_TAG } from '../../../../../workbench/contrib/sessions/common/github/sessionLifecycleSettings.js';
+import { IGitHubService, IGitHubSessionPullRequestObservables } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { ChatInteractivity, IChat, IGitHubInfo, ISession, ISessionArtifact, ISessionCapabilities, ISessionChangeset, IChatCheckpoints, ISessionFileChange, ISessionWorkspace, SessionArtifactKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { isEqual } from '../../../../../base/common/resources.js';
+import { IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
+import { IChangesRepository } from '../../../../../workbench/contrib/sessions/common/changesRepositories.js';
 
 suite('GitHubPullRequestPollingContribution', () => {
 
@@ -38,17 +42,18 @@ suite('GitHubPullRequestPollingContribution', () => {
 	const store = new DisposableStore();
 	const logService = new NullLogService();
 	let sessionsManagementService: TestSessionsManagementService;
-	let sessionsService: ISessionsService;
 	let gitHubService: TestGitHubService;
-	let activeSession: ISettableObservable<IActiveSession | undefined>;
+	/** The session the main window shows. */
+	let mainWindowSession: ISettableObservable<ITestSessionWithChat | undefined>;
+	/** The session each host shows; a session appears once per host that shows it. */
+	let shownByHosts: ISettableObservable<readonly ISession[]>;
+	/** The repository the main window's Changes show. */
+	const selectedRepository = constObservable<IChangesRepository | undefined>(undefined);
 
 	setup(() => {
 		sessionsManagementService = new TestSessionsManagementService(store);
-		activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
-		sessionsService = new class extends mock<ISessionsService>() {
-			override readonly activeSession = activeSession;
-			override readonly mainWindowActiveSession = this.activeSession;
-		};
+		mainWindowSession = observableValue<ITestSessionWithChat | undefined>('test.mainWindowSession', undefined);
+		shownByHosts = observableValue<readonly ISession[]>('test.shownByHosts', []);
 		gitHubService = new TestGitHubService();
 	});
 
@@ -248,28 +253,38 @@ suite('GitHubPullRequestPollingContribution', () => {
 		gitHubService.setPullRequestDetails('owner', 'repo', 1, { state: GitHubPullRequestState.Open, isDraft: false, headSha: 'sha1' });
 
 		assert.deepStrictEqual(gitHubService.statusModelSnapshot(), {
-			ci: { 'owner/repo/1/sha1': { startPollingCalls: 1, refreshCalls: 1 } },
-			reviewThreads: { 'owner/repo/1': { startPollingCalls: 1, refreshCalls: 1 } },
+			ci: { 'owner/repo/1/sha1': { startPollingCalls: 1, stopPollingCalls: 0, refreshCalls: 1 } },
+			reviewThreads: { 'owner/repo/1': { startPollingCalls: 1, stopPollingCalls: 0, refreshCalls: 1 } },
 		});
 	});
 
-	test('refreshes but does not continuously poll CI checks for an inactive draft pull request', () => {
+	test('polls CI checks of a draft pull request once while any host shows its session', () => {
 		const session = sessionsManagementService.addSession('session', makeGitHubInfo(1));
+		const other = sessionsManagementService.addSession('other', { owner: 'other', repo: 'repo' });
 		store.add(createContribution());
+		const snapshot = () => gitHubService.statusModelSnapshot().ci['owner/repo/1/sha1'];
+		const steps: Record<string, ReturnType<typeof snapshot>> = {};
 
-		// Not the active session → CI is refreshed once but not polled on a
-		// timer, and review threads are skipped entirely for drafts.
+		// Not shown → CI is refreshed once but not polled on a timer, and review threads are skipped entirely for drafts.
 		gitHubService.setPullRequestDetails('owner', 'repo', 1, { state: GitHubPullRequestState.Open, isDraft: true, headSha: 'sha1' });
-		assert.deepStrictEqual(gitHubService.statusModelSnapshot(), {
-			ci: { 'owner/repo/1/sha1': { startPollingCalls: 0, refreshCalls: 1 } },
-			reviewThreads: {},
-		});
+		steps.notShown = snapshot();
+		// The main window and a chat window show it → refreshed again and polled once, not per host.
+		shownByHosts.set([session, session], undefined);
+		steps.shownByTwoHosts = snapshot();
+		// The chat window closes → the main window still shows it.
+		shownByHosts.set([session], undefined);
+		steps.shownByOneHost = snapshot();
+		// The main window shows another session → polling stops.
+		shownByHosts.set([other], undefined);
+		steps.noLongerShown = snapshot();
 
-		// Becomes the active session → CI is refreshed again immediately and
-		// polling starts.
-		activeSession.set(session as unknown as IActiveSession, undefined);
-		assert.deepStrictEqual(gitHubService.statusModelSnapshot(), {
-			ci: { 'owner/repo/1/sha1': { startPollingCalls: 1, refreshCalls: 2 } },
+		assert.deepStrictEqual({ steps, reviewThreads: gitHubService.statusModelSnapshot().reviewThreads }, {
+			steps: {
+				notShown: { startPollingCalls: 0, stopPollingCalls: 0, refreshCalls: 1 },
+				shownByTwoHosts: { startPollingCalls: 1, stopPollingCalls: 0, refreshCalls: 2 },
+				shownByOneHost: { startPollingCalls: 1, stopPollingCalls: 0, refreshCalls: 2 },
+				noLongerShown: { startPollingCalls: 1, stopPollingCalls: 1, refreshCalls: 2 },
+			},
 			reviewThreads: {},
 		});
 	});
@@ -291,7 +306,7 @@ suite('GitHubPullRequestPollingContribution', () => {
 		});
 	});
 
-	test('stops polling a merged pull request unless it is the active session', () => {
+	test('stops polling a merged pull request unless a host shows its session', () => {
 		const session = sessionsManagementService.addSession('session', makeGitHubInfo(1));
 		store.add(createContribution());
 
@@ -301,17 +316,43 @@ suite('GitHubPullRequestPollingContribution', () => {
 			'owner/repo/1': { startPollingCalls: 1, stopPollingCalls: 0, disposeCalls: 0 },
 		});
 
-		// Merges while not the active session → the repeating poll loop stops (the
+		// Merges while no host shows it → the repeating poll loop stops (the
 		// single initial fetch already produced the merged icon).
 		gitHubService.setPullRequestDetails('owner', 'repo', 1, { state: GitHubPullRequestState.Merged, isDraft: false, headSha: 'sha1' });
 		assert.deepStrictEqual(gitHubService.snapshot(), {
 			'owner/repo/1': { startPollingCalls: 1, stopPollingCalls: 1, disposeCalls: 0 },
 		});
 
-		// Becomes the active session → polling resumes even though it is merged.
-		activeSession.set(session as unknown as IActiveSession, undefined);
+		// A chat window shows it → polling resumes even though it is merged.
+		shownByHosts.set([session], undefined);
 		assert.deepStrictEqual(gitHubService.snapshot(), {
 			'owner/repo/1': { startPollingCalls: 2, stopPollingCalls: 1, disposeCalls: 0 },
+		});
+	});
+
+	test('keeps the pull request of the repository the main window\'s Changes show current while the main window shows a session that is not archived', () => {
+		const session = sessionsManagementService.addSession('session', makeGitHubInfo(1));
+		store.add(createContribution());
+		const events = () => gitHubService.selectionEvents.slice(1);
+		const steps: Record<string, readonly string[]> = {};
+
+		steps.noSession = events();
+		mainWindowSession.set(Object.assign(session, { activeChat: session.mainChat }), undefined);
+		steps.shown = events();
+		sessionsManagementService.setArchived(session, true);
+		steps.archived = events();
+		sessionsManagementService.setArchived(session, false);
+		mainWindowSession.set(undefined, undefined);
+		steps.noLongerShown = events();
+
+		assert.deepStrictEqual({ selection: gitHubService.selectionEvents[0], steps }, {
+			selection: 'pull request of the selection',
+			steps: {
+				noSession: [],
+				shown: ['kept current'],
+				archived: ['kept current', 'no longer kept current'],
+				noLongerShown: ['kept current', 'no longer kept current', 'kept current', 'no longer kept current'],
+			},
 		});
 	});
 
@@ -319,8 +360,12 @@ suite('GitHubPullRequestPollingContribution', () => {
 		return new GitHubPullRequestPollingContribution(
 			gitHubService,
 			sessionsManagementService,
-			sessionsService,
+			upcastPartial<ISessionHostService>({
+				isShown: (resource, reader) => shownByHosts.read(reader).some(session => isEqual(session.resource, resource)),
+				getHostOfWindow: () => upcastPartial<ISessionHost>({ session: mainWindowSession }),
+			}),
 			logService,
+			upcastPartial<IChangesViewService>({ activeSessionRepositoryObs: selectedRepository }),
 		);
 	}
 });
@@ -470,6 +515,19 @@ class TestGitHubService extends mock<IGitHubService>() {
 	override readonly activeSessionPullRequestObs = observableValue('test.activePR', undefined);
 	override readonly activeSessionPullRequestCIObs = observableValue('test.activePRCI', undefined);
 	override readonly activeSessionPullRequestReviewThreadsObs = observableValue('test.activePRReviewThreads', undefined);
+	/** Which pull request the contribution keeps current, and when. */
+	readonly selectionEvents: string[] = [];
+	private readonly _selectedPullRequest = upcastPartial<IGitHubSessionPullRequestObservables>({});
+
+	override getSessionPullRequest(_sessionObs: IObservable<ISession | undefined>, repositoryObs?: IObservable<IChangesRepository | undefined>): IGitHubSessionPullRequestObservables {
+		this.selectionEvents.push(repositoryObs ? 'pull request of the selection' : 'pull request of the first folder');
+		return this._selectedPullRequest;
+	}
+
+	override keepSessionPullRequestCurrent(pullRequest: IGitHubSessionPullRequestObservables): IDisposable {
+		this.selectionEvents.push(pullRequest === this._selectedPullRequest ? 'kept current' : 'kept another current');
+		return toDisposable(() => this.selectionEvents.push('no longer kept current'));
+	}
 
 	override createPullRequestModelReference(owner: string, repo: string, prNumber: number): IReference<GitHubPullRequestModel> {
 		const key = `${owner}/${repo}/${prNumber}`;
@@ -515,9 +573,9 @@ class TestGitHubService extends mock<IGitHubService>() {
 		return Object.fromEntries(entries);
 	}
 
-	statusModelSnapshot(): { ci: Record<string, { startPollingCalls: number; refreshCalls: number }>; reviewThreads: Record<string, { startPollingCalls: number; refreshCalls: number }> } {
+	statusModelSnapshot(): { ci: Record<string, { startPollingCalls: number; stopPollingCalls: number; refreshCalls: number }>; reviewThreads: Record<string, { startPollingCalls: number; stopPollingCalls: number; refreshCalls: number }> } {
 		const toRecord = (models: Map<string, TestStatusModel>) => Object.fromEntries(
-			[...models.entries()].map(([key, model]) => [key, { startPollingCalls: model.startPollingCalls, refreshCalls: model.refreshCalls }] as const)
+			[...models.entries()].map(([key, model]) => [key, { startPollingCalls: model.startPollingCalls, stopPollingCalls: model.stopPollingCalls, refreshCalls: model.refreshCalls }] as const)
 		);
 		return { ci: toRecord(this._ciModels), reviewThreads: toRecord(this._threadModels) };
 	}
@@ -553,6 +611,7 @@ class TestPullRequestModel implements IDisposable {
 class TestStatusModel implements IDisposable {
 
 	startPollingCalls = 0;
+	stopPollingCalls = 0;
 	refreshCalls = 0;
 
 	refresh(): Promise<void> {
@@ -562,7 +621,7 @@ class TestStatusModel implements IDisposable {
 
 	startPolling(): IDisposable {
 		this.startPollingCalls++;
-		return toDisposable(() => { });
+		return toDisposable(() => this.stopPollingCalls++);
 	}
 
 	dispose(): void { }
@@ -578,6 +637,7 @@ function makePullRequest(overrides: { readonly state: GitHubPullRequestState; re
 		headRef: '',
 		headSha: overrides.headSha,
 		baseRef: '',
+		baseSha: '',
 		isDraft: overrides.isDraft,
 		createdAt: '',
 		updatedAt: '',

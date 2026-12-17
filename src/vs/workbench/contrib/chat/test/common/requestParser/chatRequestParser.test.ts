@@ -6,7 +6,9 @@
 import { mockObject } from '../../../../../../base/test/common/mock.js';
 import { assertSnapshot } from '../../../../../../base/test/common/snapshot.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../base/common/event.js';
+import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -18,13 +20,13 @@ import { IExtensionService, nullExtensionDescription } from '../../../../../serv
 import { TestExtensionService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { ChatAgentService, IChatAgentCommand, IChatAgentData, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
-import { ChatRequestAgentSubcommandPart, ChatRequestDynamicVariablePart, ChatRequestSlashPromptPart, getPromptText } from '../../../common/requestParser/chatParserTypes.js';
+import { ChatRequestAgentSubcommandPart, ChatRequestDynamicVariablePart, ChatRequestSlashPromptPart, ChatRequestToolSetPart, getPromptText, reviveParsedChatRequest } from '../../../common/requestParser/chatParserTypes.js';
 import { updateRanges } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSlashCommandService } from '../../../common/participants/chatSlashCommands.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IChatVariablesService } from '../../../common/attachments/chatVariables.js';
-import { chatReferenceVariableEntryId, toChatReferenceDynamicVariableValue } from '../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, ChatSessionReferenceVariableId, chatReferenceVariableEntryId, toAgentHostCompletionVariableEntry, toChatReferenceDynamicVariableValue } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { IToolData, ToolAndToolSetEnablementMap, ToolDataSource, ToolSet } from '../../../common/tools/languageModelToolsService.js';
 import { IPromptsService } from '../../../common/promptSyntax/service/promptsService.js';
@@ -61,6 +63,23 @@ suite('ChatRequestParser', () => {
 		parser = instantiationService.createInstance(ChatRequestParser);
 		const result = parser.parseChatRequest(testSessionUri, 'test');
 		await assertSnapshot(result);
+	});
+
+	test('inline session references become session attachments while unrelated URI variables remain generic', () => {
+		const target = URI.parse('opaque-host-session:/target');
+		const text = 'Compare #session:Target #custom:Target';
+		variableService.setDynamicVariables(testSessionUri, [
+			{ id: ChatSessionReferenceVariableId, fullName: 'Target', range: new Range(1, 9, 1, 24), data: target },
+			{ id: 'custom', range: new Range(1, 25, 1, 39), data: target },
+		]);
+		parser = instantiationService.createInstance(ChatRequestParser);
+		const entries = parser.parseChatRequest(testSessionUri, text).parts
+			.filter((part): part is ChatRequestDynamicVariablePart => part instanceof ChatRequestDynamicVariablePart)
+			.map(part => part.toVariableEntry());
+		assert.deepStrictEqual(entries.map(entry => ({ kind: entry.kind, id: entry.id, name: entry.name, value: entry.value })), [
+			{ kind: 'sessionReference', id: target.toString(), name: 'Target', value: target },
+			{ kind: 'generic', id: 'custom', name: 'custom:Target', value: target },
+		]);
 	});
 
 	test('plain text with newlines', async () => {
@@ -551,6 +570,34 @@ suite('ChatRequestParser', () => {
 		return { id: 'agent', name: 'agent', extensionId: nullExtensionDescription.identifier, extensionVersion: undefined, publisherDisplayName: '', extensionDisplayName: '', extensionPublisherId: '', locations: [ChatAgentLocation.Chat], modes: [ChatModeKind.Ask], metadata: {}, slashCommands, disambiguation: [] } satisfies IChatAgentData;
 	};
 
+	for (const kind of [AgentHostCompletionReferenceKind.Skill, AgentHostCompletionReferenceKind.Command]) {
+		test(`accepted agent host ${kind} preserves structured references before and after text`, () => {
+			const metadata = { command: 'selected', uri: 'custom-skill:/selected' };
+			const entry = toAgentHostCompletionVariableEntry(kind, 'Selected', 'selected', metadata);
+			const text = '/selected first\nthen /selected after';
+			parser = instantiationService.createInstance(ChatRequestParser);
+			const result = parser.parseChatRequestWithReferences([
+				{ id: entry.id, range: new Range(1, 1, 1, 10), data: entry.value, _meta: metadata },
+				{ id: entry.id, range: new Range(2, 6, 2, 15), data: entry.value, _meta: metadata },
+			], ToolAndToolSetEnablementMap.fromEntries([]), text, ChatAgentLocation.Chat, {
+				forcedAgent: getAgentWithSlashCommands([{ name: 'selected', description: '' }]),
+			});
+			const restored = reviveParsedChatRequest(JSON.parse(JSON.stringify(result)));
+			assert.deepStrictEqual([result, restored].map(request => ({
+				prompt: getPromptText(request).message,
+				references: request.parts.filter((part): part is ChatRequestDynamicVariablePart => part instanceof ChatRequestDynamicVariablePart).map(part => ({
+					text: part.text, range: Range.lift(part.editorRange), value: part.toVariableEntry().value, metadata: part.toVariableEntry()._meta,
+				})),
+			})), Array.from({ length: 2 }, () => ({
+				prompt: text,
+				references: [
+					{ text: '/selected', range: new Range(1, 1, 1, 10), value: entry.value, metadata },
+					{ text: '/selected', range: new Range(2, 6, 2, 15), value: entry.value, metadata },
+				],
+			})));
+		});
+	}
+
 	test('agent host: forcedAgent + supportsPromptAttachments revives /skill as prompt slash part', async () => {
 		// Mirrors what AgentHostSessionHandler._parsePromptForHistory does
 		// when restoring a session: pass forcedAgent + capabilities + an
@@ -734,6 +781,29 @@ suite('ChatRequestParser', () => {
 			['dynamic', '#attachment:echo #selection'],
 			['text', ' now'],
 		]);
+	});
+
+	test('the tools of an inline tool set do not take its range', () => {
+		const toolSet = new ToolSet('read', 'read', Codicon.book, ToolDataSource.Internal, undefined, undefined, undefined, undefined, undefined, new class extends MockContextKeyService { override contextMatchesRules() { return true; } }());
+		testDisposables.add(toolSet.addTool({ id: 'copilot_getNotebookSummary', toolReferenceName: 'getNotebookSummary', canBeReferencedInPrompt: true, displayName: 'Get Notebook Summary', modelDescription: '', source: ToolDataSource.Internal }));
+		testDisposables.add(toolSet.addTool({ id: 'copilot_readFile', toolReferenceName: 'readFile', canBeReferencedInPrompt: true, displayName: 'Read File', modelDescription: '', source: ToolDataSource.Internal }));
+		variableService.setSelectedToolAndToolSets(testSessionUri, ToolAndToolSetEnablementMap.fromEntries([[toolSet, true]]));
+
+		parser = instantiationService.createInstance(ChatRequestParser);
+		const result = parser.parseChatRequest(testSessionUri, 'use #read for this');
+		const toolSetPart = result.parts[1] as ChatRequestToolSetPart;
+		assert.deepStrictEqual({
+			kind: toolSetPart.kind,
+			range: toolSetPart.range,
+			tools: toolSetPart.tools.map(tool => ({ id: tool.id, range: tool.range })),
+		}, {
+			kind: 'toolset',
+			range: new OffsetRange(4, 9),
+			tools: [
+				{ id: 'copilot_getNotebookSummary', range: undefined },
+				{ id: 'copilot_readFile', range: undefined },
+			],
+		});
 	});
 
 	test('the prompt reads a reference as its prompt text, which keeps ranges in the prompt', () => {

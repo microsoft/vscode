@@ -314,6 +314,25 @@ suite('Content Part', () => {
 		});
 	});
 
+	test('a group moving to another part is announced while it still has its editors, which the move then closes; a move within the part is not', async () => {
+		const parts = await createServices();
+
+		const part = parts.createEditorPart({ container: createContainer() });
+		const other = parts.createEditorPart({ container: createContainer() });
+		disposables.add({ dispose: () => { part.close(); other.close(); } });
+		const moved = part.activeGroup;
+		await moved.openEditor(createInput('/content/moved1.txt'), { pinned: true });
+		await moved.openEditor(createInput('/content/moved2.txt'), { pinned: true });
+		const split = part.addGroup(moved, GroupDirection.RIGHT);
+		const announced: number[] = [];
+		disposables.add(part.onWillMoveGroupOut(group => announced.push(group.count)));
+
+		parts.moveGroup(split.id, moved.id, GroupDirection.LEFT);
+		parts.moveGroup(moved.id, other.activeGroup.id, GroupDirection.RIGHT);
+
+		assert.deepStrictEqual({ announced, left: moved.count, arrived: other.groups.reduce((count, group) => count + group.count, 0) }, { announced: [2], left: 0, arrived: 2 });
+	});
+
 	test('every group of a part created with state is announced, and the state is applied', async () => {
 		const parts = await createServices();
 		const first = parts.createEditorPart({ container: createContainer() });
@@ -417,6 +436,30 @@ suite('Content Part', () => {
 				movableListed: parts.parts.includes(movable as never),
 				pinnedListed: parts.parts.includes(pinned as never)
 			}, { vetoed: ['cannot move'], allowed: [], movableListed: false, pinnedListed: false });
+		});
+
+		test('does not veto unload for editors that close with the window, such as the chats of a chat window', async () => {
+			const parts = await createServices();
+			const { onBeforeUnload, onUnload, window } = createWindow();
+
+			const part = parts.createEditorPart({ container: createContainer() });
+			const chat = createInput('/content/chat.txt');
+			chat.canMove = () => 'chat cannot move';
+			const pinned = createInput('/content/pinned.txt');
+			pinned.canMove = () => 'cannot move';
+			await part.activeGroup.openEditor(chat, { pinned: true });
+			await part.activeGroup.openEditor(pinned, { pinned: true });
+
+			disposables.add(bindEditorPartsToWindow(window, [part], parts, editor => editor === chat));
+
+			const vetoes: string[] = [];
+			const fire = () => onBeforeUnload.fire({ veto: (reason: string | true) => { if (typeof reason === 'string') { vetoes.push(reason); } } } as never);
+			fire();
+			pinned.canMove = () => true;
+			fire();
+			onUnload.fire();
+
+			assert.deepStrictEqual(vetoes, ['cannot move']);
 		});
 
 		test('a part whose editors cannot move back is still closed and released when its window unloads', async () => {

@@ -15,7 +15,7 @@ import { CancellationError, isCancellationError, onUnexpectedError } from '../..
 import { Event } from '../../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, observableSignal } from '../../../../../../base/common/observable.js';
+import { autorun, derived, observableSignal } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
@@ -33,7 +33,7 @@ import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../..
 import { AgentHostCustomTerminalToolEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { filterSessionConfigValues, getAvailableSessionApprovalValues, getEffectiveSessionApprovalValue, getSessionApprovalProperty, isChatConfigProperty, getSessionConfigPresentationKey, getSessionModeProperty, getSessionWorkspaceProperties, isHiddenSessionConfigProperty, isSessionConfigWritable, readSessionApprovalLevel, SessionApprovalLevel, validateChatPickerConfigWrite, writeSessionApprovalLevel } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { filterSessionConfigValues, getAvailableSessionApprovalValues, getEffectiveSessionApprovalValue, getSessionApprovalProperty, isChatConfigProperty, getSessionConfigPresentationKey, getSessionModeProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, SessionApprovalLevel, validateChatPickerConfigWrite, writeSessionApprovalLevel } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
@@ -49,9 +49,11 @@ import { IManagedSettingsService } from '../../../../../../platform/policy/commo
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { AgentSandboxEnabledSettingValue, AgentSandboxEnabledValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import type { IChatWidget } from '../../chat.js';
 import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../common/constants.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
@@ -193,6 +195,7 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 			label: sandboxToggle.label,
 			group: { title: '', icon: Codicon.shield },
 			standaloneToggle: sandboxToggle,
+			hover: sandboxToggle.title ? { content: sandboxToggle.title } : undefined,
 			item: { value: '__sandboxToggle', label: sandboxToggle.label, checked: false },
 		});
 	}
@@ -275,7 +278,7 @@ export function getConfigPickerTriggerHover(property: string, schema: SessionCon
 		hover = localize('agentHostChatInputPicker.approvalsLevelHoverReadOnly', "{0} Read-only.", hover);
 	}
 	if (sandboxed) {
-		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Terminal commands are sandboxed.", hover);
+		hover = localize('agentHostChatInputPicker.approvalsLevelHoverSandboxed', "{0} Sandbox is on.", hover);
 	}
 	return hover;
 }
@@ -344,73 +347,6 @@ function renderPickerTrigger(slot: HTMLElement, disabled: boolean, disposables: 
 }
 
 /**
- * The set of well-known session-config property names that are either handled
- * by dedicated UI or intentionally hidden from the workbench chat-input chip
- * lane. The generic-fallback chip lane filters these out so unknown properties
- * advertised by an agent get their own chip.
- *
- * `Permissions` has no chip — it is surfaced through other UI — but is
- * included so the generic lane does not invent a chip for it.
- *
- * Host-owned worktree configuration also has no chip. Including those properties
- * here keeps the generic lane from surfacing them in the chat input. The same
- * applies to `ShellInitScripts`, which is generated rather than user-edited:
- * `readOnly` keeps it out of the session-settings file but does not by itself
- * suppress the generic chip.
- */
-export const WELL_KNOWN_PICKER_PROPERTIES: ReadonlySet<string> = new Set<string>([
-	SessionConfigKey.Mode,
-	SessionConfigKey.AutoApprove,
-	SessionConfigKey.Isolation,
-	SessionConfigKey.Branch,
-	'target',
-	'baseBranch',
-	'effectiveApprovalMode',
-	'availableApprovalModes',
-	'effectiveAutoTier',
-	SessionConfigKey.Permissions,
-	SessionConfigKey.WorktreeBranchPrefix,
-	SessionConfigKey.WorktreeIncludeFiles,
-	SessionConfigKey.WorktreeSymlinkFolders,
-	SessionConfigKey.PullRequestUrl,
-	SessionConfigKey.ShellInitScripts,
-	SessionConfigKey.SensitiveEditLocations,
-	SessionConfigKey.SandboxEnabled,
-	ClaudeSessionConfigKey.PermissionMode,
-	CodexSessionConfigKey.PermissionsPreset,
-	// TODO: Consolidate timeout configuration UI with other clients.
-	'inputRequestTimeout',
-]);
-
-/**
- * Whether the given `(property, schema)` pair is handled outside the
- * generic-fallback chip lane. This includes properties rendered by dedicated
- * chip widgets and properties intentionally hidden from workbench chat.
- *
- * For most well-known keys this is purely a property-name check. AutoApprove is
- * special: only well-known schema shapes are claimed by the dedicated picker;
- * non-conforming schemas (e.g. Claude's approval mode) fall through to the
- * generic lane.
- */
-export function isClaimedByDedicatedPicker(property: string, schema: SessionConfigPropertySchema, configSchema: SessionConfigSchema = { type: 'object', properties: { [property]: schema } }): boolean {
-	if (property === SessionConfigKey.AutoApprove || property === 'approvalMode') {
-		return (property === 'approvalMode' && Object.hasOwn(configSchema.properties, SessionConfigKey.AutoApprove))
-			|| getSessionApprovalProperty(configSchema)?.key === property;
-	}
-	if (property === SessionConfigKey.Mode) {
-		return !!getSessionModeProperty(configSchema);
-	}
-	return WELL_KNOWN_PICKER_PROPERTIES.has(property);
-}
-
-export function isGenericConfigPickerProperty(property: string, schema: SessionConfigPropertySchema, isStartedSession: boolean, configSchema?: SessionConfigSchema): boolean {
-	return !isHiddenSessionConfigProperty(property)
-		&& !isClaimedByDedicatedPicker(property, schema, configSchema)
-		&& (!isStartedSession || schema.sessionMutable === true)
-		&& (schema.type === 'boolean' || (schema.type === 'string' && (!!schema.enumDynamic || !!schema.enum?.length)));
-}
-
-/**
  * Resolves which config value a chat-input chip should display, given the
  * server's session-state value and the workbench overlay value.
  *
@@ -441,14 +377,20 @@ export class AgentHostChatInputPicker extends Disposable {
 	private _container: HTMLElement | undefined;
 	private _trigger: HTMLElement | undefined;
 	private _pickerVisible = false;
-	private _generic = false;
 	private _initialResolved: { readonly sessionResource: URI; readonly result: ResolveSessionConfigResult } | undefined;
-	private readonly _initialConfig = this._register(new AgentHostInitialSessionConfig(error => this._logService.warn('[AgentHostChatInputPicker] Failed to resolve initial session configuration', error)));
+	private readonly _initialConfig: AgentHostInitialSessionConfig;
 	private readonly _renderDisposables = this._register(new DisposableStore());
 	private readonly _splitTrigger = this._register(new MutableDisposable<IModePickerTrigger>());
 	private readonly _pickerDisposables = this._register(new DisposableStore());
 	private readonly _draftListeners = this._register(new DisposableStore());
 	private readonly _sandboxConfigChanged = observableSignal(this);
+	readonly sandboxToggleChecked = derived(this, reader => {
+		this._sandboxConfigChanged.read(reader);
+		this._agentHostEnablementService.managedSandboxEnforced.read(reader);
+		this._agentHostEnablementService.managedSandboxAllowsBypass.read(reader);
+		const permissions = this._readContext();
+		return !!permissions && this._canEdit(permissions) && !!getSessionApprovalProperty(permissions.configSchema) && this._getSandboxStandaloneToggle()?.checked === true;
+	});
 	private readonly _filterDelayer = this._register(new Delayer<readonly IActionListItem<IConfigPickerItem>[]>(200));
 	private readonly _subRef = this._register(new MutableDisposable<IDisposable & IConfigPickerTarget & {
 		readonly sub: IAgentSubscription<SessionState>;
@@ -481,9 +423,12 @@ export class AgentHostChatInputPicker extends Disposable {
 		@IContextViewService private readonly _contextViewService: IContextViewService,
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
+		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
+		this._initialConfig = this._register(new AgentHostInitialSessionConfig(error => this._logService.warn('[AgentHostChatInputPicker] Failed to resolve initial session configuration', error), workspaceTrustManagementService));
+		this._register(this._initialConfig.onDidInvalidate(() => this._invalidateInitialResolve()));
 		this._register(toDisposable(() => {
 			this._container = undefined;
 			this._trigger = undefined;
@@ -570,12 +515,19 @@ export class AgentHostChatInputPicker extends Disposable {
 		this._register(toDisposable(() => this._hidePicker()));
 	}
 
-	render(container: HTMLElement, generic = false): void {
-		this._generic = generic;
+	render(container: HTMLElement): void {
 		this._container = container;
 		container.classList.add('agent-host-chat-input-picker-host');
 		container.classList.add(`agent-host-chat-input-picker-host-${this._property}`);
 		this._renderChip();
+	}
+
+	unrender(): void {
+		this._hidePicker();
+		this._container = undefined;
+		this._trigger = undefined;
+		this._splitTrigger.clear();
+		this._renderDisposables.clear();
 	}
 
 	show(anchor: HTMLElement): void {
@@ -681,14 +633,28 @@ export class AgentHostChatInputPicker extends Disposable {
 		}
 
 		const localBackend = toAgentHostBackendSessionUri(sessionResource, this._connectionsService);
+		if (resolution.connection.rootState) {
+			this._draftListeners.add(resolution.connection.rootState.onDidChange(() => {
+				this._refreshTrigger();
+				this._sandboxConfigChanged.trigger(undefined);
+			}));
+		}
 		if (localBackend && localProvider && isUntitledChatSession(sessionResource) && !provisionalBackend) {
 			this._subRef.clear();
+			this._draftListeners.add(this._newSessionFolderService.onDidChangeFolder(resource => {
+				if (isEqual(resource, sessionResource)) {
+					this._invalidateInitialResolve();
+				}
+			}));
+			this._draftListeners.add(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._invalidateInitialResolve()));
 			const prepared = this._provisional.getResolvedConfig(sessionResource) ?? this._provisional.getPreparedSessionConfig(sessionResource);
 			if (prepared) {
 				this._initialResolved = { sessionResource, result: prepared };
-			} else if (!this._initialResolved || this._initialResolved.sessionResource.toString() !== sessionResource.toString()) {
-				this._initialResolved = undefined;
+			} else {
 				void this._refreshInitialResolved(sessionResource, localProvider, resolution);
+				if (this._initialResolved?.result !== this._initialConfig.value) {
+					this._initialResolved = undefined;
+				}
 			}
 			// Eagerly create a provisional backend session so even users
 			// who never touch a chip still get their picker defaults
@@ -742,7 +708,6 @@ export class AgentHostChatInputPicker extends Disposable {
 					const chatSubscription = store.add(resolution.connection.getSubscription(StateComponents.Chat, URI.parse(member), 'AgentHostChatInputPicker.chat'));
 					store.add(chatSubscription.object.onDidChange(() => {
 						this._renderChip();
-						this._sandboxConfigChanged.trigger(undefined);
 					}));
 					subscriptions.set(member, chatSubscription.object);
 				}
@@ -760,7 +725,6 @@ export class AgentHostChatInputPicker extends Disposable {
 				this._hidePicker();
 			}
 			this._renderChip();
-			this._sandboxConfigChanged.trigger(undefined);
 		});
 		const creationListener = retrySessionConfigSubscriptionOnCreation(resolution.connection, resolution.backendSession, sub, () => this._reattach());
 		this._subRef.value = {
@@ -772,6 +736,15 @@ export class AgentHostChatInputPicker extends Disposable {
 			dispose: () => { creationListener.dispose(); listener.dispose(); chatRef.dispose(); ref.dispose(); },
 		};
 		this._renderChip();
+	}
+
+	private _invalidateInitialResolve(): void {
+		const sessionResource = this._widget.viewModel?.sessionResource;
+		if (sessionResource && isUntitledChatSession(sessionResource) && getLocalAgentHostSessionProvider(sessionResource)) {
+			this._initialResolved = undefined;
+			this._cancelInitialResolve();
+			this._reattach();
+		}
 	}
 
 	private _cancelInitialResolve(): void {
@@ -787,6 +760,7 @@ export class AgentHostChatInputPicker extends Disposable {
 	}
 
 	private _renderChip(): void {
+		this._sandboxConfigChanged.trigger(undefined);
 		if (!this._container || this._renderDisposables.isDisposed) {
 			return;
 		}
@@ -818,8 +792,8 @@ export class AgentHostChatInputPicker extends Disposable {
 		// shape (default/autoApprove/autopilot). When an agent advertises a
 		// custom AutoApprove schema (e.g. Claude's approval modes), let the
 		// generic-fallback chip lane render it instead.
-		if (!this._generic && ((this._property === SessionConfigKey.AutoApprove && !getSessionApprovalProperty(ctx.configSchema))
-			|| (this._property === SessionConfigKey.Mode && !getSessionModeProperty(ctx.configSchema)))) {
+		if ((this._property === SessionConfigKey.AutoApprove && !getSessionApprovalProperty(ctx.configSchema))
+			|| (this._property === SessionConfigKey.Mode && !getSessionModeProperty(ctx.configSchema))) {
 			this._container.style.display = 'none';
 			this._container.classList.add('agent-host-chat-input-picker-host-hidden');
 			return;
@@ -843,7 +817,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			return {
 				content: this._getModePickerPermissions()
 					? trigger.ariaLabel ?? ''
-					: current ? current.approvalHover ?? getConfigPickerTriggerHover(this._generic ? '' : this._property, current.schema, current.value, isReadOnly, this._isSandboxed()) : ''
+					: current ? current.approvalHover ?? getConfigPickerTriggerHover(this._property, current.schema, current.value, isReadOnly, this._isSandboxed()) : ''
 			};
 		}));
 		this._renderTrigger(trigger, ctx.schema, ctx.value, isReadOnly, this._isChatConfigResolving(ctx));
@@ -881,7 +855,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			trigger.removeAttribute('aria-busy');
 		}
 
-		const icon = getConfigIcon(this._generic ? '' : this._property, value);
+		const icon = getConfigIcon(this._property, value);
 		this._container?.classList.toggle('agent-host-chat-input-picker-has-icon', !!icon);
 		const label = getConfigPickerTriggerLabel(schema, value);
 		const permissions = this._getModePickerPermissions();
@@ -898,7 +872,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			dom.append(trigger, renderIcon(getCompactCodicon(icon))).ariaHidden = 'true';
 		}
 		// Mirror the sessions-side picker: elevated approval levels get themed colors.
-		if (!this._generic && this._property === SessionConfigKey.AutoApprove) {
+		if (this._property === SessionConfigKey.AutoApprove) {
 			trigger.classList.toggle('warning', value === 'autopilot' || value === 'assisted');
 			trigger.classList.toggle('info', value === 'autoApprove');
 		}
@@ -929,7 +903,7 @@ export class AgentHostChatInputPicker extends Disposable {
 	}
 
 	private _isSandboxed(): boolean {
-		return !this._generic && this._property === SessionConfigKey.AutoApprove && this._readContext()?.key === SessionConfigKey.AutoApprove
+		return this._property === SessionConfigKey.AutoApprove && this._readContext()?.key === SessionConfigKey.AutoApprove
 			&& this._isSandboxingEnabled();
 	}
 
@@ -1089,8 +1063,8 @@ export class AgentHostChatInputPicker extends Disposable {
 			const disabled = !available.some(value => readSessionApprovalLevel(approval, value) === item.value);
 			return { ...item, disabled, disabledByPolicy: disabled && useLocalPolicy && isApprovalLevelDisabledByKnownPolicy(item.value, this._configurationService, this._managedSettingsService) };
 		}) : items;
-		const actionItems = toActionItems(this._generic ? '' : property, choices, value, policyRestricted, this._generic ? undefined : this._getSandboxStandaloneToggle(property), undefined, getOrganizationDefaultApprovalLevel(this._configurationService));
-		const permissionsLearnMoreUrl = this._generic ? undefined : getPermissionsLearnMoreUrl(property);
+		const actionItems = toActionItems(property, choices, value, policyRestricted, this._getSandboxStandaloneToggle(property), undefined, getOrganizationDefaultApprovalLevel(this._configurationService));
+		const permissionsLearnMoreUrl = getPermissionsLearnMoreUrl(property);
 		if (permissionsLearnMoreUrl) {
 			const learnMoreLabel = localize('agentHostChatInputPicker.learnMorePermissions', "Learn more about permissions");
 			actionItems.push({
@@ -1174,11 +1148,11 @@ export class AgentHostChatInputPicker extends Disposable {
 						return [];
 					}
 					if (branches) {
-						return toActionItems(this._generic ? '' : this._property, filterBranchPickerItems(branches, query), refreshed.value, isAutoApprovePolicyRestricted(this._configurationService, refreshed.configSchema), this._getSandboxStandaloneToggle(), query);
+						return toActionItems(this._property, filterBranchPickerItems(branches, query), refreshed.value, isAutoApprovePolicyRestricted(this._configurationService, refreshed.configSchema), this._getSandboxStandaloneToggle(), query);
 					}
 					return this._filterDelayer.trigger(async () => {
 						const items = await this._getItems(refreshed.schema, query);
-						return toActionItems(this._generic ? '' : this._property, items, refreshed.value, isAutoApprovePolicyRestricted(this._configurationService, refreshed.configSchema), this._getSandboxStandaloneToggle());
+						return toActionItems(this._property, items, refreshed.value, isAutoApprovePolicyRestricted(this._configurationService, refreshed.configSchema), this._getSandboxStandaloneToggle());
 					});
 				}
 				: undefined,
@@ -1207,6 +1181,8 @@ export class AgentHostChatInputPicker extends Disposable {
 				...getModePermissionsPickerAccessibilityProvider<IConfigPickerItem | IAction>(!!permissions),
 			},
 			withChatInputPickerMotion({
+				title: ctx.schema.title,
+				description: permissions ? undefined : ctx.schema.description,
 				...getConfigPickerListOptions(this._property),
 				...(permissions ? getModePermissionsPickerOptions(openPermissions, initialFocusItemId) : {}),
 				...(showFilter
@@ -1240,7 +1216,7 @@ export class AgentHostChatInputPicker extends Disposable {
 				}
 				previousToggle = standaloneToggle;
 				this._actionWidgetService.updateItems(actionItems.map(item => item.standaloneToggle
-					? { ...item, standaloneToggle }
+					? { ...item, standaloneToggle, hover: standaloneToggle?.title ? { content: standaloneToggle.title } : undefined }
 					: item));
 			}));
 		}
@@ -1279,19 +1255,21 @@ export class AgentHostChatInputPicker extends Disposable {
 		const context = this._readContext(SessionConfigKey.SandboxEnabled);
 		const value = context?.value;
 		const settingId = this._getSandboxSettingId();
+		const root = context?.connection?.rootState?.value;
 		const state = this._subRef.value?.sub.value;
 		const policy = readSessionSandboxPolicy(state instanceof Error ? undefined : state);
 		const chatSandbox = state && !(state instanceof Error) ? readAgentHostChatSandboxState(state, this._subRef.value?.getChat()?.resource) : undefined;
 		const confirmedEnabled = chatSandbox?.enabled;
 		const useLocalPolicy = !policy && !isWeb && !this._environmentService.remoteAuthority
 			&& context?.connection === this._agentHostService;
+		const hostDefaultEnabled = isChatDefaultSandboxEnabled(root instanceof Error ? undefined : root?.config, context?.values);
 		return {
 			provider: context?.provider,
 			sessionEnabled: value === AgentSandboxEnabledValue.On ? true : value === AgentSandboxEnabledValue.Off ? false : confirmedEnabled,
 			confirmedEnabled,
 			applyFailed: chatSandbox?.error !== undefined,
 			rejectedSelection: chatSandbox?.rejectedSelection === true,
-			globalEnabled: settingId !== undefined && isAgentSandboxEnabledValue(this._configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId)),
+			globalEnabled: hostDefaultEnabled ?? (settingId !== undefined && isAgentSandboxEnabledValue(this._configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId))),
 			managedEnabled: policy ? policy.enabled && !policy.failClosed : useLocalPolicy && this._agentHostEnablementService.managedSandboxEnforced.get(),
 			allowsBypass: policy ? policy.allowBypass === true : useLocalPolicy && this._agentHostEnablementService.managedSandboxAllowsBypass.get(),
 		};
@@ -1301,7 +1279,7 @@ export class AgentHostChatInputPicker extends Disposable {
 		const settingId = this._getSandboxSettingId();
 		const context = this._readContext(SessionConfigKey.SandboxEnabled);
 		const sessionResource = this._widget.viewModel?.sessionResource;
-		if (this._generic || property !== SessionConfigKey.AutoApprove || !settingId || !context || !sessionResource) {
+		if (property !== SessionConfigKey.AutoApprove || !settingId || !context || !sessionResource) {
 			return undefined;
 		}
 		return createAgentHostSandboxToggle(() => this._readSandboxToggleState(), checked => {
@@ -1394,7 +1372,7 @@ export class AgentHostChatInputPicker extends Disposable {
 	/** Confirms an elevated approval selection before writing through its host binding. */
 	private async _confirmAndSetValue(context: IConfigPickerContext, item: IConfigPickerItem, property = this._property): Promise<void> {
 		const value = item.value;
-		if (property === SessionConfigKey.AutoApprove && !this._generic) {
+		if (property === SessionConfigKey.AutoApprove) {
 			const levelToConfirm = isChatPermissionLevel(value)
 				? value
 				: (value !== ChatPermissionLevel.Default ? ChatPermissionLevel.AutoApprove : undefined);
@@ -1436,11 +1414,10 @@ export class AgentHostChatInputPicker extends Disposable {
 			: value;
 		const normalizedValue = ctx.schema.type === 'boolean'
 			? value === 'true'
-			: this._generic ? value
-				: approval ? writeSessionApprovalLevel(approval, approvalValue)
-					: normalizeSessionConfigValue(ctx.key, value, isAutoApprovePolicyRestricted(this._configurationService, ctx.configSchema));
+			: approval ? writeSessionApprovalLevel(approval, approvalValue)
+				: normalizeSessionConfigValue(ctx.key, value, isAutoApprovePolicyRestricted(this._configurationService, ctx.configSchema));
 		validateChatPickerConfigWrite(ctx.configSchema, ctx.values, ctx.key, normalizedValue, isUntitledChatSession(sessionResource));
-		if (property === SessionConfigKey.AutoApprove && !this._generic && isChatPermissionLevel(value)) {
+		if (property === SessionConfigKey.AutoApprove && isChatPermissionLevel(value)) {
 			await disableGlobalAutoApproveForPermissionSelection(this._configurationService, value);
 		}
 		if (!ctx.connection) {
@@ -1498,9 +1475,9 @@ export class AgentHostChatInputPicker extends Disposable {
 }
 
 export class AgentHostChatInputPickerActionViewItem extends BaseActionViewItem {
-	constructor(action: IAction, private readonly _picker: AgentHostChatInputPicker, onDidDispose?: () => void) {
+	constructor(action: IAction, private readonly _picker: AgentHostChatInputPicker, onDidDispose?: () => void, retainPicker = false) {
 		super(undefined, action);
-		this._register(this._picker);
+		this._register(retainPicker ? toDisposable(() => this._picker.unrender()) : this._picker);
 		if (onDidDispose) {
 			this._register(toDisposable(onDidDispose));
 		}

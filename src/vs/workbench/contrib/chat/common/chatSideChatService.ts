@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
-import { derived, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { derivedOpts, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IChatRequestVariableEntry } from './attachments/chatVariableEntries.js';
@@ -39,6 +39,8 @@ export interface IChatSideChatRequestOptions {
 	readonly token?: CancellationToken;
 	/** Branch from this source request instead of the latest request. */
 	readonly sourceTurnId?: string;
+	/** Defaults to true. Set to false to exclude source history and active-turn context while retaining side-chat provenance. */
+	readonly includeSourceContext?: boolean;
 }
 
 /** Supplies window-specific side chat creation and origin navigation. */
@@ -50,8 +52,8 @@ export interface IChatSideChatProvider {
 	canAskInSideChat(sessionResource: URI): boolean;
 
 	/**
-	 * Branches a side chat from the chosen or latest turn, reveals it, and
-	 * sends `query` on it. Rejects if the side chat could not be created.
+	 * Creates and reveals a side chat, inheriting source context unless disabled in `options`, and sends `query`.
+	 * Rejects if the side chat could not be created.
 	 */
 	askInSideChat(sessionResource: URI, query: string, selection?: IChatSideChatSelection, options?: IChatSideChatRequestOptions): Promise<void>;
 
@@ -122,7 +124,14 @@ export class ChatSideChatService extends Disposable implements IChatSideChatServ
 	observeSideChatOrigin(sessionResource: URI): IObservable<IChatSideChatOrigin | undefined> {
 		let origin = this._sideChatOrigins.get(sessionResource);
 		if (!origin) {
-			origin = derived(this, reader => {
+			origin = derivedOpts({
+				owner: this,
+				onLastObserverRemoved: () => {
+					if (this._sideChatOrigins.get(sessionResource) === origin) {
+						this._sideChatOrigins.delete(sessionResource);
+					}
+				},
+			}, reader => {
 				for (const provider of this._providers.read(reader)) {
 					const providerOrigin = provider.observeSideChatOrigin(sessionResource).read(reader);
 					if (providerOrigin !== undefined) {

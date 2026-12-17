@@ -112,6 +112,7 @@
   },
   "devDependencies": {
     "@types/markdown-it": "^0.0.0",
+    "@types/node": "24.x",
     "@types/vscode-notebook-renderer": "^1.60.0"
   },
   "repository": {
@@ -119,6 +120,7 @@
     "url": "https://github.com/microsoft/vscode.git"
   },
   "dependencies": {
-    "@vscode/markdown-it-katex": "^1.1.2"
+    "@vscode/markdown-it-katex": "^1.1.2",
+    "katex": "^0.16.47"
   }
 }

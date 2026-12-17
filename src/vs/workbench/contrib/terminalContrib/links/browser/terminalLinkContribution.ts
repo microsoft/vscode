@@ -36,7 +36,9 @@ export class TerminalLinkContribution extends DisposableStore implements ITermin
 	}
 
 	xtermReady(xterm: IXtermTerminal & { raw: RawXtermTerminal }): void {
-		const linkManager = this._linkManager = this.add(this._instantiationService.createInstance(TerminalLinkManager, xterm.raw, this._ctx.processManager, this._ctx.instance.capabilities, this._linkResolver));
+		const instance = this._ctx.instance;
+		const shellLaunchConfig = isDetachedTerminalInstance(instance) ? undefined : instance.shellLaunchConfig;
+		const linkManager = this._linkManager = this.add(this._instantiationService.createInstance(TerminalLinkManager, xterm.raw, this._ctx.processManager, instance.capabilities, this._linkResolver, shellLaunchConfig));
 
 		if (isTerminalProcessManager(this._ctx.processManager)) {
 			const disposable = linkManager.add(Event.once(this._ctx.processManager.onProcessReady)(() => {
@@ -47,7 +49,6 @@ export class TerminalLinkContribution extends DisposableStore implements ITermin
 			linkManager.setWidgetManager(this._ctx.widgetManager);
 		}
 
-		const instance = this._ctx.instance;
 		if (!isDetachedTerminalInstance(instance)) {
 			for (const linkProvider of this._terminalLinkProviderService.linkProviders) {
 				linkManager.externalProvideLinksCb = linkProvider.provideLinks.bind(linkProvider, instance);

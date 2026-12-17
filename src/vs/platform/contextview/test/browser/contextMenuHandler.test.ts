@@ -10,10 +10,12 @@ import { Action, Separator } from '../../../../base/common/actions.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { MenuItemAction } from '../../../actions/common/actions.js';
+import { NullCommandService } from '../../../commands/test/common/nullCommandService.js';
 import { ContextMenuHandler } from '../../browser/contextMenuHandler.js';
 import { IContextViewDelegate, IContextViewService } from '../../browser/contextView.js';
 import { ContextViewDOMPosition } from '../../../../base/browser/ui/contextview/contextview.js';
-import { MockKeybindingService } from '../../../keybinding/test/common/mockKeybindingService.js';
+import { MockContextKeyService, MockKeybindingService } from '../../../keybinding/test/common/mockKeybindingService.js';
 import { TestNotificationService } from '../../../notification/test/common/testNotificationService.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 
@@ -32,6 +34,43 @@ suite('ContextMenuHandler', () => {
 		store.add(toDisposable(() => element.remove()));
 		return element;
 	}
+
+	test('uses menu selection colors instead of list hover colors (#300372)', () => {
+		const container = appendFixed($('div'));
+		container.style.setProperty('--vscode-menu-foreground', '#dddddd');
+		container.style.setProperty('--vscode-menu-selectionForeground', '#ffffff');
+		container.style.setProperty('--vscode-menu-selectionBackground', '#264f78');
+		container.style.setProperty('--vscode-list-hoverForeground', '#000000');
+		container.style.setProperty('--vscode-list-hoverBackground', '#cccccc');
+
+		const contextViewService = upcastPartial<IContextViewService>({
+			showContextView: delegate => {
+				store.add(delegate.render(container));
+				delegate.focus?.();
+				return { close: () => delegate.onHide?.() };
+			},
+		});
+		const handler = new ContextMenuHandler(contextViewService, NullTelemetryService, new TestNotificationService(), new MockKeybindingService());
+		handler.showContextMenu({
+			getAnchor: () => container,
+			getActions: () => [store.add(new Action('first', 'First'))],
+			autoSelectItem: true,
+		});
+
+		const selectedItem = getActiveElement();
+		assert.ok(selectedItem && selectedItem.matches('.action-menu-item'));
+		const selectionColors = () => {
+			const { color, backgroundColor } = mainWindow.getComputedStyle(selectedItem);
+			return { color, backgroundColor };
+		};
+
+		const customized = selectionColors();
+		container.style.removeProperty('--vscode-menu-selectionForeground');
+		assert.deepStrictEqual({ customized, withoutSelectionForeground: selectionColors() }, {
+			customized: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(38, 79, 120)' },
+			withoutSelectionForeground: { color: 'rgb(221, 221, 221)', backgroundColor: 'rgb(38, 79, 120)' },
+		});
+	});
 
 	for (const [selection, expected] of [
 		[undefined, undefined],
@@ -132,5 +171,32 @@ suite('ContextMenuHandler', () => {
 			}
 		});
 
+	});
+
+	test('shows the group titles of menu actions as headers and still selects the requested action', () => {
+		const container = appendFixed($('div'));
+		const contextViewService = upcastPartial<IContextViewService>({
+			showContextView: delegate => {
+				store.add(delegate.render(container));
+				delegate.focus?.();
+				return { close: () => delegate.onHide?.() };
+			},
+		});
+		const handler = new ContextMenuHandler(contextViewService, NullTelemetryService, new TestNotificationService(), new MockKeybindingService());
+		const action = (id: string, title: string, groupTitle: string) => new MenuItemAction({ id, title }, undefined, { groupTitle }, undefined, undefined, new MockContextKeyService(), NullCommandService);
+		const actions = [action('first', 'First', 'Recent'), new Separator(), action('second', 'Second', 'Discover More')];
+		handler.showContextMenu({
+			getAnchor: () => container,
+			getActions: () => actions,
+			autoSelectItem: 2,
+		});
+
+		assert.deepStrictEqual({
+			rows: Array.from(container.querySelectorAll('.actions-container > .action-item'), row => row.querySelector('.menu-header-title')?.textContent ?? row.querySelector('.action-label')?.textContent),
+			focused: getActiveElement()?.closest('.action-item')?.textContent,
+		}, {
+			rows: ['Recent', 'First', 'Discover More', 'Second'],
+			focused: 'Second',
+		});
 	});
 });

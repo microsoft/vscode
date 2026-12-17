@@ -3,9 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import assert from 'assert';
 import { IAction } from '../../../../../base/common/actions.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Event } from '../../../../../base/common/event.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -22,21 +25,20 @@ import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/ser
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IVisibleEditorPane } from '../../../../../workbench/common/editor.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { Menus } from '../../../../browser/menus.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { ISessionChangeset, ISessionChangesetOperation, SessionChangesetOperationScope } from '../../../../services/sessions/common/session.js';
-import { IActiveSession } from '../../../../services/sessions/common/sessionsManagement.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionChangeset, ISessionChangesetOperation, SessionChangesetOperationScope } from '../../../../../workbench/services/sessions/common/session.js';
 import { createTestActiveSession } from '../../../../test/browser/sessionViewTestUtils.js';
-import { ChangesHeaderChangesetOperationsActionContribution } from '../../../changes/browser/changesActions.js';
-import { bindSessionActionContextKeys } from '../../../changes/browser/sessionActionContextKeys.js';
-import '../../../changes/browser/changesetReviewActions.js';
-import { ChangesetReviewSupportContext } from '../../../changes/browser/changesViewService.js';
-import { CHANGESET_REVIEW_ACTION_ID, SessionChangesEditor, SessionChangesUIElementFactory } from '../../../changes/browser/sessionChangesEditor.js';
-import { IGitHubService } from '../../../github/browser/githubService.js';
-import { GitHubPullRequestCIModel } from '../../../github/browser/models/githubPullRequestCIModel.js';
-import { ActiveSessionState, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../changes/common/changesViewService.js';
-import { bindSessionScopeContextKeys } from '../../../changes/browser/sessionActionsHost.js';
+import { ChangesHeaderChangesetOperationsActionContribution } from '../../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
+import { bindSessionActionContextKeys } from '../../../../../workbench/contrib/sessionChanges/browser/sessionActionContextKeys.js';
+import { ChangesetReviewSupportContext } from '../../../../../workbench/contrib/sessionChanges/browser/changesViewService.js';
+import { CHANGESET_REVIEW_ACTION_ID, SessionChangesEditor, SessionChangesUIElementFactory } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditor.js';
+import { IGitHubService, IGitHubSessionPullRequestObservables } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
+import { ActiveSessionState, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
+import { bindSessionScopeContextKeys } from '../../../../../workbench/contrib/sessionChanges/browser/sessionActionsHost.js';
+import { ITestSessionsService, ITestSessionWithChat, stubSessionHostsFromSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 suite('Chat window changeset actions', () => {
 
@@ -46,8 +48,8 @@ suite('Chat window changeset actions', () => {
 		const invoked: string[] = [];
 		const main = createTestActiveSession('main');
 		const chat = createTestActiveSession('chat');
-		const file = (session: IActiveSession) => URI.file(`/${session.sessionId}/a.txt`);
-		const changesOf = (session: IActiveSession, review: boolean): IChangesSessionObservables => {
+		const file = (session: ITestSessionWithChat) => URI.file(`/${session.sessionId}/a.txt`);
+		const changesOf = (session: ITestSessionWithChat, review: boolean): IChangesSessionObservables => {
 			const operations: ISessionChangesetOperation[] = [
 				upcastPartial<ISessionChangesetOperation>({ id: 'commit', label: 'Commit', scopes: [SessionChangesetOperationScope.Changeset] }),
 				upcastPartial<ISessionChangesetOperation>({ id: 'discard', label: 'Discard Changes', scopes: [SessionChangesetOperationScope.Resource] }),
@@ -61,6 +63,9 @@ suite('Chat window changeset actions', () => {
 			return upcastPartial<IChangesSessionObservables>({
 				changesetObs: constObservable(changeset),
 				changesetOperationsObs: constObservable(operations),
+				operationsChangesetObs: constObservable(changeset),
+				repositoryObs: constObservable(undefined),
+				repositoriesObs: constObservable([]),
 				changesObs: constObservable([{ modifiedUri: file(session), originalUri: undefined, insertions: 1, deletions: 0 }]),
 				changesetsLoadingObs: constObservable(false),
 				loadingObs: constObservable(false),
@@ -72,32 +77,39 @@ suite('Chat window changeset actions', () => {
 		const chatChanges = changesOf(chat, true);
 
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		// Created on first use, from the session providers stubbed by then
+		instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
 		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
 			executeCommand: async <R>(id: string, ...args: unknown[]) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor, ...args)) as R,
 		}));
 		instantiationService.stub(IGitHubService, upcastPartial<IGitHubService>({
+			keepSessionPullRequestCurrent: () => Disposable.None,
 			getSessionPullRequest: () => upcastPartial<ReturnType<IGitHubService['getSessionPullRequest']>>({
 				pullRequestCIObs: constObservable(upcastPartial<GitHubPullRequestCIModel>({ checks: constObservable([]), requiredChecks: constObservable(undefined), fixRequested: observableValue('fixRequested', false) })),
 			}),
 		}));
-		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ getProvider: () => undefined }));
+		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ onDidChangeProviders: Event.None, getProvider: () => undefined }));
 		instantiationService.stub(IActionViewItemService, upcastPartial<IActionViewItemService>({ register: () => Disposable.None }));
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditorPane: undefined }));
-		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({ mainWindowActiveSession: constObservable(main), activeSession: constObservable(main) }));
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({ mainWindowActiveSession: constObservable(main), activeSession: constObservable(main) }));
+		stubSessionHostsFromSessionsService(instantiationService);
 		instantiationService.stub(IChangesViewService, upcastPartial<IChangesViewService>({
 			activeSessionChangesetObs: mainChanges.changesetObs,
 			activeSessionChangesetOperationsObs: mainChanges.changesetOperationsObs,
 			activeSessionChangesObs: mainChanges.changesObs,
 			getSessionChanges: sessionObs => sessionObs.get() === chat ? chatChanges : mainChanges,
-			setChangesetFilesReviewState: (_resources: readonly URI[], _reviewed: boolean, session?: IActiveSession) => { invoked.push(`${session?.sessionId}:review`); },
+			setChangesetFilesReviewState: (_resources: readonly URI[], _reviewed: boolean, session?: ITestSessionWithChat) => { invoked.push(`${session?.sessionId}:review`); },
 		}));
 
 		// The context of the chat window, scoped to the global one as a window's is; its main part's groups scope theirs to it.
 		const windowContextKeyService = disposables.add(contextKeyService.createScoped(document.createElement('div')));
 		// The Changes editor of each window: in the chat window's main part in group 1, in the main window in group 2.
-		const scopes = { chat: { session: constObservable(chat), changes: chatChanges }, main: { session: constObservable(main), changes: mainChanges } } satisfies Record<string, IChangesSessionScope>;
+		const scopes = {
+			chat: { session: constObservable(chat), chat: constObservable(chat.activeChat.get()), changes: chatChanges, isMainWindow: false },
+			main: { session: constObservable(main), chat: constObservable(main.activeChat.get()), changes: mainChanges, isMainWindow: true },
+		} satisfies Record<string, IChangesSessionScope>;
 		const editorOf = (scope: IChangesSessionScope) => Object.defineProperty(Object.create(SessionChangesEditor.prototype), 'changesScope', { value: scope }) as SessionChangesEditor;
 		const editors = new Map([[1, editorOf(scopes.chat)], [2, editorOf(scopes.main)]]);
 		instantiationService.stub(IEditorGroupsService, upcastPartial<IEditorGroupsService>({
@@ -110,6 +122,7 @@ suite('Chat window changeset actions', () => {
 		// The main window's session action keys, bound on the global context as the main window binds them.
 		disposables.add(bindSessionActionContextKeys(instantiationService, {
 			session: scopes.main.session,
+			chat: scopes.main.chat,
 			changes: mainChanges,
 			pullRequest: instantiationService.invokeFunction(accessor => accessor.get(IGitHubService)).getSessionPullRequest(scopes.main.session),
 		}, contextKeyService));
@@ -121,7 +134,7 @@ suite('Chat window changeset actions', () => {
 
 		// Shows the Changes editor in a window and invokes every action that changesets contribute to its title and to the
 		// toolbars of its files, with the arguments they get there.
-		const runIn = async (windowContextKeyService: IContextKeyService, groupId: number, session: IActiveSession) => {
+		const runIn = async (windowContextKeyService: IContextKeyService, groupId: number, session: ITestSessionWithChat) => {
 			const editor = editors.get(groupId)!;
 			const scope = editor.changesScope;
 			invoked.length = 0;
@@ -163,5 +176,46 @@ suite('Chat window changeset actions', () => {
 				invoked: ['main:commit', 'main:discard'],
 			},
 		});
+	});
+
+	test('the Changes of a chat window keep the pull request of the repository they select current while its session is not archived', () => {
+		const isArchived = observableValue('test.isArchived', false);
+		const session: ITestSessionWithChat = Object.assign(Object.create(createTestActiveSession('chat')), { isArchived });
+		const repositoryObs = constObservable(undefined);
+		const events: string[] = [];
+		const pullRequest = upcastPartial<IGitHubSessionPullRequestObservables>({ pullRequestCIObs: constObservable(undefined) });
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ onDidChangeProviders: Event.None, getProvider: () => undefined }));
+		instantiationService.stub(IGitHubService, upcastPartial<IGitHubService>({
+			getSessionPullRequest: (_sessionObs, selected) => {
+				events.push(selected === repositoryObs ? 'pull request of the selection' : 'pull request of the first folder');
+				return pullRequest;
+			},
+			keepSessionPullRequestCurrent: kept => {
+				events.push(kept === pullRequest ? 'kept current' : 'kept another current');
+				return toDisposable(() => events.push('no longer kept current'));
+			},
+		}));
+		const changes = upcastPartial<IChangesSessionObservables>({
+			changesetObs: constObservable(undefined),
+			changesetOperationsObs: constObservable([]),
+			operationsChangesetObs: constObservable(undefined),
+			repositoryObs,
+			repositoriesObs: constObservable([]),
+			changesObs: constObservable([]),
+			changesetsLoadingObs: constObservable(false),
+			loadingObs: constObservable(false),
+			stateObs: constObservable(upcastPartial<ActiveSessionState>({})),
+		});
+
+		const keys = bindSessionScopeContextKeys(instantiationService, { session: constObservable(session), chat: constObservable(session.activeChat.get()), changes, isMainWindow: false }, contextKeyService);
+		isArchived.set(true, undefined);
+		isArchived.set(false, undefined);
+		keys.dispose();
+
+		assert.deepStrictEqual(events, ['pull request of the selection', 'kept current', 'no longer kept current', 'kept current', 'no longer kept current']);
 	});
 });

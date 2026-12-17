@@ -224,7 +224,7 @@
 }
 
 .monaco-editor .findMatch {
-	animation-duration: 0;
+	animation-duration: 0s;
 	animation-name: inherit !important;
 	background-color: var(--vscode-editor-findMatchHighlightBackground);
 }
@@ -249,6 +249,13 @@
 	position: relative;
 	top: 1px;
 	left: 2px;
+}
+
+/* Use a whole-pixel correction for the right-biased arrow glyphs. */
+.monaco-editor:not(.hc-black) .find-widget .button.codicon-find-previous-match::before,
+.monaco-editor:not(.hc-black) .find-widget .button.codicon-find-next-match::before {
+	position: relative;
+	left: -1px;
 }
 
 /* Action bars */

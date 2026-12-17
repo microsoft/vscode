@@ -6,7 +6,7 @@
 import type { AgentTaskGetResponse, AgentTaskSessionEvent } from '@vscode/copilot-api';
 import * as vscode from 'vscode';
 import { ILogService } from '../../../platform/log/common/logService';
-import { CLI_TOOL_EVENT_HANDLERS } from '../copilotcli/common/copilotCLITools';
+import { CLI_TOOL_EVENT_HANDLERS } from '../common/copilotCLIToolInvocations';
 import {
 	createResponseEventRenderContext,
 	flushPendingAssistantMessage,
@@ -388,7 +388,7 @@ export class TaskTurnStreamer {
 
 	private async _fetchEvents(taskId: string): Promise<readonly AgentTaskSessionEvent[]> {
 		try {
-			return await this._backend.fetchTaskEvents(taskId);
+			return (await this._backend.fetchTaskEvents(taskId)).events;
 		} catch (e) {
 			this._logService.warn(`[TaskTurnStreamer] fetchTaskEvents failed for ${taskId}: ${e}`);
 			return [];

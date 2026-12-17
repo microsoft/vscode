@@ -21,13 +21,14 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ACCOUNTS_AVATAR_SETTING, IAuthenticationService } from '../../../../workbench/services/authentication/common/authentication.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
-import { ISessionFileChange } from '../../../services/sessions/common/session.js';
-import { IsNewChatSessionContext } from '../../../common/contextkeys.js';
+import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ISessionFileChange } from '../../../../workbench/services/sessions/common/session.js';
+import { IsNewChatSessionContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SideBarVisibleContext } from '../../../../workbench/common/contextkeys.js';
-import { Menus } from '../../menus.js';
+import { AgentsWindowMenus } from '../../agentsWindowMenus.js';
+import { CustomViewVisibleContext } from '../../../common/agentsWindowContextKeys.js';
 import { ChatEntitlement, ChatEntitlementService, IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { getAccountTitleBarState, getAccountProfileImageUrl, getAccountTitleBarBadgeKey, resolveAccountInfo } from '../../accountTitleBarState.js';
+import { getAccountTitleBarState, getAccountProfileImageUrl, getAccountTitleBarBadgeKey, resolveAccountInfo, showsGitHubCopilotDetails } from '../../accountTitleBarState.js';
 import { IChatDashboardService } from '../../chatDashboardService.js';
 import { MOBILE_OPEN_CHANGES_VIEW_COMMAND_ID } from './contributions/mobileChangesView.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -47,9 +48,9 @@ import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
  * (home/empty) screen is visible:
  *
  *  - **Welcome hidden** → shows the active session title (live, from
- *    {@link ISessionsService.activeSession}).
+ *    the session the main window's host shows).
  *  - **Welcome visible** → shows whatever is contributed to the
- *    {@link Menus.MobileTitleBarCenter} menu. On web, the host filter
+ *    {@link AgentsWindowMenus.MobileTitleBarCenter} menu. On web, the host filter
  *    contribution appends its host dropdown + connection button there.
  *
  * The switch is driven entirely by the menu: when the toolbar has no
@@ -66,6 +67,7 @@ export class MobileTitlebarPart extends Disposable {
 
 	readonly element: HTMLElement;
 
+	private readonly hamburgerButton: HTMLElement;
 	private readonly sessionTitleElement: HTMLElement;
 	private readonly actionsContainer: HTMLElement;
 	private readonly centerToolbar: MenuWorkbenchToolBar;
@@ -104,10 +106,13 @@ export class MobileTitlebarPart extends Disposable {
 	// latest set without re-deriving it on each tap.
 	private latestChanges: readonly ISessionFileChange[] = [];
 
+	/** The host of the window, the main window: phones have one. */
+	protected readonly mainWindowHost: ISessionHost;
+
 	constructor(
 		parent: HTMLElement,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@ISessionsService protected readonly sessionsService: ISessionsService,
+		@ISessionHostService sessionHostService: ISessionHostService,
 		@IContextKeyService protected readonly contextKeyService: IContextKeyService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
@@ -119,6 +124,7 @@ export class MobileTitlebarPart extends Disposable {
 		@IHoverService hoverService: IHoverService,
 	) {
 		super();
+		this.mainWindowHost = getMainWindowHost(sessionHostService);
 
 		this.element = document.createElement('div');
 		this.element.className = 'mobile-top-bar';
@@ -132,7 +138,7 @@ export class MobileTitlebarPart extends Disposable {
 		// Sidebar toggle button. Uses the same icon as the desktop/web
 		// agents-app sidebar toggle and reflects open/closed state via the
 		// SideBarVisibleContext key.
-		const hamburger = append(this.element, $('button.mobile-top-bar-button'));
+		const hamburger = this.hamburgerButton = append(this.element, $('button.mobile-top-bar-button'));
 		hamburger.setAttribute('aria-label', localize('mobileTopBar.openSessions', "Open sessions"));
 		const hamburgerIcon = append(hamburger, $('span'));
 		const closedIconClasses = ThemeIcon.asClassNameArray(Codicon.layoutSidebarLeftOff);
@@ -161,9 +167,8 @@ export class MobileTitlebarPart extends Disposable {
 
 		this.actionsContainer = append(center, $('div.mobile-top-bar-actions'));
 
-		// Right slot — laid out left-to-right in DOM order. The new-session
-		// (+) button is appended LAST so it always sits at the right edge,
-		// even when the changes pill is visible.
+		// Right slot — laid out left-to-right in DOM order: changes pill,
+		// new session (+), then the account indicator at the right edge.
 
 		// Changes pill — shown when in a chat that has produced changes.
 		// Tap → opens a file picker; selecting a file invokes the
@@ -177,15 +182,16 @@ export class MobileTitlebarPart extends Disposable {
 		const changesRemovedEl = append(changesPill, $('span.mobile-changes-pill-removed'));
 		this._register(addDisposableListener(changesPill, EventType.CLICK, () => this.showChangesPicker()));
 
-		// New session button (+) — shown when in a chat, hidden on welcome.
-		// Always rightmost when in a chat.
+		// New session button (+) — shown anywhere except the new session
+		// view itself, including custom views such as Automations.
 		const newSessionButton = append(this.element, $('button.mobile-top-bar-button.mobile-new-session-button'));
 		newSessionButton.setAttribute('aria-label', localize('mobileTopBar.newSessionAria', "New session"));
 		const newSessionIcon = append(newSessionButton, $('span'));
 		newSessionIcon.classList.add(...ThemeIcon.asClassNameArray(Codicon.plus));
 		this._register(addDisposableListener(newSessionButton, EventType.CLICK, () => this._onDidClickNewSession.fire()));
 
-		// Account indicator — shown on welcome/new session, hidden in a chat
+		// Account indicator — always visible and always rightmost, so the
+		// right edge never changes meaning between views.
 		this.accountButton = append(this.element, $('button.mobile-top-bar-button.mobile-account-indicator'));
 		this.accountButton.setAttribute('aria-label', localize('mobileTopBar.account', "Account"));
 		this.accountAvatarElement = append(this.accountButton, $('img.mobile-account-avatar', { alt: '', draggable: 'false' })) as HTMLImageElement;
@@ -247,13 +253,12 @@ export class MobileTitlebarPart extends Disposable {
 			}
 		};
 		this._register(autorun(reader => {
-			const session = this.sessionsService.activeSession.read(reader);
-			this.latestChanges = session?.activeChat.read(reader).changes.read(reader) ?? [];
+			this.latestChanges = this.mainWindowHost.chat.read(reader)?.changes.read(reader) ?? [];
 			renderChangesPill();
 		}));
 
 		// Mount the center toolbar (host filter widget on web welcome, etc.)
-		const toolbar = this._register(instantiationService.createInstance(MenuWorkbenchToolBar, this.actionsContainer, Menus.MobileTitleBarCenter, {
+		const toolbar = this._register(instantiationService.createInstance(MenuWorkbenchToolBar, this.actionsContainer, AgentsWindowMenus.MobileTitleBarCenter, {
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			telemetrySource: 'mobileTitlebar.center',
 			toolbarOptions: { primaryGroup: () => true },
@@ -265,15 +270,14 @@ export class MobileTitlebarPart extends Disposable {
 		// show. The latter is important because on desktop/electron or
 		// when no agent hosts are configured the toolbar can be empty —
 		// in that case we keep the title visible.
-		const newChatKeySet = new Set([IsNewChatSessionContext.key]);
+		const newChatKeySet = new Set([IsNewChatSessionContext.key, CustomViewVisibleContext.key]);
 		const updateCenterMode = () => {
-			const isNewChat = !!IsNewChatSessionContext.getValue(contextKeyService);
+			// A custom view covers the new session view, so it counts as being elsewhere.
+			const isNewChat = !!IsNewChatSessionContext.getValue(contextKeyService) && !CustomViewVisibleContext.getValue(contextKeyService);
 			const hasActions = toolbar.getItemsLength() > 0;
 			this.element.classList.toggle('show-actions', isNewChat && hasActions);
 
-			// Right slot: swap between [+] (in-chat) and [account] (welcome)
 			newSessionButton.style.display = isNewChat ? 'none' : '';
-			this.accountButton.style.display = isNewChat ? '' : 'none';
 
 			// Changes pill follows the in-chat state — hidden on welcome.
 			isNewChatRef.value = isNewChat;
@@ -294,6 +298,8 @@ export class MobileTitlebarPart extends Disposable {
 	focus(): void {
 		if (this.element.classList.contains('show-actions')) {
 			this.centerToolbar.focus();
+		} else if (this.sessionTitleElement.style.visibility === 'hidden') {
+			this.hamburgerButton.focus();
 		} else {
 			this.sessionTitleElement.focus();
 		}
@@ -303,14 +309,16 @@ export class MobileTitlebarPart extends Disposable {
 	 * Explicitly set the title shown in the center slot. Called only when
 	 * overriding the live session title (tests, placeholders). The live
 	 * subscription will overwrite this on the next session change.
+	 * An `undefined` title hides the center title, keeping its space.
 	 */
-	setTitle(title: string): void {
-		this.sessionTitleElement.textContent = title;
+	setTitle(title: string | undefined): void {
+		this.sessionTitleElement.style.visibility = title === undefined ? 'hidden' : '';
+		this.sessionTitleElement.textContent = title ?? '';
 	}
 
 	protected registerTitleListener(): void {
 		this._register(autorun(reader => {
-			const session = this.sessionsService.activeSession.read(reader);
+			const session = this.mainWindowHost.session.read(reader);
 			const title = session?.title.read(reader);
 			this.sessionTitleElement.textContent = title || localize('mobileTopBar.newSession', "New Session");
 		}));
@@ -512,6 +520,7 @@ export class MobileTitlebarPart extends Disposable {
 		const entitlement = this.chatEntitlementService.entitlement;
 		const showDashboard = !this.chatEntitlementService.sentiment.hidden
 			&& !!this.accountName
+			&& showsGitHubCopilotDetails(this.defaultAccountService.currentDefaultAccount)
 			&& entitlement !== ChatEntitlement.Unknown
 			&& entitlement !== ChatEntitlement.Available;
 		if (showDashboard) {
@@ -569,7 +578,7 @@ export class MobileTitlebarPart extends Disposable {
 	}
 
 	private getSheetActions(): IAction[] {
-		const menu = this.menuService.createMenu(Menus.AccountMenu, this.contextKeyService);
+		const menu = this.menuService.createMenu(AgentsWindowMenus.AccountMenu, this.contextKeyService);
 		const rawActions: IAction[] = [];
 		fillInActionBarActions(menu.getActions(), rawActions);
 		menu.dispose();
