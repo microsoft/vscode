@@ -9,7 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { CellOutputContainer } from '../../browser/view/cellParts/cellOutput.js';
 import { CodeCellRenderTemplate } from '../../browser/view/notebookRenderingCommon.js';
 import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
-import { CellKind, INotebookRendererInfo, IOutputDto } from '../../common/notebookCommon.js';
+import { CellKind, CellUri, INotebookRendererInfo, IOutputDto } from '../../common/notebookCommon.js';
 import { setupInstantiationService, withTestNotebook } from './testNotebookEditor.js';
 import { FastDomNode } from '../../../../../base/browser/fastDomNode.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -19,6 +19,9 @@ import { IMenu, IMenuService } from '../../../../../platform/actions/common/acti
 import { Event } from '../../../../../base/common/event.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { getAllOutputsText } from '../../browser/viewModel/cellOutputTextHelper.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { Schemas } from '../../../../../base/common/network.js';
 
 suite('CellOutput', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -125,6 +128,42 @@ suite('CellOutput', () => {
 				cell.outputsViewModels[1].setVisible(false);
 				assert(cellTemplate.outputContainer.domNode.style.display !== 'none', 'output container should be visible');
 				assert.strictEqual(outputMenus.length, 2, 'should have 2 output menus');
+			},
+			instantiationService
+		);
+	});
+
+	test('Show more link opens all outputs of the cell (#226261)', async function () {
+		const outputItem = { data: VSBuffer.fromString('output content'), mime: 'text/plain' };
+		const outputs: IOutputDto[] = [
+			{ outputId: 'abc', outputs: [outputItem] },
+			{ outputId: 'def', outputs: [outputItem] },
+			{ outputId: 'ghi', outputs: [outputItem] },
+		];
+		const openedResources: string[] = [];
+		instantiationService.stub(IOpenerService, new class extends mock<IOpenerService>() {
+			override async open(resource: URI | string) {
+				openedResources.push(resource.toString());
+				return true;
+			}
+		});
+
+		await withTestNotebook(
+			[
+				['print(output content)', 'python', CellKind.Code, outputs, {}],
+			],
+			(editor, viewModel, disposables, accessor) => {
+				const cell = viewModel.viewCells[0] as CodeCellViewModel;
+				const cellTemplate = createCellTemplate(disposables);
+				const output = disposables.add(accessor.createInstance(CellOutputContainer, editor, cell, cellTemplate, { limit: 2 }));
+				output.render();
+
+				const link = cellTemplate.outputShowMoreContainer.domNode.querySelector('a');
+				assert.ok(link, 'show more link should be rendered');
+				link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+
+				const expected = CellUri.generateCellPropertyUri(viewModel.notebookDocument.uri, cell.handle, Schemas.vscodeNotebookCellOutput);
+				assert.deepStrictEqual(openedResources, [expected.toString()]);
 			},
 			instantiationService
 		);
