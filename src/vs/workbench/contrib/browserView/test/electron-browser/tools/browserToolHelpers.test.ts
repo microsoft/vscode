@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
+import { renderAsPlaintext, renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -14,6 +14,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IAgentNetworkFilterService, AgentNetworkFilterService } from '../../../../../../platform/networkFilter/common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { renderChatMessageAsPlaintext } from '../../../../chat/browser/accessibility/chatResponseAccessibleView.js';
 import { IBrowserViewWorkbenchService } from '../../../common/browserView.js';
 import { BrowserEditorInput } from '../../../common/browserEditorInput.js';
 import { errorResult, formatBrowserConfirmationUrl, getBrowserPagesContext, formatBrowserEditorList, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
@@ -40,14 +41,17 @@ suite('Browser tool confirmation links', () => {
 				const markdown = typeof message === 'string' ? new MarkdownString().appendText(localized) : { ...message, value: localized };
 				const element = store.add(renderMarkdown(markdown)).element;
 				assert.deepStrictEqual(Array.from(element.querySelectorAll('a'), a => [a.textContent, a.dataset.href, a.nextSibling?.textContent]), [[url, url, suffix]]);
+				const expected = element.textContent?.trim();
+				assert.deepStrictEqual([renderAsPlaintext(markdown), renderChatMessageAsPlaintext(markdown)], [expected, expected]);
 			}
 		});
 	}
 
 	test('does not turn non-web URLs into links', () => {
 		const url = new URL('file:///tmp/[example](https://example.com)');
-		const element = store.add(renderMarkdown(new MarkdownString(formatBrowserConfirmationUrl(url)))).element;
-		assert.deepStrictEqual([element.textContent?.trim(), element.querySelector('a')], [url.href, null]);
+		const markdown = new MarkdownString(formatBrowserConfirmationUrl(url));
+		const element = store.add(renderMarkdown(markdown)).element;
+		assert.deepStrictEqual([element.textContent?.trim(), element.querySelector('a'), renderAsPlaintext(markdown), renderChatMessageAsPlaintext(markdown)], [url.href, null, url.href, url.href]);
 	});
 });
 
