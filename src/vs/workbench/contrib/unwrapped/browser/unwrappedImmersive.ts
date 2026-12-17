@@ -949,6 +949,8 @@ export class UnwrappedImmersive extends Disposable {
 		}
 		const inviting = game.state === 'idle' && now < this.gameLineUntil;
 		const teaching = playing && now - this.roundStarted < howToTime;
+		// The cover's own hint steps aside while a round plays, so the two never overlap.
+		this.root.classList.toggle('in-round', game.state !== 'idle');
 		const text = teaching ? game.howTo : inviting ? localize('unwrapped.game.invite', "Press Space to play {0}.", game.name) : '';
 		if (text && this.gameLine.textContent !== text) {
 			this.gameLine.textContent = text;

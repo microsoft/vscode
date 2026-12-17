@@ -336,6 +336,11 @@
 	margin-right: 7px;
 }
 
+/* The cover's hint steps aside while a round plays. */
+.unwrapped-immersive.in-round .unwrapped-pond-hint {
+	visibility: hidden;
+}
+
 /* The hint sits by the stone at the water's edge. */
 .unwrapped-immersive .unwrapped-pond-page > .unwrapped-pond-hint {
 	position: absolute;
