@@ -17,47 +17,81 @@ import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { CHAT_OPEN_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { aggregateUnwrapped } from '../common/unwrapped.js';
+import { UnwrappedLayout, unwrappedLayout, unwrappedLayoutSetting } from '../common/unwrappedConfiguration.js';
 import { renderUnwrappedAbout } from './unwrappedAbout.js';
+import { unwrappedCardHeight, unwrappedCardWidth } from './unwrappedField.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
-import { ILakeFrame, ILakeRect, UnwrappedLake, lakePalette, lakeWipeSpeed } from './unwrappedLake.js';
-import { ILakeStoneResult, LakeStone } from './unwrappedLakeGames.js';
-import { IUnwrappedLakePage, lakeLoadingScene, unwrappedLakePages } from './unwrappedLakeScenes.js';
+import { IPondFrame, IPondPalette, IPondRect, PondRgb, PondTone, UnwrappedPond, pondCss, pondPalette, pondWipeSpeed } from './unwrappedPond.js';
+import { IUnwrappedPondPage, unwrappedPondMessage, unwrappedPondPages } from './unwrappedPondPages.js';
+import { IPondRound, PondGame } from './unwrappedPondGame.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters } from './unwrappedPresentation.js';
 import { IUnwrappedQuote, unwrappedQuoteAttribution, unwrappedQuotes, unwrappedQuotesForPages } from './unwrappedQuotes.js';
 
 type UnwrappedTurn = 'init' | 'pointer' | 'keyboard' | 'button' | 'game';
 
-/** The share of the width, from the left, that goes back a page when clicked. */
+/** The share of the card, from the left, that goes back a page when clicked. */
 const backZone = 0.25;
+/** Room beside the card for the page buttons, and around the stage. */
+const navWidth = 32;
+const stageGap = 16;
+const stagePadding = 20;
+/** Glyphs a decoding title cycles through before it settles. */
+const decodeGlyphs = '01:.}*=>{<';
+
 interface IPageView {
-	readonly page: IUnwrappedLakePage;
+	readonly page: IUnwrappedPondPage;
 	readonly element: HTMLElement;
 	readonly text: HTMLElement;
+	readonly extra: HTMLElement;
+	readonly value: HTMLElement | undefined;
+	readonly hint: HTMLElement | undefined;
 	readonly heading: HTMLElement;
 	readonly caption: HTMLElement | undefined;
 }
 
+function toneColor(palette: IPondPalette, tone: number): PondRgb {
+	switch (tone) {
+		case PondTone.blue: return palette.blue;
+		case PondTone.green: return palette.green;
+		case PondTone.yellow: return palette.yellow;
+		case PondTone.orange: return palette.orange;
+		case PondTone.red: return palette.red;
+		case PondTone.purple: return palette.purple;
+		case PondTone.warm: return palette.warm;
+		case PondTone.rim: return palette.rim;
+		case PondTone.bright: return palette.fg;
+		default: return palette.desc;
+	}
+}
+
 /**
- * VS Code Reflections as an immersive story that fills the editor: one surface of dense glyphs where every page is
- * drawn over a lake that reflects it. Skip a stone across the water to turn the page, or just click. The brand, the
- * controls and a note from the team live on the same surface, so any screenshot still reads as VS Code.
+ * VS Code Reflections: the story of your year on one card, one page at a time. Each page is a few words over a
+ * picture drawn from its numbers, with water below that reflects it. Skip a stone across the water to turn the page,
+ * or just click. The brand, the controls and a note from the team sit on the card, so a shared image reads as VS Code.
  */
 export class UnwrappedImmersive extends Disposable {
 	readonly root: HTMLElement;
-	private readonly lake: UnwrappedLake;
-	private readonly stone: LakeStone;
+	private readonly frame: HTMLElement;
+	private readonly card: HTMLElement;
+	private readonly pond: UnwrappedPond;
+	private readonly game: PondGame;
 	private readonly scan = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly pageStore = this._register(new DisposableStore());
 	private readonly aboutStore = this._register(new MutableDisposable<DisposableStore>());
@@ -71,26 +105,30 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly saveAction: Action;
 	private readonly pageHost: HTMLElement;
 	private readonly quoteHost: HTMLElement;
-	/** The quote author's picture, kept so a shared image can include it. */
-	private avatar: HTMLImageElement | undefined;
-	private readonly hint: HTMLElement;
 	private readonly readout: HTMLElement;
 	private readonly toast: HTMLElement;
 	private readonly previousButton: HTMLButtonElement;
 	private readonly nextButton: HTMLButtonElement;
 	private readonly aboutSheet: HTMLElement;
+	private palette: IPondPalette;
 	private history: IUnwrappedHistory | undefined;
-	private pages: readonly IUnwrappedLakePage[] = [];
+	private pages: readonly IUnwrappedPondPage[] = [];
 	private quotes: readonly IUnwrappedQuote[] = [];
 	private index = 0;
 	private current: IPageView | undefined;
 	private frozen = false;
 	private pressed: { x: number; y: number } | undefined;
-	/** The page a stone was thrown from, so it only turns that page. */
-	private throwPage = -1;
+	/** The page a round was played from, so it only turns that page. */
+	private roundPage = -1;
+	/** How the reader asked for the next page, while the computer plays the round that turns it. */
+	private pendingTurn: UnwrappedTurn | undefined;
 	private best = 0;
-	private width = 0;
-	private height = 0;
+	private scale = 1;
+	private layoutName: UnwrappedLayout;
+	/** The current page's color keys and pictures of the team, kept to recolor them and to draw them into shared images. */
+	private swatches: HTMLElement[] = [];
+	private avatars: HTMLElement[] = [];
+	private images: HTMLImageElement[] = [];
 	/** Picks the notes from the team for each recap. Fixtures fix it so the story is the same every time. */
 	quoteRandom: () => number = Math.random;
 
@@ -106,56 +144,73 @@ export class UnwrappedImmersive extends Disposable {
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IThemeService private readonly themeService: IThemeService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IOpenerService private readonly openerService: IOpenerService,
+		@ICommandService private readonly commandService: ICommandService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
+		this.layoutName = unwrappedLayout(configurationService);
 		this.imageExport = instantiationService.createInstance(UnwrappedImageExport);
 		const root = this.root = DOM.append(container, DOM.$('section.unwrapped-immersive'));
 		root.tabIndex = -1;
 		root.setAttribute('aria-label', title);
 		root.setAttribute('aria-roledescription', localize('unwrapped.story', "story"));
+		root.dataset.layout = this.layoutName;
 
-		const lakeHost = DOM.append(root, DOM.$('.unwrapped-lake', { 'aria-hidden': 'true' }));
-		this.lake = this._register(new UnwrappedLake(lakeHost, () => this.isReduced()));
-		const targetWindow = DOM.getWindow(container);
-		this.stone = new LakeStone(this.lake, () => targetWindow.performance.now(), skips => this.onSkip(skips), result => this.onStoneDone(result));
-		this.lake.onWillDraw = () => this.stone.tick();
-		this.lake.overlayPainter = (overlay, frame) => this.stone.paint(overlay, frame);
-		this.lake.onDidDraw = frame => this.onDidDraw(frame);
+		const stage = DOM.append(root, DOM.$('.unwrapped-pond-stage'));
+		this.previousButton = this.navButton(stage, 'previous', Codicon.chevronLeft, localize('unwrapped.previousPage', "Previous Page"), () => this.go(this.index - 1, 'button'));
+		this.frame = DOM.append(stage, DOM.$('.unwrapped-pond-frame'));
+		const card = this.card = DOM.append(this.frame, DOM.$('.unwrapped-pond-card'));
+		card.style.width = `${unwrappedCardWidth}px`;
+		card.style.height = `${unwrappedCardHeight}px`;
+		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
 
-		const hud = DOM.append(root, DOM.$('header.unwrapped-lake-hud'));
-		this.segments = DOM.append(hud, DOM.$('.unwrapped-lake-segments', { 'aria-hidden': 'true' }));
-		const bar = DOM.append(hud, DOM.$('.unwrapped-lake-bar'));
-		this.brand = DOM.append(bar, DOM.$('.unwrapped-lake-brand'));
+		this.pond = this._register(new UnwrappedPond(DOM.append(card, DOM.$('.unwrapped-pond-art', { 'aria-hidden': 'true' })), () => this.isReduced()));
+		this.game = new PondGame(this.pond, skips => this.onSkip(skips), round => this.onRoundDone(round));
+		this.pond.onWillDraw = () => this.game.tick();
+		this.pond.overlay = frame => this.game.paint(frame);
+		this.pond.onDidDraw = frame => this.onDidDraw(frame);
+
+		const hud = DOM.append(card, DOM.$('header.unwrapped-pond-hud'));
+		this.segments = DOM.append(hud, DOM.$('.unwrapped-pond-segments', { 'aria-hidden': 'true' }));
+		const bar = DOM.append(hud, DOM.$('.unwrapped-pond-bar'));
+		this.brand = DOM.append(bar, DOM.$('.unwrapped-pond-brand'));
 		this.logo = DOM.append(this.brand, DOM.$<HTMLImageElement>('img', { alt: '' }));
 		this.logo.src = FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
 		DOM.append(this.brand, DOM.$('span')).textContent = title;
-		// Where the page is set, like the caption on a postcard. The page's text says it too.
-		this.place = DOM.append(bar, DOM.$('.unwrapped-lake-place', { 'aria-hidden': 'true' }));
-		const actions = DOM.append(bar, DOM.$('.unwrapped-lake-actions'));
+		// Where the page is set, like the caption on a postcard. Its far shore shows it too.
+		this.place = DOM.append(this.brand, DOM.$('span.unwrapped-pond-place', { 'aria-hidden': 'true' }));
+		const actions = DOM.append(bar, DOM.$('.unwrapped-pond-actions'));
 		this.actionBar = this._register(new ActionBar(actions, { ariaLabel: localize('unwrapped.lake.actions', "Reflections") }));
 		this.copyAction = this._register(new Action('unwrapped.lake.copyImage', localize('unwrapped.lake.copyImage', "Copy Image"), ThemeIcon.asClassName(Codicon.copy), false, async () => this.copyImage()));
 		this.saveAction = this._register(new Action('unwrapped.lake.saveImage', localize('unwrapped.lake.saveImage', "Save Image..."), ThemeIcon.asClassName(Codicon.save), false, async () => this.saveImage()));
 		const more = this._register(new Action('unwrapped.lake.more', localize('unwrapped.lake.more', "More Actions..."), ThemeIcon.asClassName(Codicon.ellipsis), true, async () => this.showMore()));
 		this.actionBar.push([this.copyAction, this.saveAction, more], { icon: true, label: false });
 
-		this.pageHost = DOM.append(root, DOM.$('.unwrapped-lake-pages'));
-		this.quoteHost = DOM.append(root, DOM.$('figure.unwrapped-lake-quote'));
+		this.pageHost = DOM.append(card, DOM.$('.unwrapped-pond-pages'));
+		this.quoteHost = DOM.append(card, DOM.$('figure.unwrapped-pond-quote'));
 		this.quoteHost.hidden = true;
-		this.hint = DOM.append(root, DOM.$('p.unwrapped-lake-hint'));
-		this.readout = DOM.append(root, DOM.$('.unwrapped-lake-readout', { 'aria-hidden': 'true' }));
-		this.toast = DOM.append(root, DOM.$('.unwrapped-lake-toast', { 'aria-hidden': 'true' }));
-		this.previousButton = this.navButton('previous', Codicon.chevronLeft, localize('unwrapped.previousPage', "Previous Page"), () => this.go(this.index - 1, 'button'));
-		this.nextButton = this.navButton('next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
-		this.aboutSheet = DOM.append(root, DOM.$('aside.unwrapped-lake-about'));
+		this.readout = DOM.append(card, DOM.$('.unwrapped-pond-readout', { 'aria-hidden': 'true' }));
+		this.toast = DOM.append(card, DOM.$('.unwrapped-pond-toast', { 'aria-hidden': 'true' }));
+		this.aboutSheet = DOM.append(card, DOM.$('aside.unwrapped-pond-about'));
 		this.aboutSheet.hidden = true;
 
+		this.palette = pondPalette(this.themeService.getColorTheme());
+		this.pond.setHorizonCap(this.layoutName === 'postcard' ? 0.54 : undefined);
+		this._register(configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(unwrappedLayoutSetting)) {
+				this.setLayout(unwrappedLayout(configurationService));
+			}
+		}));
 		this.registerPointer();
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 		this._register(this.themeService.onDidColorThemeChange(() => this.applyTheme()));
 		this._register(this.accessibilityService.onDidChangeReducedMotion(() => {
-			this.stone.cancel();
-			this.renderHint();
-			this.lake.requestDraw();
+			this.game.reset();
+			if (this.current) {
+				this.renderPage(this.current.page, 'init');
+			}
+			this.pond.requestDraw();
 		}));
 		this.applyTheme();
 		void this.load();
@@ -165,8 +220,8 @@ export class UnwrappedImmersive extends Disposable {
 		return this.frozen || this.accessibilityService.isMotionReduced();
 	}
 
-	private navButton(kind: 'previous' | 'next', icon: ThemeIcon, label: string, run: () => void): HTMLButtonElement {
-		const button = DOM.append(this.root, DOM.$<HTMLButtonElement>(`button.unwrapped-lake-nav.${kind}`));
+	private navButton(parent: HTMLElement, kind: 'previous' | 'next', icon: ThemeIcon, label: string, run: () => void): HTMLButtonElement {
+		const button = DOM.append(parent, DOM.$<HTMLButtonElement>(`button.unwrapped-pond-nav.${kind}`));
 		button.type = 'button';
 		button.setAttribute('aria-label', label);
 		button.title = label;
@@ -200,10 +255,7 @@ export class UnwrappedImmersive extends Disposable {
 				this.showMessage('empty', localize('unwrapped.empty', "Your story is still ahead of you."), localize('unwrapped.empty.detail', "We didn't find any activity from {0} on this device. Chats from other devices, deleted chats and cloud sessions aren't included.", history.snapshot.year));
 				return;
 			}
-			const chatEnabled = this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled);
-			const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby, { suggestChat: chatEnabled });
-			this.pages = unwrappedLakePages(history.snapshot, chapters);
-			this.quotes = unwrappedQuotesForPages(this.pages.map(page => page.id), unwrappedQuotes().filter(quote => chatEnabled || !quote.ai), this.quoteRandom);
+			this.buildPages(history);
 			this.index = 0;
 			this.renderPage(this.pages[0], 'init');
 			status(localize('unwrapped.ready', "Your VS Code Reflections is ready."));
@@ -215,6 +267,44 @@ export class UnwrappedImmersive extends Disposable {
 		}
 	}
 
+	/**
+	 * Builds the pages for the layout. Today's layout puts a note from the team on every page; the others gather a
+	 * few notes on a page of their own, before the summary.
+	 */
+	private buildPages(history: IUnwrappedHistory): void {
+		const chatEnabled = this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled);
+		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby, { suggestChat: chatEnabled });
+		const pool = unwrappedQuotes().filter(quote => chatEnabled || !quote.ai);
+		if (this.layoutName === 'today') {
+			this.pages = unwrappedPondPages(history, chapters);
+			this.quotes = unwrappedQuotesForPages(this.pages.map(page => page.id), pool, this.quoteRandom);
+			return;
+		}
+		const preview = unwrappedPondPages(history, chapters);
+		const picked = unwrappedQuotesForPages(['team', ...preview.map(page => page.id)], pool, this.quoteRandom);
+		const opening = pool.find(quote => quote.first);
+		const notes = [...new Set([opening, ...picked].filter((quote): quote is IUnwrappedQuote => !!quote))].slice(0, 3);
+		this.pages = unwrappedPondPages(history, chapters, { notes });
+		this.quotes = [];
+	}
+
+	/** Switches layouts in place, on the same page when it still exists. */
+	private setLayout(layout: UnwrappedLayout): void {
+		if (layout === this.layoutName) {
+			return;
+		}
+		this.layoutName = layout;
+		this.root.dataset.layout = layout;
+		this.pond.setHorizonCap(layout === 'postcard' ? 0.54 : undefined);
+		if (!this.history || !this.pages.length) {
+			return;
+		}
+		const id = this.pages[this.index]?.id;
+		this.buildPages(this.history);
+		this.index = Math.max(0, this.pages.findIndex(page => page.id === id));
+		this.renderPage(this.pages[this.index], 'init');
+	}
+
 	/** People who turned off AI features only see their editor recap. */
 	private withoutAiIfDisabled(history: IUnwrappedHistory): IUnwrappedHistory {
 		if (this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled)) {
@@ -224,11 +314,11 @@ export class UnwrappedImmersive extends Disposable {
 		return { ...history, snapshot: { ...aggregateUnwrapped([], year, asOf), editor } };
 	}
 
-	/** The loading, empty and error states: a calm lake with a line of status. */
+	/** The loading, empty and error states: calm water and a line of status. */
 	private showMessage(id: 'loading' | 'empty', title: string, caption: string): void {
 		this.pages = [];
 		this.quotes = [];
-		this.renderPage({ id, eyebrow: this.title, title, caption, scene: lakeLoadingScene(), text: `${title}\n${caption}` }, 'init');
+		this.renderPage(unwrappedPondMessage(id, this.title, title, caption), 'init');
 	}
 
 	/** Opens the story on a page, frozen at its settled moment. Used by fixtures and stills. */
@@ -238,7 +328,7 @@ export class UnwrappedImmersive extends Disposable {
 			return false;
 		}
 		this.frozen = frozen;
-		this.stone.cancel();
+		this.game.reset();
 		this.index = index;
 		this.renderPage(this.pages[index], 'init');
 		return true;
@@ -252,7 +342,7 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	setVisible(visible: boolean): void {
-		this.lake.setVisible(visible);
+		this.pond.setVisible(visible);
 	}
 
 	focus(): void {
@@ -266,35 +356,70 @@ export class UnwrappedImmersive extends Disposable {
 
 	accessibleHelp(): string {
 		return [
-			localize('unwrapped.lake.help.orientation', "VS Code Reflections tells the story of your year one page at a time, drawn over a lake that reflects it."),
+			localize('unwrapped.pond.help.orientation', "VS Code Reflections tells the story of your year one page at a time. Each page has a picture drawn from its numbers, over water that reflects it."),
 			localize('unwrapped.lake.help.arrows', "Press Right Arrow or Enter for the next page, Left Arrow for the previous one, and Home or End for the first or last. The Previous Page and Next Page buttons at the sides do the same."),
-			localize('unwrapped.lake.help.game', "With a mouse or touch, you can also flick a stone up across the water to turn the page, unless reduced motion is on. A click turns the page too: the left side goes back."),
+			localize('unwrapped.pond.help.game', "Unless reduced motion is on, every page turns with a quick game of skipping a stone across the water. To play it yourself, pull back on the water and let go, or flick up, then click or press Space as the stone touches the water to keep it skipping. Otherwise a click plays it for you, and a second click skips ahead. Clicking the left side of the card goes back."),
 			localize('unwrapped.lake.help.view', "Read the current page, including every figure its art shows, in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.lake.help.share', "Copy Image and Save Image at the top share the page as you see it. More Actions has Refresh and how your recap is calculated."),
 		].join('\n\n');
 	}
 
+	/** Fits the card to the space, between its page buttons, at up to 1.6 times its size. */
 	layout(width: number, height: number): void {
-		this.width = width;
-		this.height = height;
 		this.root.style.width = `${width}px`;
 		this.root.style.height = `${height}px`;
-		this.root.classList.toggle('narrow', width < 720);
-		this.root.classList.toggle('short', height < 560);
-		this.lake.setFont(DOM.getWindow(this.root).getComputedStyle(this.root).fontFamily || 'system-ui, sans-serif');
-		this.lake.layout(width, height);
+		const available = {
+			width: width - 2 * (navWidth + stageGap) - 2 * stagePadding,
+			height: height - 2 * stagePadding,
+		};
+		const scale = this.scale = Math.max(0.5, Math.min(1.6, available.width / unwrappedCardWidth, available.height / unwrappedCardHeight));
+		this.frame.style.width = `${unwrappedCardWidth * scale}px`;
+		this.frame.style.height = `${unwrappedCardHeight * scale}px`;
+		this.card.style.transform = `scale(${scale})`;
+		const targetWindow = DOM.getWindow(this.root);
+		const style = targetWindow.getComputedStyle(this.card);
+		this.pond.setFont(style.getPropertyValue('--monaco-monospace-font').trim(), style.fontFamily || 'system-ui, sans-serif');
+		this.pond.layout(unwrappedCardWidth, unwrappedCardHeight, (targetWindow.devicePixelRatio || 1) * scale);
 		this.updateGeometry();
 	}
 
 	private applyTheme(): void {
-		this.lake.setPalette(lakePalette(this.themeService.getColorTheme()));
+		this.palette = pondPalette(this.themeService.getColorTheme());
+		this.card.style.backgroundColor = pondCss(this.palette.bg);
+		this.pond.setPalette(this.palette);
+		if (this.current) {
+			for (const swatch of this.swatches) {
+				swatch.style.backgroundColor = pondCss(toneColor(this.palette, Number(swatch.dataset.tone)));
+			}
+		}
 	}
 
+	/**
+	 * Moves to a page. Going on to the next page plays a quick round of the game first, unless motion is reduced: the
+	 * page turns from where the stone goes in. Asking again while it plays turns the page right away.
+	 */
 	private go(index: number, how: UnwrappedTurn, from?: { x: number; y: number }): void {
 		if (!this.pages.length || index < 0 || index >= this.pages.length || index === this.index) {
 			return;
 		}
+		if (index === this.index + 1 && how !== 'game' && !this.isReduced()) {
+			if (this.game.flying) {
+				this.game.finish();
+				return;
+			}
+			this.game.reset();
+			this.pendingTurn = how;
+			this.roundPage = this.index;
+			this.game.autoPlay();
+			return;
+		}
+		this.game.reset();
+		this.turn(index, how, from);
+	}
+
+	private turn(index: number, how: UnwrappedTurn, from?: { x: number; y: number }): void {
 		this.index = index;
+		this.toast.classList.remove('shown');
 		this.renderPage(this.pages[index], how, from ?? this.waterCenter());
 		if (how === 'keyboard' || how === 'button') {
 			this.current?.heading.focus();
@@ -304,42 +429,62 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	private waterCenter(): { x: number; y: number } {
-		const grid = this.lake.grid;
-		return grid ? { x: grid.width / 2, y: grid.horizonY + (grid.height - grid.horizonY) * 0.4 } : { x: this.width / 2, y: this.height * 0.75 };
+		const horizon = this.pond.horizonY;
+		return { x: unwrappedCardWidth / 2, y: horizon + (unwrappedCardHeight - horizon) * 0.35 };
 	}
 
-	private renderPage(page: IUnwrappedLakePage, how: UnwrappedTurn, from?: { x: number; y: number }): void {
+	private renderPage(page: IUnwrappedPondPage, how: UnwrappedTurn, from?: { x: number; y: number }): void {
 		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost);
 		this.pageStore.clear();
+		this.swatches = [];
+		this.avatars = [];
+		this.images = [];
 		const reduced = this.isReduced();
 		const previous = this.current?.element;
-		const element = DOM.append(this.pageHost, DOM.$('.unwrapped-lake-page'));
+		const element = DOM.append(this.pageHost, DOM.$('.unwrapped-pond-page'));
 		element.setAttribute('role', 'group');
-		element.setAttribute('aria-label', page.title);
+		element.setAttribute('aria-label', page.label);
 		this.root.dataset.page = page.id;
-		const text = DOM.append(element, DOM.$('.unwrapped-lake-text'));
-		DOM.append(text, DOM.$('div.unwrapped-lake-eyebrow')).textContent = page.eyebrow;
-		const heading = DOM.append(text, DOM.$('h2.unwrapped-lake-title'));
+		const words = DOM.append(element, DOM.$('.unwrapped-pond-words'));
+		const text = DOM.append(words, DOM.$('.unwrapped-pond-text'));
+		if (page.eyebrow) {
+			DOM.append(text, DOM.$('div.unwrapped-pond-eyebrow')).textContent = page.eyebrow;
+		}
+		const heading = DOM.append(text, DOM.$('h2.unwrapped-pond-title'));
 		heading.tabIndex = -1;
-		heading.textContent = page.title;
+		heading.classList.toggle('display', page.value === undefined);
+		if (page.decode && !reduced && how !== 'init') {
+			const shown = DOM.append(heading, DOM.$('span.unwrapped-pond-decode', { 'aria-hidden': 'true' }));
+			DOM.append(heading, DOM.$('span.unwrapped-sr-only')).textContent = page.title;
+			this.decode(shown, page.title);
+		} else {
+			heading.textContent = page.title;
+		}
 		let caption: HTMLElement | undefined;
-		if (page.value !== undefined || page.caption) {
-			const figure = DOM.append(text, DOM.$('p.unwrapped-lake-figure'));
-			if (page.value !== undefined) {
-				const value = DOM.append(figure, DOM.$('span.unwrapped-lake-value'));
-				const visible = DOM.append(value, DOM.$('span', { 'aria-hidden': 'true' }));
-				DOM.append(value, DOM.$('span.unwrapped-sr-only')).textContent = page.value;
-				this.countUp(visible, page, how === 'init' || reduced);
-			}
-			if (page.caption) {
-				caption = DOM.append(figure, DOM.$('span.unwrapped-lake-caption'));
-				caption.textContent = page.caption;
-			}
+		let value: HTMLElement | undefined;
+		if (page.value !== undefined) {
+			value = DOM.append(text, DOM.$('p.unwrapped-pond-value'));
+			const visible = DOM.append(value, DOM.$('span', { 'aria-hidden': 'true' }));
+			DOM.append(value, DOM.$('span.unwrapped-sr-only')).textContent = page.value;
+			this.countUp(visible, page, how === 'init' || reduced);
 		}
+		if (page.caption) {
+			caption = DOM.append(text, DOM.$('p.unwrapped-pond-caption'));
+			caption.textContent = page.caption;
+		}
+		const extra = DOM.append(words, DOM.$('.unwrapped-pond-extra'));
+		this.renderLegend(extra, page);
+		this.renderStats(extra, page);
+		this.renderSteps(extra, page);
+		this.renderNotes(extra, page);
+		this.renderAction(extra, page);
 		if (page.note) {
-			DOM.append(text, DOM.$('p.unwrapped-lake-note')).textContent = page.note;
+			DOM.append(extra, DOM.$('p.unwrapped-pond-note')).textContent = page.note;
 		}
-		// The art draws these figures, but it is hidden from screen readers.
+		if (page.aside) {
+			DOM.append(extra, DOM.$('p.unwrapped-pond-note.unwrapped-pond-private')).textContent = page.aside;
+		}
+		// The picture draws these figures, but it is hidden from screen readers.
 		const details = page.chapter ? unwrappedChapterDetails(page.chapter) : [];
 		if (details.length) {
 			const list = DOM.append(text, DOM.$('ul.unwrapped-sr-only'));
@@ -347,29 +492,40 @@ export class UnwrappedImmersive extends Disposable {
 				DOM.append(list, DOM.$('li')).textContent = line;
 			}
 		}
-		this.current = { page, element, text, heading, caption };
+		let hint: HTMLElement | undefined;
+		if (page.id === 'opening' && this.pages.length) {
+			// Today's layout keeps the hint with the words; the others put it by the stone at the water's edge.
+			hint = DOM.append(this.layoutName === 'today' ? text : element, DOM.$('p.unwrapped-pond-hint.unwrapped-pond-private'));
+			hint.textContent = this.accessibilityService.isMotionReduced()
+				? localize('unwrapped.pond.hint.reduced', "Click or press Right Arrow to begin.")
+				: localize('unwrapped.pond.hint', "Skip a stone across the water to begin, or just click.");
+		}
+		this.current = { page, element, text, extra, value, hint, heading, caption };
 		this.place.textContent = page.place ?? '';
+		this.game.resting = page.id === 'opening' && this.pages.length > 0 && this.layoutName !== 'today';
 
-		const duration = this.lake.show(page.scene, how === 'init' ? undefined : from);
+		const duration = this.pond.show(page.scene, how === 'init' ? undefined : from);
+		const horizon = this.pond.horizonY;
+		element.style.setProperty('--pond-horizon', `${horizon}px`);
+		element.style.setProperty('--pond-horizon-bottom', `${unwrappedCardHeight - horizon}px`);
 		if (previous) {
 			previous.setAttribute('aria-hidden', 'true');
 			previous.inert = true;
 			if (duration > 0) {
-				previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: 'ease-out', fill: 'forwards' }).finished.then(() => previous.remove(), () => previous.remove());
+				previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 240, easing: 'ease-out', fill: 'forwards' }).finished.then(() => previous.remove(), () => previous.remove());
 			} else {
 				previous.remove();
 			}
 		}
 		if (duration > 0 && from) {
 			// The words arrive with the ripple that turns the page, from the same point at the same speed.
-			const radius = duration / 1000 * lakeWipeSpeed;
+			const radius = duration / 1000 * pondWipeSpeed;
 			element.animate([
 				{ clipPath: `circle(0px at ${from.x}px ${from.y}px)` },
 				{ clipPath: `circle(${radius}px at ${from.x}px ${from.y}px)` },
 			], { duration, easing: 'linear', fill: 'backwards' });
 		}
 		this.renderQuote();
-		this.renderHint();
 		this.renderSegments();
 		const ready = this.pages.length > 0;
 		this.copyAction.enabled = ready;
@@ -379,47 +535,270 @@ export class UnwrappedImmersive extends Disposable {
 		this.previousButton.hidden = !ready;
 		this.nextButton.hidden = !ready;
 		this.readout.classList.remove('visible');
+		this.applyTheme();
 		this.updateGeometry();
 		if (hadFocus) {
 			heading.focus();
 		}
 	}
 
-	/** Lays the quiet areas behind the words and the art's top edge out again, from where the words really are. */
-	private updateGeometry(): void {
-		const grid = this.lake.grid;
-		if (!grid || !this.root.isConnected) {
+	/** Notes from the team, each with its author's picture. */
+	private renderNotes(parent: HTMLElement, page: IUnwrappedPondPage): void {
+		if (!page.notes?.length) {
 			return;
 		}
-		const origin = this.root.getBoundingClientRect();
-		const rect = (element: Element): ILakeRect => {
-			const box = element.getBoundingClientRect();
-			return { x: box.left - origin.left, y: box.top - origin.top, width: box.width, height: box.height };
+		const list = DOM.append(parent, DOM.$('ul.unwrapped-pond-notes'));
+		for (const quote of page.notes) {
+			const item = DOM.append(list, DOM.$('li'));
+			item.appendChild(this.renderAvatar(quote));
+			const body = DOM.append(item, DOM.$('figure.unwrapped-pond-quote-body'));
+			DOM.append(DOM.append(body, DOM.$('blockquote')), DOM.$('p')).textContent = quote.text;
+			const caption = DOM.append(body, DOM.$('figcaption'));
+			caption.setAttribute('aria-label', unwrappedQuoteAttribution(quote));
+			DOM.append(caption, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
+			DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
+		}
+	}
+
+	/** A real picture of someone on the team, or their initials when it can't load. */
+	private renderAvatar(quote: IUnwrappedQuote): HTMLElement {
+		const avatar = DOM.$('.unwrapped-pond-avatar', { 'aria-hidden': 'true' });
+		this.avatars.push(avatar);
+		const initials = () => {
+			DOM.clearNode(avatar);
+			avatar.textContent = quote.name.split(/\s+/).filter(Boolean).map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
 		};
-		const rects: ILakeRect[] = [];
-		const text = this.current?.text;
-		let safeTop = grid.cellHeight * 6;
-		if (text) {
-			for (const child of text.children) {
-				if (DOM.isHTMLElement(child) && !child.classList.contains('unwrapped-sr-only')) {
-					rects.push(rect(child));
+		if (quote.placeholder) {
+			initials();
+		} else {
+			const image = DOM.append(avatar, DOM.$<HTMLImageElement>('img', { alt: '' }));
+			this.images.push(image);
+			// The avatar host allows any origin to read its images, so a shared image can include the picture.
+			image.crossOrigin = 'anonymous';
+			image.referrerPolicy = 'no-referrer';
+			this.pageStore.add(DOM.addDisposableListener(image, 'error', initials));
+			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?size=96`;
+		}
+		return avatar;
+	}
+
+	private renderLegend(parent: HTMLElement, page: IUnwrappedPondPage): void {
+		if (!page.legend?.length) {
+			return;
+		}
+		const list = DOM.append(parent, DOM.$('ul.unwrapped-pond-legend'));
+		for (const item of page.legend) {
+			const row = DOM.append(list, DOM.$('li'));
+			const swatch = DOM.append(row, DOM.$('span.unwrapped-pond-swatch', { 'aria-hidden': 'true' }));
+			swatch.dataset.tone = String(item.tone);
+			this.swatches.push(swatch);
+			DOM.append(row, DOM.$('span')).textContent = item.label;
+		}
+	}
+
+	private renderStats(parent: HTMLElement, page: IUnwrappedPondPage): void {
+		if (!page.stats?.length) {
+			return;
+		}
+		const list = DOM.append(parent, DOM.$('dl.unwrapped-pond-stats'));
+		list.classList.toggle('row', page.stats.length <= 3);
+		for (const stat of page.stats) {
+			const item = DOM.append(list, DOM.$('div'));
+			DOM.append(item, DOM.$('dt')).textContent = stat.value;
+			DOM.append(item, DOM.$('dd')).textContent = stat.label;
+		}
+	}
+
+	private renderSteps(parent: HTMLElement, page: IUnwrappedPondPage): void {
+		if (!page.steps?.length) {
+			return;
+		}
+		const list = DOM.append(parent, DOM.$('ol.unwrapped-pond-steps'));
+		for (const { step, tone } of page.steps) {
+			const item = DOM.append(list, DOM.$('li'));
+			const swatch = DOM.append(item, DOM.$('span.unwrapped-pond-swatch', { 'aria-hidden': 'true' }));
+			swatch.dataset.tone = String(tone);
+			this.swatches.push(swatch);
+			const body = DOM.append(item, DOM.$('div'));
+			const link = DOM.append(body, DOM.$<HTMLAnchorElement>('a.unwrapped-pond-link'));
+			link.href = step.link;
+			link.textContent = step.title;
+			this.pageStore.add(DOM.addDisposableListener(link, DOM.EventType.CLICK, e => {
+				DOM.EventHelper.stop(e, true);
+				this.openerService.open(URI.parse(step.link), { openExternal: true }).catch(error => this.logService.error(error));
+			}));
+			DOM.append(body, DOM.$('p')).textContent = step.detail;
+		}
+	}
+
+	private renderAction(parent: HTMLElement, page: IUnwrappedPondPage): void {
+		const action = page.chapter?.action;
+		if (action?.id !== 'openChat') {
+			return;
+		}
+		const button = DOM.append(parent, DOM.$<HTMLButtonElement>('button.unwrapped-pond-action'));
+		button.type = 'button';
+		button.textContent = action.label;
+		this.pageStore.add(DOM.addDisposableListener(button, DOM.EventType.CLICK, e => {
+			DOM.EventHelper.stop(e, true);
+			this.commandService.executeCommand(CHAT_OPEN_ACTION_ID).catch(error => this.logService.error(error));
+		}));
+	}
+
+	/**
+	 * Measures where the words landed and tells the picture: texture stays off the words, the subject takes the
+	 * largest open stretch of sky, things that stand on the water move clear of words that stand there too, and the
+	 * lake reflects any words on the waterline.
+	 */
+	private updateGeometry(): void {
+		const current = this.current;
+		if (!this.root.isConnected || !current) {
+			return;
+		}
+		const origin = this.card.getBoundingClientRect();
+		const scale = this.scale || 1;
+		const targetWindow = DOM.getWindow(this.root);
+		const range = targetWindow.document.createRange();
+		const toCard = (box: DOMRect): IPondRect => ({ x: (box.left - origin.left) / scale, y: (box.top - origin.top) / scale, width: box.width / scale, height: box.height / scale });
+		// The ink of an element rather than its box, so a short line doesn't claim the whole width. Text kept for
+		// screen readers only is laid out off to the side, so it doesn't count.
+		const ink = (element: Element): IPondRect | undefined => {
+			let left = Number.POSITIVE_INFINITY, top = Number.POSITIVE_INFINITY, right = Number.NEGATIVE_INFINITY, bottom = Number.NEGATIVE_INFINITY;
+			const add = (box: DOMRect) => {
+				if (box.width && box.height) {
+					left = Math.min(left, box.left); top = Math.min(top, box.top); right = Math.max(right, box.right); bottom = Math.max(bottom, box.bottom);
+				}
+			};
+			const walker = targetWindow.document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				if (node.parentElement?.closest('.unwrapped-sr-only') || !node.textContent?.trim()) {
+					continue;
+				}
+				range.selectNodeContents(node);
+				for (const box of range.getClientRects()) {
+					add(box);
 				}
 			}
-			const box = rect(text);
-			safeTop = box.y + box.height + grid.cellHeight;
-		}
-		// Small views leave the quote out.
-		if (!this.quoteHost.hidden && this.quoteHost.getClientRects().length > 0) {
-			for (const child of this.quoteHost.children) {
-				rects.push(rect(child));
+			for (const image of [...this.swatches, ...this.avatars]) {
+				if (element.contains(image)) {
+					add(image.getBoundingClientRect());
+				}
+			}
+			return right > left ? toCard(new DOMRect(left, top, right - left, bottom - top)) : undefined;
+		};
+		const inset = (element: Element) => targetWindow.getComputedStyle(element).getPropertyValue('--pond-inset').trim() === '1';
+		const width = unwrappedCardWidth;
+		const horizon = this.pond.horizonY;
+		const calm: IPondRect[] = [];
+		const blocks: IPondRect[] = [];
+		const anchors = new Map<string, IPondRect>();
+		for (const child of [...current.text.children, ...current.extra.children]) {
+			if (!DOM.isHTMLElement(child) || child.classList.contains('unwrapped-sr-only')) {
+				continue;
+			}
+			const box = ink(child);
+			if (!box) {
+				continue;
+			}
+			calm.push(box);
+			if (child.classList.contains('unwrapped-pond-value')) {
+				anchors.set('value', box);
+			} else if (child.classList.contains('unwrapped-pond-title')) {
+				anchors.set('title', box);
+			} else if (child.classList.contains('unwrapped-pond-legend')) {
+				anchors.set('legend', box);
+			}
+			if (!inset(child)) {
+				blocks.push(box);
 			}
 		}
-		if (this.hint.textContent) {
-			rects.push(rect(this.hint));
+		for (const element of current.hint ? [current.hint] : []) {
+			const box = ink(element);
+			if (box) {
+				calm.push(box);
+			}
 		}
-		rects.push(rect(this.brand), rect(this.place), rect(this.actionBar.getContainer()));
-		this.lake.setCalm(rects);
-		this.lake.setSafeTop(safeTop);
+		if (!this.quoteHost.hidden) {
+			for (const child of this.quoteHost.children) {
+				const box = ink(child);
+				if (box) {
+					calm.push(box);
+				}
+			}
+		}
+		calm.push(toCard(this.brand.getBoundingClientRect()), toCard(this.actionBar.getContainer().getBoundingClientRect()));
+		range.detach();
+
+		// The largest open stretch of sky between the controls and the horizon.
+		const skyTop = 52;
+		const skyBottom = horizon - 4;
+		const spans = blocks.filter(box => box.y < skyBottom && box.y + box.height > skyTop).map(box => [box.y - 8, box.y + box.height + 10]).sort((a, b) => a[0] - b[0]);
+		let cursor = skyTop;
+		let best = { y: skyTop, height: 0 };
+		for (const [start, end] of spans) {
+			if (start - cursor > best.height) {
+				best = { y: cursor, height: start - cursor };
+			}
+			cursor = Math.max(cursor, end);
+		}
+		if (skyBottom - cursor > best.height) {
+			best = { y: cursor, height: skyBottom - cursor };
+		}
+		// Things that stand on the water move clear of words standing there too.
+		// When words stand on the water at the left, the whole column of words above them keeps that side.
+		const left = (box: IPondRect) => box.x < width * 0.3 && box.y < horizon;
+		const stands = blocks.some(box => left(box) && box.y + box.height > horizon - 60);
+		const edge = stands ? blocks.filter(box => left(box) && box.y + box.height > horizon - 220).reduce((right, box) => Math.max(right, box.x + box.width), 0) : 0;
+		const free = edge ? { left: edge + 10, right: width - 8 } : { left: 12, right: width - 12 };
+		const water = blocks.filter(box => box.y >= horizon - 2).reduce((top, box) => Math.min(top, box.y - 10), unwrappedCardHeight);
+		const ceiling = blocks.filter(box => box.y + box.height <= horizon - 2 && box.x < free.right && box.x + box.width > free.left).reduce((y, box) => Math.max(y, box.y + box.height + 8), skyTop);
+		this.pond.setCalm(calm);
+		this.pond.setSafeTop(best.y);
+		this.pond.setLayout({
+			art: { x: 0, y: best.y, width, height: Math.max(40, best.height) },
+			anchorX: (free.left + free.right) / 2,
+			anchorSpan: Math.max(20, (free.right - free.left) / 2),
+			anchors,
+			waterBottom: water,
+			ceiling,
+			name: this.layoutName,
+		});
+		this.reflectWords(current, horizon);
+	}
+
+	/** Draws the words that stand on the waterline into a canvas, so the lake can reflect them in its own glyphs. */
+	private reflectWords(current: IPageView, horizon: number): void {
+		const near = (element: HTMLElement | null) => {
+			if (!element) {
+				return false;
+			}
+			const origin = this.card.getBoundingClientRect();
+			const box = element.getBoundingClientRect();
+			const bottom = (box.bottom - origin.top) / (this.scale || 1);
+			return bottom > horizon - 110 && bottom <= horizon + 6;
+		};
+		const value = current.value;
+		const targets: [HTMLElement, string][] = [];
+		if (value && near(value)) {
+			targets.push([value, '#ff0000']);
+		}
+		if (near(current.heading)) {
+			targets.push([current.heading, current.page.value === undefined ? '#ff0000' : '#00ff00']);
+		}
+		if (!targets.length) {
+			this.pond.setWords(undefined);
+			return;
+		}
+		const canvas = DOM.$<HTMLCanvasElement>('canvas');
+		const density = 2;
+		canvas.width = unwrappedCardWidth * density;
+		canvas.height = unwrappedCardHeight * density;
+		const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+		const origin = this.card.getBoundingClientRect();
+		for (const [element, color] of targets) {
+			this.drawText(ctx, element, origin, this.scale || 1, density, current.page, color);
+		}
+		this.pond.setWords(canvas);
 	}
 
 	private renderSegments(): void {
@@ -428,54 +807,21 @@ export class UnwrappedImmersive extends Disposable {
 		this.pages.forEach((_, i) => {
 			const segment = DOM.append(this.segments, DOM.$('span'));
 			segment.classList.toggle('done', i <= this.index);
-			segment.classList.toggle('current', i === this.index);
 		});
 	}
 
-	private renderHint(): void {
-		if (!this.pages.length) {
-			this.hint.textContent = '';
-			return;
-		}
-		const last = this.index >= this.pages.length - 1;
-		this.hint.textContent = this.isReduced()
-			? localize('unwrapped.lake.hint.reduced', "Click the right side to go on and the left side to go back. Arrow keys work too.")
-			: last
-				? localize('unwrapped.lake.hint.last', "Keep skipping stones, or click the left side to go back.")
-				: this.index === 0
-					? localize('unwrapped.lake.hint.first', "Flick a stone across the water to begin, or just click.")
-					: localize('unwrapped.lake.hint', "Flick a stone across the water to turn the page, or just click.");
-	}
-
-	/** The page's note from the team, on the water beside the game, with its author's picture. */
+	/** The page's note from the team, on the water at the bottom of the card, with its author's picture. */
 	private renderQuote(): void {
 		const quote = this.pages.length ? this.quotes[this.index] : undefined;
 		const host = this.quoteHost;
 		DOM.clearNode(host);
-		this.avatar = undefined;
 		host.hidden = !quote;
 		if (!quote) {
 			return;
 		}
 		host.setAttribute('aria-label', localize('unwrapped.quote.label', "From the VS Code team"));
-		const avatar = DOM.append(host, DOM.$('.unwrapped-lake-avatar', { 'aria-hidden': 'true' }));
-		const initials = () => {
-			DOM.clearNode(avatar);
-			this.avatar = undefined;
-			avatar.textContent = quote.name.split(/\s+/).filter(Boolean).map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
-		};
-		if (quote.placeholder) {
-			initials();
-		} else {
-			const image = this.avatar = DOM.append(avatar, DOM.$<HTMLImageElement>('img', { alt: '' }));
-			// The avatar host allows any origin to read its images, so a shared image can include the picture.
-			image.crossOrigin = 'anonymous';
-			image.referrerPolicy = 'no-referrer';
-			this.pageStore.add(DOM.addDisposableListener(image, 'error', initials));
-			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?size=96`;
-		}
-		const body = DOM.append(host, DOM.$('.unwrapped-lake-quote-body'));
-		DOM.append(body, DOM.$('div.unwrapped-lake-quote-eyebrow', { 'aria-hidden': 'true' })).textContent = localize('unwrapped.quote.eyebrow', "From the VS Code team");
+		host.appendChild(this.renderAvatar(quote));
+		const body = DOM.append(host, DOM.$('.unwrapped-pond-quote-body'));
 		DOM.append(DOM.append(body, DOM.$('blockquote')), DOM.$('p')).textContent = quote.text;
 		const caption = DOM.append(body, DOM.$('figcaption'));
 		caption.setAttribute('aria-label', unwrappedQuoteAttribution(quote));
@@ -483,69 +829,108 @@ export class UnwrappedImmersive extends Disposable {
 		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
 	}
 
-	private onDidDraw(frame: ILakeFrame): void {
-		const readout = this.pressed || this.stone.flying ? undefined : this.current?.page.scene.describe?.(frame);
+	private onDidDraw(frame: IPondFrame): void {
+		const pointer = this.pond.pointer;
+		const scene = this.current?.page.scene;
+		const readout = this.pressed || this.game.flying || this.game.aiming || !pointer ? undefined : scene?.describe?.(frame, pointer.x, pointer.y);
 		this.readout.classList.toggle('visible', !!readout);
 		if (readout) {
 			if (this.readout.textContent !== readout.text) {
 				this.readout.textContent = readout.text;
 			}
 			const width = this.readout.offsetWidth;
-			const x = Math.max(8, Math.min(this.width - width - 8, readout.x - width / 2));
-			this.readout.style.transform = `translate(${x}px, ${Math.max(8, readout.y - this.readout.offsetHeight)}px)`;
+			const x = Math.max(8, Math.min(unwrappedCardWidth - width - 8, readout.x - width / 2));
+			this.readout.style.transform = `translate(${x}px, ${Math.max(56, readout.y - this.readout.offsetHeight)}px)`;
 		}
 	}
 
 	private registerPointer(): void {
-		const root = this.root;
+		const card = this.card;
 		const point = (e: PointerEvent) => {
-			const box = root.getBoundingClientRect();
-			return { x: e.clientX - box.left, y: e.clientY - box.top };
+			const box = card.getBoundingClientRect();
+			return { x: (e.clientX - box.left) / this.scale, y: (e.clientY - box.top) / this.scale };
 		};
-		const interactive = (target: EventTarget | null) => DOM.isHTMLElement(target) && !!target.closest('button, a, .unwrapped-lake-hud, .unwrapped-lake-about');
-		this._register(DOM.addDisposableListener(root, 'pointerdown', (e: PointerEvent) => {
+		const interactive = (target: EventTarget | null) => DOM.isHTMLElement(target) && !!target.closest('button, a, .unwrapped-pond-hud, .unwrapped-pond-about');
+		this._register(DOM.addDisposableListener(card, 'pointerdown', (e: PointerEvent) => {
 			if (e.button !== 0 || interactive(e.target) || !this.pages.length) {
 				return;
 			}
 			const at = point(e);
-			this.pressed = at;
-			root.setPointerCapture(e.pointerId);
-			this.lake.setPointer(undefined);
-			if (!this.isReduced() && !this.stone.flying) {
-				this.stone.press(at.x, at.y);
-			}
-		}));
-		this._register(DOM.addDisposableListener(root, 'pointermove', (e: PointerEvent) => {
-			const at = point(e);
-			if (this.pressed) {
-				this.stone.move(at.x, at.y);
-			} else if (e.pointerType === 'mouse' && !interactive(e.target)) {
-				this.lake.setPointer(at);
-			}
-		}));
-		this._register(DOM.addDisposableListener(root, 'pointerup', (e: PointerEvent) => {
-			const pressed = this.pressed;
-			if (!pressed) {
+			// While a stone is skipping, a press times the next bounce, or skips ahead when the computer is playing.
+			if (this.game.flying) {
+				if (this.game.autoPlaying) {
+					this.game.finish();
+				} else {
+					this.game.tap();
+				}
 				return;
 			}
-			this.pressed = undefined;
-			const at = point(e);
-			const result = this.isReduced() || this.stone.flying
-				? (Math.hypot(at.x - pressed.x, at.y - pressed.y) < 10 ? 'click' : 'none')
-				: this.stone.release(at.x, at.y);
-			if (result === 'click' && !this.stone.flying) {
-				this.lake.ripple(at.x, at.y, 0.9);
-				this.go(at.x < this.width * backZone ? this.index - 1 : this.index + 1, 'pointer', at);
-			} else if (result === 'throw') {
-				this.throwPage = this.index;
-				this.root.classList.add('playing');
+			card.setPointerCapture(e.pointerId);
+			if (!this.isReduced() && this.game.canAim(at.y)) {
+				this.game.press(at.x, at.y);
+			} else {
+				this.pressed = at;
 			}
 		}));
-		this._register(DOM.addDisposableListener(root, 'pointercancel', () => {
-			this.pressed = undefined;
-			this.stone.cancel();
+		this._register(DOM.addDisposableListener(card, 'pointermove', (e: PointerEvent) => {
+			const at = point(e);
+			if (this.game.aiming) {
+				this.game.aim(at.x, at.y);
+			} else if (e.pointerType === 'mouse' && !this.pressed && !interactive(e.target)) {
+				this.pond.pointer = at;
+				if (this.isReduced()) {
+					this.pond.draw();
+				}
+			}
 		}));
-		this._register(DOM.addDisposableListener(root, 'pointerleave', () => this.lake.setPointer(undefined)));
+		this._register(DOM.addDisposableListener(card, 'pointerup', (e: PointerEvent) => {
+			const at = point(e);
+			if (this.game.aiming) {
+				const result = this.game.release(at.x, at.y);
+				if (result === 'click') {
+					this.onClick(at);
+				} else if (result === 'throw') {
+					this.roundPage = this.index;
+					this.pendingTurn = undefined;
+					this.root.classList.add('playing');
+				}
+				return;
+			}
+			const pressed = this.pressed;
+			this.pressed = undefined;
+			if (pressed && Math.hypot(at.x - pressed.x, at.y - pressed.y) < 8) {
+				this.onClick(at);
+			}
+		}));
+		this._register(DOM.addDisposableListener(card, 'pointercancel', () => {
+			this.pressed = undefined;
+			this.game.cancel();
+		}));
+		this._register(DOM.addDisposableListener(card, 'pointerleave', () => {
+			this.pond.pointer = undefined;
+			if (this.isReduced()) {
+				this.pond.draw();
+			}
+		}));
+	}
+
+	/** A click goes back on the left of the card. Elsewhere it plays on to the next page, unless the picture answers it. */
+	private onClick(at: { x: number; y: number }): void {
+		if (at.x < unwrappedCardWidth * backZone && this.index > 0) {
+			this.pond.ripple(at.x, Math.max(at.y, this.pond.horizonY + 8), 0.9);
+			this.go(this.index - 1, 'pointer', at);
+			return;
+		}
+		if (this.index >= this.pages.length - 1) {
+			const scene = this.current?.page.scene;
+			if (!this.isReduced() && scene?.tap?.(at.x, at.y, this.pond.now())) {
+				this.pond.requestDraw();
+			} else {
+				this.pond.ripple(at.x, at.y, 0.9);
+			}
+			return;
+		}
+		this.go(this.index + 1, 'pointer', at);
 	}
 
 	private onSkip(skips: number): void {
@@ -554,35 +939,51 @@ export class UnwrappedImmersive extends Disposable {
 		}
 	}
 
-	/** The stone went in: say how it did, then turn the page from where it went in. */
-	private onStoneDone(result: ILakeStoneResult): void {
+	/**
+	 * A round ended where the stone went in. The reader's own rounds say how they did; then the page turns from
+	 * that point. On the last page, rounds are just for fun.
+	 */
+	private onRoundDone(round: IPondRound): void {
 		this.root.classList.remove('playing');
-		const message = result.crossed
-			? localize('unwrapped.lake.crossed', "{0} skips, all the way across!", result.skips)
-			: result.skips === 0
-				? localize('unwrapped.lake.plunk', "Plunk. Flick faster to skip it.")
-				: result.skips === 1
-					? localize('unwrapped.lake.skip', "1 skip.")
-					: result.skips >= this.best && result.skips > 2
-						? localize('unwrapped.lake.best', "{0} skips. Your best yet!", result.skips)
-						: localize('unwrapped.lake.skips', "{0} skips.", result.skips);
-		this.showToast(message, result.x, result.y);
-		status(message);
-		if (this.throwPage === this.index && this.index < this.pages.length - 1) {
-			const from = { x: result.x, y: result.y };
+		if (!round.auto) {
+			const parts = [round.crossed
+				? localize('unwrapped.pond.crossed', "{0} skips, all the way across!", round.skips)
+				: round.skips === 0
+					? localize('unwrapped.lake.plunk', "Plunk. Flick faster to skip it.")
+					: round.skips === 1
+						? localize('unwrapped.lake.skip', "1 skip.")
+						: round.skips >= this.best && round.skips > 2
+							? localize('unwrapped.lake.best', "{0} skips. Your best yet!", round.skips)
+							: localize('unwrapped.lake.skips', "{0} skips.", round.skips)];
+			if (round.rings) {
+				parts.push(round.rings === 1 ? localize('unwrapped.pond.ring', "1 ring.") : localize('unwrapped.pond.rings', "{0} rings.", round.rings));
+			}
+			const message = parts.join(' ');
+			this.showToast(message, round.x, round.y);
+			status(message);
+		}
+		const how = this.pendingTurn ?? 'game';
+		this.pendingTurn = undefined;
+		if (this.roundPage === this.index && this.index < this.pages.length - 1) {
+			const from = { x: round.x, y: round.y };
+			const next = this.index + 1;
 			const targetWindow = DOM.getWindow(this.root);
-			const handle = targetWindow.setTimeout(() => this.go(this.index + 1, 'game', from), result.crossed ? 120 : 320);
+			const handle = targetWindow.setTimeout(() => {
+				if (this.index === next - 1) {
+					this.turn(next, how, from);
+				}
+			}, round.auto ? 60 : 1100);
 			this.pageStore.add({ dispose: () => targetWindow.clearTimeout(handle) });
 		}
-		this.throwPage = -1;
+		this.roundPage = -1;
 	}
 
 	private showToast(message: string, x: number, y: number): void {
 		const toast = this.toast;
 		toast.textContent = message;
 		const width = toast.offsetWidth;
-		toast.style.left = `${Math.max(12, Math.min(this.width - width - 12, x - width / 2))}px`;
-		toast.style.top = `${Math.max(56, y - 56)}px`;
+		toast.style.left = `${Math.max(12, Math.min(unwrappedCardWidth - width - 12, x - width / 2))}px`;
+		toast.style.top = `${Math.max(56, y - 44)}px`;
 		toast.classList.remove('shown');
 		void toast.offsetWidth;
 		toast.classList.add('shown');
@@ -599,6 +1000,11 @@ export class UnwrappedImmersive extends Disposable {
 			return;
 		}
 		const onControl = DOM.isHTMLElement(e.target) && !!e.target.closest('button, a, input, .monaco-action-bar');
+		if (event.keyCode === KeyCode.Space && !onControl && this.game.flying && !this.game.autoPlaying) {
+			DOM.EventHelper.stop(e, true);
+			this.game.tap();
+			return;
+		}
 		let target: number | undefined;
 		switch (event.keyCode) {
 			case KeyCode.RightArrow: target = this.index + 1; break;
@@ -619,7 +1025,7 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	/** Counts a page's number up from zero; values without a number, and stills, show right away. */
-	private countUp(target: HTMLElement, page: IUnwrappedLakePage, instant: boolean): void {
+	private countUp(target: HTMLElement, page: IUnwrappedPondPage, instant: boolean): void {
 		const { amount, value } = page;
 		const format = page.format ?? formatUnwrappedNumber;
 		if (instant || amount === undefined || !Number.isFinite(amount) || amount <= 0 || value === undefined) {
@@ -639,6 +1045,29 @@ export class UnwrappedImmersive extends Disposable {
 		step();
 	}
 
+	/** Resolves a title out of glyphs, left to right, as in Decoding the title. */
+	private decode(target: HTMLElement, title: string): void {
+		const targetWindow = DOM.getWindow(target);
+		const frame = this.pageStore.add(new MutableDisposable());
+		const start = Date.now();
+		const duration = 900;
+		const step = () => {
+			const progress = Math.min(1, (Date.now() - start) / duration);
+			if (progress >= 1) {
+				target.textContent = title;
+				return;
+			}
+			const settled = Math.floor(progress * title.length);
+			let shown = title.slice(0, settled);
+			for (let i = settled; i < title.length; i++) {
+				shown += title[i] === ' ' ? ' ' : decodeGlyphs[Math.floor(Math.random() * decodeGlyphs.length)];
+			}
+			target.textContent = shown;
+			frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
+		};
+		step();
+	}
+
 	private showMore(): void {
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => this.actionBar.getContainer(),
@@ -651,18 +1080,18 @@ export class UnwrappedImmersive extends Disposable {
 		});
 	}
 
-	/** How the recap is calculated, on a sheet at the side of the story. */
+	/** How the recap is calculated, on a sheet over the card. */
 	private openAbout(): void {
 		const sheet = this.aboutSheet;
 		const store = this.aboutStore.value = new DisposableStore();
 		DOM.clearNode(sheet);
-		const close = DOM.append(sheet, DOM.$<HTMLButtonElement>('button.unwrapped-lake-about-close'));
+		const close = DOM.append(sheet, DOM.$<HTMLButtonElement>('button.unwrapped-pond-about-close'));
 		close.type = 'button';
 		close.title = localize('unwrapped.lake.closeAbout', "Close");
 		close.setAttribute('aria-label', close.title);
 		DOM.append(close, DOM.$(ThemeIcon.asCSSSelector(Codicon.close)));
 		store.add(DOM.addDisposableListener(close, DOM.EventType.CLICK, () => this.closeAbout()));
-		renderUnwrappedAbout(DOM.append(sheet, DOM.$('.unwrapped-lake-about-content')), false);
+		renderUnwrappedAbout(DOM.append(sheet, DOM.$('.unwrapped-pond-about-content')), false);
 		sheet.hidden = false;
 		sheet.tabIndex = -1;
 		this.root.classList.add('reading');
@@ -685,52 +1114,61 @@ export class UnwrappedImmersive extends Disposable {
 		return image;
 	}
 
-	/** The page exactly as it looks: the lake, the brand, the words and the note from the team, without the controls. */
+	/** The card exactly as it looks: the picture, the brand, the words and the note from the team, without the controls. */
 	private async renderImage(): Promise<HTMLCanvasElement> {
 		const page = this.current?.page;
 		const logo = this.shareLogo();
 		await logo.decode().catch(() => undefined);
-		const targetWindow = DOM.getWindow(this.root);
-		const scale = targetWindow.devicePixelRatio || 1;
-		const origin = this.root.getBoundingClientRect();
+		const scale = this.pond.scale;
+		const view = this.scale || 1;
+		const origin = this.card.getBoundingClientRect();
 		const canvas = DOM.$<HTMLCanvasElement>('canvas');
-		canvas.width = Math.round(origin.width * scale);
-		canvas.height = Math.round(origin.height * scale);
+		canvas.width = this.pond.canvas.width;
+		canvas.height = this.pond.canvas.height;
 		const ctx = canvas.getContext('2d')!;
-		ctx.fillStyle = targetWindow.getComputedStyle(this.root).backgroundColor || '#1f1f1f';
-		ctx.fillRect(0, 0, canvas.width, canvas.height);
-		this.lake.draw();
-		ctx.drawImage(this.lake.canvas, 0, 0, canvas.width, canvas.height);
-		const box = this.logo.getBoundingClientRect();
+		this.pond.draw();
+		ctx.drawImage(this.pond.canvas, 0, 0);
+		const place = (box: DOMRect) => ({ x: (box.left - origin.left) / view * scale, y: (box.top - origin.top) / view * scale, width: box.width / view * scale, height: box.height / view * scale });
+		const at = place(this.logo.getBoundingClientRect());
 		if (logo.complete && logo.naturalWidth) {
-			ctx.drawImage(logo, (box.left - origin.left) * scale, (box.top - origin.top) * scale, box.width * scale, box.height * scale);
+			ctx.drawImage(logo, at.x, at.y, at.width, at.height);
 		}
-		const avatar = this.avatar;
-		if (avatar?.complete && avatar.naturalWidth && avatar.getClientRects().length) {
-			const at = avatar.getBoundingClientRect();
+		const avatars = this.images;
+		for (const avatar of avatars) {
+			if (!avatar.complete || !avatar.naturalWidth || !avatar.getClientRects().length) {
+				continue;
+			}
+			const box = place(avatar.getBoundingClientRect());
 			ctx.save();
 			ctx.beginPath();
-			ctx.arc((at.left + at.width / 2 - origin.left) * scale, (at.top + at.height / 2 - origin.top) * scale, at.width / 2 * scale, 0, Math.PI * 2);
+			ctx.arc(box.x + box.width / 2, box.y + box.height / 2, box.width / 2, 0, Math.PI * 2);
 			ctx.clip();
-			ctx.drawImage(avatar, (at.left - origin.left) * scale, (at.top - origin.top) * scale, at.width * scale, at.height * scale);
+			ctx.drawImage(avatar, box.x, box.y, box.width, box.height);
 			ctx.restore();
 		}
-		const roots = [this.brand, this.place, this.current?.text, this.quoteHost.hidden ? undefined : this.quoteHost].filter((root): root is HTMLElement => !!root);
+		for (const swatch of this.swatches) {
+			const box = place(swatch.getBoundingClientRect());
+			ctx.fillStyle = swatch.style.backgroundColor;
+			ctx.fillRect(box.x, box.y, box.width, box.height);
+		}
+		const roots = [this.brand, this.current?.element, this.quoteHost.hidden ? undefined : this.quoteHost].filter((root): root is HTMLElement => !!root);
 		for (const root of roots) {
-			this.drawText(ctx, root, origin, scale, page);
+			this.drawText(ctx, root, origin, view, scale, page);
 		}
 		return canvas;
 	}
 
 	/** Draws an element's visible words where they are laid out, one line at a time. */
-	private drawText(ctx: CanvasRenderingContext2D, root: HTMLElement, origin: DOMRect, scale: number, page: IUnwrappedLakePage | undefined): void {
+	private drawText(ctx: CanvasRenderingContext2D, root: HTMLElement, origin: DOMRect, view: number, scale: number, page: IUnwrappedPondPage | undefined, color?: string): void {
 		const targetWindow = DOM.getWindow(root);
 		const walker = targetWindow.document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 		const range = targetWindow.document.createRange();
+		const x = (left: number) => (left - origin.left) / view * scale;
+		const y = (top: number) => (top - origin.top) / view * scale;
 		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 			const parent = node.parentElement;
 			const shown = node.textContent ?? '';
-			if (!parent || parent.closest('.unwrapped-sr-only, button') || !shown.trim()) {
+			if (!parent || parent.closest('.unwrapped-sr-only, button, .unwrapped-pond-private') || !shown.trim()) {
 				continue;
 			}
 			const style = targetWindow.getComputedStyle(parent);
@@ -738,14 +1176,15 @@ export class UnwrappedImmersive extends Disposable {
 				continue;
 			}
 			ctx.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) * scale}px ${style.fontFamily}`;
-			ctx.fillStyle = style.color;
+			ctx.fillStyle = color ?? style.color;
 			ctx.textBaseline = 'middle';
 			const upper = (text: string) => style.textTransform === 'uppercase' ? text.toLocaleUpperCase() : text;
-			// A number that counts up is drawn as it ends.
-			if (page?.value !== undefined && parent.parentElement?.classList.contains('unwrapped-lake-value')) {
+			// A number that counts up, or a title that decodes, is drawn as it ends.
+			const settled = parent.parentElement?.classList.contains('unwrapped-pond-value') ? page?.value : parent.classList.contains('unwrapped-pond-decode') ? page?.title : undefined;
+			if (settled !== undefined) {
 				range.selectNodeContents(node);
-				const rect = range.getBoundingClientRect();
-				ctx.fillText(page.value, (rect.left - origin.left) * scale, (rect.top + rect.height / 2 - origin.top) * scale);
+				const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+				ctx.fillText(settled, x(rect.left), y(rect.top + rect.height / 2));
 				continue;
 			}
 			let start = 0;
@@ -755,7 +1194,7 @@ export class UnwrappedImmersive extends Disposable {
 			const flush = (end: number) => {
 				const text = shown.slice(start, end).trim();
 				if (text && top !== undefined) {
-					ctx.fillText(upper(text), left * scale, middle * scale);
+					ctx.fillText(upper(text), x(left), y(middle));
 				}
 			};
 			for (let i = 0; i < shown.length; i++) {
@@ -769,8 +1208,8 @@ export class UnwrappedImmersive extends Disposable {
 					flush(i);
 					start = i;
 					top = rect.top;
-					left = rect.left - origin.left;
-					middle = rect.top + rect.height / 2 - origin.top;
+					left = rect.left;
+					middle = rect.top + rect.height / 2;
 					if (shown[i] === ' ') {
 						start = i + 1;
 						top = undefined;

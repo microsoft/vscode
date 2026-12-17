@@ -52,7 +52,7 @@ import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappe
 import { IUnwrappedQuote, unwrappedQuoteAttribution, unwrappedQuotes, unwrappedQuotesForPages } from './unwrappedQuotes.js';
 import { renderUnwrappedAbout } from './unwrappedAbout.js';
 import { UnwrappedImmersive } from './unwrappedImmersive.js';
-import { UnwrappedLake } from './unwrappedLake.js';
+import { UnwrappedPond } from './unwrappedPond.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
@@ -200,7 +200,7 @@ export class UnwrappedView extends AbstractCustomView {
 			const observer = store.add(new DOM.DisposableResizeObserver('unwrappedView', () => this.layout(viewport.clientWidth, viewport.clientHeight), DOM.getWindow(viewport)));
 			store.add(observer.observe(viewport));
 		}
-		if (isUnwrappedImmersive(this.configurationService) && UnwrappedLake.isSupported(DOM.getWindow(container))) {
+		if (isUnwrappedImmersive(this.configurationService) && UnwrappedPond.isSupported(DOM.getWindow(container))) {
 			const immersive = this.immersive = this._register(this.instantiationService.createInstance(UnwrappedImmersive, container, this.title.get()));
 			immersive.quoteRandom = () => this.quoteRandom();
 			this.root = immersive.root;

@@ -13,7 +13,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ConfigurationKeyValuePairs, ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry, workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
-import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting, unwrappedImmersiveSetting } from '../common/unwrappedConfiguration.js';
+import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting, unwrappedImmersiveSetting, unwrappedLayouts, unwrappedLayoutSetting } from '../common/unwrappedConfiguration.js';
 import { IUnwrappedHistoryService, UnwrappedHistory } from './unwrappedHistory.js';
 import { UnwrappedUsageTracker } from './unwrappedUsage.js';
 import { UnwrappedFocused, getFocusedUnwrappedView } from './unwrappedView.js';
@@ -35,6 +35,20 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			description: localize('workbench.reflections.immersive', "Shows VS Code Reflections as an immersive experience that fills the editor, opened from Chat with a mirage. This is an early prototype."),
+		},
+		[unwrappedLayoutSetting]: {
+			type: 'string',
+			enum: [...unwrappedLayouts],
+			enumDescriptions: [
+				localize('workbench.reflections.layout.today', "The words sit at the top of each page, with a note from the team at the bottom."),
+				localize('workbench.reflections.layout.waterline', "The words stand on the water and the lake reflects them. Notes from the team get their own page."),
+				localize('workbench.reflections.layout.postcard', "The picture fills the page and the words are its caption, on the water. Notes from the team get their own page."),
+				localize('workbench.reflections.layout.composed', "Each page puts its words inside its picture. Notes from the team get their own page."),
+			],
+			default: 'composed',
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			description: localize('workbench.reflections.layout', "Controls where the words sit on each page of the immersive VS Code Reflections. This is an early prototype."),
 		},
 		...Object.fromEntries(legacyUnwrappedEnabledSettings.map(setting => [setting, {
 			type: 'boolean',

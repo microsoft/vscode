@@ -26,6 +26,16 @@ export function isUnwrappedImmersive(configurationService: IConfigurationService
 	return !!configurationService.getValue<boolean>(unwrappedImmersiveSetting);
 }
 
+/** Prototype layouts for the immersive story: where each page's words sit in its picture. */
+export const unwrappedLayoutSetting = 'workbench.reflections.layout';
+export type UnwrappedLayout = 'today' | 'waterline' | 'postcard' | 'composed';
+export const unwrappedLayouts: readonly UnwrappedLayout[] = ['today', 'waterline', 'postcard', 'composed'];
+
+export function unwrappedLayout(configurationService: IConfigurationService): UnwrappedLayout {
+	const value = configurationService.getValue<string>(unwrappedLayoutSetting);
+	return unwrappedLayouts.find(layout => layout === value) ?? 'composed';
+}
+
 export function isUnwrappedEnabled(configurationService: IConfigurationService): boolean {
 	return !!configurationService.getValue<boolean>(unwrappedEnabledSetting) && legacyUnwrappedEnabledSettings.every(setting => configurationService.getValue<boolean>(setting) !== false);
 }
