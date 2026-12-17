@@ -15864,6 +15864,41 @@ suite('CopilotAgent', () => {
 				}
 			});
 
+			test('changes the working directory after resuming a chat that shares its standard session ID with the SDK', async () => {
+				const fixture = await createFixture(false, false, AgentSession.uri('ahp-session', 'session-wide'));
+				afterTest(() => fixture.dispose());
+				const { agent, session, chats, resources, next, sdkSessions } = fixture;
+				for (const index of [1, 2]) {
+					await agent.chats.disposeChat(chats[index], exactChatContext(session, chats[index], resources[index]));
+				}
+				const context = exactChatContext(session, chats[0], session);
+				await agent.chats.getMessages(chats[0], context);
+				await agent.setWorkingDirectory(chats[0], context, next);
+
+				assert.deepStrictEqual(sdkSessions[0].workingDirectoryCalls, [next.fsPath]);
+			});
+
+			test('resumes a moved chat from its original storage with the worktree transferred to its new owner', async () => {
+				const fixture = await createFixture(false, false, AgentSession.uri('ahp-session', 'session-wide'));
+				afterTest(() => fixture.dispose());
+				const { agent, session: storage, chats: [chat], sessionDataService, previous, secondary, worktreeIsolation } = fixture;
+				const owner = AgentSession.uri('ahp-session', 'destination');
+				const handle = 'c9373c68-e1ee-47c8-9466-cab0e4791f8d';
+				await seedSessionAdditionalWorktrees(sessionDataService, owner, [{
+					handle, chat: chat.toString(), workingDirectory: previous.toString(), repositoryRoot: secondary.toString(),
+				}]);
+				const context = exactChatContext(owner, chat, storage);
+				await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: AgentSession.id(storage) }));
+				const resolve = spy(worktreeIsolation, 'resolveWorkingDirectoryForResume');
+				disposables.add(toDisposable(() => resolve.restore()));
+				await agent.chats.getMessages(chat, context);
+
+				assert.deepStrictEqual({
+					storage: getPeerChatStub(agent, chat)?.resourceUri.toString(),
+					worktrees: resolve.getCalls().map(call => call.args[0].toString()),
+				}, { storage: storage.toString(), worktrees: [detachedWorktreeRecordUri(handle).toString()] });
+			});
+
 			for (const exclusive of [false, true]) {
 				test(`restores host aggregate roots from real Copilot metadata after a main move (exclusive: ${exclusive})`, async () => {
 					const fixture = await createFixture();

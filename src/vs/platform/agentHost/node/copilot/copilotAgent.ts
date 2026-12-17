@@ -12874,8 +12874,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private async _resumeSessionOnce(sessionId: string, chatChannelUri: URI, workspaceless: boolean | undefined, acquireClient: () => Promise<CopilotClient>, workingDirectories?: readonly URI[], stageRecorder?: IAgentProviderSendStageRecorder, token = CancellationToken.None, surface?: CopilotChatSurface): Promise<CopilotAgentSession> {
 		this._logService.info(`[Copilot:${sessionId}] _resumeSession called — session not in memory, resuming...`);
-		// The chat stores in this session's database; its owner is the one the host recorded (a legacy resume no host context recorded is owned by that session).
-		const sessionUri = AgentSession.uri(this.id, sessionId);
+		// A shared SDK id doesn't determine the host's storage URI scheme, and a moved chat can have a different owner.
+		const sessionUri = this._chatStorageScopes.get(chatChannelUri.toString()) ?? AgentSession.uri(this.id, sessionId);
 		const owner = this._chatOwners.get(chatChannelUri.toString()) ?? fixedChatOwnerRef(sessionUri);
 		// Resolve the recorded workspace before selecting its shared or virtual SDK client.
 		const storedMetadataPromise = this._readSessionMetadata({ storage: sessionUri, owner: owner.get() }, workspaceless ?? this._sessionSettings.get(owner.get())?.workspaceless);
@@ -12906,7 +12906,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (workspaceless || storedMetadata.workspaceless) {
 			await this._ensureWorkspacelessScratchDir(workingDirectory, sessionId);
 		} else {
-			resolvedWorkingDirectory = await this._resolveOwnedWorkingDirectoryForResume(this._sessionSettings.get(sessionUri), sessionUri, sessionId, workingDirectory);
+			resolvedWorkingDirectory = await this._resolveOwnedWorkingDirectoryForResume(this._sessionSettings.get(owner.get()), sessionUri, sessionId, workingDirectory);
 		}
 		// The default chat anchors to its own folders, including after a
 		// chat-only move (`copilot.sharedCustomizationDirectories` is kept only
