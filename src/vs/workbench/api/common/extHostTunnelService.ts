@@ -240,11 +240,17 @@ export class ExtHostTunnelService extends Disposable implements IExtHostTunnelSe
 			if (hostMap.has(remote.port)) {
 				const entry = hostMap.get(remote.port)!;
 				if (silent) {
-					entry.disposeListener.dispose();
+					// Detach first so the provider's disposal does not notify the main thread.
+					this._store.delete(entry.disposeListener);
 				}
-				await entry.tunnel.dispose();
-				this._store.delete(entry.disposeListener);
-				hostMap.delete(remote.port);
+				try {
+					await entry.tunnel.dispose();
+				} finally {
+					if (!silent) {
+						this._store.delete(entry.disposeListener);
+					}
+					hostMap.delete(remote.port);
+				}
 			}
 		}
 	}

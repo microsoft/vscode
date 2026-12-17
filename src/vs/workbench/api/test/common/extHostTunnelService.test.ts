@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
@@ -53,19 +53,24 @@ suite('Extension host tunnel disposal', () => {
 		test(`releases the provider disposal listener when closing a tunnel (silent=${silent})`, async () => {
 			let disposedListeners = 0;
 			const remoteAddress = { host: 'localhost', port: 3000 };
+			const onDidDispose = store.add(new Emitter<void>());
 			store.add(await service.registerTunnelProvider({
 				provideTunnel: async () => ({
 					remoteAddress,
 					localAddress: 'localhost:3000',
-					onDidDispose: () => toDisposable(() => disposedListeners++),
-					dispose: async () => { }
+					onDidDispose: listener => {
+						const subscription = onDidDispose.event(listener);
+						// Count every call, so a listener left in the service's store is disposed again below.
+						return { dispose: () => { disposedListeners++; subscription.dispose(); } };
+					},
+					dispose: async () => onDidDispose.fire()
 				})
 			}, {}));
 			assert.ok(await service.$forwardPort({ remoteAddress }, { elevationRequired: false }));
 			await service.$closeTunnel(remoteAddress, silent);
-			assert.strictEqual(disposedListeners, 1);
+			const afterClose = { closed: [...closed], disposedListeners };
 			service.dispose();
-			assert.strictEqual(disposedListeners, 1);
+			assert.deepStrictEqual({ afterClose, afterServiceDispose: disposedListeners }, { afterClose: { closed: silent ? [] : [3000], disposedListeners: 1 }, afterServiceDispose: 1 });
 		});
 	}
 });
