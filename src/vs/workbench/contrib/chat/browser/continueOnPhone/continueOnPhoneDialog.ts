@@ -17,8 +17,9 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { createWorkbenchDialogOptions } from '../../../../browser/parts/dialogs/dialog.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 
-const APP_STORE_URL = 'https://apps.apple.com/app/github/id1477376905';
-const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=com.github.android';
+// Campaign-tagged like github.com's own GitHub Mobile store links, so the stores attribute installs to this dialog.
+const APP_STORE_URL = 'https://apps.apple.com/app/apple-store/id1477376905?ct=vscode-continue-on-mobile&mt=8&pt=524675';
+const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=com.github.android&referrer=utm_campaign%3Dvscode-continue-on-mobile%26utm_medium%3Ddesktop%26utm_source%3Dvscode';
 
 /** The light modules around the symbol that scanners need to find it. */
 const QUIET_ZONE_MODULES = 4;
@@ -93,7 +94,8 @@ export class ContinueOnPhoneDialog extends Disposable {
 		const link = append(container, $<HTMLAnchorElement>('a', { href }, label));
 		this._register(addDisposableListener(link, EventType.CLICK, e => {
 			e.preventDefault();
-			this._openerService.open(URI.parse(href), { openExternal: true });
+			// The string is opened as is: a parsed URI would decode the store links' encoded referrer.
+			this._openerService.open(href, { openExternal: true });
 		}));
 	}
 }
