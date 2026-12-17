@@ -687,6 +687,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 		const warmRepository = this.workspaceFolderRepositories.takeWarmRepositoryAt(repoPath);
 		if (warmRepository) {
+			if (!openIfClosed && this._closedRepositoriesManager.isRepositoryClosed(warmRepository.root)) {
+				this.logger.trace(`[Model][openRepository] Repository for path ${warmRepository.root} is closed`);
+				return undefined;
+			}
 			return this.attachRepository(warmRepository, isFolderLocation);
 		}
 
