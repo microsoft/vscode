@@ -32,7 +32,7 @@ suite('Notebook cell toolbars', () => {
 
 	teardown(() => sinon.restore());
 
-	function createToolbar(titleItems: IMenuItem[] = [], deleteItems: IMenuItem[] = []) {
+	function createToolbar(titleItems: IMenuItem[] = [], deleteItems: IMenuItem[] = [], beforeRender?: (contextKeyService: IContextKeyService) => void) {
 		const instantiationService = setupInstantiationService(disposables);
 		const commandService = new class extends mock<ICommandService>() {
 			override async executeCommand<T>(): Promise<T> {
@@ -87,8 +87,10 @@ suite('Notebook cell toolbars', () => {
 			}
 		}, titleMenu, deleteMenu, editor));
 		const cell = new class extends mock<ICellViewModel>() { };
-		toolbar.didRenderCell(cell);
 		const contextKeyService = instantiationService.get(IContextKeyService);
+		toolbar.prepareRenderCell(cell);
+		beforeRender?.(contextKeyService);
+		toolbar.didRenderCell(cell);
 		return {
 			container, notebookContainer, classes, toolbar, titleMenu, deleteMenu, editor, cell, executeCommand,
 			menus: {
@@ -248,6 +250,19 @@ suite('Notebook cell toolbars', () => {
 			focusedAfterShowing: true, focusedAfterHiding: true
 		});
 	}));
+
+	test('context changes between preparing and rendering a cell are reflected in the toolbar', () => {
+		// The cell parts set context keys such as `notebookCellType` after `prepareRenderCell` but before `didRenderCell`
+		const { container, toolbar } = createToolbar([
+			{ ...action('Run Cell'), when: ContextKeyExpr.not('test.cellToolbar.isMarkup') },
+			{ ...action('Stop Editing Cell'), when: ContextKeyExpr.has('test.cellToolbar.isMarkup') }
+		], [
+			{ ...action('Delete Cell'), when: ContextKeyExpr.has('test.cellToolbar.isMarkup') }
+		], contextKeyService => contextKeyService.createKey('test.cellToolbar.isMarkup', true));
+		assert.deepStrictEqual({ labels: labels(container), hasActions: toolbar.hasActions }, {
+			labels: ['Stop Editing Cell', 'Delete Cell'], hasActions: true
+		});
+	});
 
 	test('secondary actions from both menus share one overflow menu', () => {
 		const { container, getDelegate } = createToolbar([action('Title secondary', 'secondary')], [action('Delete secondary', 'secondary')]);
