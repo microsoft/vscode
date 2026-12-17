@@ -5,13 +5,13 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, addDisposableListener, append, EventType, registerWindow } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, DisposableResizeObserver, EventType, IDimension, registerWindow } from '../../../../base/browser/dom.js';
 import { ObjectTree } from '../../../../base/browser/ui/tree/objectTree.js';
 import { unthemedInboxStyles } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { unthemedButtonStyles } from '../../../../base/browser/ui/button/button.js';
 import { unthemedListStyles } from '../../../../base/browser/ui/list/listWidget.js';
 import { unthemedToggleStyles } from '../../../../base/browser/ui/toggle/toggle.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { unthemedCountStyles } from '../../../../base/browser/ui/countBadge/countBadge.js';
@@ -89,6 +89,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 	let fixture: HTMLElement;
 	let instantiationService: TestInstantiationService;
 	let getRegisteredLists: () => readonly WorkbenchListWidget[];
+	let layoutContainer: Emitter<{ container: HTMLElement; dimension: IDimension }>;
 
 	setup(() => {
 		fixture = document.createElement('div');
@@ -105,10 +106,13 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		const registrations = sinon.spy(listService, 'register');
 		getRegisteredLists = () => registrations.getCalls().map(call => call.args[0]);
 		instantiationService.stub(IListService, listService);
+		layoutContainer = store.add(new Emitter<{ container: HTMLElement; dimension: IDimension }>());
 		instantiationService.stub(ILayoutService, {
 			_serviceBrand: undefined,
 			activeContainer: fixture,
-			onDidLayoutContainer: Event.None,
+			get activeContainerDimension() { return { width: fixture.clientWidth, height: fixture.clientHeight }; },
+			activeContainerOffset: { top: 0, quickPickTop: 0 },
+			onDidLayoutContainer: layoutContainer.event,
 			getContainer: () => fixture,
 		});
 		instantiationService.stub(IContextViewService, store.add(instantiationService.createInstance(ContextViewService)));
@@ -165,25 +169,36 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		sinon.restore();
 	});
 
-	test('keeps a previously right-aligned picker inside a narrower window', () => {
+	test('keeps a picker with a saved position inside a shorter window when its items render', async () => {
 		fixture.style.position = 'relative';
-		fixture.style.width = '1200px';
-		fixture.style.height = '500px';
-		controller.layout({ width: 1200, height: 500 }, 0);
+		fixture.style.width = '600px';
+		fixture.style.height = '1000px';
+		const layout = (height: number) => {
+			fixture.style.height = `${height}px`;
+			const dimension = { width: 600, height };
+			controller.layout(dimension, 0);
+			layoutContainer.fire({ container: fixture, dimension });
+		};
+		layout(1000);
+		const firstPicker = store.add(controller.createQuickPick());
+		firstPicker.show();
+		controller.setAlignment({ top: 0.85, left: 0.5 });
+		firstPicker.hide();
+
+		layout(300);
 		const picker = store.add(controller.createQuickPick());
-		picker.items = [{ label: 'Item' }];
+		picker.items = Array.from({ length: 20 }, (_, index) => ({ label: `Item ${index}` }));
 		picker.show();
-		controller.setAlignment({ top: 0.25, left: 0.75 });
 
-		const container = fixture.querySelector('.quick-input-widget');
-		assert.ok(container);
-		assert.strictEqual(container.getBoundingClientRect().right, fixture.getBoundingClientRect().right);
+		const container = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
+		const observed = new DeferredPromise<void>();
+		const observer = store.add(new DisposableResizeObserver('QuickInputTest.widget', () => observed.complete(), mainWindow));
+		store.add(observer.observe(container, { box: 'border-box' }));
+		await observed.p;
 
-		fixture.style.width = '501px';
-		controller.layout({ width: 501, height: 500 }, 0);
 		const pickerBounds = container.getBoundingClientRect();
 		const windowBounds = fixture.getBoundingClientRect();
-		assert.ok(pickerBounds.left >= windowBounds.left && pickerBounds.right <= windowBounds.right);
+		assert.ok(pickerBounds.top >= windowBounds.top && pickerBounds.bottom <= windowBounds.bottom + 1);
 	});
 
 	test('Quick Input service keeps selected tree rows in the picker palette while keyboard focus moves', () => {

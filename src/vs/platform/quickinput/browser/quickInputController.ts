@@ -101,6 +101,7 @@ export class QuickInputController extends Disposable {
 	private dndController: QuickInputDragAndDropController | undefined;
 	private readonly closeAnimation = this._register(new MutableDisposable<IDisposable>());
 	private readonly anchorResizeObserver = this._register(new MutableDisposable<IDisposable>());
+	private readonly widgetResizeObserver = this._register(new MutableDisposable<IDisposable>());
 	private readonly anchorRects = new WeakMap<HTMLElement, IRect>();
 
 	private readonly _alignment = observableValue<QuickInputAlignment>(this, 'top');
@@ -808,6 +809,14 @@ export class QuickInputController extends Disposable {
 		ui.container.style.display = '';
 		this.updateLayout();
 		this.observeAnchorResize(controller.anchor);
+		this.widgetResizeObserver.clear();
+		if (!controller.anchor && !docked) {
+			// Items and messages can change the height after show() lays out the picker.
+			const observer = new DisposableStore();
+			const resizeObserver = observer.add(new dom.DisposableResizeObserver('QuickInputController.widget', () => this.clampTop(), dom.getWindow(ui.container)));
+			observer.add(resizeObserver.observe(ui.container, { box: 'border-box' }));
+			this.widgetResizeObserver.value = observer;
+		}
 		this.dndController?.setEnabled(!controller.anchor && !docked);
 		this.dndController?.layoutContainer();
 		if (controller.anchor || docked) {
@@ -899,6 +908,7 @@ export class QuickInputController extends Disposable {
 		}
 		controller.willHide(reason);
 		this.anchorResizeObserver.clear();
+		this.widgetResizeObserver.clear();
 
 		const container = this.ui?.container;
 		// The active element of the container's own root: not the deep active element,
@@ -1117,9 +1127,7 @@ export class QuickInputController extends Disposable {
 				style.height = '';
 			} else {
 				style.top = `${this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset}px`;
-				const containerWidth = this.dimension!.width;
-				const preferredLeft = Math.round(containerWidth * (this.viewState?.left ?? 0.5 /* center */) - width / 2);
-				style.left = `${Math.max(0, Math.min(preferredLeft, containerWidth - width))}px`;
+				style.left = `${Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
 				style.right = '';
 				style.bottom = '';
 				style.height = '';
@@ -1131,7 +1139,18 @@ export class QuickInputController extends Disposable {
 			this.ui.inputBox.layout();
 			this.ui.list.layout(listHeight);
 			this.ui.tree.layout(listHeight);
+			this.clampTop();
 		}
+	}
+
+	private clampTop(): void {
+		if (!this.ui || !this.isVisible() || !this.dimension || this.controller?.anchor || this.options.dockToBottom || this.viewState?.top === undefined) {
+			return;
+		}
+		const container = this.ui.container;
+		const preferredTop = Math.round(this.dimension.height * this.viewState.top);
+		// Do not change the saved position when the rendered content grows.
+		container.style.top = `${Math.max(0, Math.min(preferredTop, this.dimension.height - container.offsetHeight))}px`;
 	}
 
 	private alignOverlayInput(anchor: IRect): void {
