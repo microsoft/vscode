@@ -168,6 +168,19 @@ suite('AgentHostFilterService', () => {
 		});
 	});
 
+	test('includes a catalog-only provider in its declared host group without a remote backend', () => {
+		const providers = new StubSessionsProvidersService();
+		const service = createService(providers);
+		store.add(service.registerHostGroup({ id: 'cloud', label: 'Cloud', connectable: false, sessionProviderIds: ['catalog'] }));
+		const registration = store.add(providers.registerProvider(upcastPartial<ISessionsProvider>({ id: 'catalog', label: 'Cloud', order: 0 })));
+		const registered = service.hosts.find(host => host.id === 'cloud')?.providerIds;
+		registration.dispose();
+		assert.deepStrictEqual({
+			registered,
+			removed: service.hosts.find(host => host.id === 'cloud')?.providerIds,
+		}, { registered: ['catalog'], removed: [] });
+	});
+
 	test('defaults based on platform when none persisted', () => {
 		const providers = new StubSessionsProvidersService();
 		store.add(providers.registerProvider(new StubRemoteProvider('localhost:9999', 'Host B') as unknown as ISessionsProvider));
@@ -552,6 +565,15 @@ suite('AgentHostFilterService', () => {
 		});
 	});
 
+	test('forwards automatic discovery intent without changing the manual repair default', async () => {
+		const service = createService(new StubSessionsProvidersService());
+		const reasons: string[] = [];
+		store.add(service.registerDiscoveryHandler(async reason => { reasons.push(reason); }));
+		await service.rediscover('automatic');
+		await service.rediscover();
+		assert.deepStrictEqual(reasons, ['automatic', 'manual']);
+	});
+
 	test('fallback selection depends on platform when selected host disappears', () => {
 		const providers = new StubSessionsProvidersService();
 		const hostA = new StubRemoteProvider('localhost:4321', 'Host A');
@@ -568,14 +590,15 @@ suite('AgentHostFilterService', () => {
 		assert.strictEqual(service.selectedHostId, isWeb ? pid('localhost:4321') : undefined);
 	});
 
-	test('setSelectedHostId ignores unknown hosts', () => {
+	test('setSelectedHostId ignores unknown hosts, and tells only of selected ones', () => {
 		const providers = new StubSessionsProvidersService();
 		store.add(providers.registerProvider(new StubRemoteProvider('localhost:4321', 'Host A') as unknown as ISessionsProvider));
 		const service = createService(providers);
+		const selected: string[] = [];
+		store.add(service.onDidSelectHost(id => selected.push(id)));
 		service.setSelectedHostId(pid('localhost:4321'));
-		assert.strictEqual(service.selectedHostId, pid('localhost:4321'));
 		service.setSelectedHostId('agenthost-nonexistent');
-		assert.strictEqual(service.selectedHostId, pid('localhost:4321'));
+		assert.deepStrictEqual({ selectedHostId: service.selectedHostId, selected }, { selectedHostId: pid('localhost:4321'), selected: [pid('localhost:4321')] });
 	});
 
 	test('folds grouped providers into a single entry scoping to all of them', () => {

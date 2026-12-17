@@ -73,6 +73,12 @@ describe('AzureBYOKModelProvider', () => {
 			const url = 'https://unknown.example.com';
 			expect(() => resolveAzureUrl('gpt-4', url)).toThrow('Unrecognized Azure deployment URL');
 		});
+
+		it('should recognize an Azure host only by its domain, not by text elsewhere in the URL', () => {
+			for (const url of ['https://my-resource.openai.azure.com.example.com', 'https://example.com/my-resource.openai.azure.com', 'https://notmodels.ai.azure.com']) {
+				expect(() => resolveAzureUrl('gpt-4', url)).toThrow('Unrecognized Azure deployment URL');
+			}
+		});
 	});
 
 	describe('azureSupportedEndpointsForUrl', () => {

@@ -6,14 +6,14 @@
 import './media/editortabscontrol.css';
 import { localize } from '../../../../nls.js';
 import { DataTransfers } from '../../../../base/browser/dnd.js';
-import { $, Dimension, getWindow, isMouseEvent, setVisibility } from '../../../../base/browser/dom.js';
+import { $, Dimension, getWindow, isKeyboardEvent, isMouseEvent, setVisibility } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IAction, ActionRunner } from '../../../../base/common/actions.js';
 import { ResolvedKeybinding } from '../../../../base/common/keybindings.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
-import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
+import { createActionViewItem, getFlatContextMenuActions, MenuEntryActionViewItem, SubmenuEntryActionViewItem, TextOnlyMenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService, IContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -26,7 +26,8 @@ import { EditorPane } from './editorPane.js';
 import { CONNECTED_EDITOR_TABS_SELECTOR, IEditorGroupMenuIds, IEditorGroupsView, IEditorGroupView, IEditorPartsView, IInternalEditorOpenOptions } from './editor.js';
 import { IEditorCommandsContext, EditorResourceAccessor, IEditorPartOptions, SideBySideEditor, EditorsOrder, EditorInputCapabilities, IToolbarActions, GroupIdentifier, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { ResourceContextKey, ActiveEditorPinnedContext, ActiveEditorStickyContext, ActiveEditorDirtyContext, ActiveEditorGroupLockedContext, ActiveEditorCanSplitInGroupContext, SideBySideEditorActiveContext, ActiveEditorFirstInGroupContext, ActiveEditorAvailableEditorIdsContext, applyAvailableEditorIds, ActiveEditorLastInGroupContext, ActiveEditorCannotCloseContext } from '../../../common/contextkeys.js';
+import { resolveModalEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { EditorTitleContextEditorIdContext, ResourceContextKey, ActiveEditorPinnedContext, ActiveEditorStickyContext, ActiveEditorDirtyContext, ActiveEditorGroupLockedContext, ActiveEditorCanSplitInGroupContext, SideBySideEditorActiveContext, ActiveEditorFirstInGroupContext, ActiveEditorAvailableEditorIdsContext, applyAvailableEditorIds, ActiveEditorLastInGroupContext, ActiveEditorCannotCloseContext } from '../../../common/contextkeys.js';
 import { AnchorAlignment } from '../../../../base/browser/ui/contextview/contextview.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { isFirefox } from '../../../../base/browser/browser.js';
@@ -40,15 +41,17 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { IEditorTitleControlDimensions } from './editorTitleControl.js';
 import { IReadonlyEditorGroupModel } from '../../../common/editor/editorGroupModel.js';
 import { EDITOR_CORE_NAVIGATION_COMMANDS } from './editorCommands.js';
-import { IAuxiliaryEditorPart, MergeGroupMode } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, MergeGroupMode } from '../../../services/editor/common/editorGroupsService.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/hover/hover.js';
 import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
 import { EditorAddTabControl } from './editorAddTabControl.js';
+import { getEditorTabContextMenuAdapter } from './editorTabContextMenu.js';
+import { EditorTransferTarget, getGroupTransferVeto, IEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
 
 export class EditorCommandsContextActionRunner extends ActionRunner {
 
@@ -76,6 +79,23 @@ export class EditorCommandsContextActionRunner extends ActionRunner {
 	}
 }
 
+/**
+ * Whether the view item is a menu entry that shows only its icon, such as most editor actions,
+ * rather than a label or a control of its own.
+ */
+function isIconMenuEntry(viewItem: IActionViewItem, action: IAction): boolean {
+	if (viewItem instanceof TextOnlyMenuEntryActionViewItem) {
+		return false;
+	}
+	if (viewItem instanceof MenuEntryActionViewItem && action instanceof MenuItemAction) {
+		return !!(action.class || action.item.icon);
+	}
+	if (viewItem instanceof SubmenuEntryActionViewItem && action instanceof SubmenuItemAction) {
+		return !!(action.class || action.item.icon);
+	}
+	return false;
+}
+
 export interface IEditorTabsControl extends IDisposable {
 	updateOptions(oldOptions: IEditorPartOptions, newOptions: IEditorPartOptions): void;
 	openEditor(editor: EditorInput, options?: IInternalEditorOpenOptions): boolean;
@@ -89,6 +109,7 @@ export interface IEditorTabsControl extends IDisposable {
 	unstickEditor(editor: EditorInput): void;
 	setActive(isActive: boolean): void;
 	updateEditorSelections(): void;
+	updateEditorActions(): void;
 	updateEditorLabel(editor: EditorInput): void;
 	updateEditorCapabilities(editor: EditorInput): void;
 	updateEditorDirty(editor: EditorInput): void;
@@ -122,8 +143,26 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		return compact ? EditorTabsControl.EDITOR_TAB_HEIGHT.modernUICompact : EditorTabsControl.EDITOR_TAB_HEIGHT.modernUI;
 	}
 
+	/**
+	 * Editor actions show as many as fit into this share of the title width and move the
+	 * rest into the "..." menu, so that tabs keep room in the title.
+	 */
+	private static readonly EDITOR_ACTIONS_MAX_TITLE_SHARE = 0.5;
+
+	/**
+	 * Editor actions always have room for this many items, including the "..." menu,
+	 * which was the fixed limit before the limit depended on the title width.
+	 */
+	private static readonly EDITOR_ACTIONS_MIN_ITEMS = 9;
+
+	/** The width of an editor action without its 4px right margin. */
+	private static readonly EDITOR_ACTION_WIDTH = 22;
+
 	protected editorActionsToolbarContainer: HTMLElement | undefined;
 	private editorActionsToolbar: WorkbenchToolBar | undefined;
+	private editorActionsTitleWidth = 0;
+	private readonly editorActionViewItems = new WeakMap<IAction, IActionViewItem>();
+	private readonly editorActionWidths = new WeakMap<IActionViewItem, { readonly text: string; readonly width: number }>();
 	private readonly editorActionsToolbarDisposables = this._register(new DisposableStore());
 	private readonly editorActionsDisposables = this._register(new DisposableStore());
 	/** Whether the editor-actions toolbar currently has any actions (drives the layout-actions separator). */
@@ -137,6 +176,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 
 	private readonly contextMenuContextKeyService: IContextKeyService;
 	private resourceContext: ResourceContextKey;
+	private readonly editorTitleContextEditorId: IContextKey<string>;
 
 	private editorPinnedContext: IContextKey<boolean>;
 	private editorIsFirstContext: IContextKey<boolean>;
@@ -188,6 +228,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 
 		this.resourceContext = this._register(scopedInstantiationService.createInstance(ResourceContextKey));
 
+		this.editorTitleContextEditorId = EditorTitleContextEditorIdContext.bindTo(this.contextMenuContextKeyService);
 		this.editorPinnedContext = ActiveEditorPinnedContext.bindTo(this.contextMenuContextKeyService);
 		this.editorIsFirstContext = ActiveEditorFirstInGroupContext.bindTo(this.contextMenuContextKeyService);
 		this.editorIsLastContext = ActiveEditorLastInGroupContext.bindTo(this.contextMenuContextKeyService);
@@ -226,20 +267,24 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		parent.appendChild(this.editorLayoutActionsToolbarContainer);
 
 		this.handleEditorLayoutActionsToolBarVisibility(this.editorLayoutActionsToolbarContainer);
+		this.updateEditorActionsPendingState();
 	}
 
-	protected createAddTabControl(parent: HTMLElement, menuId: MenuId, before?: HTMLElement, onDidChangeVisibility?: () => void): HTMLElement {
+	protected createAddTabControl(parent: HTMLElement, menuId: MenuId, before?: HTMLElement, onDidChangeVisibility?: () => void): EditorAddTabControl {
 		const context: IEditorCommandsContext = { groupId: this.groupView.id };
+		const recentFirst = this.menuIds?.tabsBarAddTabRecentFirst === true;
 		const control = this._register(this.instantiationService.createInstance(EditorAddTabControl, parent, menuId, this.contextKeyService, {
 			before,
 			keybindingProvider: action => this.getKeybinding(action),
-			context
+			context,
+			recentFirst,
+			defaultEntry: recentFirst
 		}));
 		if (onDidChangeVisibility) {
 			this._register(control.onDidChangeVisibility(onDidChangeVisibility));
 		}
 
-		return control.element;
+		return control;
 	}
 
 	private updateEditorLayoutActionsSeparator(): void {
@@ -301,7 +346,15 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 
 		// Toolbar Widget
 		this.editorActionsToolbar = this.editorActionsToolbarDisposables.add(this.instantiationService.createInstance(WorkbenchToolBar, container, {
-			actionViewItemProvider: (action, options) => this.actionViewItemProvider(action, options),
+			actionViewItemProvider: (action, options) => {
+				const viewItem = this.actionViewItemProvider(action, options);
+				if (viewItem) {
+					// The toolbar sizes a view item by the action it renders, which pickers can replace
+					this.editorActionViewItems.set(action, viewItem);
+					this.editorActionViewItems.set(viewItem.action, viewItem);
+				}
+				return viewItem;
+			},
 			orientation: ActionsOrientation.HORIZONTAL,
 			ariaLabel: localize('ariaLabelEditorActions', "Editor actions"),
 			getKeyBinding: action => this.getKeybinding(action),
@@ -310,7 +363,15 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			renderDropdownAsChildElement: this.renderDropdownAsChildElement,
 			telemetrySource: 'editorPart',
 			resetMenu: editorActionsMenuId,
-			overflowBehavior: { maxItems: 9, exempted: EDITOR_CORE_NAVIGATION_COMMANDS },
+			responsiveBehavior: {
+				enabled: true,
+				kind: 'all',
+				actionMinWidth: EditorTabsControl.EDITOR_ACTION_WIDTH,
+				getActionMinWidth: action => this.getEditorActionWidth(action),
+				overflowsLast: action => EDITOR_CORE_NAVIGATION_COMMANDS.includes(action.id),
+				getAvailableWidth: () => this.getEditorActionsMaxWidth(),
+				reserveMinWidth: false
+			},
 			highlightToggledItems: true
 		}));
 
@@ -325,6 +386,57 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 				this.notificationService.error(e.error);
 			}
 		}));
+	}
+
+	private getEditorActionsMaxWidth(): number {
+		const minWidth = EditorTabsControl.EDITOR_ACTIONS_MIN_ITEMS * (EditorTabsControl.EDITOR_ACTION_WIDTH + 4 /* margin */);
+
+		return Math.max(minWidth, this.editorActionsTitleWidth * EditorTabsControl.EDITOR_ACTIONS_MAX_TITLE_SHARE);
+	}
+
+	/**
+	 * The width of an editor action without its margin. Menu entries with an icon are as wide as
+	 * an icon. Other actions, such as one with a label or the kernel picker of notebooks with its
+	 * kernel name, are measured, and only again once the text they show changes, as measuring
+	 * reads the layout. Actions in the "..." menu keep the width they were last shown with.
+	 */
+	private getEditorActionWidth(action: IAction): number {
+		const viewItem = this.editorActionViewItems.get(action);
+		const element = viewItem instanceof BaseActionViewItem ? viewItem.element : undefined;
+		if (!viewItem || !element || isIconMenuEntry(viewItem, action)) {
+			return EditorTabsControl.EDITOR_ACTION_WIDTH;
+		}
+
+		const text = element.textContent ?? '';
+		let measured = this.editorActionWidths.get(viewItem);
+		if ((!measured || measured.text !== text) && element.isConnected) {
+
+			// Measure the natural width, without the minimum width the toolbar gave the item
+			const { minWidth, flexShrink } = element.style;
+			element.style.minWidth = '0';
+			element.style.flexShrink = '0';
+			const width = element.offsetWidth;
+			element.style.minWidth = minWidth;
+			element.style.flexShrink = flexShrink;
+
+			if (width > 0) {
+				measured = { text, width };
+				this.editorActionWidths.set(viewItem, measured);
+			}
+		}
+
+		return Math.max(EditorTabsControl.EDITOR_ACTION_WIDTH, measured?.width ?? 0);
+	}
+
+	/**
+	 * Updates which editor actions fit into the title. Call this before measuring the
+	 * editor actions during layout, since their width depends on the title width.
+	 */
+	protected layoutEditorActionsToolbar(titleWidth: number): void {
+		if (this.editorActionsTitleWidth !== titleWidth) {
+			this.editorActionsTitleWidth = titleWidth;
+			this.editorActionsToolbar?.relayout();
+		}
 	}
 
 	private doCreateEditorLayoutActionsToolBar(container: HTMLElement): void {
@@ -375,14 +487,28 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		return createActionViewItem(this.instantiationService, action, { ...options, menuAsChild: this.renderDropdownAsChildElement });
 	}
 
+	updateEditorActions(): void {
+		this.updateEditorActionsPendingState();
+		this.updateEditorActionsToolbar();
+	}
+
+	private updateEditorActionsPendingState(): void {
+		for (const container of [this.editorActionsToolbarContainer, this.editorLayoutActionsToolbarContainer]) {
+			if (container) {
+				container.inert = this.groupView.isOpeningEditor;
+				container.setAttribute('aria-busy', String(this.groupView.isOpeningEditor));
+			}
+		}
+	}
+
 	protected updateEditorActionsToolbar(): void {
-		if (!this.editorActionsEnabled) {
+		if (!this.editorActionsEnabled || this.groupView.isOpeningEditor) {
 			return;
 		}
 
 		this.editorActionsDisposables.clear();
 
-		const editorActions = this.groupView.createEditorActions(this.editorActionsDisposables, this.menuIds?.editorActions ?? MenuId.EditorTitle);
+		const editorActions = this.groupView.createEditorActions(this.editorActionsDisposables, this.menuIds?.editorActions ?? MenuId.EditorTitle, { useEditorTitleMenu: true });
 		this.editorActionsDisposables.add(editorActions.onDidChange(() => this.updateEditorActionsToolbar()));
 
 		const editorActionsToolbar = assertReturnsDefined(this.editorActionsToolbar);
@@ -396,6 +522,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	protected updateEditorLayoutActionsToolbar(): void {
 		if (
 			!this.editorActionsEnabled ||
+			this.groupView.isOpeningEditor ||
 			!this.editorLayoutActionsToolbarContainer ||
 			!this.editorLayoutActionsToolbar
 		) {
@@ -445,9 +572,26 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		}
 	}
 
+	/**
+	 * Whether the given editors can be dragged: not when one of them always
+	 * shows in the modal editor part and cannot move into an editor area.
+	 */
+	protected canDragEditors(editors: readonly EditorInput[]): boolean {
+		return editors.every(editor => {
+			const modalOptions = resolveModalEditorOptions(editor);
+
+			return !modalOptions?.alwaysModal || modalOptions.canMoveToEditorArea !== false;
+		});
+	}
+
 	protected onGroupDragStart(e: DragEvent, element: HTMLElement): boolean {
 		if (e.target !== element) {
 			return false; // only if originating from tabs container
+		}
+
+		if (!this.canDragEditors(this.groupView.editors)) {
+			e.preventDefault();
+			return false;
 		}
 
 		const isNewWindowOperation = this.isNewWindowOperation(e);
@@ -500,26 +644,34 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			return; // drag to open in new window is disabled
 		}
 
-		const auxiliaryEditorPart = await this.maybeCreateAuxiliaryEditorPartAt(e, element);
-		if (!auxiliaryEditorPart) {
-			return;
-		}
+		const copy = this.isCopyIntoOtherGroup(previousDragEvent ?? e);
+		await this.transferToNewWindowAt(e, element, target => getGroupTransferVeto(this.groupView, target, { copy }), targetGroup => {
+			this.groupsView.mergeGroup(this.groupView, targetGroup.id, {
+				mode: copy ? MergeGroupMode.COPY_EDITORS : MergeGroupMode.MOVE_EDITORS
+			});
 
-		const targetGroup = auxiliaryEditorPart.activeGroup;
-		this.groupsView.mergeGroup(this.groupView, targetGroup.id, {
-			mode: this.isMoveOperation(previousDragEvent ?? e, targetGroup.id) ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+			targetGroup.focus();
 		});
-
-		targetGroup.focus();
 	}
 
-	protected async maybeCreateAuxiliaryEditorPartAt(e: DragEvent, offsetElement: HTMLElement): Promise<IAuxiliaryEditorPart | undefined> {
+	/**
+	 * Moves or copies editors of the group into a new window where the drag `e` ends, unless one of them cannot go
+	 * there, which `getVeto` tells (see {@link transferToNewWindow}): then no window opens, or the one that opened
+	 * closes again while empty.
+	 */
+	protected async transferToNewWindowAt(e: DragEvent, offsetElement: HTMLElement, getVeto: (target: EditorTransferTarget) => IEditorTransferVeto | undefined, transfer: (targetGroup: IEditorGroup) => void): Promise<void> {
 		const bounds = await getNewWindowBoundsAtDragEnd(this.hostService, e, offsetElement);
 		if (!bounds) {
 			return;
 		}
 
-		return this.editorPartsView.createAuxiliaryEditorPart({ bounds });
+		await transferToNewWindow({
+			getVeto,
+			showVeto: veto => this.editorPartsView.showTransferVeto(veto),
+			createPart: () => this.editorPartsView.createAuxiliaryEditorPart({ bounds }),
+			isSourceAlive: () => !this.groupView.disposed,
+			transfer: part => transfer(part.activeGroup),
+		});
 	}
 
 	protected isNewWindowOperation(e: DragEvent): boolean {
@@ -531,13 +683,16 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	}
 
 	protected isMoveOperation(e: DragEvent, sourceGroup: GroupIdentifier, sourceEditor?: EditorInput): boolean {
+		return !this.isCopyIntoOtherGroup(e, sourceEditor) || sourceGroup === this.groupView.id;
+	}
+
+	/** Whether the drag `e` copies `sourceEditor`, or the group, into a group other than this one rather than moving it. */
+	protected isCopyIntoOtherGroup(e: DragEvent, sourceEditor?: EditorInput): boolean {
 		if (sourceEditor?.hasCapability(EditorInputCapabilities.Singleton)) {
-			return true; // Singleton editors cannot be split
+			return false; // Singleton editors cannot be split
 		}
 
-		const isCopy = (e.ctrlKey && !isMacintosh) || (e.altKey && isMacintosh);
-
-		return (!isCopy || sourceGroup === this.groupView.id);
+		return (e.ctrlKey && !isMacintosh) || (e.altKey && isMacintosh);
 	}
 
 	protected doFillResourceDataTransfers(editors: readonly EditorInput[], e: DragEvent, disableStandardTransfer: boolean): boolean {
@@ -553,6 +708,7 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 	protected onTabContextMenu(editor: EditorInput, e: Event, node: HTMLElement): void {
 
 		// Update contexts based on editor picked and remember previous to restore
+		this.editorTitleContextEditorId.set(editor.editorId ?? '');
 		this.resourceContext.set(EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.PRIMARY }));
 		this.editorPinnedContext.set(this.tabsModel.isPinned(editor));
 		this.editorIsFirstContext.set(this.tabsModel.isFirst(editor));
@@ -571,15 +727,28 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			anchor = new StandardMouseEvent(getWindow(node), e);
 		}
 
+		// Let the editor's type adapt the menu for the clicked editor
+		const menuActionOptions = { shouldForwardArgs: true, arg: this.resourceContext.get() };
+		const adapterCtor = getEditorTabContextMenuAdapter(editor.typeId);
+		const adapted = adapterCtor && this.instantiationService.createInstance(adapterCtor).adapt({
+			editor,
+			actions: getFlatContextMenuActions(this.menuService.getMenuActions(MenuId.EditorTitleContext, this.contextMenuContextKeyService, menuActionOptions)),
+			tab: node,
+			anchor,
+			fromKeyboard: isKeyboardEvent(e) || (isMouseEvent(e) && e.button !== 2 && e.detail === 0),
+		});
+
 		// Show it
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => anchor,
-			menuId: MenuId.EditorTitleContext,
-			menuActionOptions: { shouldForwardArgs: true, arg: this.resourceContext.get() },
+			...(adapted ? { getActions: () => [...adapted.actions] } : { menuId: MenuId.EditorTitleContext, menuActionOptions }),
 			contextKeyService: this.contextMenuContextKeyService,
 			getActionsContext: () => ({ groupId: this.groupView.id, editorIndex: this.groupView.getIndexOfEditor(editor) }),
 			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id, this.contextMenuContextKeyService),
-			onHide: () => this.groupsView.activeGroup.focus() // restore focus to active group
+			onHide: () => {
+				adapted?.dispose();
+				this.groupsView.activeGroup.focus(); // restore focus to active group
+			}
 		});
 	}
 

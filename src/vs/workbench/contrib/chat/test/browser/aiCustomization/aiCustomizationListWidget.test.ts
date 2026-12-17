@@ -6,14 +6,17 @@
 import '../../../../../browser/actions/listCommands.js';
 import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { derived, observableValue } from '../../../../../../base/common/observable.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
+import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceService } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ColorScheme } from '../../../../../../platform/theme/common/theme.js';
@@ -25,9 +28,9 @@ import { workbenchInstantiationService } from '../../../../../test/browser/workb
 import { AICustomizationListWidget, getAlwaysVisibleCustomizationGroupKeys, getCollapsedCustomizationGroupKey, getCustomizationItemAriaLabel, getCustomizationSearchAriaLabel, getMultiRootWorkspaceRelativeFilename, getTargetedCreateActionLabel, usesCustomizationTreePresentation } from '../../../browser/aiCustomization/aiCustomizationListWidget.js';
 import { AICustomizationItemNormalizer, IAICustomizationListItem, ICustomizationSkillItem } from '../../../browser/aiCustomization/aiCustomizationItemSource.js';
 import { IAICustomizationItemsModel } from '../../../browser/aiCustomization/aiCustomizationItemsModel.js';
-import { extractExtensionIdFromPath, getCustomizationSecondaryText, splitPathLabel, truncateToFirstLine } from '../../../browser/aiCustomization/aiCustomizationListWidgetUtils.js';
-import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
-import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
+import { getCustomizationSecondaryText, splitPathLabel, truncateToFirstLine } from '../../../browser/aiCustomization/aiCustomizationListWidgetUtils.js';
+import { AICustomizationManagementSection, AICustomizationScopes, AICustomizationSources, IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
+import { ICustomizationHarnessService, ICustomizationItem, ICustomizationSectionNotice, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
 import { getChatSessionType } from '../../../common/model/chatUri.js';
 import { IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
@@ -35,10 +38,11 @@ import { IPromptsService, PromptsStorage } from '../../../common/promptSyntax/se
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
-import { createCustomizationCardPrimaryAction, CustomizationCardListController, focusFirstCustomizationTreeItem, getVirtualizedSectionMinimumHeight, layoutVirtualizedSectionList, layoutVirtualizedSections, renderVirtualizedSectionLoadingPlaceholder, setVirtualizedRowActionsTabbable, setupCollapsibleSection, stopListRowActionKeyDownPropagation } from '../../../browser/aiCustomization/customizationCardList.js';
+import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation } from '../../../browser/aiCustomization/customizationCardList.js';
 import { getAICustomizationWorkspaceGroupForResource, getAICustomizationWorkspaceGroups } from '../../../browser/aiCustomization/aiCustomizationWorkspaceGroups.js';
 import { getCustomizationGroupAriaLabel } from '../../../browser/aiCustomization/customizationGroupHeaderRenderer.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 
 suite('aiCustomizationListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -105,6 +109,29 @@ suite('aiCustomizationListWidget', () => {
 		assert.deepStrictEqual(focusChanges, [[firstItem], [group]]);
 	});
 
+	test('moves focus that is kept inside a collapsed group to the first visible item', () => {
+		type Entry = { type: 'group-header'; id: string } | { type: 'item'; id: string };
+		const collapsedGroup: Entry = { type: 'group-header', id: 'user' };
+		const hiddenItem: Entry = { type: 'item', id: 'hidden' };
+		const expandedGroup: Entry = { type: 'group-header', id: 'workspace' };
+		const visibleItem: Entry = { type: 'item', id: 'visible' };
+		let focus: Entry[] = [hiddenItem];
+		const focusChanges: Entry[][] = [];
+		const list = {
+			getFocus: () => focus,
+			setFocus: (entries: Entry[]) => {
+				focus = entries;
+				focusChanges.push(entries);
+			},
+		};
+		const isVisible = (entry: Entry) => entry !== hiddenItem;
+
+		focusFirstCustomizationTreeItem(list, [collapsedGroup, hiddenItem, expandedGroup, visibleItem], entry => entry.type === 'item', isVisible);
+		focusFirstCustomizationTreeItem(list, [collapsedGroup, hiddenItem, expandedGroup, visibleItem], entry => entry.type === 'item', isVisible);
+
+		assert.deepStrictEqual(focusChanges, [[visibleItem]]);
+	});
+
 	test('keeps editable source sections visible until search filtering starts', () => {
 		assert.deepStrictEqual({
 			agents: getAlwaysVisibleCustomizationGroupKeys(AICustomizationManagementSection.Agents, false),
@@ -134,8 +161,8 @@ suite('aiCustomizationListWidget', () => {
 			},
 		] as unknown as IAICustomizationListItem[];
 		const filter = (searchQuery: string) => (AICustomizationListWidget.prototype as unknown as {
-			applySearchFilter(this: { searchQuery: string }, items: readonly IAICustomizationListItem[]): IAICustomizationListItem[];
-		}).applySearchFilter.call({ searchQuery }, items).map(item => [item.name, item.nameMatches]);
+			applySearchFilter(this: { searchQuery: string; getContributionSource(): undefined }, items: readonly IAICustomizationListItem[]): IAICustomizationListItem[];
+		}).applySearchFilter.call({ searchQuery, getContributionSource: () => undefined }, items).map(item => [item.name, item.nameMatches]);
 
 		assert.deepStrictEqual({
 			spaced: filter('typescript setup'),
@@ -157,7 +184,7 @@ suite('aiCustomizationListWidget', () => {
 		const secondUri = URI.file('/workspace/second');
 		const createWorkspaceService = (folders: IWorkspaceFolder[]) => new class extends mock<IWorkspaceContextService>() {
 			override getWorkspace() {
-				return { id: 'test', folders };
+				return testIWorkspace({ id: 'test', folders });
 			}
 			override getWorkspaceFolder(resource: URI) {
 				return folders.find(folder => resource.path.startsWith(folder.uri.path)) ?? null;
@@ -188,7 +215,7 @@ suite('aiCustomizationListWidget', () => {
 		const secondUri = URI.file('/workspace/second');
 		const createWorkspaceService = (folders: IWorkspaceFolder[]) => new class extends mock<IWorkspaceContextService>() {
 			override getWorkspace() {
-				return { id: 'test', folders };
+				return testIWorkspace({ id: 'test', folders });
 			}
 			override getWorkspaceFolder(resource: URI) {
 				return folders.find(folder => resource.path.startsWith(folder.uri.path)) ?? null;
@@ -231,92 +258,6 @@ suite('aiCustomizationListWidget', () => {
 		]);
 	});
 
-	test('collapsible sections are expanded by default and only the disclosure toggles them', () => {
-		const disposables = store.add(new DisposableStore());
-		const heading = document.createElement('div');
-		const content = document.createElement('div');
-		const headerAction = document.createElement('button');
-		heading.appendChild(headerAction);
-		const changes: boolean[] = [];
-		const toggle = setupCollapsibleSection(heading, content, 'Workspace', disposables, false, collapsed => changes.push(collapsed));
-
-		headerAction.click();
-		const initiallyExpanded = {
-			expanded: toggle.getAttribute('aria-expanded'),
-			controlsContent: toggle.getAttribute('aria-controls') === content.id,
-			hidden: content.hidden,
-			display: content.style.display,
-			changes: [...changes],
-		};
-		toggle.click();
-		const collapsed = {
-			expanded: toggle.getAttribute('aria-expanded'),
-			label: toggle.getAttribute('aria-label'),
-			hidden: content.hidden,
-			display: content.style.display,
-			changes: [...changes],
-		};
-		toggle.click();
-
-		assert.deepStrictEqual({
-			initiallyExpanded,
-			collapsed,
-			expandedAgain: {
-				expanded: toggle.getAttribute('aria-expanded'),
-				label: toggle.getAttribute('aria-label'),
-				hidden: content.hidden,
-				display: content.style.display,
-				changes,
-			},
-		}, {
-			initiallyExpanded: {
-				expanded: 'true',
-				controlsContent: true,
-				hidden: false,
-				display: '',
-				changes: [],
-			},
-			collapsed: {
-				expanded: 'false',
-				label: 'Expand Workspace',
-				hidden: true,
-				display: 'none',
-				changes: [true],
-			},
-			expandedAgain: {
-				expanded: 'true',
-				label: 'Collapse Workspace',
-				hidden: false,
-				display: '',
-				changes: [true, false],
-			},
-		});
-	});
-
-	test('collapsible sections create disclosures outside auxiliary document realms', () => {
-		const disposables = store.add(new DisposableStore());
-		const auxiliaryDocument = document.implementation.createHTMLDocument();
-		const heading = auxiliaryDocument.createElement('div');
-		const content = auxiliaryDocument.createElement('div');
-		Object.defineProperty(auxiliaryDocument, 'createElement', {
-			configurable: true,
-			value: () => {
-				throw new Error('Auxiliary documents must not create workbench controls');
-			},
-		});
-
-		const toggle = setupCollapsibleSection(heading, content, 'Workspace', disposables, false, () => { });
-		assert.deepStrictEqual({
-			ownerDocument: toggle.ownerDocument === auxiliaryDocument,
-			parent: toggle.parentElement === heading,
-			expanded: toggle.getAttribute('aria-expanded'),
-		}, {
-			ownerDocument: true,
-			parent: true,
-			expanded: 'true',
-		});
-	});
-
 	test('collapsed groups are scoped to their customization page', () => {
 		assert.deepStrictEqual({
 			agents: getCollapsedCustomizationGroupKey(AICustomizationManagementSection.Agents, PromptsStorage.local),
@@ -324,6 +265,25 @@ suite('aiCustomizationListWidget', () => {
 		}, {
 			agents: 'agents:local',
 			skills: 'skills:local',
+		});
+	});
+
+	test('a source label replaces the secondary text in accessible labels', () => {
+		const item: IAICustomizationListItem = {
+			id: 'azure-deploy',
+			uri: URI.file('/home/.copilot/plugins/azure/skills/azure-deploy/SKILL.md'),
+			name: 'azure-deploy',
+			filename: '~/.copilot/plugins/azure/skills/azure-deploy/SKILL.md',
+			source: PromptsStorage.plugin,
+			promptType: PromptsType.skill,
+			disabled: false,
+		};
+		assert.deepStrictEqual({
+			withSource: getCustomizationItemAriaLabel(item, 'Plugin: azure'),
+			withoutSource: getCustomizationItemAriaLabel(item),
+		}, {
+			withSource: 'azure-deploy. Plugin: azure',
+			withoutSource: 'azure-deploy. ~/.copilot/plugins/azure/skills/azure-deploy/SKILL.md',
 		});
 	});
 
@@ -387,218 +347,6 @@ suite('aiCustomizationListWidget', () => {
 			{ bubbledKeys, enterDefaultPrevented: enterEvent.defaultPrevented, escapeDefaultPrevented: escapeEvent.defaultPrevented },
 			{ bubbledKeys: ['Escape'], enterDefaultPrevented: false, escapeDefaultPrevented: false },
 		);
-	});
-
-	test('virtualized section height is redistributed when a sibling collapses', () => {
-		const root = document.createElement('div');
-		const createSection = () => {
-			const section = document.createElement('section');
-			const list = document.createElement('div');
-			section.appendChild(list);
-			root.appendChild(section);
-			Object.defineProperty(list, 'offsetHeight', { configurable: true, get: () => list.hidden ? 0 : Number.parseFloat(list.style.height) || 100 });
-			Object.defineProperty(section, 'offsetHeight', { configurable: true, get: () => 40 + list.offsetHeight });
-			return list;
-		};
-		const first = createSection();
-		const second = createSection();
-		Object.defineProperty(root, 'clientHeight', { configurable: true, value: 300 });
-
-		const expanded = layoutVirtualizedSections(root, [
-			{ container: first, contentHeight: 300, minimumHeight: 44 },
-			{ container: second, contentHeight: 300, minimumHeight: 44 },
-		]);
-		first.hidden = true;
-		const redistributed = layoutVirtualizedSections(root, [
-			{ container: first, contentHeight: 300, minimumHeight: 44 },
-			{ container: second, contentHeight: 300, minimumHeight: 44 },
-		]);
-
-		assert.deepStrictEqual({ expanded, redistributed }, {
-			expanded: [110, 110],
-			redistributed: [0, 220],
-		});
-	});
-
-	test('virtualized sections show up to four rows by default', () => {
-		assert.deepStrictEqual({
-			fourOfFive: getVirtualizedSectionMinimumHeight([44, 44, 44, 44, 44], height => height),
-			allOfThree: getVirtualizedSectionMinimumHeight([44, 66, 44], height => height),
-		}, {
-			fourOfFive: 176,
-			allOfThree: 154,
-		});
-	});
-
-	test('virtualized sections keep one complete row when the initial height is constrained', () => {
-		const root = document.createElement('div');
-		const sections = Array.from({ length: 3 }, () => {
-			const section = document.createElement('section');
-			const list = document.createElement('div');
-			section.appendChild(list);
-			root.appendChild(section);
-			Object.defineProperty(list, 'offsetHeight', { configurable: true, get: () => Number.parseFloat(list.style.height) || 0 });
-			Object.defineProperty(section, 'offsetHeight', { configurable: true, get: () => 40 + list.offsetHeight });
-			return list;
-		});
-		Object.defineProperty(root, 'clientHeight', { configurable: true, value: 180 });
-
-		const constrained = layoutVirtualizedSections(root, sections.map(container => ({
-			container,
-			contentHeight: 300,
-			minimumHeight: 44,
-		})));
-
-		assert.deepStrictEqual({
-			constrained,
-			overflow: root.style.overflow,
-			reservesPageScrollbarLane: root.classList.contains('virtualized-section-layout-overflow'),
-		}, {
-			constrained: [44, 44, 44],
-			overflow: 'visible',
-			reservesPageScrollbarLane: true,
-		});
-	});
-
-	test('virtualized sections distribute remaining height after reserving complete rows', () => {
-		const root = document.createElement('div');
-		const sections = [352, 88, 44, 220].map(contentHeight => {
-			const section = document.createElement('section');
-			const list = document.createElement('div');
-			section.appendChild(list);
-			root.appendChild(section);
-			Object.defineProperty(list, 'offsetHeight', { configurable: true, get: () => Number.parseFloat(list.style.height) || 44 });
-			Object.defineProperty(section, 'offsetHeight', { configurable: true, get: () => 40 + list.offsetHeight });
-			return { container: list, contentHeight, minimumHeight: 44 };
-		});
-		Object.defineProperty(root, 'clientHeight', { configurable: true, value: 349 });
-
-		const heights = layoutVirtualizedSections(root, sections);
-
-		assert.deepStrictEqual({
-			heights,
-			overflow: root.style.overflow,
-			reservesPageScrollbarLane: root.classList.contains('virtualized-section-layout-overflow'),
-		}, {
-			heights: [48, 48, 44, 48],
-			overflow: '',
-			reservesPageScrollbarLane: false,
-		});
-	});
-
-	test('loading placeholders and replacement lists keep a stable row height and scroll position', () => {
-		const container = document.createElement('div');
-		const placeholder = renderVirtualizedSectionLoadingPlaceholder(container, 'Loading customizations...', 44);
-		const list = {
-			scrollTop: 88,
-			layout: (height: number) => {
-				assert.strictEqual(height, 44);
-				list.scrollTop = 0;
-			},
-		};
-
-		layoutVirtualizedSectionList(list, container, 44);
-
-		assert.deepStrictEqual({
-			placeholderHeight: placeholder.style.height,
-			containerHeight: container.style.height,
-			scrollTop: list.scrollTop,
-		}, {
-			placeholderHeight: '44px',
-			containerHeight: '44px',
-			scrollTop: 88,
-		});
-	});
-
-	test('collapsed virtualized lists retain their scroll position', () => {
-		const container = document.createElement('div');
-		let layoutCount = 0;
-		const list = {
-			scrollTop: 88,
-			layout: () => layoutCount++,
-		};
-
-		layoutVirtualizedSectionList(list, container, 0);
-
-		assert.deepStrictEqual({
-			containerHeight: container.style.height,
-			scrollTop: list.scrollTop,
-			layoutCount,
-		}, {
-			containerHeight: '0px',
-			scrollTop: 88,
-			layoutCount: 0,
-		});
-	});
-
-	test('card lists use roving focus and expose focused-row actions', async () => {
-		const disposables = store.add(new DisposableStore());
-		const list = document.createElement('div');
-		document.body.appendChild(list);
-		const controller = disposables.add(new CustomizationCardListController(list, 'Customizations'));
-		const createItem = (label: string) => {
-			const row = document.createElement('div');
-			const primaryAction = createCustomizationCardPrimaryAction(row, label);
-			const action = document.createElement('button');
-			row.appendChild(action);
-			list.appendChild(row);
-			controller.addItem({ row, primaryAction, label, actions: [action], contextMenuAction: action });
-			return { row, primaryAction, action };
-		};
-		const alpha = createItem('Alpha');
-		const beta = createItem('Beta');
-		const disabledActionRow = document.createElement('div');
-		const disabledActionPrimary = createCustomizationCardPrimaryAction(disabledActionRow, 'Disabled Action');
-		const disabledAction = document.createElement('button');
-		disabledAction.disabled = true;
-		const enabledAction = document.createElement('button');
-		disabledActionRow.append(disabledAction, enabledAction);
-		list.appendChild(disabledActionRow);
-		controller.addItem({ row: disabledActionRow, primaryAction: disabledActionPrimary, label: 'Disabled Action', actions: [disabledAction, enabledAction], contextMenuAction: enabledAction });
-		const remoteRow = document.createElement('div');
-		const remoteAction = document.createElement('button');
-		remoteRow.appendChild(remoteAction);
-		list.appendChild(remoteRow);
-		controller.addItem({ row: remoteRow, primaryAction: remoteRow, label: 'Remote', actions: [remoteAction], contextMenuAction: remoteAction });
-		controller.finalize();
-
-		store.add(toDisposable(() => list.remove()));
-		alpha.primaryAction.focus();
-		alpha.primaryAction.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-		beta.primaryAction.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
-		beta.action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
-		const spaceKeyEvent = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-		beta.primaryAction.dispatchEvent(spaceKeyEvent);
-		disabledActionPrimary.focus();
-		disabledActionPrimary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-		const disabledActionTabTarget = document.activeElement;
-		beta.primaryAction.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
-		enabledAction.tabIndex = 0;
-		await new Promise(resolve => setTimeout(resolve, 0));
-
-		assert.deepStrictEqual({
-			listRole: list.getAttribute('role'),
-			rowRoles: [alpha.row.getAttribute('role'), beta.row.getAttribute('role'), disabledActionRow.getAttribute('role'), remoteRow.getAttribute('role')],
-			positions: [alpha.row.getAttribute('aria-posinset'), beta.row.getAttribute('aria-posinset')],
-			remotePosition: remoteRow.getAttribute('aria-posinset'),
-			setSizes: [alpha.row.getAttribute('aria-setsize'), beta.row.getAttribute('aria-setsize'), disabledActionRow.getAttribute('aria-setsize'), remoteRow.getAttribute('aria-setsize')],
-			tabIndexes: [alpha.primaryAction.tabIndex, beta.primaryAction.tabIndex, remoteRow.tabIndex, alpha.action.tabIndex, beta.action.tabIndex, remoteAction.tabIndex],
-			spaceDefaultPrevented: spaceKeyEvent.defaultPrevented,
-			disabledActionTabIndexes: [disabledAction.tabIndex, enabledAction.tabIndex],
-			disabledActionTabTarget,
-			activeElement: document.activeElement,
-		}, {
-			listRole: 'list',
-			rowRoles: ['listitem', 'listitem', 'listitem', 'listitem'],
-			positions: ['1', '2'],
-			remotePosition: '4',
-			setSizes: ['4', '4', '4', '4'],
-			tabIndexes: [0, -1, -1, -1, -1, -1],
-			spaceDefaultPrevented: false,
-			disabledActionTabIndexes: [-1, -1],
-			disabledActionTabTarget: enabledAction,
-			activeElement: alpha.primaryAction,
-		});
 	});
 
 	suite('truncateToFirstLine', () => {
@@ -708,84 +456,40 @@ suite('aiCustomizationListWidget', () => {
 		assert.strictEqual(item.filename, 'relative:/workspace/.github/prompts/review.prompt.md');
 	});
 
-	suite('extractExtensionIdFromPath', () => {
-		test('extracts extension ID from copilot-chat extension path', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-insiders/extensions/github.copilot-chat-0.43.2026040602/assets/prompts/skills/agent-customization/SKILL.md'),
-				'github.copilot-chat'
-			);
-		});
+	test('normalizes scope, origin, and delivery independently of storage', () => {
+		const labelService = new class extends mock<ILabelService>() {
+			override getUriLabel(resource: URI): string { return resource.path; }
+		}();
+		const productService = new class extends mock<IProductService>() {
+			override readonly defaultChatAgent = { chatExtensionId: 'GitHub.copilot-chat' } as IProductService['defaultChatAgent'];
+		}();
+		const normalizer = new AICustomizationItemNormalizer(labelService, productService);
+		const normalize = (item: Partial<ICustomizationItem> & Pick<ICustomizationItem, 'uri' | 'source'>) => {
+			const normalized = normalizer.normalizeItem({ type: PromptsType.agent, name: 'Agent', extensionId: undefined, pluginUri: undefined, ...item }, PromptsType.agent);
+			return { scope: normalized.scope, origin: normalized.origin, groupKey: normalized.groupKey };
+		};
 
-		test('extracts extension ID from PR extension path', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-insiders/extensions/github.vscode-pull-request-github-0.135.2026040604/src/lm/skills/SKILL.md'),
-				'github.vscode-pull-request-github'
-			);
-		});
-
-		test('extracts extension ID from Code OSS dev path', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-oss-dev/extensions/github.copilot-chat-0.43.2026040602/assets/prompts/skills/troubleshoot/SKILL.md'),
-				'github.copilot-chat'
-			);
-		});
-
-		test('extracts extension ID from Windows-style path', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('C:/Users/dev/.vscode/extensions/ms-python.python-2024.1.1/skills/SKILL.md'),
-				'ms-python.python'
-			);
-		});
-
-		test('returns undefined for workspace paths', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/git/vscode/.github/skills/accessibility/SKILL.md'),
-				undefined
-			);
-		});
-
-		test('returns undefined for user home paths', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.copilot/skills/ios-project-setup/SKILL.md'),
-				undefined
-			);
-		});
-
-		test('returns undefined for plugin paths', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-insiders/agent-plugins/github.com/microsoft/vscode-team-kit/model-council/skills/council-review/SKILL.md'),
-				undefined
-			);
-		});
-
-		test('returns undefined for bare extensions folder without version', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/workspace/extensions/my-extension/SKILL.md'),
-				undefined
-			);
-		});
-
-		test('extracts extension ID from User/globalStorage path (Copilot Chat ask agent)', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-oss-dev/User/globalStorage/github.copilot-chat/ask-agent/Ask.agent.md'),
-				'github.copilot-chat'
-			);
-		});
-
-		test('extracts extension ID from User/globalStorage path on Insiders', () => {
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/Library/Application Support/Code - Insiders/User/globalStorage/github.copilot-chat/ask-agent/Ask.agent.md'),
-				'github.copilot-chat'
-			);
-		});
-
-		test('returns undefined for non-extension entries in globalStorage', () => {
-			// e.g. `state.vscdb` or other workspace storage that lacks a publisher.name pattern
-			assert.strictEqual(
-				extractExtensionIdFromPath('/Users/josh/.vscode-oss-dev/User/globalStorage/state.vscdb'),
-				undefined
-			);
-		});
+		assert.deepStrictEqual([
+			normalize({ uri: URI.file('/workspace/.github/agents/a.agent.md'), source: PromptsStorage.local }),
+			normalize({ uri: URI.file('/home/.copilot/agents/a.agent.md'), source: PromptsStorage.user, groupKey: 'remote-client' }),
+			normalize({ uri: URI.file('/home/.copilot/plugins/azure/agents/a.agent.md'), source: PromptsStorage.plugin, pluginUri: URI.file('/home/.copilot/plugins/azure'), pluginLabel: 'azure', groupKey: 'remote-host' }),
+			normalize({ uri: URI.file('/ext/acme/agents/a.agent.md'), source: PromptsStorage.extension, extensionId: 'acme.tools', extensionLabel: 'Acme Tools' }),
+			normalize({ uri: URI.file('/ext/copilot/agents/Plan.agent.md'), source: PromptsStorage.extension, extensionId: 'GitHub.copilot-chat' }),
+			normalize({ uri: URI.file('/home/dev/github/vscode/extensions/copilot-chat/agents/Plan.agent.md'), source: PromptsStorage.extension, extensionId: 'GitHub.copilot-chat' }),
+			normalize({ uri: URI.file('/home/dev/.config/Code/User/globalStorage/github.copilot-chat/github/contoso/agents/a.agent.md'), source: PromptsStorage.extension, extensionId: 'GitHub.copilot-chat' }),
+			normalize({ uri: URI.parse('copilot-builtin:/agents/ask.agent.md'), source: AICustomizationSources.builtin, origin: { kind: 'harness' } }),
+			normalize({ uri: URI.file('/host/agents/a.agent.md'), source: PromptsStorage.user, scope: AICustomizationScopes.application }),
+		], [
+			{ scope: 'workspace', origin: undefined, groupKey: undefined },
+			{ scope: 'user', origin: undefined, groupKey: undefined },
+			{ scope: 'user', origin: { kind: 'plugin', id: 'plugin:file:///home/.copilot/plugins/azure', label: 'azure' }, groupKey: undefined },
+			{ scope: 'user', origin: { kind: 'extension', id: 'extension:acme.tools', label: 'Acme Tools' }, groupKey: undefined },
+			{ scope: 'application', origin: { kind: 'vscode', id: 'vscode:' }, groupKey: 'builtin' },
+			{ scope: 'application', origin: { kind: 'vscode', id: 'vscode:' }, groupKey: 'builtin' },
+			{ scope: 'user', origin: { kind: 'account', id: 'account:contoso', label: 'contoso' }, groupKey: 'builtin' },
+			{ scope: 'application', origin: { kind: 'harness', id: 'harness:', label: undefined }, groupKey: 'builtin' },
+			{ scope: 'application', origin: { kind: 'vscode', id: 'vscode:' }, groupKey: undefined },
+		]);
 	});
 
 	suite('disposed widget', () => {
@@ -813,9 +517,12 @@ suite('aiCustomizationListWidget', () => {
 			},
 		};
 
+		let activeDescriptor = descriptor;
+
 		setup(() => {
 			disposables = new DisposableStore();
 			instaService = workbenchInstantiationService({}, disposables);
+			activeDescriptor = descriptor;
 
 			instaService.stub(IPromptsService, {
 				onDidChangeCustomAgents: Event.None,
@@ -854,8 +561,7 @@ suite('aiCustomizationListWidget', () => {
 				activeSessionResource,
 				activeHarness,
 				availableHarnesses: observableValue('test', [descriptor]),
-				setActiveSession: () => { },
-				getActiveDescriptor: () => descriptor,
+				getActiveDescriptor: () => activeDescriptor,
 				findHarnessById: (id) => id === descriptor.id ? descriptor : undefined,
 				registerExternalHarness: () => ({ dispose() { } }),
 			});
@@ -886,7 +592,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => observableValue('test', [] as readonly never[]),
 				getCount: () => observableValue('test', 0),
 				getPluginCount: () => observableValue('test', 0),
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: activeSessionResource.get(), dispose() { } }),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: activeSessionResource.get(), dispose() { } }),
 			});
 		});
 
@@ -918,6 +626,21 @@ suite('aiCustomizationListWidget', () => {
 			});
 		});
 
+		test('a harness that hides generation can keep it for listed types', async () => {
+			activeDescriptor = { ...descriptor, hideGenerateButton: true, showGenerateButtonFor: [PromptsType.hook] };
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			const labels: Record<string, string[]> = {};
+			for (const section of [AICustomizationManagementSection.Agents, AICustomizationManagementSection.Hooks]) {
+				await widget.setSection(section);
+				labels[section] = widget.getCreateActions().map(action => action.label);
+			}
+
+			assert.deepStrictEqual(labels, {
+				[AICustomizationManagementSection.Agents]: ['New Agent (User)'],
+				[AICustomizationManagementSection.Hooks]: ['Generate with AI', 'New Hook'],
+			});
+		});
+
 		test('uses the rendered container height for list layout when available', () => {
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -942,6 +665,49 @@ suite('aiCustomizationListWidget', () => {
 			assert.strictEqual(widget.element.querySelector<HTMLElement>('.list-container')!.style.height, '814px');
 		});
 
+		test('shows the section notices between the search box and the list, collapsible, and updates them', async () => {
+			const notices = observableValue<readonly ICustomizationSectionNotice[]>('test', [
+				{ severity: 'warning', title: 'Some hook files could not be loaded', message: 'Invalid hook configuration in a.json\nInvalid hook configuration in b.json' },
+			]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => observableValue('test', [] as readonly never[]),
+				getCount: () => observableValue('test', 0),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => notices,
+				whenSectionLoaded: async () => { },
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			const notice = () => widget.element.querySelector<HTMLDetailsElement>('.customization-section-notice');
+			const rendered = () => [...widget.element.querySelectorAll<HTMLDetailsElement>('.customization-section-notice')].map(element => ({
+				afterSearch: element.parentElement?.previousElementSibling?.classList.contains('list-search-and-button-container'),
+				open: element.open,
+				label: element.querySelector('summary')?.getAttribute('aria-label'),
+				title: element.querySelector('.customization-section-notice-title')?.textContent,
+				message: element.querySelector('.customization-section-notice-message')?.textContent,
+			}));
+
+			await widget.setSection(AICustomizationManagementSection.Hooks);
+			const loaded = rendered();
+			notice()!.open = false;
+			await timeout(0);
+			// A collapsed notice stays collapsed when its errors change.
+			notices.set([{ severity: 'warning', title: 'Some hook files could not be loaded', message: 'Invalid hook configuration in a.json' }], undefined);
+			const collapsedAfterUpdate = rendered();
+			notices.set([], undefined);
+			const fixed = rendered();
+			notices.set([{ severity: 'error', title: 'Couldn\'t load hooks', message: 'SDK hook discovery failed' }], undefined);
+			await widget.setSection(AICustomizationManagementSection.McpServers);
+
+			assert.deepStrictEqual({ loaded, collapsedAfterUpdate, fixed, otherSection: rendered() }, {
+				loaded: [{ afterSearch: true, open: true, label: 'Warning: Some hook files could not be loaded', title: 'Some hook files could not be loaded', message: 'Invalid hook configuration in a.json\nInvalid hook configuration in b.json' }],
+				collapsedAfterUpdate: [{ afterSearch: true, open: false, label: 'Warning: Some hook files could not be loaded', title: 'Some hook files could not be loaded', message: 'Invalid hook configuration in a.json' }],
+				fixed: [],
+				otherSection: [],
+			});
+		});
+
 		test('instruction rows use an overflow menu without loaded status or targeting badges', async () => {
 			const items = observableValue<readonly IAICustomizationListItem[]>('test', [{
 				id: 'instruction',
@@ -959,8 +725,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 1),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1003,9 +770,11 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 1),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
+
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
 			disposables.add(toDisposable(() => widget.element.remove()));
@@ -1038,6 +807,149 @@ suite('aiCustomizationListWidget', () => {
 				command: 'npm run lint',
 				commandDisplay: '',
 				pathDisplay: 'none',
+			});
+		});
+
+		test('hook rows explain disabled parent plugins and clear the label when re-enabled', async () => {
+			const normalizer = new AICustomizationItemNormalizer(instaService.get(ILabelService), new class extends mock<IProductService>() { }());
+			const plugin = { id: 'guard', name: 'Guard', uri: 'file:///plugins/guard' };
+			const hook: ICustomizationItem = {
+				uri: URI.file('/plugins/guard/hooks.json'),
+				type: PromptsType.hook,
+				name: 'Pre Tool Use',
+				source: PromptsStorage.plugin,
+				enabled: false,
+				disabledReason: { source: 'plugin', plugin },
+				pluginUri: URI.parse(plugin.uri),
+				extensionId: undefined,
+				badge: 'Existing badge',
+			};
+			const items = observableValue<readonly IAICustomizationListItem[]>('hooks', [normalizer.normalizeItem(hook, PromptsType.hook)]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => items,
+				getCount: () => observableValue('test', 1),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Hooks);
+			widget.layout(800, 500);
+
+			const readRow = () => {
+				const row = widget.element.querySelector('.ai-customization-list-item');
+				const label = row?.querySelector<HTMLElement>('.item-disabled-label');
+				return {
+					label: label?.textContent,
+					display: label?.style.display,
+					badge: row?.querySelector('.item-badge')?.textContent,
+					aria: getCustomizationItemAriaLabel(items.get()[0], 'Plugin: Guard'),
+				};
+			};
+			const disabled = readRow();
+			items.set([normalizer.normalizeItem({ ...hook, enabled: true, disabledReason: undefined }, PromptsType.hook)], undefined);
+			const enabled = readRow();
+			items.set([normalizer.normalizeItem({ ...hook, disabledReason: undefined }, PromptsType.hook)], undefined);
+
+			assert.deepStrictEqual({ disabled, enabled, individuallyDisabled: readRow() }, {
+				disabled: { label: 'Disabled (Plugin)', display: '', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard, Disabled because its plugin is disabled' },
+				enabled: { label: '', display: 'none', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard' },
+				individuallyDisabled: { label: '', display: 'none', badge: 'Existing badge', aria: 'Pre Tool Use. Plugin: Guard, disabled' },
+			});
+		});
+
+		test('keeps the overflow action visible while its context menu is open without moving tree focus', async () => {
+			const item: IAICustomizationListItem = {
+				id: 'skill',
+				uri: URI.file('/workspace/.github/skills/review/SKILL.md'),
+				name: 'Review',
+				filename: '.github/skills/review/SKILL.md',
+				description: 'Review changes',
+				source: PromptsStorage.local,
+				promptType: PromptsType.skill,
+				disabled: false,
+			};
+			const items = observableValue<readonly IAICustomizationListItem[]>('test', [item]);
+			let contextMenuDelegate: IContextMenuDelegate | undefined;
+			instaService.stub(IContextMenuService, {
+				onDidShowContextMenu: Event.None,
+				onDidHideContextMenu: Event.None,
+				showContextMenu: delegate => contextMenuDelegate = delegate as IContextMenuDelegate,
+			});
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => items,
+				getCount: () => observableValue('test', 1),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			const selections: string[] = [];
+			disposables.add(widget.onDidSelectItem(selected => selections.push(selected.id)));
+			setLayoutHeights(widget, 500);
+
+			await widget.setSection(AICustomizationManagementSection.Skills);
+			widget.layout(800, 500);
+			const getRow = () => widget.element.querySelector<HTMLElement>('.ai-customization-list-item')!;
+			const initialAction = getRow().querySelector<HTMLElement>('.item-right .action-label')!;
+			const initialFocusedRows = widget.element.querySelectorAll('.monaco-list-row.focused').length;
+			initialAction.click();
+			assert.ok(contextMenuDelegate);
+			const openRow = getRow();
+			const openAction = openRow.querySelector<HTMLElement>('.item-right .action-label')!;
+			const openState = {
+				menuOpen: openRow.classList.contains('menu-open'),
+				hasPopup: openAction.getAttribute('aria-haspopup'),
+				expanded: openAction.getAttribute('aria-expanded'),
+				autoSelectItem: contextMenuDelegate.autoSelectItem,
+				focusedRows: widget.element.querySelectorAll('.monaco-list-row.focused').length,
+			};
+
+			items.set([{ ...item, description: 'Updated review instructions' }], undefined);
+			const refreshedRow = getRow();
+			const refreshedAction = refreshedRow.querySelector<HTMLElement>('.item-right .action-label')!;
+			const refreshedState = {
+				menuOpen: refreshedRow.classList.contains('menu-open'),
+				expanded: refreshedAction.getAttribute('aria-expanded'),
+			};
+
+			contextMenuDelegate.onHide?.(false);
+			const closedRow = getRow();
+			const closedAction = closedRow.querySelector<HTMLElement>('.item-right .action-label')!;
+			assert.deepStrictEqual({
+				initialFocusedRows,
+				openState,
+				refreshedState,
+				closedState: {
+					menuOpen: closedRow.classList.contains('menu-open'),
+					expanded: closedAction.getAttribute('aria-expanded'),
+				},
+				selections,
+			}, {
+				initialFocusedRows: 0,
+				openState: {
+					menuOpen: true,
+					hasPopup: 'menu',
+					expanded: 'true',
+					autoSelectItem: true,
+					focusedRows: 0,
+				},
+				refreshedState: {
+					menuOpen: true,
+					expanded: 'true',
+				},
+				closedState: {
+					menuOpen: false,
+					expanded: 'false',
+				},
+				selections: [],
 			});
 		});
 
@@ -1090,8 +1002,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 2),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1150,8 +1063,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 1),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => skills, fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => skills, fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1213,8 +1127,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 2),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => skills, fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => skills, fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1279,8 +1194,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: section => section === AICustomizationManagementSection.Agents ? agents : skills,
 				getCount: section => observableValue('test', section === AICustomizationManagementSection.Agents ? agents.get().length : skills.get().length),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1297,6 +1213,190 @@ suite('aiCustomizationListWidget', () => {
 			assert.deepStrictEqual({ agentRows, skillRows }, {
 				agentRows: ['Agent One'],
 				skillRows: ['Skill One'],
+			});
+		});
+
+		test('toggles scope groups with a single click on the header', async () => {
+			const agents = observableValue<readonly IAICustomizationListItem[]>('agents', [{
+				id: 'agent-one',
+				uri: URI.file('/workspace/.github/agents/agent-one.agent.md'),
+				name: 'Agent One',
+				filename: 'agent-one.agent.md',
+				source: PromptsStorage.local,
+				promptType: PromptsType.agent,
+				disabled: false,
+			}]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => agents,
+				getCount: () => observableValue('test', 1),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			widget.layout(800, 500);
+			const labels = () => Array.from(widget.element.querySelectorAll('.item-name'), element => element.textContent);
+			const clickWorkspaceHeader = () => [...widget.element.querySelectorAll('.group-label')]
+				.find(element => element.textContent === 'Workspace')!
+				.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+
+			const initial = labels();
+			clickWorkspaceHeader();
+			const afterCollapse = labels();
+			clickWorkspaceHeader();
+
+			assert.deepStrictEqual({ initial, afterCollapse, afterExpand: labels() }, {
+				initial: ['Agent One'],
+				afterCollapse: [],
+				afterExpand: ['Agent One'],
+			});
+		});
+
+		test('keeps collapsed groups and focus when the items refresh', async () => {
+			const createAgent = (name: string, source: PromptsStorage): IAICustomizationListItem => ({
+				id: name,
+				uri: URI.file(`/${source}/.github/agents/${name}.agent.md`),
+				name,
+				filename: `${name}.agent.md`,
+				source,
+				promptType: PromptsType.agent,
+				disabled: false,
+			});
+			const agents = observableValue<readonly IAICustomizationListItem[]>('agents', [createAgent('local-one', PromptsStorage.local), createAgent('user-one', PromptsStorage.user)]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => agents,
+				getCount: () => observableValue('test', agents.get().length),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			widget.layout(800, 500);
+			const labels = () => Array.from(widget.element.querySelectorAll('.item-name'), element => element.textContent);
+			const list = widget.element.querySelector<HTMLElement>('.monaco-list')!;
+			const focused = () => document.getElementById(list.getAttribute('aria-activedescendant')!)?.querySelector('.item-name')?.textContent;
+			[...widget.element.querySelectorAll('.group-label')]
+				.find(element => element.textContent === 'User')!
+				.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+			widget.focusList();
+			const collapsed = { labels: labels(), focused: focused() };
+
+			agents.set([...agents.get(), createAgent('local-two', PromptsStorage.local), createAgent('user-two', PromptsStorage.user)], undefined);
+			const afterItemsChange = { labels: labels(), focused: focused() };
+			widget.setSearchQuery('one');
+			const whileSearching = labels();
+			widget.clearSearch();
+
+			assert.deepStrictEqual({ collapsed, afterItemsChange, whileSearching, afterClearingSearch: labels() }, {
+				collapsed: { labels: ['local-one'], focused: 'local-one' },
+				afterItemsChange: { labels: ['local-one', 'local-two'], focused: 'local-one' },
+				whileSearching: ['local-one', 'user-one'],
+				afterClearingSearch: ['local-one', 'local-two'],
+			});
+		});
+
+		test('focuses a visible item when entering a tree whose first group is collapsed', async () => {
+			const createAgent = (name: string, source: PromptsStorage): IAICustomizationListItem => ({
+				id: name,
+				uri: URI.file(`/${source}/.github/agents/${name}.agent.md`),
+				name,
+				filename: `${name}.agent.md`,
+				source,
+				promptType: PromptsType.agent,
+				disabled: false,
+			});
+			const agents = observableValue<readonly IAICustomizationListItem[]>('agents', [createAgent('local-one', PromptsStorage.local), createAgent('user-one', PromptsStorage.user)]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => agents,
+				getCount: () => observableValue('test', agents.get().length),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			widget.layout(800, 500);
+			const list = widget.element.querySelector<HTMLElement>('.monaco-list')!;
+			const focused = () => document.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.querySelector('.item-name, .group-label')?.textContent;
+			const clickGroup = (label: string) => [...widget.element.querySelectorAll('.group-label')]
+				.find(element => element.textContent === label)!
+				.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+			clickGroup('Workspace');
+			await widget.setSection(AICustomizationManagementSection.Skills);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			list.focus();
+			list.dispatchEvent(new FocusEvent('focus'));
+			const onTab = focused();
+			widget.focusList();
+			const onFocusList = focused();
+			clickGroup('User');
+			await widget.setSection(AICustomizationManagementSection.Skills);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			widget.focusList();
+			const allCollapsed = focused();
+
+			assert.deepStrictEqual({ onTab, onFocusList, allCollapsed }, {
+				onTab: 'user-one',
+				onFocusList: 'user-one',
+				allCollapsed: 'Workspace',
+			});
+		});
+
+		test('moves focus to the group header when clearing the search hides the focused item', async () => {
+			const createAgent = (name: string, source: PromptsStorage): IAICustomizationListItem => ({
+				id: name,
+				uri: URI.file(`/${source}/.github/agents/${name}.agent.md`),
+				name,
+				filename: `${name}.agent.md`,
+				source,
+				promptType: PromptsType.agent,
+				disabled: false,
+			});
+			const agents = observableValue<readonly IAICustomizationListItem[]>('agents', [createAgent('local-one', PromptsStorage.local), createAgent('user-one', PromptsStorage.user)]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => agents,
+				getCount: () => observableValue('test', agents.get().length),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: async () => { },
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 500);
+			await widget.setSection(AICustomizationManagementSection.Agents);
+			widget.layout(800, 500);
+			const list = widget.element.querySelector<HTMLElement>('.monaco-list')!;
+			const focused = () => document.getElementById(list.getAttribute('aria-activedescendant') ?? '')?.querySelector('.item-name, .group-label')?.textContent;
+			[...widget.element.querySelectorAll('.group-label')]
+				.find(element => element.textContent === 'User')!
+				.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+			widget.setSearchQuery('user-one');
+			widget.focusList();
+			const whileSearching = focused();
+			widget.clearSearch();
+			const afterClearingSearch = focused();
+			list.dispatchEvent(new FocusEvent('focus'));
+
+			assert.deepStrictEqual({ whileSearching, afterClearingSearch, onTab: focused() }, {
+				whileSearching: 'user-one',
+				afterClearingSearch: 'User',
+				onTab: 'User',
 			});
 		});
 
@@ -1324,8 +1424,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', items.get().length),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: async () => { },
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1364,8 +1465,9 @@ suite('aiCustomizationListWidget', () => {
 					getItems: () => items,
 					getCount: () => observableValue('test', 1),
 					getPluginCount: () => observableValue('test', 0),
+					getSectionNotices: () => observableValue('test', [] as readonly never[]),
 					whenSectionLoaded: async () => { },
-					getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('agent-host-codex:///session'), dispose() { } }),
+					getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('agent-host-codex:///session'), dispose() { } }),
 				});
 				const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 				document.body.appendChild(widget.element);
@@ -1406,8 +1508,9 @@ suite('aiCustomizationListWidget', () => {
 				getItems: () => items,
 				getCount: () => observableValue('test', 0),
 				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
 				whenSectionLoaded: () => loading,
-				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
 			});
 			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
 			document.body.appendChild(widget.element);
@@ -1446,9 +1549,96 @@ suite('aiCustomizationListWidget', () => {
 				groups,
 				rowCount,
 			}, {
-				groups: ['User', 'Workspace'],
+				groups: ['Workspace', 'User'],
 				rowCount: 6,
 			});
+		});
+
+		test('renders contributed customizations as flat rows with source descriptions', async () => {
+			const listItem = (id: string, source: IAICustomizationListItem['source'], extra: Partial<IAICustomizationListItem> = {}): IAICustomizationListItem => ({
+				id,
+				uri: URI.file(`/${id}/SKILL.md`),
+				name: id,
+				filename: 'SKILL.md',
+				source,
+				promptType: PromptsType.skill,
+				disabled: false,
+				...extra,
+			});
+			const items = observableValue<readonly IAICustomizationListItem[]>('test', [
+				listItem('triage', PromptsStorage.user),
+				listItem('review', PromptsStorage.user),
+				listItem('azure-deploy', PromptsStorage.plugin, { origin: { kind: 'plugin', id: 'plugin:azure', label: 'azure' } }),
+				listItem('azure-review', PromptsStorage.plugin, { origin: { kind: 'plugin', id: 'plugin:azure', label: 'azure' } }),
+				listItem('workspace-review', PromptsStorage.local),
+				listItem('release', AICustomizationSources.extension, { scope: AICustomizationScopes.user, origin: { kind: 'account', id: 'account:contoso', label: 'contoso' } }),
+				listItem('acme-lint', AICustomizationSources.extension, { origin: { kind: 'extension', id: 'extension:acme.tools', label: 'Acme Tools' }, extensionId: 'acme.tools' }),
+				listItem('init', AICustomizationSources.builtin, { scope: AICustomizationScopes.application, origin: { kind: 'vscode', id: 'vscode:' } }),
+				listItem('ask', AICustomizationSources.builtin, { scope: AICustomizationScopes.application, origin: { kind: 'harness', id: 'harness:' } }),
+			]);
+			instaService.stub(IAICustomizationItemsModel, {
+				getItems: () => items,
+				getCount: () => observableValue('test', 0),
+				getPluginCount: () => observableValue('test', 0),
+				getSectionNotices: () => observableValue('test', [] as readonly never[]),
+				whenSectionLoaded: () => Promise.resolve(),
+				getActiveItemSource: () => ({ onDidAICustomizationItemsChange: Event.None, fetchProviderItems: async () => [], fetchAICustomizationItems: async () => [], fetchSourceFolders: async () => [], fetchSectionNotices: async () => [], sessionResource: URI.parse('test:///session'), dispose() { } }),
+			});
+			const widget = disposables.add(instaService.createInstance(AICustomizationListWidget));
+			document.body.appendChild(widget.element);
+			disposables.add(toDisposable(() => widget.element.remove()));
+			setLayoutHeights(widget, 1000);
+			await widget.setSection(AICustomizationManagementSection.Skills);
+			widget.layout(1000, 800);
+
+			const rows = Array.from(widget.element.querySelectorAll<HTMLElement>('.list-container .monaco-list-row'), row => {
+				const group = row.querySelector('.group-label')?.textContent;
+				if (group) {
+					return `# ${group}`;
+				}
+				const sourceDescription = row.querySelector('.item-description')?.textContent?.trim();
+				return [
+					row.querySelector('.item-name')?.textContent,
+					...(sourceDescription?.includes(':') ? [`— ${sourceDescription}`] : []),
+				].join(' ');
+			});
+			const ariaLabelFor = (name: string) => Array.from(widget.element.querySelectorAll<HTMLElement>('.list-container .monaco-list-row'))
+				.find(row => row.querySelector('.item-name')?.textContent === name)?.getAttribute('aria-label');
+			assert.deepStrictEqual({
+				rows,
+				contributionAriaLabels: [ariaLabelFor('acme-lint'), ariaLabelFor('azure-deploy')],
+				sourceLinks: Array.from(widget.element.querySelectorAll<HTMLAnchorElement>('.item-source'))
+					.filter(link => !!link.textContent)
+					.map(link => ({ text: link.textContent, linked: link.classList.contains('source-link') })),
+			}, {
+				rows: [
+					'# Workspace',
+					'workspace-review',
+					'# User',
+					'review',
+					'triage',
+					'acme-lint — Extension: Acme Tools',
+					'azure-deploy — Plugin: azure',
+					'azure-review — Plugin: azure',
+					'release — Organization: contoso',
+					'# Built-in',
+					'init',
+					'ask',
+				],
+				contributionAriaLabels: ['acme-lint. Extension: Acme Tools', 'azure-deploy. Plugin: azure'],
+				sourceLinks: [
+					{ text: 'Extension: Acme Tools', linked: true },
+					{ text: 'Plugin: azure', linked: false },
+					{ text: 'Plugin: azure', linked: false },
+					{ text: 'Organization: contoso', linked: false },
+				],
+			});
+
+			widget.setSearchQuery('Acme Tools');
+			assert.deepStrictEqual(
+				Array.from(widget.element.querySelectorAll('.item-name'), item => item.textContent),
+				['acme-lint'],
+			);
 		});
 	});
 });

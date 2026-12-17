@@ -11,6 +11,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { isLocation, Location } from '../../../../../../editor/common/languages.js';
 import { IWorkspaceSymbol } from '../../../../search/common/search.js';
 import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { getChatModelRouterDecisionCardFindText } from '../chatContentParts/chatModelRouterDecisionCard.js';
 
 /**
  * A unit of searchable text from a chat response, keyed to the content part it came from.
@@ -123,6 +124,14 @@ export function getChatFindTextParts(item: IChatResponseViewModel): IChatFindTex
 				// assigned by the renderer), so indexing them makes the match count depend on how
 				// much has rendered: a row that has not been drawn yet contributes matches that
 				// disappear once it is. Those are the "ghost" results that navigate nowhere.
+				break;
+			}
+			case 'systemNotification': {
+				// A model router's decision drawn as a card stands in for the text of its response, so what
+				// the card shows is indexed. No other notification is.
+				if (part.presentation === 'modelRouterDecision' && part.modelRouterDecision) {
+					parts.push({ partIndex, text: getChatModelRouterDecisionCardFindText(part.modelRouterDecision, markdown => renderAsPlaintext(markdown, FIND_PLAINTEXT_OPTIONS)) });
+				}
 				break;
 			}
 			case 'elicitation2':

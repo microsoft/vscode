@@ -4,13 +4,14 @@
 		"rootDir": "./src",
 		"outDir": "./out",
 		"types": [
-			"node"
+			"node",
+			"mocha"
 		]
 	},
 	"include": [
 		"src/**/*",
 		"../../src/vscode-dts/vscode.d.ts",
 		"../../src/vscode-dts/vscode.proposed.profileContentHandlers.d.ts",
-		"../../src/vscode-dts/vscode.proposed.github.d.ts",
+		"../../src/typings/internal-github.d.ts",
 	]
 }

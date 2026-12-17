@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hasKey, isDefined } from '../../../../../../base/common/types.js';
-import { SessionListItem, SessionsList, SessionsListItemReference } from '../../../browser/views/sessionsList.js';
+import { SessionsList, SessionsListItemReference } from '../../../browser/views/sessionsList.js';
+import { isSessionChatItem, isSessionItem, SessionListItem } from '../../../browser/views/sessionsListCommon.js';
 
 /**
  * A sessions list whose focus, selection, collapse state, and rendered rows can be
@@ -51,9 +52,9 @@ export class TestSessionsList extends SessionsList {
 		return true;
 	}
 
-	/** Selects the referenced session and chat rows. Returns `false` when a row is missing or is a header. */
+	/** Selects the referenced content rows. Returns `false` when a row is missing or is a header. */
 	setSelectedItems(items: readonly SessionsListItemReference[]): boolean {
-		if (!items.every(item => hasKey(item, { session: true }))) {
+		if (!items.every(item => hasKey(item, { session: true }) || hasKey(item, { pendingSession: true }))) {
 			return false;
 		}
 		const elements = items.map(item => this.findItem(item));
@@ -63,7 +64,8 @@ export class TestSessionsList extends SessionsList {
 		for (const element of elements) {
 			this.tree.expandTo(element);
 		}
-		this.tree.setSelection(elements);
+		this.tree.setSelection([]);
+		this.tree.setSelection(elements, new MouseEvent('click', { ctrlKey: true }));
 		return true;
 	}
 
@@ -105,6 +107,22 @@ export class TestSessionsList extends SessionsList {
 			}
 		}
 		return undefined;
+	}
+
+	/** Returns references to the selected session and chat rows. */
+	getSelectedItems(): SessionsListItemReference[] {
+		return this.tree.getSelection().flatMap((element): SessionsListItemReference[] => {
+			if (element && isSessionChatItem(element)) {
+				return [{ session: element.session.resource, chat: element.chat.resource }];
+			}
+			return element && isSessionItem(element) ? [{ session: element.resource }] : [];
+		});
+	}
+
+	/** Whether the referenced row is in the list and entirely within the viewport. */
+	isItemInViewport(item: SessionsListItemReference): boolean {
+		const element = this.findItem(item);
+		return !!element && this.tree.getRelativeTop(element) !== null;
 	}
 
 	private revealElement(element: SessionListItem): void {

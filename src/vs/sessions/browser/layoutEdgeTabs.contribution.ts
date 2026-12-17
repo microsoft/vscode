@@ -1,0 +1,496 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import './media/layoutEdgeTabs.css';
+import { $, append, DisposableResizeObserver, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
+import { ActionsOrientation } from '../../base/browser/ui/actionbar/actionbar.js';
+import { createInstantHoverDelegate } from '../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { mainWindow } from '../../base/browser/window.js';
+import { IAction, toAction } from '../../base/common/actions.js';
+import { Codicon } from '../../base/common/codicons.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { clamp } from '../../base/common/numbers.js';
+import { autorun } from '../../base/common/observable.js';
+import { ThemeIcon } from '../../base/common/themables.js';
+import { localize } from '../../nls.js';
+import { WorkbenchToolBar } from '../../platform/actions/browser/toolbar.js';
+import { ICommandService } from '../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
+import { IInstantiationService } from '../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../platform/keybinding/common/keybinding.js';
+import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
+import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, RESTORE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
+import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
+import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
+import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
+import { ILayoutEdgeTabsService } from './layoutEdgeTabsService.js';
+import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions, SidePaneWidth } from './workbench.js';
+
+const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the left."));
+const edgeTabRightIcon = registerIcon('sessions-layout-edge-tab-right', Codicon.chevronRightCompact, localize('layoutEdgeTabRightIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the right."));
+const edgeTabToLeftEdgeIcon = registerIcon('sessions-layout-edge-tab-to-left-edge', Codicon.arrowSmallLeft, localize('layoutEdgeTabToLeftEdgeIcon', "Icon of the layout tabs of the Agents window that move the boundary of the side panel to the left edge of the window, maximizing the side panel."));
+const edgeTabToRightEdgeIcon = registerIcon('sessions-layout-edge-tab-to-right-edge', Codicon.arrowSmallRight, localize('layoutEdgeTabToRightEdgeIcon', "Icon of the layout tabs of the Agents window that move the boundary of the side panel to the right edge of the window, closing the side panel."));
+
+/** What a segment of a layout edge tab does. */
+export const enum LayoutEdgeTabAction {
+	HideSessionsList = 'hideSessionsList',
+	ShowSessionsList = 'showSessionsList',
+	MaximizeSidePanel = 'maximizeSidePanel',
+	RestoreSidePanel = 'restoreSidePanel',
+	WidenChat = 'widenChat',
+	WidenSidePanel = 'widenSidePanel',
+	CloseSidePanel = 'closeSidePanel',
+	OpenSidePanel = 'openSidePanel',
+	OpenSidePanelMaximized = 'openSidePanelMaximized',
+}
+
+export interface ILayoutEdgeTabsState {
+	readonly sessionsListVisible: boolean;
+	readonly sidePaneVisible: boolean;
+	/** Whether the side pane shows editor content, which it can maximize. */
+	readonly sidePaneShowsEditor: boolean;
+	readonly sidePaneMaximized: boolean;
+	readonly sidePaneWidth: SidePaneWidth | undefined;
+	/** Whether opening the side pane hides the Sessions list, as `sessions.sidePane.autoHideSessionsList` sets. */
+	readonly linked: boolean;
+	/** Whether the Sessions list is hidden only because the side pane opened, so closing the side pane shows it again. */
+	readonly sessionsListHiddenForSidePane: boolean;
+	/** Whether the side pane is closed only because the Sessions list took its place, so hiding the list reopens it. */
+	readonly sidePaneHiddenForSessionsList: boolean;
+}
+
+export interface ILayoutEdgeTabSegment {
+	readonly action: LayoutEdgeTabAction;
+	/** Whether the action also shows or hides the part beyond the other boundary of the chat. */
+	readonly linked: boolean;
+}
+
+export interface ILayoutEdgeTab {
+	/**
+	 * Whether the tab sits at an outer edge of the chat because the part beyond it is hidden, rather than on a boundary
+	 * with that part. The tab of a maximized side pane sits at the side pane's left edge.
+	 */
+	readonly edge: boolean;
+	readonly segments: readonly ILayoutEdgeTabSegment[];
+}
+
+export interface ILayoutEdgeTabs {
+	/** The tab of the Sessions list, which a maximized side pane covers. */
+	readonly left: ILayoutEdgeTab | undefined;
+	readonly right: ILayoutEdgeTab;
+}
+
+/**
+ * The tabs on the boundaries of the chat, whose segments all move a boundary: a chevron moves it one step in its
+ * direction, which hides or shows the Sessions list, swaps the widths of the chat and the side pane, restores a
+ * maximized side pane or opens the side pane as it was left. An arrow to a bar moves the side pane's boundary to that
+ * edge of the window: the left edge maximizes the side pane, the right edge closes it.
+ */
+export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
+	if (state.sidePaneMaximized) {
+		return {
+			left: undefined,
+			right: {
+				edge: true,
+				segments: [
+					{ action: LayoutEdgeTabAction.RestoreSidePanel, linked: false },
+					{ action: LayoutEdgeTabAction.CloseSidePanel, linked: state.sessionsListHiddenForSidePane },
+				],
+			},
+		};
+	}
+	const left: ILayoutEdgeTab = state.sessionsListVisible
+		? { edge: false, segments: [{ action: LayoutEdgeTabAction.HideSessionsList, linked: state.sidePaneHiddenForSessionsList && !state.sidePaneVisible }] }
+		: { edge: true, segments: [{ action: LayoutEdgeTabAction.ShowSessionsList, linked: state.linked && state.sidePaneVisible }] };
+	const right: ILayoutEdgeTab = state.sidePaneVisible
+		? {
+			edge: false,
+			segments: [
+				...(state.sidePaneShowsEditor ? [{ action: LayoutEdgeTabAction.MaximizeSidePanel, linked: false }] : []),
+				...(state.sidePaneWidth ? [{ action: state.sidePaneWidth === 'wide' ? LayoutEdgeTabAction.WidenChat : LayoutEdgeTabAction.WidenSidePanel, linked: false }] : []),
+				{ action: LayoutEdgeTabAction.CloseSidePanel, linked: state.sessionsListHiddenForSidePane },
+			],
+		}
+		: {
+			edge: true,
+			segments: [
+				{ action: LayoutEdgeTabAction.OpenSidePanel, linked: state.linked && state.sessionsListVisible },
+				{ action: LayoutEdgeTabAction.OpenSidePanelMaximized, linked: false },
+			],
+		};
+	return { left, right };
+}
+
+interface ILayoutEdgeTabActionPresentation {
+	readonly icon: ThemeIcon;
+	/** The window edge that the icon's arrow points to, drawn as a bar beside it. */
+	readonly toEdge?: 'left' | 'right';
+	readonly label: string;
+	/** The command that the segment runs, whose keybinding the tooltip shows and the context menu configures. */
+	readonly commandId?: string;
+	readonly linkDescription?: string;
+}
+
+function getActionPresentation(action: LayoutEdgeTabAction): ILayoutEdgeTabActionPresentation {
+	switch (action) {
+		case LayoutEdgeTabAction.HideSessionsList:
+			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.hideSessionsList', "Hide Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.hideSessionsListLinked', "Linked to the side panel: hiding the Sessions list reopens the side panel that it took the place of.") };
+		case LayoutEdgeTabAction.ShowSessionsList:
+			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.showSessionsList', "Show Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.showSessionsListLinked', "Linked to the side panel: showing the Sessions list closes the side panel.") };
+		case LayoutEdgeTabAction.MaximizeSidePanel:
+			return { icon: edgeTabToLeftEdgeIcon, toEdge: 'left', label: localize('layoutEdgeTab.maximizeSidePanel', "Maximize Side Panel"), commandId: MAXIMIZE_EDITOR_AREA_COMMAND_ID };
+		case LayoutEdgeTabAction.RestoreSidePanel:
+			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.restoreSidePanel', "Restore Side Panel"), commandId: RESTORE_EDITOR_AREA_COMMAND_ID };
+		case LayoutEdgeTabAction.WidenChat:
+			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.widenChat', "Widen Chat"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
+		case LayoutEdgeTabAction.WidenSidePanel:
+			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.widenSidePanel', "Widen Side Panel"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
+		case LayoutEdgeTabAction.CloseSidePanel:
+			return { icon: edgeTabToRightEdgeIcon, toEdge: 'right', label: localize('layoutEdgeTab.closeSidePanel', "Close Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.closeSidePanelLinked', "Linked to the Sessions list: closing the side panel shows the Sessions list that opening it hid.") };
+		case LayoutEdgeTabAction.OpenSidePanel:
+			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.openSidePanel', "Open Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
+		case LayoutEdgeTabAction.OpenSidePanelMaximized:
+			return { icon: edgeTabToLeftEdgeIcon, toEdge: 'left', label: localize('layoutEdgeTab.openSidePanelMaximized', "Open Side Panel Maximized") };
+	}
+}
+
+interface IVerticalExtent {
+	readonly top: number;
+	readonly bottom: number;
+}
+
+/** Space between a tab and a control that it keeps clear of. */
+const KEEP_CLEAR_GAP = 8;
+
+/**
+ * Moves a tab at `top` along its boundary out of the controls that overlap it: below them, or above them where the
+ * boundary leaves no room below.
+ */
+function keepClear(top: number, height: number, left: number, right: number, extent: IVerticalExtent, controls: readonly DOMRect[]): number {
+	const overlapping = controls.filter(control => control.left < right && left < control.right).sort((a, b) => a.top - b.top);
+	const overlaps = (tabTop: number, control: DOMRect) => tabTop < control.bottom + KEEP_CLEAR_GAP && control.top - KEEP_CLEAR_GAP < tabTop + height;
+	let below = top;
+	for (const control of overlapping) {
+		if (overlaps(below, control)) {
+			below = control.bottom + KEEP_CLEAR_GAP;
+		}
+	}
+	if (below + height <= extent.bottom) {
+		return below;
+	}
+	let above = top;
+	for (const control of overlapping.reverse()) {
+		if (overlaps(above, control)) {
+			above = control.top - KEEP_CLEAR_GAP - height;
+		}
+	}
+	return above >= extent.top ? above : top;
+}
+
+/**
+ * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
+ * pane, swap the widths of the chat and the side pane, and maximize and restore the side pane. They are pointer
+ * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
+ * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher.
+ */
+export class LayoutEdgeTabs extends Disposable {
+
+	/** Distance of tabs at the top from the top of their boundary, below the headers of the chat and the side pane. */
+	static readonly TOP_INSET = 48;
+	/** Distance of tabs at the bottom from the bottom of their boundary, beside the chat input. */
+	static readonly BOTTOM_INSET = 24;
+
+	private readonly element: HTMLElement;
+	private readonly leftTab: HTMLElement;
+	private readonly rightTab: HTMLElement;
+	private readonly leftToolBar: WorkbenchToolBar;
+	private readonly rightToolBar: WorkbenchToolBar;
+	private readonly scheduledLayout = this._register(new MutableDisposable());
+	private readonly keptClearObservations = this._register(new DisposableMap<HTMLElement>());
+	private renderedTabs: string | undefined;
+
+	constructor(
+		private readonly container: HTMLElement,
+		/** Replaces the window's `ResizeObserver`, such as in tests. */
+		resizeObserverCtor: typeof ResizeObserver | undefined,
+		@IAgentWorkbenchLayoutService private readonly layoutService: IAgentWorkbenchLayoutService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ICommandService private readonly commandService: ICommandService,
+		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@ILayoutEdgeTabsService private readonly layoutEdgeTabsService: ILayoutEdgeTabsService,
+		@IInstantiationService instantiationService: IInstantiationService,
+	) {
+		super();
+
+		this.element = append(container, $('.sessions-layout-edge-tabs'));
+		this.leftTab = append(this.element, $('.sessions-layout-edge-tab'));
+		this.rightTab = append(this.element, $('.sessions-layout-edge-tab'));
+		this._register(toDisposable(() => this.element.remove()));
+		const hoverDelegate = this._register(createInstantHoverDelegate());
+		const createToolBar = (tab: HTMLElement, ariaLabel: string) => this._register(instantiationService.createInstance(WorkbenchToolBar, tab, {
+			orientation: ActionsOrientation.VERTICAL,
+			ariaLabel,
+			hoverDelegate,
+			telemetrySource: 'layoutEdgeTabs',
+		}));
+		this.leftToolBar = createToolBar(this.leftTab, localize('layoutEdgeTab.sessionsListToolBar', "Sessions List Layout"));
+		this.rightToolBar = createToolBar(this.rightTab, localize('layoutEdgeTab.sidePanelToolBar', "Side Panel Layout"));
+
+		const scheduleLayout = () => this.scheduleLayout();
+		this._register(layoutService.onDidLayoutMainContainer(scheduleLayout));
+		this._register(layoutService.onDidChangePartVisibility(scheduleLayout));
+		this._register(layoutService.onDidChangeEditorMaximized(scheduleLayout));
+		this._register(autorun(reader => {
+			layoutService.viewportClass.read(reader);
+			scheduleLayout();
+		}));
+		this._register(configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING) || e.affectsConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING)) {
+				scheduleLayout();
+			}
+		}));
+		// The tooltips name the keybindings.
+		this._register(keybindingService.onDidUpdateKeybindings(() => {
+			this.renderedTabs = undefined;
+			scheduleLayout();
+		}));
+		// Dragging a sash resizes the parts beside it without laying out the window. Details docked beside the side
+		// pane's editor content take a share of its width, which decides whether the widths can swap.
+		const resizeObserver = this._register(new DisposableResizeObserver('LayoutEdgeTabs', scheduleLayout, getWindow(container), { resizeObserverCtor }));
+		for (const part of [Parts.SIDEBAR_PART, Parts.SESSIONS_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART]) {
+			const partContainer = layoutService.getContainer(mainWindow, part);
+			if (partContainer) {
+				this._register(resizeObserver.observe(partContainer));
+			}
+		}
+		// The controls that the tabs keep clear of move with the content of the chat without laying out the window,
+		// such as a turn switcher that grows with the prompts and stays centered on the transcript as the input grows.
+		this._register(autorun(reader => {
+			const keptClear = layoutEdgeTabsService.keptClear.read(reader);
+			for (const element of [...this.keptClearObservations.keys()]) {
+				if (!keptClear.has(element)) {
+					this.keptClearObservations.deleteAndDispose(element);
+				}
+			}
+			for (const element of keptClear) {
+				if (!this.keptClearObservations.has(element)) {
+					const observations = new DisposableStore();
+					observations.add(resizeObserver.observe(element));
+					if (element.parentElement) {
+						observations.add(resizeObserver.observe(element.parentElement));
+					}
+					this.keptClearObservations.set(element, observations);
+				}
+			}
+			scheduleLayout();
+		}));
+
+		this.layout();
+	}
+
+	/** Shows the tabs for the current layout and places them on the boundaries of the chat. */
+	layout(): void {
+		this.scheduledLayout.clear();
+		const tabs = this.getTabs();
+		// A maximized side pane covers the chat, so its tab sits at its own left edge.
+		const anchor = tabs && this.getPartRect(tabs.left ? Parts.SESSIONS_PART : Parts.EDITOR_PART);
+		if (!tabs || !anchor) {
+			this.element.classList.add('hidden');
+			return;
+		}
+		this.element.classList.remove('hidden');
+		this.render(tabs);
+
+		const origin = this.container.getBoundingClientRect();
+		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
+		// Chats in auxiliary windows register their controls too, measured in their own window's viewport. A control that
+		// `visibility` hides keeps its place, so that a tab does not move as hovering an inactive chat reveals the control.
+		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()]
+			.filter(element => element.ownerDocument === this.container.ownerDocument)
+			.map(element => element.getBoundingClientRect())
+			.filter(rect => rect.width > 0 && rect.height > 0);
+		if (!tabs.left) {
+			this.leftTab.classList.add('hidden');
+			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position, keptClear);
+			return;
+		}
+		const sidebar = tabs.left.edge ? undefined : this.getPartRect(Parts.SIDEBAR_PART);
+		const editor = tabs.right.edge ? undefined : this.getPartRect(Parts.EDITOR_PART);
+		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, position, keptClear);
+		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, position, keptClear);
+	}
+
+	private scheduleLayout(): void {
+		if (!this.scheduledLayout.value) {
+			this.scheduledLayout.value = scheduleAtNextAnimationFrame(getWindow(this.container), () => this.layout());
+		}
+	}
+
+	private getTabs(): ILayoutEdgeTabs | undefined {
+		const layoutService = this.layoutService;
+		const sidePaneMaximized = layoutService.isEditorMaximized();
+		if (layoutService.viewportClass.get() === 'phone'
+			|| (!sidePaneMaximized && !layoutService.isVisible(Parts.SESSIONS_PART))
+			|| layoutService.isVisible(Parts.CUSTOM_VIEW_GRID_PART)) {
+			return undefined;
+		}
+		return getLayoutEdgeTabs({
+			sessionsListVisible: layoutService.isVisible(Parts.SIDEBAR_PART),
+			sidePaneVisible: layoutService.isSidePaneVisible(),
+			sidePaneShowsEditor: layoutService.isVisible(Parts.EDITOR_PART, mainWindow),
+			sidePaneMaximized,
+			sidePaneWidth: layoutService.getSidePaneWidth(),
+			linked: this.configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true,
+			sessionsListHiddenForSidePane: layoutService.isSessionsListHiddenForSidePane(),
+			sidePaneHiddenForSessionsList: layoutService.isSidePaneHiddenForSessionsList(),
+		});
+	}
+
+	private getPartRect(part: Parts): DOMRect | undefined {
+		const rect = this.layoutService.getContainer(mainWindow, part)?.getBoundingClientRect();
+		return rect && rect.width > 0 && rect.height > 0 ? rect : undefined;
+	}
+
+	private render(tabs: ILayoutEdgeTabs): void {
+		const key = JSON.stringify(tabs);
+		if (key === this.renderedTabs) {
+			return;
+		}
+		this.renderedTabs = key;
+		this.renderTab(this.leftTab, this.leftToolBar, tabs.left);
+		this.renderTab(this.rightTab, this.rightToolBar, tabs.right);
+	}
+
+	private renderTab(element: HTMLElement, toolBar: WorkbenchToolBar, tab: ILayoutEdgeTab | undefined): void {
+		element.classList.toggle('edge', !!tab?.edge);
+		const actions: IAction[] = [];
+		for (const segment of tab?.segments ?? []) {
+			const presentation = getActionPresentation(segment.action);
+			actions.push(toAction({
+				id: presentation.commandId ?? `sessions.layoutEdgeTab.${segment.action}`,
+				label: presentation.label,
+				tooltip: this.getTooltip(presentation, segment.linked ? presentation.linkDescription : undefined),
+				class: presentation.toEdge ? `${ThemeIcon.asClassName(presentation.icon)} to-edge ${presentation.toEdge}` : ThemeIcon.asClassName(presentation.icon),
+				run: () => this.run(segment.action),
+			}));
+		}
+		toolBar.setActions(actions);
+		// Commands cover the keyboard, so the tabs stay out of the Tab order like the sashes.
+		toolBar.setFocusable(false);
+	}
+
+	private getTooltip(presentation: ILayoutEdgeTabActionPresentation, linkDescription: string | undefined): string {
+		const keybinding = presentation.commandId ? this.keybindingService.lookupKeybinding(presentation.commandId)?.getLabel() : undefined;
+		const title = keybinding ? localize('layoutEdgeTab.tooltipWithKeybinding', "{0} ({1})", presentation.label, keybinding) : presentation.label;
+		return linkDescription ? localize('layoutEdgeTab.linkedTooltip', "{0}\n{1}", title, linkDescription) : title;
+	}
+
+	private place(tab: HTMLElement, x: number, extent: IVerticalExtent | undefined, origin: DOMRect, position: LayoutEdgeTabsPosition, keptClear: readonly DOMRect[]): void {
+		tab.classList.remove('hidden');
+		const width = tab.offsetWidth;
+		const height = tab.offsetHeight;
+		if (!extent || extent.bottom - extent.top < height) {
+			tab.classList.add('hidden');
+			return;
+		}
+		let top: number;
+		switch (position) {
+			case 'top':
+				top = extent.top + LayoutEdgeTabs.TOP_INSET;
+				break;
+			case 'bottom':
+				top = extent.bottom - LayoutEdgeTabs.BOTTOM_INSET - height;
+				break;
+			default:
+				top = extent.top + (extent.bottom - extent.top - height) / 2;
+		}
+		top = clamp(top, extent.top, extent.bottom - height);
+		const left = clamp(x - width / 2, origin.left, origin.right - width);
+		top = keepClear(top, height, left, left + width, extent, keptClear);
+		tab.style.left = `${Math.round(left - origin.left)}px`;
+		tab.style.top = `${Math.round(top - origin.top)}px`;
+	}
+
+	private async run(action: LayoutEdgeTabAction): Promise<void> {
+		switch (action) {
+			case LayoutEdgeTabAction.HideSessionsList:
+			case LayoutEdgeTabAction.ShowSessionsList:
+				await this.commandService.executeCommand(TOGGLE_SESSIONS_LIST_COMMAND_ID);
+				break;
+			case LayoutEdgeTabAction.MaximizeSidePanel:
+				await this.commandService.executeCommand(MAXIMIZE_EDITOR_AREA_COMMAND_ID);
+				break;
+			case LayoutEdgeTabAction.RestoreSidePanel:
+				await this.commandService.executeCommand(RESTORE_EDITOR_AREA_COMMAND_ID);
+				break;
+			case LayoutEdgeTabAction.WidenChat:
+			case LayoutEdgeTabAction.WidenSidePanel:
+				await this.commandService.executeCommand(SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID);
+				break;
+			case LayoutEdgeTabAction.CloseSidePanel:
+				if (this.layoutService.isSidePaneVisible()) {
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID);
+				}
+				break;
+			case LayoutEdgeTabAction.OpenSidePanel:
+				// One step from the edge opens the side pane at its width; the arrow to the edge maximizes it.
+				if (!this.layoutService.isSidePaneVisible()) {
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
+				}
+				break;
+			case LayoutEdgeTabAction.OpenSidePanelMaximized:
+				if (!this.layoutService.isSidePaneVisible()) {
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID);
+				}
+				// Reopening a side pane that was closed while maximized maximizes it again.
+				if (!this.layoutService.isEditorMaximized()) {
+					await this.commandService.executeCommand(MAXIMIZE_EDITOR_AREA_COMMAND_ID);
+				}
+				break;
+		}
+	}
+}
+
+/** The vertical extent that a part shares with the part beside it, or its own without one. */
+function intersect(part: DOMRect, other: DOMRect | undefined): IVerticalExtent | undefined {
+	const top = Math.max(part.top, other?.top ?? part.top);
+	const bottom = Math.min(part.bottom, other?.bottom ?? part.bottom);
+	return bottom > top ? { top, bottom } : undefined;
+}
+
+class LayoutEdgeTabsContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'sessions.contrib.layoutEdgeTabs';
+
+	constructor(
+		@IAgentWorkbenchLayoutService layoutService: IAgentWorkbenchLayoutService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IInstantiationService instantiationService: IInstantiationService,
+	) {
+		super();
+		if (layoutService.agentWorkbenchLayout !== AgentWorkbenchLayout.Desktop) {
+			return;
+		}
+
+		const tabs = this._register(new MutableDisposable<LayoutEdgeTabs>());
+		const update = () => {
+			if (configurationService.getValue(SESSIONS_LAYOUT_EDGE_TABS_SETTING) !== true) {
+				tabs.clear();
+			} else if (!tabs.value) {
+				tabs.value = instantiationService.createInstance(LayoutEdgeTabs, layoutService.mainContainer, undefined);
+			}
+		};
+		update();
+		this._register(configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(SESSIONS_LAYOUT_EDGE_TABS_SETTING)) {
+				update();
+			}
+		}));
+	}
+}
+
+registerWorkbenchContribution2(LayoutEdgeTabsContribution.ID, LayoutEdgeTabsContribution, WorkbenchPhase.AfterRestored);

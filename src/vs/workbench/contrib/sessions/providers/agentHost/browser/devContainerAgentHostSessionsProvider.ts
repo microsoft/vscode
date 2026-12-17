@@ -15,6 +15,7 @@ import { IAgentConnection } from '../../../../../../platform/agentHost/common/ag
 import { supportsAgentHostDetachedWorktrees } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { withAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { findDevContainerSample, getDevContainerSampleUrl } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { AgentCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
@@ -23,7 +24,7 @@ import { ILanguageModelChatMetadata } from '../../../../chat/common/languageMode
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
-import { ChatModelSource, ISession } from '../../../common/session.js';
+import { ChatModelSource, ISession } from '../../../../../services/sessions/common/session.js';
 import { WorkspaceNotTrustedError } from '../../../common/sessionsManagement.js';
 import { IPreparedNewSession, ISessionsProviderCreateSessionOptions } from '../../../common/sessionsProvider.js';
 import { BaseAgentHostSessionsProvider, CopilotCLISessionType } from './baseAgentHostSessionsProvider.js';
@@ -258,6 +259,19 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 			}, undefined);
 		};
 		progress(localize('devContainerAgentHost.preparing', "Preparing Dev Container"));
+		// List the draft like the Dev Container's session it becomes while the container starts, which can take a while.
+		const title = draft.session.title.get();
+		const hostLabel = draft.session.workspace.get()?.label;
+		const containerLabel = workspaceUri && this._devContainerSupport?.service.getWorkspaceLabel?.(workspaceUri);
+		const restoreHostLabel = () => {
+			if (hostLabel !== undefined && this._getNewSession(sessionId) === draft) {
+				draft.setWorkspaceLabel(hostLabel);
+			}
+		};
+		draft.setRequestTitle(query);
+		if (containerLabel) {
+			draft.setWorkspaceLabel(containerLabel);
+		}
 		try {
 			if (awaitingAvailability) {
 				await raceCancellationError(availability, preparation.token);
@@ -269,9 +283,16 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 				throw new Error(localize('devContainerAgentHost.requiredUnavailable', "The selected Dev Container is not available. Restore its configuration and connection, or explicitly select the host workspace to continue without a container."));
 			}
 			if (!this._devContainerDrafts.has(sessionId)) {
+				restoreHostLabel();
 				return { session: draft.session };
 			}
 			return await this._prepareDevContainerSession(sessionId, preparation.token, query, progress);
+		} catch (error) {
+			if (this._getNewSession(sessionId) === draft) {
+				draft.setTitle(title);
+			}
+			restoreHostLabel();
+			throw error;
 		} finally {
 			draft.preparationProgress.set(undefined, undefined);
 			preparation.dispose();
@@ -307,8 +328,10 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 		await raceCancellationError(draft.waitForConfigurationReady(), token);
 		const sourceConfig = await this.whenSessionConfigResolved(sessionId, token);
 		const sandboxValue = sourceConfig.values[SessionConfigKey.SandboxEnabled];
+		const defaultSandboxEnabled = isChatDefaultSandboxEnabled(this.getRootConfig(), sourceConfig.values)
+			?? isAgentSandboxEnabledValue(this._baseConfigurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled));
 		const sandboxEnabled = draft.agentProvider === CopilotCLISessionType.id
-			&& (sandboxValue === 'on' || (sandboxValue !== 'off' && isAgentSandboxEnabledValue(this._baseConfigurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled))));
+			&& (sandboxValue === 'on' || (sandboxValue !== 'off' && defaultSandboxEnabled));
 		let devContainerWorkspace = sourceWorkspace;
 		let detachedWorktree: { readonly handle: string; readonly worktree: URI; readonly connection: IAgentConnection } | undefined;
 		if (!sample && sourceConfig.values[SessionConfigKey.Isolation] === 'worktree') {
@@ -391,6 +414,10 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 				targetConfig = await targetProvider.whenSessionConfigResolved(replacement.sessionId, token);
 			}
 			for (const [property, value] of Object.entries(sourceConfig.values)) {
+				// The target container draft resolves its own sandbox source for the container connection.
+				if (property === SessionConfigKey.SandboxSource) {
+					continue;
+				}
 				if ((detachedWorktree || sample) && property === SessionConfigKey.Isolation) {
 					continue;
 				}

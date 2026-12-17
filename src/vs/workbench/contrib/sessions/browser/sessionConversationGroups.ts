@@ -6,7 +6,7 @@
 import { hash } from '../../../../base/common/hash.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { SessionStatus } from '../common/session.js';
+import { SessionStatus } from '../../../services/sessions/common/session.js';
 
 export const SESSION_CONVERSATION_SIDE_CHATS_GROUP = '1_sidechats';
 
@@ -21,7 +21,7 @@ export function getSessionConversationStatusLabel(status: SessionStatus): string
 		case SessionStatus.InProgress:
 			return localize('sessionConversationStatus.inProgress', "In Progress");
 		case SessionStatus.NeedsInput:
-			return localize('sessionConversationStatus.needsInput', "Attention Needed");
+			return localize('sessionConversationStatus.needsInput', "Needs input");
 		case SessionStatus.Completed:
 			return localize('sessionConversationStatus.completed', "Completed");
 		case SessionStatus.Error:

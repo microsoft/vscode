@@ -37,7 +37,7 @@ import { defaultButtonStyles, defaultInputBoxStyles } from '../../../../../platf
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { ISessionsService } from '../sessionsService.js';
-import { ISession } from '../../common/session.js';
+import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getSessionComparisonAttemptLabel, getSessionComparisonHarnessConfigurationLabel, ISessionComparison, ISessionComparisonAttemptVerdict, ISessionComparisonParticipant, ISessionComparisonRationale, ISessionComparisonService, ISessionComparisonSynthesisPlan, ISessionComparisonVerdict, SESSION_COMPARISON_SYNTHESIS_INSTRUCTIONS_MAX_LENGTH, SessionComparisonParticipantRole, SessionComparisonValidationEvidence, SessionComparisonValidationSource, SessionComparisonValidationState } from '../../common/sessionComparison.js';
 
@@ -132,7 +132,7 @@ export class SessionComparisonResult extends Disposable {
 	layout(availableWidth: number): void {
 		// Intentionally a no-op: this node renders as a direct sibling of the chat
 		// input inside `.interactive-input-part`, which already centers and caps
-		// itself at `AGENTS_CENTERED_CONTENT_MAX_WIDTH` via CSS. Re-centering here
+		// itself at `chat.maxContentWidth` via CSS. Re-centering here
 		// against the uncapped pane width double-applied that inset, bleeding the
 		// card past the input's edges on both sides. The stylesheet's own margin
 		// keeps this flush with the input, and `container-type: inline-size`

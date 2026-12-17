@@ -5,16 +5,17 @@
 
 import { disposableTimeout, Sequencer } from '../../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, derived, IObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, IObservable, transaction } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { AgentSession, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agent.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxRequestError, isRetryableCloudSandboxError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxRequestError, cloudSandboxTaskWebUrl, getCloudSandboxTaskId, isRetryableCloudSandboxError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { getGitHubRepositoryId } from '../../../../../../platform/github/common/githubUrls.js';
-import { GITHUB_REMOTE_FILE_SCHEME, type ISession } from '../../../common/session.js';
+import { GITHUB_REMOTE_FILE_SCHEME, type ISession } from '../../../../../services/sessions/common/session.js';
 import type { ISessionCreationTarget } from '../../../common/sessionsProvider.js';
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CLOUD_SANDBOX_CREATION_PROVIDER_ID, COPILOT_PROVIDER_ID } from '../../copilotChatSessions/common/copilotChatSessions.js';
@@ -50,8 +51,12 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		if (!repository) {
 			return undefined;
 		}
+		return CloudSandboxSessionsProvider.creationTarget(repository, this.isWebPlatform);
+	}
+
+	static creationTarget(repository: string, web: boolean): ISessionCreationTarget {
 		return {
-			providerId: this.isWebPlatform ? CLOUD_SANDBOX_CREATION_PROVIDER_ID : COPILOT_PROVIDER_ID,
+			providerId: web ? CLOUD_SANDBOX_CREATION_PROVIDER_ID : COPILOT_PROVIDER_ID,
 			folderUri: URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/${repository}/HEAD` }),
 		};
 	}
@@ -88,6 +93,8 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 	 * placeholder row for them. They stay reachable by resource, so opening one still works.
 	 */
 	private readonly _withheldSessions = new Set<string>();
+	private readonly _onDidPublishSessionSilently = this._register(new Emitter<ISession>());
+	readonly onDidPublishSessionSilently = this._onDidPublishSessionSilently.event;
 
 	/**
 	 * Backend session key → deadline after which eviction resumes, or `undefined` while the clock has not
@@ -124,6 +131,11 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 			...super._adapterOptions(agentProvider),
 			preserveStatusWhenDisconnected: true,
 			useSessionTitleForDefaultChat: true,
+			// A session that runs a task is followed on the task's page, as are the rows of the tasks.
+			webUrl: (resource: URI) => {
+				const taskId = getCloudSandboxTaskId(resource);
+				return taskId !== undefined ? cloudSandboxTaskWebUrl(taskId) : undefined;
+			},
 			isSessionTitlePlaceholder: (title: string, session: URI) => session.scheme === CLOUD_SANDBOX_SESSION_SCHEME && title === AgentSession.id(session),
 			externalSessionState: (resource: URI, store: DisposableStore) => {
 				const key = this._localSessionStorageKey(AgentSession.id(resource));
@@ -274,6 +286,9 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		if (this._store.isDisposed) {
 			throw new CancellationError();
 		}
+		if (this._setPendingNewSessionArchived(sessionId, isArchived)) {
+			return;
+		}
 		const sessionKey = this._sessionKeyFromChatId(sessionId);
 		const session = sessionKey ? this._sessionCache.get(sessionKey) : undefined;
 		if (!session || !sessionKey) {
@@ -281,9 +296,6 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		}
 		const setArchived = this._taskArchiveHandlers.get(sessionKey);
 		if (!setArchived) {
-			if (!this.connection) {
-				throw new Error(localize('cloudSandbox.archiveUnavailable', "Connect to the environment to change this session's archive state."));
-			}
 			return isArchived ? super.archiveSession(sessionId) : super.unarchiveSession(sessionId);
 		}
 		await setArchived(isArchived);
@@ -310,6 +322,19 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		// A connected environment may no longer host this recorded conversation.
 		this._onDidChangeSessions.fire({ added: [], removed: [], changed: [session] });
 		return true;
+	}
+
+	/** Reconciles catalog read state without subscribing to host session state. */
+	restoreSessionReadState(sessionId: string, isRead: boolean): void {
+		const key = this._sessionKeyFromChatId(sessionId);
+		const session = key ? this._sessionCache.get(key) : undefined;
+		if (!session) {
+			throw new Error(localize('cloudSandbox.sessionNotFound', "Sandbox session not found."));
+		}
+		transaction(tx => {
+			session.setChatRead(session.mainChat.get().resource, isRead, tx);
+			session.isRead.set(isRead && !session.hasUnreadChat(), tx);
+		});
 	}
 
 	setSessionArchived(rawId: string, archived: boolean): void {
@@ -356,9 +381,18 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 			return;
 		}
 		const session = this.getCachedSession(rawId);
-		if (session && options?.announce !== false) {
-			this._onDidChangeSessions.fire({ added: [session], removed: [], changed: [] });
+		if (session) {
+			if (options?.announce === false) {
+				this._onDidPublishSessionSilently.fire(session);
+			} else {
+				this._onDidChangeSessions.fire({ added: [session], removed: [], changed: [] });
+			}
 		}
+	}
+
+	isSessionWithheld(resource: URI): boolean {
+		const key = this._sessionKeyFromChatId(resource.toString());
+		return key !== undefined && this._withheldSessions.has(key);
 	}
 
 	/**
@@ -369,8 +403,16 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		return this._sessionCache.get(AgentSession.uri(CLOUD_SANDBOX_SESSION_SCHEME, rawId).toString());
 	}
 
+	reconcileTaskResource(rawId: string): void {
+		this.rebindSessionResource(AgentSession.uri(CLOUD_SANDBOX_SESSION_SCHEME, rawId));
+	}
+
 	getSessionModifiedTime(rawId: string): number | undefined {
 		return this.getCachedSession(rawId)?.updatedAt.get().getTime();
+	}
+
+	hasProvisionalSession(resource: URI): boolean {
+		return this._provisionalSessions.has(resource.toString());
 	}
 
 	removeDeletedSession(rawId: string): void {
@@ -388,11 +430,16 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		}
 	}
 
-	override getSessions(): ISession[] {
-		const sessions = super.getSessions();
+	override getAllSessions(): ISession[] {
+		const sessions = super.getAllSessions();
 		return this._withheldSessions.size === 0
 			? sessions
 			: sessions.filter(session => !this._withheldSessions.has(this._sessionKeyFromChatId(session.sessionId) ?? ''));
+	}
+
+	override getSession(resource: URI): ISession | undefined {
+		const session = super.getSession(resource);
+		return session && this._withheldSessions.has(this._sessionKeyFromChatId(session.sessionId) ?? '') ? undefined : session;
 	}
 
 	protected override _isSessionEvictable(rawId: string): boolean {

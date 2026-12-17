@@ -14,7 +14,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js';
 import Severity from '../../../../../../base/common/severity.js';
 import { basename, isEqual } from '../../../../../../base/common/resources.js';
@@ -38,6 +38,7 @@ import { ITextFileService } from '../../../../../services/textfile/common/textfi
 import { IChatPlanApprovalAction, IChatPlanReview, IChatPlanReviewResult } from '../../../common/chatService/chatService.js';
 import { IPlanReviewFeedbackItem, IPlanReviewFeedbackService } from '../../planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IChatContentPart } from './chatContentParts.js';
@@ -47,8 +48,12 @@ import './media/chatPlanReview.css';
 
 const MARKDOWN_EDITOR_ID = 'vscode.markdown.editor';
 
+/** The agent host's plan actions (`getPlanActionDescription`): approving without running the plan, and running it step by step. */
+
 export interface IChatPlanReviewPartOptions {
 	onSubmit: (result: IChatPlanReviewResult) => void;
+	/** Whether the list should render the review again, such as as it is settled elsewhere, or another widget docks it. */
+	isStale?: () => boolean;
 }
 
 export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
@@ -78,6 +83,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	private _isSubmitting = false;
 	private _selectedAction: IChatPlanApprovalAction;
 	private _feedbackTextarea: HTMLTextAreaElement | undefined;
+	private _feedbackWidth = 0;
 	private _feedbackSection: HTMLElement | undefined;
 	private _commentsListEl: HTMLElement | undefined;
 	private _commentsListScrollable: DomScrollableElement | undefined;
@@ -85,6 +91,8 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	private _isFeedbackMode = false;
 	private readonly _planReviewRegistration = this._register(new MutableDisposable());
 	private readonly _commentRowDisposables = this._register(new DisposableStore());
+
+	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 
 	constructor(
 		public readonly review: IChatPlanReview,
@@ -101,6 +109,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		@IModelService private readonly _modelService: IModelService,
 		@IFileService private readonly _fileService: IFileService,
 		@INotificationService private readonly _notificationService: INotificationService,
+		@IChatInputSuggestionService suggestions: IChatInputSuggestionService,
 	) {
 		super();
 
@@ -112,6 +121,15 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		const isResponseComplete = context.element.isComplete === true;
 		this._isSubmitted = !!review.isUsed || isResponseComplete;
+		if (!this._isSubmitted) {
+			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(context.element.sessionResource, 'planDecision', review.resolveId);
+			this._register(claim.onDidChangeAnswer(() => {
+				if (!this._isSubmitted) {
+					this.updateCollapsedPresentation();
+					this.updateFeedbackPlaceholder();
+				}
+			}));
+		}
 		if (review instanceof ChatPlanReviewData) {
 			this._register(review.onDidDismiss(() => {
 				if (this.updatePlanContentFromModel()) {
@@ -133,10 +151,11 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			registrationStore.add(this._planReviewFeedbackService.registerPlanReview(planUri, {
 				sessionResource: context.element.sessionResource,
 				actions: review.actions,
-				hasOverallFeedback: () => !!this._feedbackTextarea?.value.trim(),
+				hasOverallFeedback: () => !!this.getOverallFeedback(),
 				submitFeedback: () => this.submitFeedback(),
 				submitAction: action => this.submitApproval(action),
 				reject: () => this.submitRejection(),
+				feedback: review instanceof ChatPlanReviewData ? review.feedback : undefined,
 			}));
 			registrationStore.add(this._planReviewFeedbackService.onDidChangeFeedback(uri => {
 				if (uri.toString() === planUriString) {
@@ -215,7 +234,12 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}));
 		this._messageScrollable.getDomNode().classList.add('chat-confirmation-widget-message-scrollable', 'chat-plan-review-body-scrollable');
 		messageParent.insertBefore(this._messageScrollable.getDomNode(), messageNextSibling);
-		const resizeObserver = this._register(new dom.DisposableResizeObserver('ChatPlanReviewPart.messageScrollable', () => this._messageScrollable.scanDomNode()));
+		const resizeObserver = this._register(new dom.DisposableResizeObserver('ChatPlanReviewPart.messageScrollable', () => {
+			this._messageScrollable.scanDomNode();
+			if (this._feedbackTextarea && this._feedbackTextarea.clientWidth !== this._feedbackWidth) {
+				this.resizeFeedbackTextarea();
+			}
+		}));
 		// The inner `_messageEl` is `height: 100%`, so observing only the
 		// wrapper is enough; markdown content reflow is handled by the
 		// renderer's `asyncRenderCallback`.
@@ -303,8 +327,12 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		status(localize('chat.planReview.outdatedAnnouncement', 'Plan summary is outdated'));
 	}
 
+	addDisposable(disposable: IDisposable): void {
+		this._register(disposable);
+	}
+
 	hasSameContent(other: IChatRendererContent, _followingContent: IChatRendererContent[], _element: ChatTreeItem): boolean {
-		if (other.kind !== 'planReview') {
+		if (other.kind !== 'planReview' || this._options.isStale?.()) {
 			return false;
 		}
 		if (!!other.isUsed !== !!this.review.isUsed) {
@@ -372,24 +400,23 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		const textarea = dom.append(section, dom.$<HTMLTextAreaElement>('textarea.chat-plan-review-feedback-textarea'));
 		textarea.rows = 1;
-		textarea.placeholder = localize('chat.planReview.feedbackPlaceholder', 'Add an overall comment for the agent...');
 		this._feedbackTextarea = textarea;
+		this.updateFeedbackPlaceholder();
 
-		// Matches the behaviour of the question carousel freeform textarea:
-		// grow to fit content, capped via CSS `max-height`.
-		const autoResize = () => {
-			textarea.style.height = 'auto';
-			textarea.style.height = `${textarea.scrollHeight}px`;
-			this._onDidChangeHeight.fire();
-		};
-
+		// The width may have changed since the box was last sized, and with it how its placeholder wraps.
+		this._register(dom.addDisposableListener(textarea, dom.EventType.FOCUS, () => {
+			this.resizeFeedbackTextarea();
+			this._answerClaim.value?.focusAnswer(0);
+		}));
+		this._register(dom.addDisposableListener(textarea, dom.EventType.BLUR, () => this._answerClaim.value?.focusAnswer(0, false)));
 		this._register(dom.addDisposableListener(textarea, dom.EventType.INPUT, () => {
-			autoResize();
+			this.resizeFeedbackTextarea();
 			// Auto-resize fires _onDidChangeHeight which can shift sibling
 			// layout; rescan so the body's scrollbar geometry stays accurate.
 			this._messageScrollable.scanDomNode();
 			if (this.review instanceof ChatPlanReviewData) {
 				this.review.draftFeedback = textarea.value;
+				this.review.onDidChangeDraftFeedback?.(textarea.value);
 			}
 			if (this.review.planUri) {
 				this._planReviewFeedbackService.notifyFeedbackChanged(URI.revive(this.review.planUri));
@@ -397,6 +424,19 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			// Update the cached Submit button rather than re-rendering the
 			// whole button row on every keystroke.
 			this.updateFeedbackActionButtonState();
+		}));
+
+		// Tab on an empty box takes in the suggested feedback; it is never sent for the user.
+		this._register(dom.addDisposableListener(textarea, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
+			const ev = new StandardKeyboardEvent(e);
+			const suggested = this.suggestedAnswer?.freeform;
+			if (ev.keyCode === KeyCode.Tab && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey && suggested && !textarea.value) {
+				e.preventDefault();
+				e.stopPropagation();
+				textarea.value = suggested;
+				textarea.dispatchEvent(new (dom.getWindow(textarea).Event)(dom.EventType.INPUT));
+				this._answerClaim.value?.reportInteraction('accepted');
+			}
 		}));
 
 		// Enter submits feedback; Shift+Enter inserts a newline. Only wired
@@ -414,6 +454,54 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				}
 			}));
 		}
+	}
+
+	/**
+	 * Matches the behaviour of the question carousel freeform textarea: grow to fit content, capped via CSS `max-height`.
+	 * Empty, the box fits its placeholder, which can be a long suggested feedback.
+	 */
+	private resizeFeedbackTextarea(): void {
+		const textarea = this._feedbackTextarea;
+		if (textarea) {
+			textarea.style.height = 'auto';
+			textarea.style.height = `${textarea.scrollHeight}px`;
+			this._feedbackWidth = textarea.clientWidth;
+			this._onDidChangeHeight.fire();
+		}
+	}
+
+	private get suggestedAnswer() {
+		return this._answerClaim.value?.answer;
+	}
+
+	/** Whether the suggestion picks this action: by its label, or by its decision (an approval, or a request for changes). */
+	private isSuggestedAction(label: string, decision?: 'approve' | 'reject'): boolean {
+		const answer = this.suggestedAnswer;
+		return !!answer && ((decision !== undefined && answer.decision === decision) || !!answer.selectedOptions?.some(o => o.toLowerCase() === label.toLowerCase()));
+	}
+
+	private updateFeedbackPlaceholder(): void {
+		const textarea = this._feedbackTextarea;
+		if (!textarea) {
+			return;
+		}
+		const suggested = this.suggestedAnswer?.freeform;
+		textarea.placeholder = suggested
+			? localize('chat.planReview.suggestedFeedbackPlaceholder', "{0} (Tab to insert)", suggested)
+			: localize('chat.planReview.feedbackPlaceholder', 'Add an overall comment for the agent...');
+		textarea.classList.toggle('chat-plan-review-feedback-suggested', !!suggested);
+		this.resizeFeedbackTextarea();
+		if (suggested && this._isFeedbackMode) {
+			this._answerClaim.value?.reportInteraction('shown');
+		}
+	}
+
+	private reportDecision(selected: string[], text: string | undefined, suggested = false): void {
+		if (suggested) {
+			this._answerClaim.value?.reportInteraction('accepted');
+		}
+		this._answerClaim.value?.submit(selected, text ?? '');
+		this._answerClaim.clear();
 	}
 
 	private renderCommentsList(): void {
@@ -585,7 +673,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		// Uses ButtonWithDropdown when there are extra approval actions;
 		// otherwise uses a plain button.
-		const primary = this._selectedAction;
+		const primary = this.primaryAction;
 		const moreActions = this.review.actions.filter(a => a !== primary);
 
 		let approveButton: IButton;
@@ -599,7 +687,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				actions: moreActions.map(action => {
 					const button = new Action(
 						action.label,
-						action.label,
+						this.isSuggestedAction(action.label) ? localize('chat.planReview.suggestedAction', "{0} (suggested)", action.label) : action.label,
 						undefined,
 						true,
 						() => {
@@ -620,6 +708,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (primary.description) {
 			approveButton.element.title = primary.description;
 		}
+		this.markSuggestedButton(approveButton, primary.label, 'approve');
 		approveButton.enabled = !this.review.planUri || !this.canSubmitFeedback();
 		this._buttonStore.add(approveButton.onDidClick(() => this.submitApproval(primary)));
 
@@ -627,15 +716,33 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		// chatToolConfirmationCarouselPart which only surfaces the primary
 		// action when collapsed).
 		if (includeReject) {
-			const rejectButton = new Button(container, { ...defaultButtonStyles, secondary: true });
+			const rejectButton = new Button(container, { ...defaultButtonStyles, secondary: true, supportIcons: true });
 			rejectButton.label = localize('chat.planReview.reject', 'Reject');
+			this.markSuggestedButton(rejectButton, rejectButton.label, 'reject');
 			this._buttonStore.add(rejectButton);
 			this._buttonStore.add(rejectButton.onDidClick(() => this.submitRejection()));
 		}
 	}
 
+	/** The action the primary button takes: the review's default, unless the suggestion approves with another in its place. */
+	private get primaryAction(): IChatPlanApprovalAction {
+		const selected = this._selectedAction;
+		const instead = selected.id !== undefined && this.isSuggestedAction(selected.label, 'approve') ? this.suggestedAnswer?.approveInstead?.[selected.id] : undefined;
+		return (instead !== undefined && this.review.actions.find(a => a.id === instead)) || selected;
+	}
+
+	private markSuggestedButton(button: IButton, label: string, decision: 'approve' | 'reject'): void {
+		if (!this.isSuggestedAction(label, decision)) {
+			return;
+		}
+		button.label = `$(${Codicon.sparkle.id}) ${label}`;
+		button.element.classList.add('chat-plan-review-suggested-action');
+		button.element.setAttribute('aria-label', localize('chat.planReview.suggestedAria', "{0} (suggested)", label));
+		this._answerClaim.value?.reportInteraction('shown');
+	}
+
 	private canSubmitFeedback(): boolean {
-		const textareaText = this._feedbackTextarea?.value.trim() ?? '';
+		const textareaText = this.getOverallFeedback();
 		if (textareaText) {
 			return true;
 		}
@@ -714,6 +821,13 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 					tooltip = localize('chat.planReview.openTooltip', 'Open {0}', fileName);
 				}
 			}
+			// Suggested feedback waits in the feedback box; the sparkle points the way there.
+			const suggestedFeedback = this.review.canProvideFeedback && !this._isFeedbackMode ? this.suggestedAnswer?.freeform : undefined;
+			if (suggestedFeedback) {
+				label = isIconOnly ? `$(${Codicon.sparkle.id})` : `$(${Codicon.sparkle.id}) ${label}`;
+				tooltip = localize('chat.planReview.suggestedFeedbackTooltip', "{0}. Suggested feedback: {1}", tooltip, suggestedFeedback);
+			}
+			this._reviewButton.element.classList.toggle('chat-plan-review-suggested-action', !!suggestedFeedback);
 			this._reviewButton.label = label;
 			this._reviewButton.element.setAttribute('aria-label', tooltip);
 			this._reviewButton.setTitle(tooltip);
@@ -762,7 +876,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			}
 			// Only the textarea-only flow (no planUri) attaches a draft to the action click.
 			const ridesAlong = !this.review.planUri;
-			const textareaFeedback = ridesAlong ? this._feedbackTextarea?.value.trim() : undefined;
+			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
+			// With feedback the action asks for changes instead, and runs nothing: it takes nothing of a suggested approval.
+			const starred = !textareaFeedback && this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined);
+			this.reportDecision([action.label], textareaFeedback, starred);
 			this._options.onSubmit({
 				action: action.label,
 				...(action.id ? { actionId: action.id } : {}),
@@ -790,7 +907,9 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				return;
 			}
 			const ridesAlong = !this.review.planUri;
-			const textareaFeedback = ridesAlong ? this._feedbackTextarea?.value.trim() : undefined;
+			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
+			const reject = localize('chat.planReview.reject', 'Reject');
+			this.reportDecision([reject], textareaFeedback, this.isSuggestedAction(reject, 'reject'));
 			this._options.onSubmit({
 				rejected: true,
 				...(textareaFeedback ? { feedback: textareaFeedback, feedbackOverall: textareaFeedback } : {}),
@@ -851,6 +970,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (this._feedbackSection) {
 			dom.show(this._feedbackSection);
 		}
+		this.updateFeedbackPlaceholder();
 		this.domNode.classList.add('chat-plan-review-feedback-mode');
 		this.renderCommentsList();
 		// `updateCollapsedPresentation` re-renders the action buttons, so we don't call
@@ -889,11 +1009,19 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		this._feedbackTextarea?.focus();
 	}
 
+	/**
+	 * The overall comment on the plan: as the review's model part keeps it, the same in every widget that shows the review,
+	 * else as this part's box has it.
+	 */
+	private getOverallFeedback(): string {
+		return (this.review instanceof ChatPlanReviewData ? this.review.draftFeedback : this._feedbackTextarea?.value)?.trim() ?? '';
+	}
+
 	private async submitFeedback(): Promise<boolean> {
 		if (this._isSubmitted || this._isSubmitting) {
 			return false;
 		}
-		const textareaFeedback = this._feedbackTextarea?.value.trim();
+		const textareaFeedback = this.getOverallFeedback();
 
 		const editorFeedbackItems = [...this.getInlineFeedbackItems()];
 
@@ -937,6 +1065,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			}
 
 			const feedback = sections.join('\n\n');
+			this.reportDecision([], feedback);
 			this._options.onSubmit({
 				rejected: false,
 				feedback,
@@ -987,6 +1116,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	}
 
 	private async markUsed(): Promise<void> {
+		this._answerClaim.clear();
 		this.domNode.classList.add('chat-plan-review-used');
 		this._buttonStore.clear();
 		this._submitButton = undefined;

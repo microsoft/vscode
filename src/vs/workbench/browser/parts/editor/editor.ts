@@ -5,8 +5,8 @@
 
 import { GroupIdentifier, IWorkbenchEditorConfiguration, IEditorIdentifier, IEditorCloseEvent, IEditorPartOptions, IEditorPartOptionsChangeEvent, SideBySideEditor, EditorCloseContext, IEditorPane, IEditorPartLimitOptions, IEditorPartDecorationOptions, IEditorWillOpenEvent, EditorInputWithOptions } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { MenuId } from '../../../../platform/actions/common/actions.js';
-import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
+import { IMenuActionOptions, MenuId } from '../../../../platform/actions/common/actions.js';
+import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason, ICloseEditorOptions } from '../../../services/editor/common/editorGroupsService.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
@@ -19,8 +19,8 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IWindowsConfiguration } from '../../../../platform/window/common/window.js';
 import { BooleanVerifier, EnumVerifier, NumberVerifier, ObjectVerifier, SetVerifier, verifyObject } from '../../../../base/common/verifier.js';
 import { IAuxiliaryWindowOpenOptions } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
-import { ContextKeyValue, IContextKey, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { coalesce } from '../../../../base/common/arrays.js';
+import { ContextKeyValue, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import type { IEditorTransferVeto } from './editorTransferVeto.js';
 
 export interface IEditorPartCreationOptions {
 	readonly restorePreviousState: boolean;
@@ -64,6 +64,7 @@ export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
 	dragToOpenWindow: true,
 	centeredLayoutFixedWidth: false,
 	doubleClickTabToToggleEditorGroupSizes: 'expand',
+	autoExpandMinimizedGroups: true,
 	editorActionsLocation: 'default',
 	wrapTabs: false,
 	enablePreviewFromQuickOpen: false,
@@ -152,6 +153,7 @@ function validateEditorPartOptions(options: IEditorPartOptions): IEditorPartOpti
 		'allowDropIntoGroup': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.allowDropIntoGroup),
 		'dragToOpenWindow': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.dragToOpenWindow),
 		'centeredLayoutFixedWidth': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.centeredLayoutFixedWidth),
+		'autoExpandMinimizedGroups': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.autoExpandMinimizedGroups),
 		'hasIcons': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.hasIcons),
 
 		'tabSizingFixedMinWidth': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabSizingFixedMinWidth),
@@ -212,11 +214,26 @@ export interface IEditorPartsView {
 	createModalEditorPart(): Promise<IModalEditorPart>;
 
 	bind<T extends ContextKeyValue>(contextKey: RawContextKey<T>, group: IEditorGroupView): IContextKey<T>;
+
+	/** Tells the user why editors cannot move or copy to another group, such as with the group they are in. */
+	showTransferVeto(veto: IEditorTransferVeto): void;
 }
 
 /**
  * A helper to access and mutate editor groups within an editor part.
  */
+/** How editors are transferred to a group, which decides where they land (see `IEditorGroupsView.getTransferTarget`). */
+export const enum GroupTransferKind {
+	/** Into the group itself, such as merging a group or dropping editors into it. */
+	Merge,
+	/** As `moveGroup` moves a group beside it: in its grid within a part, else the target part adds it. */
+	MoveGroup,
+	/** As `copyGroup` copies a group beside it: the part of the group adds the copy. */
+	CopyGroup,
+	/** Into a group that the part of the group adds beside it, such as a split for dropped editors. */
+	AddGroup
+}
+
 export interface IEditorGroupsView {
 
 	readonly windowId: number;
@@ -227,6 +244,9 @@ export interface IEditorGroupsView {
 	readonly partOptions: IEditorPartOptions;
 	readonly onDidChangeEditorPartOptions: Event<IEditorPartOptionsChangeEvent>;
 
+	/** Whether the part was created asking for it (see `ICreateEditorPartOptions.singleTabTitleProvidedByEditor`). */
+	readonly singleTabTitleProvidedByEditor?: boolean;
+
 	readonly onDidVisibilityChange: Event<boolean>;
 
 	getGroup(identifier: GroupIdentifier): IEditorGroupView | undefined;
@@ -236,6 +256,18 @@ export interface IEditorGroupsView {
 	restoreGroup(identifier: IEditorGroupView | GroupIdentifier): IEditorGroupView;
 
 	addGroup(location: IEditorGroupView | GroupIdentifier, direction: GroupDirection, groupToCopy?: IEditorGroupView): IEditorGroupView;
+
+	/**
+	 * The group beside which {@link addGroup} adds a group asked for beside `location`: `location`, unless this view
+	 * adds its groups elsewhere, such as a compact auxiliary window, which adds them to the main window.
+	 */
+	getAddGroupLocation(location: IEditorGroupView): IEditorGroupView;
+
+	/**
+	 * The group where a transfer of the editors of `source` to `location` puts them, as the operation of `kind` runs:
+	 * `location` itself, or the group beside which the part that adds the group adds it (see {@link getAddGroupLocation}).
+	 */
+	getTransferTarget(kind: GroupTransferKind, source: IEditorGroupView | GroupIdentifier, location: IEditorGroupView): IEditorGroupView;
 	mergeGroup(group: IEditorGroupView | GroupIdentifier, target: IEditorGroupView | GroupIdentifier, options?: IMergeGroupOptions): boolean;
 
 	moveGroup(group: IEditorGroupView | GroupIdentifier, location: IEditorGroupView | GroupIdentifier, direction: GroupDirection): IEditorGroupView;
@@ -285,6 +317,13 @@ export interface IEditorGroupViewOptions {
 	readonly reserveHeaderSpace?: (editor: EditorInput | undefined) => boolean;
 
 	/**
+	 * Whether the enabled group header of the active editor is laid out across the full group
+	 * width, including the content left and right insets. By default the header follows the
+	 * inset editor content.
+	 */
+	readonly headerSpansContentInset?: (editor: EditorInput | undefined) => boolean;
+
+	/**
 	 * Whether the enabled group header shows for the active editor, such as not for a terminal in a group that shows its
 	 * header only for other editors. When unset, it shows for every editor.
 	 */
@@ -313,6 +352,23 @@ export interface IEditorGroupMenuIds {
 	readonly tabsBarContext?: MenuId;
 	/** Menu whose actions populate the add-tab (`+`) control in the tab bar. */
 	readonly tabsBarAddTab?: MenuId;
+	/**
+	 * Whether the add-tab menu lists the entry picked last first, as its default entry that a second press of the
+	 * add-tab control picks.
+	 */
+	readonly tabsBarAddTabRecentFirst?: boolean;
+}
+
+/**
+ * The menu of an editor's own actions, with the context its actions show and run in, which the tab bar of its group
+ * shows in place of the group's editor actions, such as the actions of the title the editor renders itself.
+ */
+export interface IEditorPaneTitleMenu {
+	readonly menuId: MenuId;
+	/** The context the actions of the menu show in, such as the editor's own scope. */
+	readonly contextKeyService: IContextKeyService;
+	/** The options of the actions of the menu, such as the arguments their commands run with. */
+	readonly options: IMenuActionOptions;
 }
 
 /**
@@ -326,6 +382,12 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 	readonly onDidOpenEditorFail: Event<EditorInput>;
 
 	readonly onDidCloseEditor: Event<IEditorCloseEvent>;
+
+	/**
+	 * Fires when the group lays itself out again at its last size, such as
+	 * when the height of its title changes.
+	 */
+	readonly onDidRelayout: Event<void>;
 
 	readonly groupsView: IEditorGroupsView;
 
@@ -341,12 +403,29 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 
 	readonly disposed: boolean;
 
+	/** Whether the active editor is still being opened. */
+	readonly isOpeningEditor: boolean;
+
 	setActive(isActive: boolean): void;
 
 	notifyIndexChanged(newIndex: number): void;
 	notifyLabelChanged(newLabel: string): void;
 
 	openEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined>;
+
+	/**
+	 * Moves an editor to another group, as {@link IEditorGroup.moveEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	moveEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalMoveCopyOptions): boolean;
+
+	/**
+	 * Copies an editor to another group, as {@link IEditorGroup.copyEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): void;
+
+	closeEditor(editor?: EditorInput, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean>;
 
 	relayout(): void;
 }
@@ -377,43 +456,20 @@ export function prepareMoveCopyEditors(sourceGroup: IEditorGroup, editors: Edito
 		return [];
 	}
 
-	const editorsWithOptions: EditorInputWithOptions[] = [];
+	// keep the visual order of the source group: the target group
+	// places each editor right after the previous one
+	const sortedEditors = editors.slice(0).sort((a, b) => sourceGroup.getIndexOfEditor(a) - sourceGroup.getIndexOfEditor(b));
+	const activeEditor = sortedEditors.find(editor => sourceGroup.isActive(editor)) ?? sortedEditors[0]; // just take the first editor as active if none is active
 
-	let activeEditor: EditorInput | undefined;
-	const inactiveEditors: EditorInput[] = [];
-	for (const editor of editors) {
-		if (!activeEditor && sourceGroup.isActive(editor)) {
-			activeEditor = editor;
-		} else {
-			inactiveEditors.push(editor);
+	return sortedEditors.map(editor => ({
+		editor,
+		options: {
+			pinned: true,
+			sticky: sourceGroup.isSticky(editor),
+			inactive: editor !== activeEditor,
+			preserveFocus
 		}
-	}
-
-	if (!activeEditor) {
-		activeEditor = inactiveEditors.shift(); // just take the first editor as active if none is active
-	}
-
-	// ensure inactive editors are then sorted by inverse visual order
-	// so that we can preserve the order in the target group. we inverse
-	// because editors will open to the side of the active editor as
-	// inactive editors, and the active editor is always the reference
-	inactiveEditors.sort((a, b) => sourceGroup.getIndexOfEditor(b) - sourceGroup.getIndexOfEditor(a));
-
-	const sortedEditors = coalesce([activeEditor, ...inactiveEditors]);
-	for (let i = 0; i < sortedEditors.length; i++) {
-		const editor = sortedEditors[i];
-		editorsWithOptions.push({
-			editor,
-			options: {
-				pinned: true,
-				sticky: sourceGroup.isSticky(editor),
-				inactive: i > 0,
-				preserveFocus
-			}
-		});
-	}
-
-	return editorsWithOptions;
+	}));
 }
 
 /**
@@ -488,6 +544,12 @@ export interface IInternalEditorCloseOptions extends IInternalEditorTitleControl
 	 * `EditorInputCapabilities.CannotClose`.
 	 */
 	readonly force?: boolean;
+
+	/**
+	 * Closes the editor without asking to save it, for an editor that does
+	 * not hold the changes it reports, such as one that failed to resolve.
+	 */
+	readonly skipConfirmation?: boolean;
 }
 
 export interface IInternalMoveCopyOptions extends IInternalEditorOpenOptions {

@@ -30,16 +30,18 @@ import { IKeyboardEvent, StandardKeyboardEvent } from '../../../../../base/brows
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
-import { ChatInteractivity, getChatCapabilities, getChatHarness, IChat, SessionStatus } from '../../common/session.js';
+import { ChatInteractivity, getChatCapabilities, getChatHarness, IChat, isSessionCreated, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { getHarnessPresentationOrDefault, IHarnessPresentation } from '../../common/sessionsProvider.js';
-import { IActiveSession, ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { clearChatReferenceDragData, fillChatReferenceDragData, fillSessionChatDragData, isSessionDragFromPaneEdge, onDidEndSessionChatDrag } from '../dnd.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { fillSessionChatDragData, fillSessionChatReferenceDragData, isSessionDragFromPaneEdge, onDidEndSessionChatDrag } from '../dnd.js';
+import { clearChatReferenceDragData } from '../../../../../platform/dnd/browser/dnd.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { applySessionBarThemeColors } from './sessionBarStyles.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, COPY_AGENT_HOST_CHAT_LINK_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../common/sessionCommands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, COPY_AGENT_HOST_CHAT_LINK_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../common/sessionCommands.js';
+import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../../common/chatSessionCommands.js';
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -52,7 +54,7 @@ import { SessionStatusIcon } from '../sessionStatusIcon.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ISessionsService } from '../sessionsService.js';
+import { ISessionHost, sessionMenuArgs } from '../../../../services/sessions/browser/sessionHost.js';
 
 interface IChatTab {
 	readonly chat: IChat;
@@ -75,7 +77,13 @@ export interface IChatCompositeBarDelegate {
 	 * the contributed tab menus (whose actions act on `{ session, chat }`), chat
 	 * drag data, and rename/delete operations.
 	 */
-	readonly session: IActiveSession;
+	readonly session: ISession;
+
+	/** Whether the bar is of a pane that shows one chat of its session apart from its slot, such as a detached pane. */
+	readonly isDetached: boolean;
+
+	/** Closes the pane of the bar, as closing its main chat's tab does. */
+	closePane(): void;
 
 	/** The chats assigned to this group, in tab order. */
 	readonly chats: IObservable<readonly IChat[]>;
@@ -96,6 +104,9 @@ export interface IChatCompositeBarDelegate {
 
 	/** Activate (show + focus) the given chat within this group. */
 	openChat(resource: URI): void;
+
+	/** Make this the active chat group, so a chat added from its tab row opens in it. */
+	activate?(): void;
 
 	/** A chat tab drag has started for the given chat. */
 	onTabDragStart?(resource: URI): void;
@@ -129,6 +140,7 @@ export class ChatCompositeBar extends Disposable {
 	private _connectedTab: IChatTab | undefined;
 	private readonly _sessionActionsContainer: HTMLElement;
 	private readonly _sessionToolbar: MenuWorkbenchToolBar;
+	private readonly _sessionMenuArgs: unknown[] = [];
 	private readonly _tabs: IChatTab[] = [];
 	private readonly _tabDisposables = this._register(new DisposableStore());
 
@@ -172,7 +184,7 @@ export class ChatCompositeBar extends Disposable {
 		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
-		@ISessionsService private readonly _sessionsService: ISessionsService,
+		@ISessionHost private readonly _sessionHost: ISessionHost,
 	) {
 		super();
 
@@ -209,7 +221,7 @@ export class ChatCompositeBar extends Disposable {
 		this._sessionToolbar = this._register(this._instantiationService.createInstance(MenuWorkbenchToolBar, sessionToolbarContainer, Menus.SessionBarToolbar, {
 			hoverDelegate: this._hoverDelegate,
 			hiddenItemStrategy: HiddenItemStrategy.Ignore,
-			menuOptions: { shouldForwardArgs: true },
+			menuOptions: { args: this._sessionMenuArgs },
 			getSecondaryActionsPosition: getSessionToolbarSecondaryActionsPosition,
 			highlightToggledItems: true,
 		}));
@@ -224,6 +236,23 @@ export class ChatCompositeBar extends Disposable {
 		if (isLinux) {
 			this._register(addDisposableGenericMouseUpListener(this._tabsContainer, preventMiddleButtonDefault));
 		}
+
+		// New chat when double-clicking the empty space of the tab row (but not tabs or actions), like the editor's tab bar
+		this._register(addDisposableListener(this._tabsRow, EventType.DBLCLICK, e => {
+			if (e.target !== this._tabsRow && e.target !== this._tabsContainer && e.target !== this._tabsScrollbar.getDomNode()) {
+				return;
+			}
+
+			const session = this._delegate?.session;
+			if (!session || !isSessionCreated(session) || session.isArchived.get() || !session.capabilities.get().supportsMultipleChats || !CommandsRegistry.getCommand(ADD_CHAT_TO_SESSION_COMMAND_ID)) {
+				return;
+			}
+
+			EventHelper.stop(e);
+			// The tab row isn't focusable, so the double-click doesn't make its group active by focus.
+			this._delegate?.activate?.();
+			void this._commandService.executeCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, ...sessionMenuArgs(session, undefined, this._sessionHost)).catch(onUnexpectedError);
+		}));
 
 		// Keep the visual scrollbar in sync with native scrolling inside the tabs container
 		this._register(addDisposableListener(this._tabsContainer, EventType.SCROLL, () => {
@@ -281,6 +310,7 @@ export class ChatCompositeBar extends Disposable {
 
 		this._delegate = delegate;
 		this._sessionToolbar.context = delegate?.session;
+		this._sessionMenuArgs.splice(0, this._sessionMenuArgs.length, ...(delegate?.session ? sessionMenuArgs(delegate.session, undefined, this._sessionHost) : []));
 
 		const store = new DisposableStore();
 		this._groupDisposables.value = store;
@@ -318,8 +348,8 @@ export class ChatCompositeBar extends Disposable {
 	 * Presents a chat's harness, re-evaluating for `reader` as the provider learns its
 	 * harnesses (a restored session can render before its host advertises them).
 	 */
-	private _presentChatHarness(session: IActiveSession, chat: IChat, reader: IReader | undefined): IHarnessPresentation {
-		return getHarnessPresentationOrDefault(this._sessionsProvidersService.getProvider(session.providerId), getChatHarness(session, chat), reader);
+	private _presentChatHarness(session: ISession, chat: IChat, reader: IReader | undefined): IHarnessPresentation {
+		return getHarnessPresentationOrDefault(this._sessionsProvidersService.getProvider(session.providerId, session.sessionId), getChatHarness(session, chat), reader);
 	}
 
 	private _rebuildTabs(chats: readonly IChat[], mainChatId: string): void {
@@ -409,7 +439,7 @@ export class ChatCompositeBar extends Disposable {
 			const ancestors = session ? getSessionChatAncestors(session, chat, reader) : [];
 			const parentResource = chat.origin?.parentChat ?? session?.mainChat.read(reader).resource;
 			const sharesParent = parentResource && delegate?.chats.read(reader).some(candidate => isEqual(candidate.resource, parentResource));
-			const showParentContext = !!session?.scopedChatResource || (!sharesParent && delegate?.showParentContext?.read(reader));
+			const showParentContext = !!delegate?.isDetached || (!sharesParent && delegate?.showParentContext?.read(reader));
 			const description = showParentContext ? ancestors.join(' / ') : '';
 			labelWidget.setLabel(title, description);
 			tab.classList.toggle('has-description', description.length > 0);
@@ -493,10 +523,9 @@ export class ChatCompositeBar extends Disposable {
 			tabToolbar = this._tabDisposables.add(this._instantiationService.createInstance(MenuWorkbenchToolBar, actionsContainer, Menus.SessionChatTab, {
 				hoverDelegate: this._hoverDelegate,
 				hiddenItemStrategy: HiddenItemStrategy.Ignore,
-				menuOptions: { args: [session, chat] },
+				menuOptions: { args: sessionMenuArgs(session, chat, this._sessionHost) },
 				toolbarOptions: { primaryGroup: () => true },
 			}));
-			tabToolbar.context = session;
 		}
 
 		this._tabsContainer.appendChild(tab);
@@ -561,12 +590,12 @@ export class ChatCompositeBar extends Disposable {
 				return;
 			}
 			if (isMainChat) {
-				this._sessionsService.closeSession(session);
+				delegate?.closePane();
 				return;
 			}
 
 			this._cancelTabEditing();
-			void this._commandService.executeCommand(CLOSE_CHAT_COMMAND_ID, session, chat).catch(onUnexpectedError);
+			void this._commandService.executeCommand(CLOSE_CHAT_COMMAND_ID, ...sessionMenuArgs(session, chat, this._sessionHost)).catch(onUnexpectedError);
 		}));
 
 		// A tab drag carries two payloads: a group-move payload (to move/split the
@@ -596,19 +625,10 @@ export class ChatCompositeBar extends Disposable {
 			this._cancelTabEditing();
 
 			// Group-move payload (on dataTransfer, not the shared LocalSelectionTransfer
-			// singleton) lets the chat be moved between groups / split out. It must not
-			// use the singleton because the chat-reference payload below also uses it,
-			// and the singleton holds only one payload at a time.
-			fillSessionChatDragData(e, delegate.session.sessionId, chat.resource, !!delegate.session.scopedChatResource);
-
-			// Chat-reference payload: requires the opaque backend chat URI, which
-			// only the owning agent-host provider knows. When it is unavailable
-			// (not agent-host backed, or state not yet hydrated) the drag simply
-			// carries no reference.
-			const backendChatResource = this._backendChatResource(chat);
-			if (backendChatResource) {
-				fillChatReferenceDragData(e, backendChatResource, chat.resource, chat.title.get());
-			}
+			// singleton) lets the chat be moved between groups / split out, and the
+			// chat-reference payload lets it drop into an agent-host chat input.
+			fillSessionChatDragData(e, delegate.session.sessionId, chat.resource, delegate.isDetached);
+			fillSessionChatReferenceDragData(e, delegate.session, chat, this._sessionsProvidersService);
 
 			e.dataTransfer.effectAllowed = 'copyMove';
 			applyDragImage(e, tab, chat.title.get());
@@ -633,7 +653,7 @@ export class ChatCompositeBar extends Disposable {
 			})
 			: new Action(RENAME_CHAT_COMMAND_ID, renameLabel, undefined, true, async () => {
 				if (session) {
-					await this._commandService.executeCommand(RENAME_CHAT_COMMAND_ID, { session, chat, inline: true });
+					await this._commandService.executeCommand(RENAME_CHAT_COMMAND_ID, { session, chat, inline: true }, undefined, this._sessionHost.commandContext);
 				}
 			}));
 
@@ -646,17 +666,27 @@ export class ChatCompositeBar extends Disposable {
 		const closeAction = this._tabDisposables.add(new Action(CLOSE_CHAT_COMMAND_ID, localize('chatTab.close', "Close"), undefined, true, async () => {
 			if (session) {
 				this._cancelTabEditing();
-				await this._commandService.executeCommand(CLOSE_CHAT_COMMAND_ID, session, chat);
+				await this._commandService.executeCommand(CLOSE_CHAT_COMMAND_ID, ...sessionMenuArgs(session, chat, this._sessionHost));
 			}
 		}));
-		const markReadAction = this._tabDisposables.add(new Action(MARK_SESSION_READ_COMMAND_ID, localize('chatTab.markRead', "Mark as Read"), undefined, true, async () => {
+		// The tabs of this strip other than this one.
+		const getOtherChats = () => session && delegate
+			? delegate.chats.get().filter(other => !isEqual(other.resource, chat.resource))
+			: [];
+		const closeOthersAction = this._tabDisposables.add(new Action(CLOSE_OTHER_CHATS_COMMAND_ID, localize('chatTab.closeOthers', "Close Others"), undefined, true, async () => {
 			if (session) {
-				await this._commandService.executeCommand(MARK_SESSION_READ_COMMAND_ID, { session, chat });
+				this._cancelTabEditing();
+				await this._commandService.executeCommand(CLOSE_OTHER_CHATS_COMMAND_ID, ...sessionMenuArgs(session, chat, this._sessionHost), getOtherChats());
 			}
 		}));
-		const markUnreadAction = this._tabDisposables.add(new Action(MARK_SESSION_UNREAD_COMMAND_ID, localize('chatTab.markUnread', "Mark as Unread"), undefined, true, async () => {
+		const markReadAction = this._tabDisposables.add(new Action(SESSIONS_LIST_MARK_READ_COMMAND_ID, localize('chatTab.markRead', "Mark as Read"), undefined, true, async () => {
 			if (session) {
-				await this._commandService.executeCommand(MARK_SESSION_UNREAD_COMMAND_ID, { session, chat });
+				await this._commandService.executeCommand(SESSIONS_LIST_MARK_READ_COMMAND_ID, { session, chat });
+			}
+		}));
+		const markUnreadAction = this._tabDisposables.add(new Action(SESSIONS_LIST_MARK_UNREAD_COMMAND_ID, localize('chatTab.markUnread', "Mark as Unread"), undefined, true, async () => {
+			if (session) {
+				await this._commandService.executeCommand(SESSIONS_LIST_MARK_UNREAD_COMMAND_ID, { session, chat });
 			}
 		}));
 
@@ -702,11 +732,14 @@ export class ChatCompositeBar extends Disposable {
 				getAnchor: () => event,
 				getActions: () => {
 					const capabilities = getChatCapabilities(chat, session, undefined);
-					const provider = session && this._sessionsProvidersService.getProvider(session.providerId);
+					const provider = session && this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 					const canRename = isMainChat ? !!session?.capabilities.get().supportsRename : capabilities.canRename;
 					const canSetReadState = !!session && !chat.isArchived.get() && (isMainChat || session.capabilities.get().supportsIndependentChatReadState === true);
 					return Separator.join(
-						!isMainChat && session ? [closeAction] : [],
+						[
+							...(!isMainChat && session ? [closeAction] : []),
+							...(getOtherChats().length > 0 ? [closeOthersAction] : []),
+						],
 						[
 							...(canSetReadState ? [chat.isRead.get() ? markUnreadAction : markReadAction] : []),
 							...(capabilities.canArchive ? [chat.isArchived.get() ? unarchiveAction : archiveAction] : []),
@@ -727,22 +760,6 @@ export class ChatCompositeBar extends Disposable {
 
 	private _isInTabInput(event: MouseEvent): boolean {
 		return isHTMLElement(event.target) && !!event.target.closest('.chat-composite-bar-tab-input-container');
-	}
-
-	/**
-	 * Resolves the opaque backend chat URI for a chat tab so a dragged `#chat:`
-	 * reference can carry it. Reaches the owning agent-host provider by id and
-	 * asks it to look up the host-supplied backend resource. Returns `undefined`
-	 * when the session is not agent-host backed or the provider has no hydrated
-	 * state for the chat — the caller then offers no chat-reference payload.
-	 */
-	private _backendChatResource(chat: IChat): URI | undefined {
-		const providerId = this._delegate?.session.providerId;
-		if (!providerId) {
-			return undefined;
-		}
-		const provider = this._sessionsProvidersService.getProvider(providerId);
-		return provider && isAgentHostProvider(provider) ? provider.getBackendChatResource(chat.resource) : undefined;
 	}
 
 	startFocusedTabEditing(): boolean {
@@ -815,7 +832,8 @@ export class ChatCompositeBar extends Disposable {
 			// own key handlers only react to keys targeting the tab itself.
 		}));
 
-		store.add(addDisposableListener(inputBox.inputElement, EventType.BLUR, () => finish(false)));
+		// Clicking away keeps the new name, like the rename in the sessions list.
+		store.add(addDisposableListener(inputBox.inputElement, EventType.BLUR, () => finish(true)));
 
 		store.add(addDisposableListener(inputBox.element, EventType.CLICK, e => e.stopPropagation()));
 		store.add(addDisposableListener(inputBox.element, EventType.DBLCLICK, e => e.stopPropagation()));

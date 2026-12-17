@@ -8,7 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { getSessionConversationStatusAriaLabel, getSessionConversationStatusLabel } from '../../browser/sessionConversationGroups.js';
-import { ChatOriginKind, IChat, IChatOrigin, isSideChatOf, SessionStatus } from '../../common/session.js';
+import { ChatOriginKind, IChat, IChatOrigin, isSideChatOf, SessionStatus } from '../../../../services/sessions/common/session.js';
 
 function createChat(id: string, origin?: IChatOrigin): IChat {
 	return new class extends mock<IChat>() {
@@ -49,7 +49,7 @@ suite('Sessions - Session conversation groups', () => {
 		})), [
 			{ label: 'New', ariaLabel: 'State: New' },
 			{ label: 'In Progress', ariaLabel: 'State: In Progress' },
-			{ label: 'Attention Needed', ariaLabel: 'State: Attention Needed' },
+			{ label: 'Needs input', ariaLabel: 'State: Needs input' },
 			{ label: 'Completed', ariaLabel: 'State: Completed' },
 			{ label: 'Failed', ariaLabel: 'State: Failed' },
 		]);

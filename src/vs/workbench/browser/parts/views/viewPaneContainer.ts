@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getWindow, isAncestor } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../base/browser/touch.js';
 import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -38,7 +38,7 @@ import { IAddedViewDescriptorRef, ICustomViewDescriptor, IView, IViewContainerMo
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { getFloatingPanelMargin, isHorizontal, IWorkbenchLayoutService, LayoutSettings, Position } from '../../../services/layout/browser/layoutService.js';
+import { COMPACT_FLOATING_PANEL_MARGIN, FLOATING_PANEL_MARGIN, isHorizontal, IWorkbenchLayoutService, LayoutSettings, Position } from '../../../services/layout/browser/layoutService.js';
 import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ViewContainerMenuActions } from './viewMenuActions.js';
@@ -292,15 +292,21 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 	readonly viewContainer: ViewContainer;
 	private lastFocusedPane: ViewPane | undefined;
+	private focusPreparation: (() => void) | undefined;
 	private lastMergedCollapsedPane: ViewPane | undefined;
 	private paneItems: IViewPaneItem[] = [];
 	private paneview?: PaneView;
+	private sizeToContent = false;
+	private readonly _onDidChangeOptimalHeight = this._register(new Emitter<void>());
+	readonly onDidChangeOptimalHeight = this._onDidChangeOptimalHeight.event;
 
 	private visible: boolean = false;
 
 	private areExtensionsReady: boolean = false;
 
 	private didLayout = false;
+	/** Whether the panes get the sizes of their views as the view pane container next lays out, rather than keep theirs, as a stored state of the views applied while it did not show. */
+	private restoreViewSizesOnLayout = false;
 	private dimension: Dimension | undefined;
 	private _boundarySashes: IBoundarySashes | undefined;
 
@@ -493,7 +499,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const paneCount = this.panes.length;
 
 						if (viewsToMove.length > 0) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, ViewVisibilityState.Preserve, 'dnd');
 						}
 
 						if (paneCount > 0) {
@@ -515,6 +521,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		this._register(this.onDidSashChange(() => this.saveViewSizes()));
 		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(added => this.onDidAddViewDescriptors(added)));
 		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(removed => this.onDidRemoveViewDescriptors(removed)));
+		this._register(this.viewContainerModel.onDidChangeVisibleViewDescriptorStates(() => this.onDidChangeViewDescriptorStates()));
 		const addedViews: IAddedViewDescriptorRef[] = this.viewContainerModel.visibleViewDescriptors.map((viewDescriptor, index) => {
 			const size = this.viewContainerModel.getSize(viewDescriptor.id);
 			const collapsed = this.viewContainerModel.isCollapsed(viewDescriptor.id);
@@ -592,6 +599,16 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		return createActionViewItem(this.instantiationService, action, options);
 	}
 
+	/** Lets an embedding host reveal its content before container or individual-view focus. */
+	setFocusPreparation(prepare: () => void): IDisposable {
+		this.focusPreparation = prepare;
+		return toDisposable(() => {
+			if (this.focusPreparation === prepare) {
+				this.focusPreparation = undefined;
+			}
+		});
+	}
+
 	focus(): void {
 		let paneToFocus: ViewPane | undefined = undefined;
 		if (this.lastFocusedPane) {
@@ -605,6 +622,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 			}
 		}
 		if (paneToFocus) {
+			this.focusPreparation?.();
 			paneToFocus.focus();
 		}
 	}
@@ -628,24 +646,19 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 				this.paneview.flipOrientation(dimension.height, dimension.width);
 			}
 
-			// In Modern UI (floating panels) reserve a small bottom gap so the last
-			// pane does not sit flush against the part edge, matching the 4px
-			// horizontal margins on the pane headers. Add 1px for the part's bottom
-			// border so the visible gap lines up with the horizontal margins.
-			// Exception: when the panel is at the TOP, its bottom faces the editor
-			// card, so the tighter inner card gap is sufficient.
-			const bottomGap = !this.layoutService.isFloatingPanelsEnabled() ? 0
-				: (this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel
-					&& this.layoutService.getPanelPosition() === Position.TOP) ? 1
-					: getFloatingPanelMargin(this.layoutService) + 1;
+			const isPanel = this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel;
+			const bottomGap = !isPanel || !this.layoutService.isFloatingPanelsEnabled() ? 0
+				: this.layoutService.getPanelPosition() === Position.TOP ? 1
+					: (this.layoutService.isModernUICompact() ? COMPACT_FLOATING_PANEL_MARGIN : FLOATING_PANEL_MARGIN) + 1;
 			this.paneview.layout(Math.max(0, dimension.height - bottomGap), dimension.width);
 		}
 
 		this.dimension = dimension;
-		if (this.didLayout) {
+		if (this.didLayout && !this.restoreViewSizesOnLayout) {
 			this.saveViewSizes();
 		} else {
 			this.didLayout = true;
+			this.restoreViewSizesOnLayout = false;
 			this.restoreViewSizes();
 		}
 	}
@@ -661,6 +674,32 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		return optimalWidth + additionalMargin;
 	}
 
+	setSizeToContent(enabled: boolean): void {
+		if (this.sizeToContent === enabled) {
+			return;
+		}
+		this.sizeToContent = enabled;
+		for (const pane of this.panes) {
+			pane.setSizeToContent(enabled);
+		}
+		this._onDidChangeOptimalHeight.fire();
+	}
+
+	getOptimalHeight(): number | undefined {
+		if (this.panes.length === 0) {
+			return undefined;
+		}
+		let height = 0;
+		for (const pane of this.panes) {
+			const paneHeight = pane.getOptimalHeight();
+			if (paneHeight === undefined) {
+				return undefined;
+			}
+			height += paneHeight;
+		}
+		return height;
+	}
+
 	addPanes(panes: { pane: ViewPane; size: number; index?: number; disposable: IDisposable }[]): void {
 		const wasMerged = this.isViewMergedWithContainer();
 
@@ -674,6 +713,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this._onDidAddViews.fire(panes.map(({ pane }) => pane));
+		this._onDidChangeOptimalHeight.fire();
 	}
 
 	setVisible(visible: boolean): void {
@@ -774,6 +814,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		if (view) {
 			view.setExpanded(true);
 			if (focus) {
+				this.focusPreparation?.();
 				view.focus();
 			}
 		}
@@ -853,6 +894,9 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	}
 
 	private addPane(pane: ViewPane, size: number, disposable: IDisposable, index = this.paneItems.length - 1): void {
+		if (this.sizeToContent) {
+			pane.setSizeToContent(true);
+		}
 		const onDidFocus = pane.onDidFocus(() => {
 			this._onDidFocusView.fire(pane);
 			this.lastFocusedPane = pane;
@@ -869,6 +913,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 			if (pane === this.lastFocusedPane && !pane.isExpanded()) {
 				this.lastFocusedPane = undefined;
 			}
+			this._onDidChangeOptimalHeight.fire();
 		});
 
 		const isPanel = this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel;
@@ -881,6 +926,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		});
 
 		const store = new DisposableStore();
+		store.add(pane.onDidChangeOptimalHeight(() => this._onDidChangeOptimalHeight.fire()));
 		store.add(disposable);
 		store.add(combinedDisposable(pane, onDidFocus, onDidBlur, onDidChangeTitleArea, onDidChange, onDidChangeVisibility));
 		const paneItem: IViewPaneItem = { pane, disposable: store };
@@ -934,14 +980,17 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						const dropData = e.dragAndDropData.getData();
 						const viewsToMove: IViewDescriptor[] = [];
 						let anchorView: IViewDescriptor | undefined;
+						let visibilityState: ViewVisibilityState | undefined;
 
 						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
 							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-							const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+							const containerModel = this.viewDescriptorService.getViewContainerModel(container);
+							const allViews = containerModel.allViewDescriptors;
 
 							if (allViews.length > 0 && !allViews.some(v => !v.canMoveView)) {
 								viewsToMove.push(...allViews);
-								anchorView = allViews[0];
+								anchorView = allViews.find(v => containerModel.isVisible(v.id)) ?? allViews[0];
+								visibilityState = ViewVisibilityState.Preserve;
 							}
 						} else if (dropData.type === 'view') {
 							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
@@ -956,7 +1005,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 						}
 
 						if (viewsToMove) {
-							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, visibilityState, 'dnd');
 						}
 
 						if (anchorView) {
@@ -1030,6 +1079,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this._onDidRemoveViews.fire(panes);
+		this._onDidChangeOptimalHeight.fire();
 	}
 
 	private removePane(pane: ViewPane): void {
@@ -1076,6 +1126,50 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 	resizePane(pane: ViewPane, size: number): void {
 		assertReturnsDefined(this.paneview).resizePane(pane, size);
+	}
+
+	/**
+	 * Shows the panes in the order of their views, collapsed and with the sizes that their views have, as the stored state of the views
+	 * changed, such as when the window switches named layouts.
+	 */
+	private onDidChangeViewDescriptorStates(): void {
+		const paneview = assertReturnsDefined(this.paneview);
+		// Moving a pane takes it out of the DOM, which takes the focus from what has it in the pane, so that gets it back afterwards
+		const focused = getActiveElement();
+		// A view that is visible can have no pane, as its pane failed to render
+		const ids = this.viewContainerModel.visibleViewDescriptors.map(({ id }) => id).filter(id => this.paneItems.some(({ pane }) => pane.id === id));
+		ids.forEach((id, index) => {
+			const fromIndex = this.paneItems.findIndex(({ pane }) => pane.id === id);
+			if (fromIndex !== index) {
+				const to = this.paneItems[index].pane;
+				const [paneItem] = this.paneItems.splice(fromIndex, 1);
+				this.paneItems.splice(index, 0, paneItem);
+				paneview.movePane(paneItem.pane, to);
+			}
+		});
+		if (isHTMLElement(focused) && focused.isConnected && getActiveElement() !== focused) {
+			focused.focus();
+		}
+		for (const { pane } of this.paneItems) {
+			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
+		}
+		// A view that collapses takes away what has the focus in it, so its header gets the focus, as when the user collapses it with the keyboard
+		const active = getActiveElement();
+		if (isHTMLElement(active)) {
+			const header = this.paneItems.find(({ pane }) => !pane.isExpanded() && isAncestor(active, pane.element))?.pane.draggableElement;
+			if (header && !isAncestor(active, header)) {
+				header.focus();
+			}
+		}
+		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
+		this.updateViewHeaders();
+		// A view pane container that does not show has the size that it had as it showed last, which can differ as it shows again
+		if (this.isVisible()) {
+			this.restoreViewSizes();
+		} else {
+			this.restoreViewSizesOnLayout = true;
+		}
+		this.updateTitleArea();
 	}
 
 	getPaneSize(pane: ViewPane): number {

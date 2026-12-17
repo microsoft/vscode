@@ -60,7 +60,8 @@ suite('HoverService', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },
@@ -386,12 +387,14 @@ suite('HoverService', () => {
 			const hoverBounds = hoverWidget.domNode.getBoundingClientRect();
 			const statusBarBounds = statusBarDomNode.getBoundingClientRect();
 			const heightOutsideContents = hoverWidget.domNode.offsetHeight - contentsDomNode.offsetHeight;
+			// Bounds are floats, so a status bar ending exactly where the hover ends can differ from it by rounding noise at fractional positions
+			const epsilon = 0.001;
 
 			assert.deepStrictEqual({
 				hoverMaxHeight: hoverWidget.domNode.style.maxHeight,
 				contentsMaxHeight: contentsDomNode.style.maxHeight,
 				contentOverflows: contentsDomNode.scrollHeight > contentsDomNode.clientHeight,
-				statusBarIsVisible: statusBarBounds.top >= hoverBounds.top && statusBarBounds.bottom <= hoverBounds.bottom
+				statusBarIsVisible: statusBarBounds.top >= hoverBounds.top - epsilon && statusBarBounds.bottom <= hoverBounds.bottom + epsilon
 			}, {
 				hoverMaxHeight: expectedMaxHeight,
 				contentsMaxHeight: `${Math.max(0, mainWindow.innerHeight * 0.25 - heightOutsideContents)}px`,
@@ -713,6 +716,29 @@ suite('HoverService', () => {
 				pointerCentre: 30,
 			});
 			hover.dispose();
+		});
+
+		test('should position hover using viewport coordinates for a CSS-zoomed target', () => {
+			const zoomed = fixture.appendChild(document.createElement('div'));
+			zoomed.style.cssText = 'position: fixed; top: 0; left: 0; zoom: 1.25;';
+			const clippingElement = zoomed.appendChild(document.createElement('div'));
+			clippingElement.style.cssText = 'position: absolute; top: 0; left: 40px; width: 200px; height: 40px;';
+			const target = clippingElement.appendChild(document.createElement('div'));
+			target.style.cssText = 'position: absolute; top: 8px; left: 20px; width: 40px; height: 16px;';
+
+			const hover = store.add(showHover('Zoomed target hover', target, {
+				position: { hoverPosition: HoverPosition.BELOW, clippingElement },
+			}));
+			const hoverWidget = asHoverWidget(hover);
+			const targetRect = target.getBoundingClientRect();
+
+			assert.deepStrictEqual({
+				alignedX: Math.abs(hoverWidget.x - targetRect.left) < 0.5,
+				alignedY: Math.abs(hoverWidget.y - (targetRect.bottom - 2)) < 0.5,
+			}, {
+				alignedX: true,
+				alignedY: true,
+			});
 		});
 
 	});
@@ -1037,6 +1063,38 @@ suite('HoverService', () => {
 
 			disposable.dispose();
 		}));
+
+		test('should hide a hover when the mouse left the target shortly before the delay ended', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const target = createTarget();
+			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration('workbench.hover.delay', 500);
+			const renderSpy = sinon.spy(HoverWidget.prototype, 'render');
+
+			const disposable = hoverService.setupDelayedHover(target, { content: 'Session', persistence: { hideOnHover: false } });
+			target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+
+			// Leave the target less than the mouseout debounce before the hover is shown, so the
+			// show (render and layout) happens while the mouseout is pending
+			await timeout(400);
+			target.dispatchEvent(new MouseEvent('mouseleave'));
+			await timeout(100);
+			const hoversWhenShown = mainWindow.document.querySelectorAll('.monaco-hover').length;
+			const shownHover = renderSpy.thisValues[0] as HoverWidget;
+			renderSpy.restore();
+			// A layout after the hover is shown (e.g. from a resize) must not keep it open either
+			shownHover.layout();
+
+			await timeout(200);
+			assert.deepStrictEqual({
+				hoversWhenShown,
+				hoversAfterMouseOut: mainWindow.document.querySelectorAll('.monaco-hover').length
+			}, {
+				hoversWhenShown: 1,
+				hoversAfterMouseOut: 0
+			});
+
+			disposable.dispose();
+			hoverService.hideHover(true);
+		}));
 	});
 
 	suite('getStickyHover', () => {
@@ -1333,6 +1391,32 @@ suite('HoverService', () => {
 
 			const hovers = fixture.querySelectorAll('.monaco-hover');
 			assert.strictEqual(hovers.length, 0, 'Hover should not re-show on window reactivation');
+		}));
+
+		test('should not show hover on focus restored by a closing quick input, but still on focus moves within it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			const quickInput = fixture.appendChild(document.createElement('div'));
+			quickInput.classList.add('quick-input-widget');
+			const quickInputBox = quickInput.appendChild(document.createElement('input'));
+			const hoverCountAfterFocus = async (target: HTMLElement) => {
+				store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+				target.dispatchEvent(new FocusEvent('focus', { bubbles: true, relatedTarget: quickInputBox }));
+				await timeout(500);
+				const count = fixture.querySelectorAll('.monaco-hover').length;
+				hoverService.hideHover(true);
+				await timeout(0);
+				return count;
+			};
+
+			const outside = createTarget();
+			const quickInputButton = quickInput.appendChild(document.createElement('div'));
+			assert.deepStrictEqual({
+				focusLeavingQuickInput: await hoverCountAfterFocus(outside),
+				focusWithinQuickInput: await hoverCountAfterFocus(quickInputButton),
+			}, {
+				focusLeavingQuickInput: 0,
+				focusWithinQuickInput: 1,
+			});
 		}));
 	});
 

@@ -4,7 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { homedir } from 'os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { dirname, join } from '../../../../base/common/path.js';
+import { isEqualOrParent } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { toAgentHostUri } from '../../common/agentHostUri.js';
@@ -14,10 +18,71 @@ import { MessageAttachmentKind, type MessageAttachment } from '../../common/stat
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey, sandboxConfigSchema, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxUserConfiguredPaths } from '../../../sandbox/common/settings.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, isPathInSandboxPolicyList, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
+import { getApplicationSandboxReadRoots } from '../../node/applicationSandboxPaths.js';
+
+suite('application sandbox read roots', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const { platform, versioned } of [
+		{ platform: 'linux', versioned: false },
+		{ platform: 'win32', versioned: false },
+		{ platform: 'win32', versioned: true },
+	] as const) {
+		test(`excludes portable storage on ${platform} (versioned=${versioned})`, async () => {
+			const installation = mkdtempSync(join(tmpdir(), 'vscode-portable-read-roots-'));
+			store.add(toDisposable(() => rmSync(installation, { recursive: true, force: true })));
+			const runtimeDirectory = versioned ? join(installation, 'commit-hash') : installation;
+			const appRoot = join(runtimeDirectory, 'resources', 'app');
+			const executable = join(installation, platform === 'win32' ? 'Code.exe' : 'code');
+			const runtimeData = join(runtimeDirectory, 'icudtl.dat');
+			const privateFiles = [
+				join(installation, 'data', 'user-data', 'User', 'globalStorage', 'state.vscdb'),
+				join(installation, 'data', 'user-data', 'agentSessionData', 'other-session', 'session.db'),
+				join(installation, 'data', 'extensions', 'private-extension', 'settings.json'),
+			];
+			mkdirSync(appRoot, { recursive: true });
+			for (const file of privateFiles) {
+				mkdirSync(dirname(file), { recursive: true });
+				writeFileSync(file, 'private fixture data');
+			}
+			writeFileSync(executable, '');
+			writeFileSync(runtimeData, '');
+
+			const roots = await getApplicationSandboxReadRoots(appRoot, installation, platform);
+			assert.deepStrictEqual({
+				roots,
+				privateFilesReadable: privateFiles.map(file => roots.some(root => isEqualOrParent(URI.file(file), root))),
+			}, {
+				roots: [URI.file(appRoot), URI.file(executable), URI.file(runtimeData)],
+				privateFilesReadable: [false, false, false],
+			});
+		});
+	}
+
+	test('preserves macOS bundle access and does not widen non-packaged layouts', async () => {
+		const contents = '/Applications/Code.app/Contents';
+		assert.deepStrictEqual([
+			await getApplicationSandboxReadRoots(`${contents}/Resources/app`, contents, 'darwin'),
+			await getApplicationSandboxReadRoots('/workspace/vscode', '/workspace/vscode', 'linux'),
+		], [
+			[URI.file(contents)],
+			[URI.file('/workspace/vscode')],
+		]);
+	});
+});
 
 suite('VS Code sandbox read roots', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('grants application contents alongside session resources', () => {
+		const appBundleRoot = '/Applications/Visual Studio Code - Insiders.app/Contents';
+		const terminalOutputDirectory = URI.file('/cache/terminal-output');
+		assert.deepStrictEqual(getVSCodeSandboxReadRoots({ applicationReadRoots: [URI.file(appBundleRoot)], terminalOutputDirectory }), [
+			URI.file(appBundleRoot),
+			terminalOutputDirectory,
+		]);
+	});
 
 	test('grants the local harness its terminal output root', () => {
 		const terminalOutputDirectory = URI.file('/cache/terminal-output');
@@ -115,6 +180,19 @@ function expectedSandboxConfig(options?: {
 }
 
 suite('buildSandboxConfigForSdk', () => {
+	test('grants the shared canvas data root only for sandboxed extension sessions and respects restrictions', () => {
+		const home = URI.file('/custom/copilot');
+		const enabled = sandbox('linux', AgentSandboxEnabledValue.On);
+		const data = '/custom/copilot/extension-data';
+		const writable = (config: ISandboxConfigValue | undefined, extensionHome?: URI, managedWrites?: string[]) =>
+			buildSandboxConfigForSdk('linux', config, undefined, { enabled: true, readwritePaths: managedWrites }, undefined, extensionHome)?.userPolicy?.filesystem?.readwritePaths;
+		assert.deepStrictEqual([
+			writable(enabled, home), writable(enabled), writable(undefined, home), writable(enabled, home, []),
+			writable(sandbox('linux', AgentSandboxEnabledValue.On, { readonlyPaths: ['/custom'] }), home),
+			writable(sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: [`${data}/private`] }), home),
+		], [[data], undefined, undefined, undefined, undefined, undefined]);
+	});
+
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('enablement', () => {
@@ -284,18 +362,37 @@ suite('buildSandboxConfigForSdk', () => {
 			}
 		});
 
-		test('validates the credentials container and leaves map entries to the runtime', () => {
+		test('validates environment credential entries and leaves destination patterns to the runtime', () => {
 			assert.deepStrictEqual([
 				{},
 				{ envVars: {} },
-				{ envVars: { MY_API_TOKEN: { injectHosts: ['api.example.com'] } } },
+				{
+					envVars: {
+						env_name1: { injectHosts: ['google.com'] },
+						env_name2: { injectHosts: ['yahoo.com'] },
+					}
+				},
+				{ envVars: { MY_API_TOKEN: { injectHosts: [] } } },
+				{ envVars: { MY_API_TOKEN: { injectHosts: ['*'] } } },
 				null,
 				[],
 				{ envVars: null },
 				{ envVars: [] },
 				{ envVars: 'MY_API_TOKEN' },
+				{ envVars: { MY_API_TOKEN: null } },
+				{ envVars: { MY_API_TOKEN: [] } },
+				{ envVars: { MY_API_TOKEN: 'api.example.com' } },
+				{ envVars: { MY_API_TOKEN: {} } },
+				{ envVars: { MY_API_TOKEN: { injectHosts: 'api.example.com' } } },
+				{ envVars: { MY_API_TOKEN: { injectHosts: [123] } } },
+				{
+					envVars: {
+						env_name1: { injectHosts: ['google.com'] },
+						env_name2: { injectHosts: [null] },
+					}
+				},
 			].map(maskedCredentials => sandboxConfigSchema.validate(AgentHostSandboxConfigKey.Sandbox, { credentials: maskedCredentials })),
-				[true, true, true, false, false, false, false, false]);
+				[true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false]);
 		});
 
 	});
@@ -326,6 +423,30 @@ suite('buildSandboxConfigForSdk', () => {
 			}, {
 				filesystem: { deniedPaths: ['C:\\private'], readonlyPaths: ['C:\\read', 'C:\\generated'], readwritePaths: ['C:\\work'] },
 				stored: original,
+			});
+		});
+
+		test('preserves managed Windows, POSIX and relative paths in the SDK payload on Windows', () => {
+			const paths = {
+				readwritePaths: ['C:\\fixture', '/fixture'],
+				readonlyPaths: ['./reference'],
+				deniedPaths: ['/private', 'C:/private', 'C:\\private'],
+			};
+			const result = buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, paths), undefined, { enabled: true, ...paths });
+			assert.deepStrictEqual(result, expectedSandboxConfig(paths));
+		});
+
+		test('keeps managed denials verbatim while normalizing local grants and comparing Windows separators', () => {
+			const paths = {
+				deniedPaths: ['C:/local', 'C:\\private', 'C:/private'],
+				readonlyPaths: ['C:\\private', 'C:/read'],
+				readwritePaths: ['C:\\read', 'C:/work'],
+			};
+			const result = buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, paths), ['C:/private', 'C:/generated'], { enabled: true, deniedPaths: ['C:/private'] });
+			assert.deepStrictEqual(result?.userPolicy?.filesystem, {
+				deniedPaths: ['C:\\local', 'C:/private'],
+				readonlyPaths: ['C:\\read', 'C:\\generated'],
+				readwritePaths: ['C:\\work'],
 			});
 		});
 
@@ -497,7 +618,11 @@ suite('buildSandboxConfigForSdk', () => {
 	});
 
 	suite('attachedPaths', () => {
-		const attach = (paths: string[], workingDirectory?: string) => ({ paths, ...(workingDirectory ? { workingDirectory } : {}) });
+		const attach = (paths: string[], workingDirectory?: string, additionalWorkingDirectories?: string[]) => ({
+			paths,
+			...(workingDirectory ? { workingDirectory } : {}),
+			...(additionalWorkingDirectories ? { additionalWorkingDirectories } : {}),
+		});
 
 		test('grants attached files and folders read-only, exactly as attached', () => {
 			assert.deepStrictEqual({
@@ -600,6 +725,217 @@ suite('buildSandboxConfigForSdk', () => {
 				grants: resolveAttachedPathGrants('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, attach(['/home/u/a.txt'])),
 			}, { config: undefined, grants: { granted: [], blocked: [], containsWritable: [] } });
 		});
+
+		test('applies extraDeniedPaths over readonly, readwrite, and host-generated read roots and escapes literal dollars', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/data/attachments/id/$$existing.png'],
+				readonlyPaths: ['/data/attachments/id/secret.png'],
+				readwritePaths: ['/scratch'],
+			});
+			const winConfig = sandbox('win32', AgentSandboxEnabledValue.On, {
+				readonlyPaths: ['C:\\data\\attachments\\id\\%USERNAME%.png'],
+			});
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', config, ['/data/attachments'], undefined, undefined, undefined, undefined, [
+					'/data/attachments/id/secret.png',
+					'/data/attachments/id/$existing.png',
+					'/data/attachments/id/$new.png',
+					'/scratch',
+				])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', winConfig, ['C:\\data\\attachments'], undefined, undefined, undefined, undefined, [
+					'C:\\data\\attachments\\id\\%USERNAME%.png',
+					'C:\\data\\attachments\\id\\%USERNAME%.png',
+				])?.userPolicy?.filesystem,
+			}, {
+				linux: {
+					deniedPaths: ['/data/attachments/id/$$existing.png', '/data/attachments/id/secret.png', '/data/attachments/id/$$new.png', '/scratch'],
+					readonlyPaths: ['/data/attachments'],
+				},
+				win32: {
+					deniedPaths: ['C:\\data\\attachments\\id\\%USERNAME%.png'],
+					readonlyPaths: ['C:\\data\\attachments'],
+				},
+			});
+		});
+
+		test('resolveBlockedSourcePath respects managed readwritePaths on secondary workspace roots and expands runtime policy variables', async () => {
+			const identity = (path: string) => Promise.resolve(path);
+			const env = { HOME: '/home/u', CORP_SECRETS: '/corp/vault', SECRET: 'expanded', USERPROFILE: 'C:\\Users\\alice', USERNAME: 'alice' };
+			const onLinux = sandbox('linux', AgentSandboxEnabledValue.On);
+			const managedReadonlyOnly = { enabled: true, readonlyPaths: [] as string[] };
+			const managedReadonlyAndReadwrite = { enabled: true, readonlyPaths: [] as string[], readwritePaths: [] as string[] };
+			const secondaryFile = URI.file('/workspace-b/shot.png');
+			const homeConfidentialLink = URI.file('/home/u/Confidential');
+			const canonicalConfidential = URI.file('/private/vault');
+			const canonicalConfidentialFile = URI.file('/private/vault/shot.png');
+			const percentSnapshot = 'C:\\data\\attachments\\id\\%USERNAME%.png';
+
+			assert.deepStrictEqual({
+				secondaryAllowedWithoutManagedReadwrite: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
+				secondaryBlockedWithManagedReadwriteEmpty: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyAndReadwrite, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
+				bracedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), URI.file('/home/u/Confidential/shot.png'), identity, undefined, env),
+				defaultFallbackVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${MISSING_SECRETS:-/corp/fallback}'] }), undefined, attach([], '/workspace'), URI.file('/corp/fallback/shot.png'), identity, undefined, env),
+				bareVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['$CORP_SECRETS'] }), undefined, attach([], '/workspace'), URI.file('/corp/vault/shot.png'), identity, undefined, env),
+				canonicalExpandedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), canonicalConfidentialFile, path => Promise.resolve(
+					path === homeConfidentialLink.fsPath ? canonicalConfidential.fsPath : path
+				), undefined, env),
+				escapedDollarMatchesLiteralOnly: [
+					await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/blocked/$$SECRET'] }), undefined, attach([], '/workspace'), URI.file('/blocked/$SECRET/shot.png'), identity, undefined, env),
+					await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/blocked/$$SECRET'] }), undefined, attach([], '/workspace'), URI.file('/blocked/expanded/shot.png'), identity, undefined, env),
+				],
+				concreteDollarInWorkspaceAllowed: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace', ['/work/$HOME/repo']), URI.file('/work/$HOME/repo/shot.png'), identity, undefined, env),
+				windowsHomeAndUserProfileVarsDenied: [
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['${USERPROFILE}\\Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, { USERPROFILE: 'C:\\Users\\alice' }),
+				],
+				windowsPercentFilenameStaysLiteral: [
+					isPathInSandboxPolicyList('win32', percentSnapshot, [percentSnapshot], env),
+					isPathInSandboxPolicyList('win32', 'C:\\data\\attachments\\id\\alice.png', [percentSnapshot], env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['C:\\Confidential\\%USERNAME%.png'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Confidential/%USERNAME%.png' }), identity, undefined, env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['C:\\Confidential\\%USERNAME%.png'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Confidential/alice.png' }), identity, undefined, env),
+				],
+			}, {
+				secondaryAllowedWithoutManagedReadwrite: undefined,
+				secondaryBlockedWithManagedReadwriteEmpty: '/workspace-b/shot.png',
+				bracedVarDenied: '/home/u/Confidential/shot.png',
+				defaultFallbackVarDenied: '/corp/fallback/shot.png',
+				bareVarDenied: '/corp/vault/shot.png',
+				canonicalExpandedVarDenied: '/private/vault/shot.png',
+				escapedDollarMatchesLiteralOnly: ['/blocked/$SECRET/shot.png', undefined],
+				concreteDollarInWorkspaceAllowed: undefined,
+				windowsHomeAndUserProfileVarsDenied: ['c:\\Users\\alice\\Confidential\\shot.png', 'c:\\Users\\alice\\Confidential\\shot.png'],
+				windowsPercentFilenameStaysLiteral: [true, false, 'c:\\Confidential\\%USERNAME%.png', undefined],
+			});
+		});
+
+		test('resolveBlockedSourcePath enforces deniedPaths, managed readonlyPaths, symlink escapes, and symlinked readable roots (#353150)', async () => {
+			const identity = (path: string) => Promise.resolve(path);
+			const managedEmpty = { enabled: true, readonlyPaths: [] as string[] };
+			const managedAllowed = { enabled: true, readonlyPaths: ['/allowed'] };
+			const onConfig = sandbox('linux', AgentSandboxEnabledValue.On);
+			const deniedConfig = sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/secret'] });
+
+			const desktopImage = URI.file('/home/u/Desktop/shot.png');
+			const workspaceImage = URI.file('/workspace/shot.png');
+			const workspaceEscape = URI.file('/workspace/link.png');
+			const macosWorkspaceImage = URI.file('/var/folders/ws/shot.png');
+			const macosCanonicalWs = URI.file('/private/var/folders/ws');
+			const macosCanonicalImage = URI.file('/private/var/folders/ws/shot.png');
+			const deniedLink = URI.file('/var/secret');
+			const canonicalDenied = URI.file('/private/var/secret');
+			const canonicalDeniedFile = URI.file('/private/var/secret/shot.png');
+
+			assert.deepStrictEqual({
+				sandboxOff: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.Off), managedEmpty, attach([], '/workspace'), desktopImage, () => Promise.reject(new Error('should not call realpath'))),
+				normalSandbox: await resolveBlockedSourcePath('linux', onConfig, undefined, attach([], '/workspace'), desktopImage, identity),
+				managedOutsideBlocked: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), desktopImage, identity),
+				managedInsideWorkspaceAllowed: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceImage, identity),
+				managedInsideReadonlyAllowed: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readonlyPaths: ['/allowed'] }), managedAllowed, attach([], '/workspace'), URI.file('/allowed/shot.png'), identity),
+				deniedPathBlocked: await resolveBlockedSourcePath('linux', deniedConfig, undefined, attach([], '/workspace'), URI.file('/secret/shot.png'), identity),
+				symlinkEscapeBlocked: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceEscape, path => Promise.resolve(path === workspaceEscape.fsPath ? URI.file('/outside/secret.png').fsPath : path)),
+				symlinkIntoDeniedBlocked: await resolveBlockedSourcePath('linux', deniedConfig, undefined, attach([], '/workspace'), workspaceEscape, path => Promise.resolve(path === workspaceEscape.fsPath ? URI.file('/secret/a.png').fsPath : path)),
+				symlinkedRootAllowed: await resolveBlockedSourcePath('darwin', sandbox('darwin', AgentSandboxEnabledValue.On), managedEmpty, attach([], '/var/folders/ws'), macosWorkspaceImage, path => Promise.resolve(
+					path === macosWorkspaceImage.fsPath ? macosCanonicalImage.fsPath
+						: path === URI.file('/var/folders/ws').fsPath ? macosCanonicalWs.fsPath : path
+				)),
+				canonicalizedDeniedRootBlocked: await resolveBlockedSourcePath('darwin', sandbox('darwin', AgentSandboxEnabledValue.On, { deniedPaths: ['/var/secret'] }), undefined, attach([], '/workspace'), canonicalDeniedFile, path => Promise.resolve(
+					path === deniedLink.fsPath ? canonicalDenied.fsPath : path
+				)),
+				unresolvableFailsClosed: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceImage, () => Promise.reject(new Error('ENOENT'))),
+			}, {
+				sandboxOff: undefined,
+				normalSandbox: undefined,
+				managedOutsideBlocked: '/home/u/Desktop/shot.png',
+				managedInsideWorkspaceAllowed: undefined,
+				managedInsideReadonlyAllowed: undefined,
+				deniedPathBlocked: '/secret/shot.png',
+				symlinkEscapeBlocked: '/workspace/link.png',
+				symlinkIntoDeniedBlocked: '/workspace/link.png',
+				symlinkedRootAllowed: undefined,
+				canonicalizedDeniedRootBlocked: '/private/var/secret/shot.png',
+				unresolvableFailsClosed: '/workspace/shot.png',
+			});
+		});
+	});
+
+	suite('additionalWorkingDirectories', () => {
+		test('grants normalized, deduplicated additional roots as readwritePaths across platforms', () => {
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/existing/'] }), undefined, undefined, undefined, undefined, ['/existing', '/repo-b/', '/repo-b/./', '/repo-c/sub/..', ''])?.userPolicy?.filesystem,
+				darwin: buildSandboxConfigForSdk('darwin', sandbox('darwin', AgentSandboxEnabledValue.On, { readwritePaths: ['/Users/u/RepoA'] }), undefined, undefined, undefined, undefined, ['/users/u/repoa', '/Users/u/RepoB/', '/users/u/repob'])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:/Work/RepoA'] }), undefined, undefined, undefined, undefined, ['c:\\work\\repoa', 'C:/Work/RepoB/', 'c:/work/repob'])?.userPolicy?.filesystem,
+			}, {
+				linux: { readwritePaths: ['/existing/', '/repo-b', '/repo-c'] },
+				darwin: { readwritePaths: ['/Users/u/RepoA', '/Users/u/RepoB'] },
+				win32: { readwritePaths: ['C:\\Work\\RepoA', 'C:\\Work\\RepoB'] },
+			});
+		});
+
+		test('respects sandbox enablement and managed readwritePaths policy', () => {
+			const enabled = sandbox('linux', AgentSandboxEnabledValue.On);
+			const roots = ['/repo-b', '/repo-c'];
+			assert.deepStrictEqual({
+				off: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, undefined, undefined, undefined, roots),
+				managedEmptyList: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, readwritePaths: [] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+				managedAllowlist: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/managed'] }), undefined, { enabled: true, readwritePaths: ['/managed'] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+			}, {
+				off: undefined,
+				managedEmptyList: undefined,
+				managedAllowlist: { readwritePaths: ['/managed'] },
+			});
+		});
+
+		test('escapes literal dollar signs before comparing and adding readwritePaths', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked/$$SECRET'],
+				readonlyPaths: ['/ro/$$TAG'],
+				readwritePaths: ['/work/$$EXISTING/'],
+			});
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', config, undefined, undefined, undefined, undefined, [
+					'/blocked/$SECRET/repo',
+					'/ro/$TAG',
+					'/work/$EXISTING',
+					'/work/$HOME/repo',
+					'/work/$HOME/repo/',
+				])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:\\Work\\$$Existing'] }), undefined, undefined, undefined, undefined, [
+					'c:/work/$existing',
+					'C:/Work/$TEMP/Repo/',
+				])?.userPolicy?.filesystem,
+			}, {
+				linux: {
+					deniedPaths: ['/blocked/$$SECRET'],
+					readonlyPaths: ['/ro/$$TAG'],
+					readwritePaths: ['/work/$$EXISTING/', '/work/$$HOME/repo'],
+				},
+				win32: {
+					readwritePaths: ['C:\\Work\\$$Existing', 'C:\\Work\\$$TEMP\\Repo'],
+				},
+			});
+		});
+
+		test('respects denied and readonly ancestors while still granting roots with restricted children', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+				readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+			});
+			assert.deepStrictEqual(
+				buildSandboxConfigForSdk('linux', config, ['/repo-ok'], undefined, undefined, undefined, [
+					'/blocked',
+					'/blocked/repo',
+					`${homedir()}/secret/repo`,
+					'/readonly-parent',
+					'/readonly-parent/repo',
+					'/repo-ok',
+				])?.userPolicy?.filesystem,
+				{
+					deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+					readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+					readwritePaths: ['/repo-ok'],
+				},
+			);
+		});
 	});
 });
 
@@ -611,6 +947,7 @@ suite('getAttachedLocalPaths', () => {
 		const folder = URI.file('/home/u/notes');
 		const attachments: MessageAttachment[] = [
 			{ type: MessageAttachmentKind.Resource, uri: file.toString(), label: 'mockup.txt', displayKind: 'file' },
+			{ type: MessageAttachmentKind.Resource, uri: URI.file('/skills/review/SKILL.md').toString(), label: '/review', displayKind: 'skill' },
 			{ type: MessageAttachmentKind.Resource, uri: folder.toString(), label: 'notes', displayKind: 'directory' },
 			{ type: MessageAttachmentKind.Resource, uri: file.toString(), label: 'mockup.txt', displayKind: 'selection', selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } },
 			{ type: MessageAttachmentKind.Resource, uri: toAgentHostUri(URI.file('/home/u/wrapped.txt'), 'my-server').toString(), label: 'wrapped.txt' },

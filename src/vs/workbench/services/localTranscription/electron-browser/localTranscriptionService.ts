@@ -124,8 +124,7 @@ export class LocalTranscriptionService extends Disposable {
 			noProxy,
 			proxyStrictSSL,
 			proxyAuthorization,
-			runtimeUrlTemplate: runtime?.urlTemplate,
-			runtimeVersion: runtime?.version,
+			runtimeDownload: runtime,
 		});
 	}
 	pushAudio(chunk: Parameters<ILocalTranscriptionService['pushAudio']>[0]) { return this._getProxy().pushAudio(chunk); }

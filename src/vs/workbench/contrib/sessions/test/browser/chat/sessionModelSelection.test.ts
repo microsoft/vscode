@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, ManagedSettingsData, NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -30,12 +31,12 @@ import { isInConversationModelChoice, resolveModelIdentifier } from '../../../..
 import { conformanceInputs, IModelSelectionConformanceScenario, ModelSelectionConformanceModel, modelSelectionConformanceScenarios } from '../../../../chat/test/browser/widget/input/modelSelectionConformance.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { ISessionsProvider, ISessionModelPickerOptions, ISessionModelsSnapshot } from '../../../common/sessionsProvider.js';
-import { ChatModelSource, IChat, ISessionWorkspace, SessionStatus, SessionTypeAuthRequirement } from '../../../common/session.js';
-import { IActiveSession } from '../../../common/sessionsManagement.js';
+import { ChatModelSource, IChat, ISessionWorkspace, SessionStatus, SessionTypeAuthRequirement } from '../../../../../services/sessions/common/session.js';
 import { restoreReasonForSource, SessionModelSelection } from '../../../browser/chat/sessionModelSelection.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { modelConfigurationSourceKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { ITestSessionWithChat, testChatSourceOf } from '../sessionHostTestUtils.js';
 
 function model(identifier: string): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -90,7 +91,7 @@ function createChat(resource: string, selectedModelId?: string, source = ChatMod
 }
 
 interface ITestSession {
-	readonly session: IActiveSession;
+	readonly session: ITestSessionWithChat;
 	/** Reads and writes the active chat's model, as a provider write would. */
 	readonly modelId: { get(): string | undefined; set(value: string | undefined, tx: undefined, source?: ChatModelSource): void };
 	readonly activeChat: ISettableObservable<IChat>;
@@ -125,7 +126,7 @@ function createSession(providerId: string, status: SessionStatus, selectedModelI
 			modelId: derived(reader => activeChat.read(reader).modelId.read(reader)),
 			status: observableValue(`${providerId}.status`, status),
 			activeChat,
-		} as unknown as IActiveSession,
+		} as unknown as ITestSessionWithChat,
 	};
 }
 
@@ -194,6 +195,7 @@ function createProvidersService(providers: readonly ITestProvider[]): ISessionsP
 function createConfigurationService(defaultModel?: string): IConfigurationService {
 	return {
 		getValue: key => key === ChatConfiguration.DefaultModel ? defaultModel : undefined,
+		inspect: key => ({ value: key === ChatConfiguration.DefaultModel ? defaultModel : undefined }),
 		onDidChangeConfiguration: Event.None as Event<IConfigurationChangeEvent>,
 	} as IConfigurationService;
 }
@@ -226,12 +228,13 @@ function runConformanceScenario(
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, models.get(rememberedModel)!.identifier);
 	}
 	const selection = register(new SessionModelSelection(
-		observableValue<IActiveSession | undefined>('conformanceSession', testSession.session),
+		testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('conformanceSession', testSession.session)),
 		{},
 		createProvidersService([provider]),
 		storage,
 		createConfigurationService(configuredModel ? models.get(configuredModel)!.metadata.id : undefined),
 		register(new NullLogService()),
+		new NullManagedSettingsService(),
 	));
 	const currentModel = [...models].find(([, candidate]) => candidate.identifier === selection.state.get().currentModel?.identifier)?.[0];
 	const conversationModel = [...models].find(([, candidate]) => candidate.identifier === testSession.modelId.get())?.[0];
@@ -313,12 +316,13 @@ suite('SessionModelSelection', () => {
 				};
 			};
 			const selection = disposables.add(new SessionModelSelection(
-				observableValue<IActiveSession | undefined>('session', session),
+				testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session)),
 				{},
 				createProvidersService([provider]),
 				disposables.add(new InMemoryStorageService()),
 				createConfigurationService(),
 				disposables.add(new NullLogService()),
+				new NullManagedSettingsService(),
 			));
 			const languageModelsService = new class extends mock<ILanguageModelsService>() {
 				override getVendors() {
@@ -381,6 +385,44 @@ suite('SessionModelSelection', () => {
 		});
 	}
 
+	test('in last-used mode a new chat leaves an enforced default once its policy is removed, after managed settings report the new mode', () => {
+		const session = createSession('provider', SessionStatus.Untitled);
+		const provider = disposables.add(createProvider('provider', (id, source) => session.modelId.set(id, undefined, source)));
+		const storage = disposables.add(new InMemoryStorageService());
+		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
+		let policyValue: string | undefined = second.metadata.id;
+		const configurationChanged = disposables.add(new Emitter<IConfigurationChangeEvent>());
+		const configurationService = {
+			getValue: key => key === ChatConfiguration.DefaultModel ? policyValue : undefined,
+			inspect: key => key === ChatConfiguration.DefaultModel ? { value: policyValue, policyValue } : { value: undefined },
+			onDidChangeConfiguration: configurationChanged.event,
+		} as IConfigurationService;
+		let managedSettings: ManagedSettingsData = { [COPILOT_TOP_LEVEL_MODEL_KEY]: second.metadata.id };
+		const managedSettingsChanged = disposables.add(new Emitter<void>());
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
+			{}, createProvidersService([provider]), storage, configurationService, disposables.add(new NullLogService()),
+			new class extends NullManagedSettingsService {
+				override readonly onDidChangeManagedSettings = managedSettingsChanged.event;
+				override getManagedSettings(): ManagedSettingsData { return managedSettings; }
+			}(),
+		));
+		const current = () => selection.state.get().currentModel?.identifier;
+		const enforced = current();
+		// Managed settings report the new mode before the policy that enforced the old one is removed.
+		managedSettings = { ...managedSettings, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' };
+		managedSettingsChanged.fire();
+		const policyStillSet = current();
+		policyValue = undefined;
+		configurationChanged.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatConfiguration.DefaultModel }));
+		assert.deepStrictEqual({ enforced, policyStillSet, policyRemoved: current(), writes: provider.writes }, {
+			enforced: second.identifier,
+			policyStillSet: second.identifier,
+			policyRemoved: first.identifier,
+			writes: [second.identifier, first.identifier],
+		});
+	});
+
 	test('managed models seed new chats, preserve available existing choices and replace unavailable ones', () => {
 		const managed = { ...second, metadata: { ...second.metadata, managedModelDefaults: { model: true, keys: [] } } };
 		const observations = [];
@@ -395,9 +437,9 @@ suite('SessionModelSelection', () => {
 				const storage = disposables.add(new InMemoryStorageService());
 				storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
 				const selection = disposables.add(new SessionModelSelection(
-					observableValue<IActiveSession | undefined>('session', session.session),
+					testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
 					{ modelConfiguration: true }, createProvidersService([provider]), storage,
-					createConfigurationService(first.metadata.id), disposables.add(new NullLogService()),
+					createConfigurationService(first.metadata.id), disposables.add(new NullLogService()), new NullManagedSettingsService(),
 				));
 				observations.push({ status, selected, current: selection.state.get().currentModel?.identifier, writes: [...provider.writes] });
 			}
@@ -608,10 +650,10 @@ suite('SessionModelSelection', () => {
 			const provider = disposables.add(createProvider('provider'));
 			provider.getAutomationModelConfiguration = () => draft;
 			const selection = disposables.add(new SessionModelSelection(
-				observableValue<IActiveSession | undefined>('session', session.session),
+				testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
 				{ modelConfiguration: true, fallbackModelConfiguration: service },
 				createProvidersService([provider]), disposables.add(new InMemoryStorageService()),
-				createConfigurationService(), disposables.add(new NullLogService()),
+				createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const access = selection.modelConfiguration!;
 			await access.setModelConfiguration(first.identifier, { thinkingLevel: 'high', contextSize: 1_000_000 });
@@ -677,13 +719,13 @@ suite('SessionModelSelection', () => {
 			}));
 			const firstSession = createSession('provider', SessionStatus.Untitled, first.identifier, 'first-automation');
 			const secondSession = createSession('provider', SessionStatus.Untitled, first.identifier, 'second-automation');
-			const activeSession = observableValue<IActiveSession | undefined>('automation', firstSession.session);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('automation', firstSession.session);
 			const provider = disposables.add(createProvider('provider'));
 			provider.getAutomationModelConfiguration = sessionId => sessionId === firstSession.session.sessionId ? firstConfiguration : secondConfiguration;
 			const providers = createProvidersService([provider]);
 			const storage = disposables.add(new InMemoryStorageService());
-			const selection = disposables.add(new SessionModelSelection(activeSession, { modelConfiguration: true }, providers, storage, createConfigurationService(), disposables.add(new NullLogService())));
-			const normalSelection = disposables.add(new SessionModelSelection(activeSession, {}, providers, storage, createConfigurationService(), disposables.add(new NullLogService())));
+			const selection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), { modelConfiguration: true }, providers, storage, createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService()));
+			const normalSelection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), {}, providers, storage, createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService()));
 			const access = selection.modelConfiguration!;
 			const values = [access.getModelConfiguration(first.identifier)];
 			const writesAfterOpening = [...languageModelsService.writes];
@@ -764,12 +806,13 @@ suite('SessionModelSelection', () => {
 			const provider = disposables.add(createProvider('provider', (identifier, source) => session.modelId.set(identifier, undefined, source)));
 			provider.getAutomationModelConfiguration = () => configuration;
 			const selection = disposables.add(new SessionModelSelection(
-				observableValue<IActiveSession | undefined>('automation', session.session),
+				testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('automation', session.session)),
 				{ modelConfiguration: true },
 				createProvidersService([provider]),
 				disposables.add(new InMemoryStorageService()),
 				createConfigurationService(),
 				disposables.add(new NullLogService()),
+				new NullManagedSettingsService(),
 			));
 			const restored = {
 				modelId: session.modelId.get(),
@@ -849,12 +892,13 @@ suite('SessionModelSelection', () => {
 		provider.models = [copilotModel, chatGPTModel];
 		provider.modelTarget = codexModelTarget;
 		const draftSelection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('draftSession', draft.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('draftSession', draft.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: draftSelection.state.get().currentModel?.identifier, writes: provider.writes }, {
@@ -868,12 +912,13 @@ suite('SessionModelSelection', () => {
 		nextProvider.models = [chatGPTModel, copilotModel];
 		nextProvider.modelTarget = codexModelTarget;
 		const nextSelection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('nextDraftSession', nextDraft.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('nextDraftSession', nextDraft.session)),
 			{},
 			createProvidersService([nextProvider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: nextSelection.state.get().currentModel?.identifier, writes: nextProvider.writes }, {
@@ -888,12 +933,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storage.store(legacyModelPickerStorageKey('provider', 'type'), second.identifier, StorageScope.PROFILE, StorageTarget.MACHINE);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -915,16 +961,41 @@ suite('SessionModelSelection', () => {
 		});
 	});
 
-	test('restores an existing session without writing to its provider', () => {
-		const testSession = createSession('provider', SessionStatus.Completed, second.identifier);
+	test('selects the model of the source\'s chat, not of the session\'s active chat, and follows the chat the source switches to', () => {
+		const testSession = createSession('provider', SessionStatus.Completed, first.identifier);
 		const provider = disposables.add(createProvider('provider'));
+		// A composer bound to a chat other than the one its session shows elsewhere.
+		const bound = observableValue<IChat | undefined>('bound', createChat('chat:/provider/bound', second.identifier, ChatModelSource.Chosen, SessionStatus.Completed));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			{ session: constObservable(testSession.session), chat: bound },
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
+		));
+		const boundModel = selection.state.get().currentModel?.identifier;
+		bound.set(testSession.activeChat.get(), undefined);
+
+		assert.deepStrictEqual({ boundModel, afterSwitch: selection.state.get().currentModel?.identifier, writes: provider.writes }, {
+			boundModel: second.identifier,
+			afterSwitch: first.identifier,
+			writes: [],
+		});
+	});
+
+	test('restores an existing session without writing to its provider', () => {
+		const testSession = createSession('provider', SessionStatus.Completed, second.identifier);
+		const provider = disposables.add(createProvider('provider'));
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
+			{},
+			createProvidersService([provider]),
+			disposables.add(new InMemoryStorageService()),
+			createConfigurationService(),
+			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: selection.state.get().currentModel?.identifier, writes: provider.writes }, {
@@ -939,12 +1010,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -963,14 +1035,15 @@ suite('SessionModelSelection', () => {
 		const secondSession = createSession('secondProvider', SessionStatus.Completed, second.identifier);
 		const firstProvider = disposables.add(createProvider('firstProvider'));
 		const secondProvider = disposables.add(createProvider('secondProvider'));
-		const session = observableValue<IActiveSession | undefined>('session', firstSession.session);
+		const session = observableValue<ITestSessionWithChat | undefined>('session', firstSession.session);
 		const selection = disposables.add(new SessionModelSelection(
-			session,
+			testChatSourceOf(session),
 			{},
 			createProvidersService([firstProvider, secondProvider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		session.set(secondSession.session, undefined);
@@ -997,12 +1070,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider'));
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(second.identifier);
@@ -1032,12 +1106,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (_modelIdentifier, source) => sources.push(source)));
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(second.identifier, false);
@@ -1063,12 +1138,13 @@ suite('SessionModelSelection', () => {
 		provider.modelsResolved = false;
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(third.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(first.identifier, false), true);
@@ -1091,12 +1167,12 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', () => { throw new Error('rejected'); }));
 		const logService = disposables.add(new TestLogService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		assert.throws(() => selection.selectModel(second.identifier), /rejected/);
@@ -1122,12 +1198,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', () => { throw new Error('rejected'); }));
 		provider.models = [];
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		provider.models = [second];
 
@@ -1145,12 +1222,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		testSession.modelId.set(second.identifier, undefined);
@@ -1164,12 +1242,13 @@ suite('SessionModelSelection', () => {
 	test('publishes empty state when the session has no provider', () => {
 		const testSession = createSession('missing', SessionStatus.Untitled);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1191,12 +1270,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		const beforeResolve = { current: selection.state.get().currentModel?.identifier, writes: [...provider.writes] };
 		provider.modelsResolved = true;
@@ -1219,12 +1299,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		const beforeResolve = {
 			current: selection.state.get().currentModel?.identifier,
@@ -1271,12 +1352,13 @@ suite('SessionModelSelection', () => {
 		provider.modelsResolved = false;
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		provider.models = [first, auto];
@@ -1298,12 +1380,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService('missing-family'),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeArrival = {
@@ -1337,12 +1420,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(first.identifier);
@@ -1370,12 +1454,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const storedAfterConfiguredDefault = storage.get(selectedModelStorageKey, StorageScope.PROFILE);
@@ -1399,12 +1484,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled, first.identifier);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		testSession.activeChat.set(createChat('chat:/provider/two'), undefined);
@@ -1419,14 +1505,15 @@ suite('SessionModelSelection', () => {
 		const firstSession = createSession('provider', SessionStatus.Untitled, second.identifier, 'provider:first');
 		const secondSession = createSession('provider', SessionStatus.Untitled, first.identifier, 'provider:second');
 		const provider = disposables.add(createProvider('provider'));
-		const session = observableValue<IActiveSession | undefined>('session', firstSession.session);
+		const session = observableValue<ITestSessionWithChat | undefined>('session', firstSession.session);
 		const selection = disposables.add(new SessionModelSelection(
-			session,
+			testChatSourceOf(session),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		session.set(secondSession.session, undefined);
@@ -1449,12 +1536,13 @@ suite('SessionModelSelection', () => {
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
 		testSession.activeChat.set(chatOne, undefined);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onChatOne = selection.state.get().currentModel?.identifier;
@@ -1486,12 +1574,13 @@ suite('SessionModelSelection', () => {
 		provider.models = [first];
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(first.identifier);
@@ -1521,7 +1610,7 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
@@ -1529,6 +1618,7 @@ suite('SessionModelSelection', () => {
 			// sit disabled waiting for a preference it was never going to use.
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1554,12 +1644,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, second.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(third.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(first.identifier), true);
@@ -1580,12 +1671,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		// As the picker maps a Fusion tier onto the HydraFusion model that runs it.
 		disposables.add(autorun(reader => {
@@ -1617,14 +1709,15 @@ suite('SessionModelSelection', () => {
 		const other = createSession('other', SessionStatus.Untitled, first.identifier, 'other:session');
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const otherProvider = disposables.add(createProvider('other'));
-		const session = observableValue<IActiveSession | undefined>('session', testSession.session);
+		const session = observableValue<ITestSessionWithChat | undefined>('session', testSession.session);
 		const selection = disposables.add(new SessionModelSelection(
-			session,
+			testChatSourceOf(session),
 			{},
 			createProvidersService([provider, otherProvider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);
@@ -1662,12 +1755,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const whilePending = selection.state.get().currentModel?.identifier;
@@ -1693,12 +1787,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, gone);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1717,12 +1812,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const configuration = createConfigurationService(first.metadata.id);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			configuration,
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const seeded = selection.state.get().currentModel?.identifier;
@@ -1750,12 +1846,13 @@ suite('SessionModelSelection', () => {
 		provider.models = [first, canonical];
 		provider.resolveDesired = desiredModelId => desiredModelId === second.identifier ? canonical : undefined;
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: selection.state.get().currentModel?.identifier }, {
@@ -1775,12 +1872,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, opus.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const accepted = selection.selectModel(gpt.identifier);
@@ -1807,12 +1905,13 @@ suite('SessionModelSelection', () => {
 		provider.models = [picked, configured];
 		const storage = disposables.add(new InMemoryStorageService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(configured.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(picked.identifier), true);
@@ -1837,12 +1936,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, opus.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeHydration = {
@@ -1889,12 +1989,13 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, opus.identifier);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1926,13 +2027,14 @@ suite('SessionModelSelection', () => {
 		provider.resolveDesired = desiredModelId => desiredModelId === second.identifier ? canonical : undefined;
 		testSession.activeChat.set(createChat('chat:/provider/one', second.identifier, ChatModelSource.Chosen, SessionStatus.Untitled), undefined);
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			// A configured default is only kept out by a model the conversation chose.
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const writtenSource = (testSession.activeChat.get() as ITestChat).modelSource.get();
@@ -1954,12 +2056,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const afterSeeding = selection.state.get().currentModel?.identifier;
@@ -1988,12 +2091,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		provider.models = [first];
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		// Seeded with the only model available, then claimed by a peer as their own pick.
@@ -2021,12 +2125,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled, first.identifier);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onFirstChat = selection.state.get().currentModel?.identifier;
@@ -2055,12 +2160,13 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		provider.models = [first, second, missing];
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onOwnModel = selection.state.get().currentModel?.identifier;
@@ -2095,14 +2201,15 @@ suite('SessionModelSelection', () => {
 		const firstSession = createSession('provider', SessionStatus.Completed, second.identifier, 'provider:first');
 		const secondSession = createSession('provider', SessionStatus.Untitled, undefined, 'provider:second');
 		const provider = disposables.add(createProvider('provider', (identifier, source) => secondSession.modelId.set(identifier, undefined, source)));
-		const session = observableValue<IActiveSession | undefined>('session', firstSession.session);
+		const session = observableValue<ITestSessionWithChat | undefined>('session', firstSession.session);
 		const selection = disposables.add(new SessionModelSelection(
-			session,
+			testChatSourceOf(session),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		provider.models = [];
@@ -2130,12 +2237,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Completed, first.identifier);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onFinishedChat = selection.state.get().currentModel?.identifier;
@@ -2155,12 +2263,13 @@ suite('SessionModelSelection', () => {
 		const testSession = createSession('provider', SessionStatus.Untitled);
 		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeEmpty = selection.state.get().currentModel?.identifier;
@@ -2187,12 +2296,12 @@ suite('SessionModelSelection', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		const logService = disposables.add(new TestLogService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);
@@ -2217,12 +2326,12 @@ suite('SessionModelSelection', () => {
 		const provider = disposables.add(createProvider('provider'));
 		const logService = disposables.add(new TestLogService());
 		const selection = disposables.add(new SessionModelSelection(
-			observableValue<IActiveSession | undefined>('session', testSession.session),
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
 			{},
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);
