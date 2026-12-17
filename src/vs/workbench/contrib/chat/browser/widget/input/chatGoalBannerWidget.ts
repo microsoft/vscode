@@ -45,7 +45,10 @@ export class ChatGoalBannerWidget extends Disposable {
 		setChatInputStackSlot(slot, this._visible ? ChatInputStackSlot.Docked : ChatInputStackSlot.Empty);
 	}
 
-	constructor(@IHoverService hoverService: IHoverService) {
+	constructor(
+		private readonly _focusInput: () => void,
+		@IHoverService hoverService: IHoverService,
+	) {
 		super();
 
 		this.domNode = $('.chat-goal-banner-widget');
@@ -76,6 +79,9 @@ export class ChatGoalBannerWidget extends Disposable {
 	}
 
 	setLoading(): void {
+		if (dom.isActiveElement(this._textEl)) {
+			this._focusInput();
+		}
 		this._resetGoalHover();
 		this._textEl.textContent = localize('chat.goalBanner.loading', "Determining goal…");
 		this._textEl.classList.add('loading');
@@ -96,6 +102,9 @@ export class ChatGoalBannerWidget extends Disposable {
 	}
 
 	clear(): void {
+		if (dom.isAncestorOfActiveElement(this.domNode)) {
+			this._focusInput();
+		}
 		this._textEl.textContent = '';
 		this._textEl.classList.remove('loading');
 		this._resetGoalHover();
