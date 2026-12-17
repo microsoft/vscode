@@ -264,7 +264,7 @@ export class OpenEditorsView extends ViewPane {
 		this.dnd = new OpenEditorsDragAndDrop(this.sortOrder, this.instantiationService, this.editorGroupService);
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
-		this.editorRenderer = new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService);
+		this.editorRenderer = new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService, group => this.editorGroupService.getGroup(group.id) === group);
 		this.list = this.instantiationService.createInstance(WorkbenchList, 'OpenEditors', container, delegate, [
 			new EditorGroupRenderer(this.keybindingService, this.instantiationService),
 			this.editorRenderer
@@ -746,7 +746,9 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		private labels: ResourceLabels,
 		private instantiationService: IInstantiationService,
 		private keybindingService: IKeybindingService,
-		private configurationService: IConfigurationService
+		private configurationService: IConfigurationService,
+		/** A removed group keeps its editors, so containment alone does not tell that a row is still open. */
+		private readonly isGroupOpen: (group: IEditorGroup) => boolean
 	) {
 		this.closeEditorAction = this.instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL);
 		this.unpinEditorAction = this.instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL);
@@ -769,7 +771,7 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 
 	renderElement(openedEditor: OpenEditor, _index: number, templateData: IOpenEditorTemplateData): void {
 		const editor = openedEditor.editor;
-		if (!openedEditor.group.contains(editor)) {
+		if (!this.isGroupOpen(openedEditor.group) || !openedEditor.group.contains(editor, { strictEquals: true })) {
 			templateData.container.classList.remove('dirty', 'sticky');
 			this.renderClosedEditor(editor, templateData, false);
 			return;

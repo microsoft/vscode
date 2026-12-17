@@ -307,7 +307,7 @@ suite('Files - OpenEditorsView', () => {
 		}
 	});
 
-	test('released rows of open editors do not query decorations after the editor closes', async () => {
+	test('released rows of open editors do not query decorations or run editor actions after the editor closes', async () => {
 		const configurationService = new TestConfigurationService({
 			files: {},
 			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
@@ -327,12 +327,15 @@ suite('Files - OpenEditorsView', () => {
 		group.activeEditor = file;
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		try {
-			const { view, decorations } = createView([group], configurationService);
+			const { view, decorations, closeEditorAction } = createView([group], configurationService);
 			view.setVisible(true);
 			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
 			list.layout(200, 400);
 			await clock.runAllAsync();
 			const cache = Reflect.get(decorations, '_data') as { get(resource: URI): object | undefined };
+			const actionLabels = [...view.element.querySelectorAll<HTMLElement>('.monaco-list-row .action-label')];
+			assert.strictEqual(actionLabels.length, 3);
+			const run = sinon.spy(closeEditorAction, 'run');
 
 			// Closing the second editor refreshes the list, which releases the rows that showed the first editor.
 			decorations.clearCachedDecorations(second.resource);
@@ -347,6 +350,12 @@ suite('Files - OpenEditorsView', () => {
 			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: first });
 			await clock.runAllAsync();
 			assert.deepStrictEqual([cache.get(first.resource), cache.get(second.resource)], [undefined, undefined]);
+
+			// The rows the list released no longer act on the editors they showed.
+			const released = actionLabels.filter(label => !label.isConnected);
+			assert.strictEqual(released.length, 2);
+			released.forEach(label => label.click());
+			assert.strictEqual(run.callCount, 0);
 		} finally {
 			clock.restore();
 		}
@@ -395,6 +404,10 @@ suite('Files - OpenEditorsView', () => {
 			groupRemoved.fire(removedGroup);
 			await clock.tickAsync(100);
 			view.setVisible(true);
+			// A row of the removed group rendered again before the refresh is still treated as closed.
+			const removedRow = list.element(1);
+			assert.ok(removedRow instanceof OpenEditor && removedRow.editor === terminal);
+			list.splice(1, 1, [removedRow]);
 			assert.strictEqual(cache.get(terminal.resource), undefined);
 			await clock.runAllAsync();
 			assert.strictEqual(cache.get(terminal.resource), undefined);
