@@ -1669,8 +1669,14 @@ suite('Sessions - Workbench', () => {
 		const detailsOnlyStates = swap(detailsOnly, ['wide']);
 		setDockedAuxiliaryBarWidth.call(detailsOnly, 300);
 		detailsOnlyStates.push({ width: getSidePaneWidth.call(detailsOnly), editorWidth: detailsOnly.workbenchGrid.getViewSize(detailsOnly.editorPartView).width, chatShare: detailsOnly._savedPartSizes.sidePaneChatShare });
+		// The active editor can need more than the editor part's minimum, such as the Settings editor.
+		const widerEditor = keepSharedWidth(createHost({ single: true, sessionsWidth: 1000, editorWidth: 620, partVisibility: { sidebar: true, editor: true, auxiliaryBar: false } }));
+		Object.assign(widerEditor.editorPartView, { minimumWidth: 500 });
+		const widerEditorStates = swap(widerEditor, ['narrow']);
+		const tooNarrowForAWiderEditor = createHost({ single: true, sessionsWidth: 500, editorWidth: 500, partVisibility: { sidebar: true, editor: true, auxiliaryBar: false } });
+		Object.assign(tooNarrowForAWiderEditor.editorPartView, { minimumWidth: 500 });
 
-		assert.deepStrictEqual({ besideSessionsList, withoutSessionsList: withoutSessionsListStates, tooNarrow, detailsOnly: detailsOnlyStates }, {
+		assert.deepStrictEqual({ besideSessionsList, withoutSessionsList: withoutSessionsListStates, tooNarrow, detailsOnly: detailsOnlyStates, widerEditor: widerEditorStates, tooNarrowForAWiderEditor: getSidePaneWidth.call(tooNarrowForAWiderEditor) }, {
 			besideSessionsList: [
 				{ width: 'narrow', editorWidth: 620, chatShare: undefined },
 				// The chat keeps 30% of the shared width, at least 420px.
@@ -1691,6 +1697,12 @@ suite('Sessions - Workbench', () => {
 				{ width: 'wide', editorWidth: 880, chatShare: undefined },
 				{ width: 'wide', editorWidth: 880, chatShare: undefined },
 			],
+			widerEditor: [
+				{ width: 'narrow', editorWidth: 620, chatShare: undefined },
+				{ width: 'narrow', editorWidth: 500, chatShare: undefined },
+			],
+			// The editor stop at 580px would leave the side pane within 100px of the editor's 500px.
+			tooNarrowForAWiderEditor: undefined,
 		});
 	});
 

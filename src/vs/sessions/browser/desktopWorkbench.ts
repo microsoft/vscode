@@ -374,8 +374,10 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	private _sidePaneStopsFor(total: number, editor: boolean, details: boolean): ISidePaneStops | undefined {
+		// The active editor can need more than the editor part's minimum, such as the Settings editor; while the side pane
+		// is closed, its minimum is not known.
 		const panel = editor
-			? EDITOR_PART_MINIMUM_WIDTH + (details ? this._reservedDetailWidth() : 0)
+			? Math.max(EDITOR_PART_MINIMUM_WIDTH, this.editorPartView.minimumWidth) + (details ? this._reservedDetailWidth() : 0)
 			: this._dockedAuxiliaryBarWidth;
 		const userChatShare = this._getUserSidePaneChatShare();
 		// A share that leaves the chat more than half, such as one remembered at the panel stop, does not move the editor stop.
