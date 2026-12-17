@@ -38,7 +38,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 
 export class TestService extends Disposable implements ITestService {
 	declare readonly _serviceBrand: undefined;
-	private testControllers = observableValue<ReadonlyMap<string, IMainThreadTestController>>('testControllers', new Map<string, IMainThreadTestController>());
+	public readonly testControllers = observableValue<ReadonlyMap<string, IMainThreadTestController>>('testControllers', new Map<string, IMainThreadTestController>());
 	private testExtHosts = new Set<IMainThreadTestHostProxy>();
 
 	private readonly cancelExtensionTestRunEmitter = this._register(new Emitter<{ runId: string | undefined; taskId: string | undefined }>());
@@ -299,7 +299,7 @@ export class TestService extends Disposable implements ITestService {
 	 */
 	public async provideTestFollowups(req: TestMessageFollowupRequest, token: CancellationToken): Promise<ITestFollowups> {
 		const reqs = await Promise.all([...this.testExtHosts].map(async ctrl =>
-			({ ctrl, followups: await ctrl.provideTestFollowups(req, token) })));
+		({ ctrl, followups: await ctrl.provideTestFollowups(req, token) })));
 
 		const followups: ITestFollowups = {
 			followups: reqs.flatMap(({ ctrl, followups }) => followups.map(f => ({
@@ -335,6 +335,10 @@ export class TestService extends Disposable implements ITestService {
 	 */
 	public getTestController(id: string) {
 		return this.testControllers.get().get(id);
+	}
+
+	public getTestControllers(): Iterable<IMainThreadTestController> {
+		return this.testControllers.get().values();
 	}
 
 	/**
@@ -447,5 +451,4 @@ export class TestService extends Disposable implements ITestService {
 		return;
 	}
 }
-
 

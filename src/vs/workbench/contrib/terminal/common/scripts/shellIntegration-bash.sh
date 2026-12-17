@@ -264,7 +264,7 @@ __vsc_update_cwd() {
 	else
 		__vsc_cwd="$PWD"
 	fi
-	builtin printf '\e]633;P;Cwd=%s\a' "$(__vsc_escape_value "$__vsc_cwd")"
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "$__vsc_cwd")" "$__vsc_nonce"
 }
 
 __updateEnvCacheAA() {
@@ -281,6 +281,7 @@ __updateEnvCacheAA() {
 __updateEnvCache() {
 	local key="$1"
 	local value="$2"
+	local i
 
 	for i in "${!vsc_env_keys[@]}"; do
 		if [[ "${vsc_env_keys[$i]}" == "$key" ]]; then
@@ -298,6 +299,8 @@ __updateEnvCache() {
 }
 
 __vsc_update_env() {
+	local key
+
 	if [[ ${#envVarsToReport[@]} -gt 0 ]]; then
 		builtin printf '\e]633;EnvSingleStart;%s;%s\a' 0 $__vsc_nonce
 

@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { ParseError, renderToString, type KatexOptions } from 'katex';
 import type * as markdownIt from 'markdown-it';
 import type { RendererContext } from 'vscode-notebook-renderer';
 
@@ -46,13 +47,70 @@ export async function activate(ctx: RendererContext<void>) {
 	document.head.appendChild(styleTemplate);
 
 	const katex = require('@vscode/markdown-it-katex').default;
-	const macros = {};
+	const katexOptions = {
+		globalGroup: true,
+		enableBareBlocks: true,
+		enableFencedBlocks: true,
+		macros: {},
+	};
 	markdownItRenderer.extendMarkdownIt((md: markdownIt.MarkdownIt) => {
-		return md.use(katex, {
-			globalGroup: true,
-			enableBareBlocks: true,
-			enableFencedBlocks: true,
-			macros,
-		});
+		md.use(katex, katexOptions);
+
+		const renderMarkdown = md.render;
+		md.render = function (source, env) {
+			if (env?.outputItem?.mime === 'text/latex') {
+				const math = renderBareLatex(source.trim(), katexOptions);
+				if (math !== undefined) {
+					return math;
+				}
+			}
+			return renderMarkdown.call(this, source, env);
+		};
 	});
+}
+
+function renderBareLatex(source: string, options: KatexOptions): string | undefined {
+	if (!isStandaloneLeftRightPair(source)) {
+		return undefined;
+	}
+	// Publish definitions to markdown-it only after the optional parse succeeds.
+	const macros = { ...options.macros };
+	try {
+		const html = renderToString(source, { ...options, macros });
+		options.macros = macros;
+		return `<p>${html}</p>\n`;
+	} catch (error) {
+		if (!(error instanceof ParseError) && !(error instanceof RangeError)) {
+			console.error('Error rendering bare LaTeX', error);
+		}
+		return undefined;
+	}
+}
+
+function isStandaloneLeftRightPair(source: string): boolean {
+	// %%latex also emits prose with embedded math. Match just one outer pair,
+	// not separate pairs with prose between them; let KaTeX validate the math.
+	const tokens = source.matchAll(/\\(?:[a-zA-Z@]+|.)|%[^\n]*|\S/gs);
+	if (tokens.next().value?.[0] !== '\\left') {
+		return false;
+	}
+	let depth = 1;
+	let hasClosingDelimiter = false;
+	for (const [token] of tokens) {
+		if (token.startsWith('%')) {
+			continue;
+		}
+		// Verbatim arguments can quote delimiter commands. Leave them to explicit math.
+		if (hasClosingDelimiter || token === '$' || token === '\\verb') {
+			return false;
+		}
+		if (depth === 0) {
+			hasClosingDelimiter = true;
+		} else if (token === '\\left') {
+			depth++;
+		} else if (token === '\\right') {
+			depth--;
+		}
+	}
+	return hasClosingDelimiter;
 }

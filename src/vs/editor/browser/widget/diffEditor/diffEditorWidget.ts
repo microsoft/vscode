@@ -7,7 +7,7 @@ import { IBoundarySashes } from '../../../../base/browser/ui/sash/sash.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { findLast } from '../../../../base/common/arraysFind.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../../base/common/errors.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { readHotReloadableExport } from '../../../../base/common/hotReloadHelpers.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, ITransaction, autorun, autorunWithStore, derived, derivedDisposable, disposableObservableValue, observableFromEvent, observableValue, recomputeInitiallyAndOnChange, subtransaction, transaction } from '../../../../base/common/observable.js';
@@ -40,7 +40,7 @@ import { DiffEditorEditors } from './components/diffEditorEditors.js';
 import { DiffEditorSash, SashLayout } from './components/diffEditorSash.js';
 import { DiffEditorViewZones } from './components/diffEditorViewZones/diffEditorViewZones.js';
 import { DelegatingEditor } from './delegatingEditorImpl.js';
-import { DiffEditorOptions } from './diffEditorOptions.js';
+import { DiffEditorOptions, DiffEditorVariant } from './diffEditorOptions.js';
 import { DiffEditorViewModel, DiffMapping, DiffState } from './diffEditorViewModel.js';
 import { DiffEditorGutter } from './features/gutterFeature.js';
 import { HideUnchangedRegionsFeature } from './features/hideUnchangedRegionsFeature.js';
@@ -51,6 +51,8 @@ import './style.css';
 import { CSSStyle, ObservableElementSizeObserver, RefCounted, applyStyle, applyViewZones, translatePosition } from './utils.js';
 
 export interface IDiffCodeEditorWidgetOptions {
+	/** Controls the presentation of unchanged-region disclosures. */
+	variant?: DiffEditorVariant;
 	originalEditor?: ICodeEditorWidgetOptions;
 	modifiedEditor?: ICodeEditorWidgetOptions;
 	runWithOriginalEditorScrollAnchor?: (anchorLineNumber: number, update: () => void) => void;
@@ -75,6 +77,12 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 
 	private readonly _sashLayout: SashLayout;
 	private readonly _sash: IObservable<DiffEditorSash | undefined>;
+	private readonly _onDidResizeSplitView = this._register(new Emitter<void>());
+	/**
+	 * Fires when the user resizes the split view by dragging or resetting a sash,
+	 * but not when {@link setSplitViewRatio} is called.
+	 */
+	public readonly onDidResizeSplitView = this._onDidResizeSplitView.event;
 	private readonly _boundarySashes;
 
 	private _accessibleDiffViewerShouldBeVisible;
@@ -323,7 +331,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			width: this._rootSizeObserver.width.map((w, reader) => w - (this._overviewRulerPart.read(reader)?.width ?? 0)),
 		};
 
-		this._sashLayout = new SashLayout(this._options, dimensions);
+		this._sashLayout = new SashLayout(this._options, dimensions, () => this._onDidResizeSplitView.fire());
 
 		this._sash = derivedDisposable(this, reader => {
 			const showSash = this._options.renderSideBySide.read(reader);
@@ -343,7 +351,8 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 				readHotReloadableExport(HideUnchangedRegionsFeature, reader),
 				this._editors, this._diffModel, this._options,
 				codeEditorWidgetOptions.runWithOriginalEditorScrollAnchor,
-				codeEditorWidgetOptions.runWithModifiedEditorScrollAnchor
+				codeEditorWidgetOptions.runWithModifiedEditorScrollAnchor,
+				codeEditorWidgetOptions.variant ?? 'default',
 			)
 		).recomputeInitiallyAndOnChange(this._store);
 
@@ -633,12 +642,33 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 
 	get renderSideBySide(): boolean { return this._options.renderSideBySide.get(); }
 
+	/**
+	 * Whether the inline view shows the deleted text of changes within single lines in the lines of the modified editor,
+	 * in front of where it was deleted, rather than in view zones.
+	 */
+	get useTrueInlineDiffRendering(): boolean { return this._options.useTrueInlineDiffRendering.get(); }
+
 	get renderSideBySideInAutomaticMode(): IObservable<boolean> { return this._options.renderSideBySideInAutomaticMode; }
 
 	get temporaryInlineMode(): IObservable<boolean> { return this._options.temporaryInlineMode; }
 
 	resetWidthBasedLayout(): void {
 		this._options.resetWidthBasedLayout();
+	}
+
+	/**
+	 * Returns the split view ratio the user chose by resizing the sash,
+	 * or `undefined` if the default ratio is used.
+	 */
+	getSplitViewRatio(): number | undefined {
+		return this._sashLayout.sashRatio.get();
+	}
+
+	/**
+	 * Sets the split view ratio, or resets it to the default ratio when `undefined`.
+	 */
+	setSplitViewRatio(ratio: number | undefined, tx?: ITransaction): void {
+		this._sashLayout.sashRatio.set(ratio, tx);
 	}
 
 	/**

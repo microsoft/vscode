@@ -65,6 +65,12 @@ export const fileSystemServiceReadAsJSON = new class {
 
 export const FS_READ_MAX_FILE_SIZE = 1024 * 1024 * 5; // 5 MB
 
+/** Whether an error from the file system service or Node means the path does not exist. */
+export function isFileNotFoundError(error: unknown): boolean {
+	const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+	return code === 'FileNotFound' || code === 'ENOENT' || (error instanceof Error && error.message.startsWith('ENOENT'));
+}
+
 export async function assertReadFileSizeLimit(fileSystemService: IFileSystemService, uri: Uri, onlyWarn?: boolean) {
 	const stat = await fileSystemService.stat(uri);
 	if (stat.size > FS_READ_MAX_FILE_SIZE) {

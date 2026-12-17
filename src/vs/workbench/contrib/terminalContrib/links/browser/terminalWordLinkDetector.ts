@@ -11,7 +11,7 @@ import { matchesScheme } from '../../../../../base/common/network.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { TerminalSettingId } from '../../../../../platform/terminal/common/terminal.js';
 import { ITerminalSimpleLink, ITerminalLinkDetector, TerminalBuiltinLinkType } from './links.js';
-import { convertLinkRangeToBuffer, getXtermLineContent } from './terminalLinkHelpers.js';
+import { TerminalLinkLine } from './terminalLinkHelpers.js';
 import { ITerminalConfiguration, TERMINAL_CONFIG_SECTION } from '../../../terminal/common/terminal.js';
 import type { IBufferLine, Terminal } from '@xterm/xterm';
 
@@ -52,11 +52,11 @@ export class TerminalWordLinkDetector extends Disposable implements ITerminalLin
 		}));
 	}
 
-	detect(lines: IBufferLine[], startLine: number, endLine: number): ITerminalSimpleLink[] {
+	detect(lines: IBufferLine[], startLine: number): ITerminalSimpleLink[] {
 		const links: ITerminalSimpleLink[] = [];
 
-		// Get the text representation of the wrapped line
-		const text = getXtermLineContent(this.xterm.buffer.active, startLine, endLine, this.xterm.cols);
+		const linkLine = new TerminalLinkLine(lines, this.xterm.cols, startLine);
+		const { text } = linkLine;
 		if (text === '' || text.length > Constants.MaxLineLength) {
 			return [];
 		}
@@ -73,17 +73,12 @@ export class TerminalWordLinkDetector extends Disposable implements ITerminalLin
 				word.text = word.text.slice(0, -1);
 				word.endIndex--;
 			}
-			const bufferRange = convertLinkRangeToBuffer(
-				lines,
-				this.xterm.cols,
-				{
-					startColumn: word.startIndex + 1,
-					startLineNumber: 1,
-					endColumn: word.endIndex + 1,
-					endLineNumber: 1
-				},
-				startLine
-			);
+			const bufferRange = linkLine.getBufferRange({
+				startColumn: word.startIndex + 1,
+				startLineNumber: 1,
+				endColumn: word.endIndex + 1,
+				endLineNumber: 1
+			});
 
 			// Support this product's URL protocol
 			if (matchesScheme(word.text, this._productService.urlProtocol)) {

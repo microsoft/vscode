@@ -5,31 +5,26 @@
 
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ConfigurationTarget } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { ISandboxNetworkRestrictions } from '../../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../sandbox/common/settings.js';
+import { extractDomainFromUri } from '../../common/domainMatcher.js';
 import { AgentNetworkFilterService } from '../../common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../common/settings.js';
 
 suite('AgentNetworkFilterService', () => {
 
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let configService: TestConfigurationService;
 
 	setup(() => {
-		disposables = new DisposableStore();
 		configService = new TestConfigurationService();
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, []);
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, []);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function createService(): Promise<AgentNetworkFilterService> {
 		const service = new AgentNetworkFilterService(configService);
@@ -58,10 +53,72 @@ suite('AgentNetworkFilterService', () => {
 		assert.strictEqual(service.isUriAllowed(URI.parse('https://blocked.com')), true);
 	});
 
+	test('explicit browser sandbox restrictions reuse the domain filter without enabling networkFilter', async () => {
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, false);
+		const service = await createService();
+		const restrictions: ISandboxNetworkRestrictions = {
+			sandboxEnabled: true, allowNetwork: true, allowedDomains: ['*.example.com'], deniedDomains: ['private.example.com'],
+		};
+		assert.deepStrictEqual({
+			enabled: service.isEnabled(restrictions),
+			allowed: ['https://example.com', 'https://docs.example.com', 'https://private.example.com', 'https://other.com'].map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+		}, { enabled: true, allowed: [true, true, false, false] });
+	});
+
+	test('explicit browser sandbox outbound access without an allow list permits non-denied hosts', async () => {
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, false);
+		const service = await createService();
+		const restrictions: ISandboxNetworkRestrictions = { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains: [] };
+		const withoutLists = service.isUriAllowed(URI.parse('https://example.com'), restrictions);
+		assert.deepStrictEqual({
+			withoutLists,
+			withDeniedList: ['https://example.com', 'https://evil.com'].map(url => service.isUriAllowed(URI.parse(url), { ...restrictions, deniedDomains: ['evil.com'] })),
+		}, { withoutLists: true, withDeniedList: [true, false] });
+	});
+
+	test('Copilot session restrictions do not affect other harnesses or sessions', async () => {
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, false);
+		configService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.Off);
+		configService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowNetwork, true);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, ['example.com']);
+		const service = await createService();
+		const restrictions: ISandboxNetworkRestrictions = {
+			sandboxEnabled: true, allowNetwork: true, allowedDomains: ['example.com'], deniedDomains: [],
+		};
+		const snapshot = (values?: ISandboxNetworkRestrictions) => ({
+			enabled: service.isEnabled(values),
+			allowed: ['https://example.com', 'https://other.com'].map(url => service.isUriAllowed(URI.parse(url), values)),
+		});
+		const states = [snapshot(), snapshot(restrictions), snapshot({ ...restrictions, allowNetwork: false }), snapshot()];
+		assert.deepStrictEqual(states, [
+			{ enabled: false, allowed: [true, true] },
+			{ enabled: true, allowed: [true, false] },
+			{ enabled: true, allowed: [false, false] },
+			{ enabled: false, allowed: [true, true] },
+		]);
+	});
+
 	test('denies all domains when both lists are empty', async () => {
 		const service = await createService();
 		assert.strictEqual(service.isUriAllowed(URI.parse('https://example.com')), false);
 		assert.strictEqual(service.isUriAllowed(URI.parse('https://anything.test')), false);
+	});
+
+	test('only explicit browser restrictions enable sandbox filtering, without caching across calls', async () => {
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, false);
+		configService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.On);
+		configService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowNetwork, false);
+		const service = await createService();
+		const uri = URI.parse('https://example.com');
+		const restrictions: ISandboxNetworkRestrictions = { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains: [] };
+		assert.deepStrictEqual([
+			service.isUriAllowed(uri),
+			service.isUriAllowed(uri, restrictions),
+			service.isUriAllowed(uri, { ...restrictions, deniedDomains: ['example.com'] }),
+			service.isUriAllowed(uri, { ...restrictions, sandboxEnabled: false }),
+			service.isUriAllowed(URI.parse('wss://example.com'), { ...restrictions, allowNetwork: false }),
+			service.isUriAllowed(URI.file('C:\\test.txt'), { ...restrictions, allowNetwork: false }),
+		], [true, true, false, true, false, true]);
 	});
 
 	test('blocks denied domains', async () => {
@@ -87,6 +144,55 @@ suite('AgentNetworkFilterService', () => {
 	});
 
 	suite('isUriAllowed', () => {
+
+		for (const { name, allowedDomains } of [
+			{ name: 'deny-only', allowedDomains: [] },
+			{ name: 'allow-all', allowedDomains: ['*'] },
+		]) {
+			test(`blocks Unicode wildcard deny patterns with ${name} policy`, async () => {
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, allowedDomains);
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, ['*.b\u00fccher.de']);
+				const service = await createService();
+				const urls = [
+					'https://xn--bcher-kva.de/',
+					'https://sub.xn--bcher-kva.de/',
+					'https://xn--bcher-kva.de/private',
+					'https://sub.xn--bcher-kva.de/private',
+					'https://b\u00fccher.de/private',
+					'https://sub.b\u00fccher.de/private',
+					'https://example.com/private',
+					'https://notxn--bcher-kva.de/private',
+					'https://xn--bcher-kva.de.example.com/private',
+				];
+
+				assert.deepStrictEqual({
+					enabled: service.isEnabled(),
+					allowed: urls.map(url => service.isUriAllowed(URI.parse(url))),
+				}, {
+					enabled: true,
+					allowed: [false, false, false, false, false, false, true, true, true],
+				});
+			});
+		}
+
+		test('allows Unicode wildcard allow patterns without allowing unrelated domains', async () => {
+			configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, ['*.b\u00fccher.de']);
+			const service = await createService();
+			const urls = [
+				'https://xn--bcher-kva.de/private',
+				'https://sub.xn--bcher-kva.de/private',
+				'https://b\u00fccher.de/private',
+				'https://sub.b\u00fccher.de/private',
+				'https://example.com/private',
+				'https://notxn--bcher-kva.de/private',
+				'https://xn--bcher-kva.de.example.com/private',
+			];
+
+			assert.deepStrictEqual(
+				urls.map(url => service.isUriAllowed(URI.parse(url))),
+				[true, true, true, true, false, false, false],
+			);
+		});
 
 		test('allows file URIs', async () => {
 			const service = await createService();
@@ -174,6 +280,99 @@ suite('AgentNetworkFilterService', () => {
 				false,
 			]);
 		});
+
+		for (const { name, sandboxEnabled } of [
+			{ name: 'network filter', sandboxEnabled: false },
+			{ name: 'browser sandbox', sandboxEnabled: true },
+		]) {
+			test(`blocks alternate loopback destinations with ${name} policy`, async () => {
+				const deniedDomains = ['localhost', '127.0.0.1'];
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, !sandboxEnabled);
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, sandboxEnabled ? [] : deniedDomains);
+				const service = await createService();
+				const restrictions: ISandboxNetworkRestrictions | undefined = sandboxEnabled
+					? { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains }
+					: undefined;
+				const urls = [
+					'http://localhost:19100/',
+					'http://127.0.0.1:19100/',
+					'http://0:19100/',
+					'http://127.0.0.2:19100/',
+					'http://127.1.2.3:19100/',
+					'http://[::1]:19100/',
+					'http://[::ffff:127.0.0.1]:19100/',
+					'http://[::]:19100/',
+					'https://safe.example.invalid/',
+				];
+
+				assert.deepStrictEqual({
+					enabled: service.isEnabled(restrictions),
+					decisions: urls.map(url => {
+						const uri = URI.parse(url);
+						return [extractDomainFromUri(uri), service.isUriAllowed(uri, restrictions)];
+					}),
+					fileAllowed: service.isUriAllowed(URI.file('/tmp/safe.txt'), restrictions),
+				}, {
+					enabled: true,
+					decisions: [
+						['localhost', false],
+						['127.0.0.1', false],
+						['0.0.0.0', false],
+						['127.0.0.2', false],
+						['127.1.2.3', false],
+						['[::1]', false],
+						['[::ffff:7f00:1]', false],
+						['[::]', false],
+						['safe.example.invalid', true],
+					],
+					fileAllowed: true,
+				});
+			});
+		}
+
+		for (const { name, sandboxEnabled } of [
+			{ name: 'network filter', sandboxEnabled: false },
+			{ name: 'browser sandbox', sandboxEnabled: true },
+		]) {
+			test(`blocks reserved localhost subdomains under ${name} rules`, async () => {
+				const deniedDomains = ['localhost', '127.0.0.1', '[::1]', '::1'];
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, !sandboxEnabled);
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, sandboxEnabled ? [] : deniedDomains);
+				const service = await createService();
+				const restrictions: ISandboxNetworkRestrictions | undefined = sandboxEnabled
+					? { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains }
+					: undefined;
+				const urls = [
+					'http://attacker.localhost:3000/',
+					'http://a.b.localhost:3000/',
+					'http://127.0.0.1.localhost:3000/',
+					'http://localhost.localhost:3000/',
+					'http://EVIL.LOCALHOST:3000/',
+					'http://evil.LOCALHOST.:3000/',
+				];
+
+				assert.deepStrictEqual({
+					enabled: service.isEnabled(restrictions),
+					subdomains: urls.map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+					controls: [
+						'http://localhost:3000/',
+						'http://127.0.0.1:3000/',
+						'http://[::1]:3000/',
+						'http://[::ffff:127.0.0.1]:3000/',
+					].map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+					unrelated: [
+						'https://example.com/',
+						'http://notlocalhost:3000/',
+						'http://localhost.example.com:3000/',
+					].map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+				}, {
+					enabled: true,
+					subdomains: [false, false, false, false, false, false],
+					controls: [false, false, false, false],
+					unrelated: [true, true, true],
+				});
+			});
+		}
 
 		test('blocks parser-differential authorities denied by policy', async () => {
 			configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, ['github.com']);
