@@ -5,7 +5,7 @@
 
 import * as nls from '../../../../../nls.js';
 import assert from 'assert';
-import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString, IViewLocationCustomizations } from '../../../../common/views.js';
+import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString, IViewLocationCustomizations, ViewVisibilityState } from '../../../../common/views.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -15,11 +15,13 @@ import { getViewsStateStorageId } from '../../common/viewContainerModel.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { assertReturnsDefined } from '../../../../../base/common/types.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { compare } from '../../../../../base/common/strings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { ViewsSubMenu } from '../../../../browser/parts/views/viewPaneContainer.js';
 
 const ViewsRegistry = Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsRegistry);
 const ViewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.ViewContainersRegistry);
@@ -139,6 +141,79 @@ suite('ViewDescriptorService', () => {
 		assert.notStrictEqual(sidebarViews.activeViewDescriptors.indexOf(viewDescriptors[2]), -1, `Sidebar should have ${viewDescriptors[2].name.value}`);
 		assert.notStrictEqual(panelViews.activeViewDescriptors.indexOf(viewDescriptors[0]), -1, `Panel should have ${viewDescriptors[0].name.value}`);
 		assert.notStrictEqual(panelViews.activeViewDescriptors.indexOf(viewDescriptors[1]), -1, `Panel should have ${viewDescriptors[1].name.value}`);
+	});
+
+	test('move views preserving visibility keeps hidden views hidden', async function () {
+		const testObject = aViewDescriptorService();
+		const contextKeyService = instantiationService.get(IContextKeyService);
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3', 'view4', 'view5'].map(id => ({
+			id,
+			ctorDescriptor: null!,
+			name: { value: id, original: id },
+			canMoveView: true,
+			canToggleVisibility: true,
+			when: id === 'view4' || id === 'view5' ? ContextKeyExpr.has('inactiveViewsActive') : undefined
+		}));
+
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		const sidebarViews = testObject.getViewContainerModel(sidebarContainer);
+		sidebarViews.setVisible('view2', false);
+		sidebarViews.setVisible('view3', false);
+		const activeKey = contextKeyService.createKey<boolean>('inactiveViewsActive', true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		sidebarViews.setVisible('view5', false);
+		activeKey.set(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		testObject.moveViewsToContainer(viewDescriptors, panelContainer, ViewVisibilityState.Preserve);
+
+		const panelViews = testObject.getViewContainerModel(panelContainer);
+		const visibleBeforeActivation = panelViews.visibleViewDescriptors.map(v => v.id);
+		activeKey.set(true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const visibleAfterActivation = panelViews.visibleViewDescriptors.map(v => v.id);
+		const all = panelViews.allViewDescriptors.map(v => v.id);
+
+		testObject.reset();
+
+		assert.deepStrictEqual({
+			all,
+			visibleBeforeActivation,
+			visibleAfterActivation,
+			visibleAfterReset: sidebarViews.visibleViewDescriptors.map(v => v.id)
+		}, {
+			all: ['view1', 'view2', 'view3', 'view4', 'view5'],
+			visibleBeforeActivation: ['view1'],
+			visibleAfterActivation: ['view1', 'view4'],
+			visibleAfterReset: ['view1', 'view4']
+		});
+	});
+
+	test('reset stores that a view the user hid in another view container stays hidden', async function () {
+		const testObject = aViewDescriptorService();
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({
+			id,
+			ctorDescriptor: null!,
+			name: { value: id, original: id },
+			canMoveView: true,
+			canToggleVisibility: true
+		}));
+
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		testObject.moveViewsToContainer([viewDescriptors[0]], panelContainer);
+		testObject.getViewContainerModel(panelContainer).setVisible('view1', false);
+		testObject.reset();
+		const visibleAfterReset = testObject.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(v => v.id);
+		testObject.dispose();
+
+		const reloaded = aViewDescriptorService();
+		assert.deepStrictEqual({
+			visibleAfterReset,
+			visibleAfterReload: reloaded.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(v => v.id)
+		}, {
+			visibleAfterReset: ['view2'],
+			visibleAfterReload: ['view2']
+		});
 	});
 
 	test('move views to generated containers', async function () {
@@ -838,6 +913,27 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
+	test('a view keeps its custom location when its extension is updated', () => {
+		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		testObject.moveViewToLocation(viewDescriptor, ViewContainerLocation.Panel);
+		const customContainer = testObject.getViewContainerByViewId(viewDescriptor.id)!;
+		const updatedViewDescriptor = { ...viewDescriptor, name: nls.localize2('Updated Test View', 'Updated Test View') };
+
+		ViewsRegistry.deregisterViews([viewDescriptor], sidebarContainer, new Set([viewDescriptor.id]));
+		ViewsRegistry.registerViews([updatedViewDescriptor], sidebarContainer);
+
+		assert.deepStrictEqual({
+			container: testObject.getViewContainerByViewId(viewDescriptor.id)?.id,
+			views: testObject.getViewContainerModel(customContainer).allViewDescriptors.map(view => view.id),
+		}, {
+			container: customContainer.id,
+			views: [viewDescriptor.id],
+		});
+	});
+
 	test('a view that is in its default view container as the window does not have its own moves into it once the window has it, as its extension is installed or locations that apply create it, instead of being in both', function () {
 		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
 		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
@@ -890,6 +986,48 @@ suite('ViewDescriptorService', () => {
 		ViewContainersRegistry.deregisterViewContainer(extensionContainer);
 
 		assert.deepStrictEqual(registered, { sideBarContainer: [], extensionContainer: ['view1'], moves: [] });
+	});
+
+	test('the window\'s own state of the views has that of the registered view containers and keeps that of view containers that are not registered, applies as the window gets it, and the window shares the state of the profile and of its workspace again as it gives it up', function () {
+		ViewsRegistry.registerViews([{ id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true }], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		const missing = `${viewContainerIdPrefix}-missing-${generateUuid()}`;
+		const missingViewStates = { global: [{ id: 'view2', isHidden: true }], workspace: {} };
+		const ownViewStates = { global: [{ id: 'view1', isHidden: true }], workspace: { view1: { collapsed: true, isHidden: false } } };
+		const state = () => {
+			const viewStates = testObject.getViewStates();
+			return { sideBar: viewStates[sidebarContainer.id], missing: viewStates[missing], shown: testObject.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(({ id }) => id) };
+		};
+		const shared = state();
+
+		testObject.setWindowViewStates({ [missing]: missingViewStates, [sidebarContainer.id]: ownViewStates });
+		const own = state();
+		testObject.setWindowViewStates(undefined);
+
+		const sharedViewStates = { global: [{ id: 'view1', isHidden: false }], workspace: { view1: { collapsed: false, isHidden: false } } };
+		assert.deepStrictEqual({ shared, own, sharedAgain: state() }, {
+			shared: { sideBar: sharedViewStates, missing: undefined, shown: ['view1'] },
+			own: { sideBar: ownViewStates, missing: missingViewStates, shown: [] },
+			sharedAgain: { sideBar: sharedViewStates, missing: undefined, shown: ['view1'] },
+		});
+	});
+
+	test('the menus that toggle the views of a view container follow the order of the views as the window\'s own state of the views applies, also when it only orders them, and as the window gives it up', async function () {
+		ViewsRegistry.registerViews(['firstView', 'secondView'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true })), sidebarContainer);
+		const testObject = aViewDescriptorService();
+		// The view descriptor service registers the menus once the extensions are registered
+		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		const menuOrder = () => MenuRegistry.getMenuItems(ViewsSubMenu).filter(isIMenuItem)
+			.filter(({ command }) => command.id === 'firstView.toggleVisibility' || command.id === 'secondView.toggleVisibility')
+			.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+			.map(({ command }) => command.id.split('.')[0]);
+		const shared = menuOrder();
+
+		testObject.setWindowViewStates({ [sidebarContainer.id]: { global: [{ id: 'firstView', isHidden: false, order: 1 }, { id: 'secondView', isHidden: false, order: 0 }], workspace: {} } });
+		const own = menuOrder();
+		testObject.setWindowViewStates(undefined);
+
+		assert.deepStrictEqual({ shared, own, sharedAgain: menuOrder() }, { shared: ['firstView', 'secondView'], own: ['secondView', 'firstView'], sharedAgain: ['firstView', 'secondView'] });
 	});
 
 	test('a window that starts with its own view locations keeps the locations of views whose view container it does not have, which are in their default view container, also of a view that is registered later, as the view container of a named layout can be of an extension that is disabled', function () {

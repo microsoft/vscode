@@ -106,6 +106,11 @@ export interface IPlanSummary {
 	readonly modelFamilies: readonly string[];
 	/** The most capable model the user can pick in each family, by display name. */
 	readonly models: readonly string[];
+	/**
+	 * The ids of {@link models}, in the same order, for telemetry. They are only
+	 * models of the Copilot endpoint, never models the user brought.
+	 */
+	readonly modelIds: readonly string[];
 	/** Whether the user can pick more models than {@link models} names. */
 	readonly hasMoreModels: boolean;
 	/** Agent harnesses that run with the plan, for example `Claude` or `Codex`. */
@@ -301,20 +306,23 @@ export function findModelOfFamily<T extends IPlanModelInfo>(models: readonly T[]
 
 /**
  * The most capable model of each well-known family that the user can pick, by
- * display name, so that the plan can name the models it includes. Like
+ * display name and id, so that the plan can name the models it includes. Like
  * {@link getModelFamilies}, it only names models the organization allows, so a
- * family that the organization disables makes room for the next one.
+ * family that the organization disables makes room for the next one. It never
+ * names models the user brought, so their ids can be logged.
  */
-export function getFlagshipModels(models: readonly IPlanModelInfo[], copilotVendor: string, max = 3): { readonly names: string[]; readonly hasMore: boolean } {
+export function getFlagshipModels(models: readonly IPlanModelInfo[], copilotVendor: string, max = 3): { readonly names: string[]; readonly ids: string[]; readonly hasMore: boolean } {
 	const pickable = models.filter(model => isPickableCopilotModel(model, copilotVendor));
 	const names: string[] = [];
+	const ids: string[] = [];
 	for (const family of MODEL_FAMILIES) {
 		const best = getMostCapableModel(pickable.filter(model => family.pattern.test(`${model.family} ${model.id} ${model.name}`)));
 		if (best && names.length < max) {
 			names.push(best.name);
+			ids.push(best.id);
 		}
 	}
-	return { names, hasMore: pickable.length > names.length };
+	return { names, ids, hasMore: pickable.length > names.length };
 }
 
 /**
@@ -1011,6 +1019,20 @@ export const CHAT_WELCOME_SETTING_ID = 'chat.planAwareness.chatWelcome.enabled';
 export const enum ChatWelcomeTreatment {
 	/** A number: the plan shows when the user sent fewer than {@link CHAT_WELCOME_ACTIVE_REQUESTS} Copilot requests in this many days. */
 	InactiveDays = 'chatPlanChatWelcomeInactiveDays',
+	/** A string that replaces the title. `{plan}` and `{organization}` stand for the plan name and the organization. */
+	Title = 'chatPlanChatWelcomeTitle',
+	/**
+	 * A string that replaces the fact about the AI credits. `{credits}`, which it
+	 * requires, stands for the emphasized amount, and `{plan}` and `{organization}`
+	 * for the plan name and the organization.
+	 */
+	CreditsText = 'chatPlanChatWelcomeCreditsText',
+	/**
+	 * A string that replaces the fact that the organization pays for Copilot usage
+	 * without a budget per user. `{organization}`, which it requires, stands for
+	 * the emphasized organization, and `{plan}` for the plan name.
+	 */
+	OrganizationCoveredText = 'chatPlanChatWelcomeOrganizationCoveredText',
 }
 
 export const DEFAULT_CHAT_WELCOME_INACTIVE_DAYS = 14;
@@ -1049,6 +1071,152 @@ export function shouldShowPlanInChatWelcome(context: IChatWelcomeContext, teleme
 	// Before the inactivity check, so that every number of days logs it for the same users
 	logExperimentTrigger(telemetryService, ChatWelcomeTreatment.InactiveDays);
 	return inactive;
+}
+
+/**
+ * The organization that gives the user Copilot, by login, when there is exactly
+ * one. With several, the plan cannot tell which one pays, so it names none.
+ */
+export function getPlanOrganization(organizations: readonly string[] | undefined): string | undefined {
+	return organizations?.length === 1 ? organizations[0] : undefined;
+}
+
+/**
+ * Identifies an organization across GitHub hosts, because GitHub Enterprise can
+ * have an organization with the same login as one on GitHub.com.
+ */
+export function getPlanOrganizationKey(host: string, login: string): string {
+	return `${host}/${login}`;
+}
+
+/**
+ * Parses the stored display names of organizations by {@link getPlanOrganizationKey},
+ * skipping values that are not names. Only stored keys have a value, also for keys
+ * such as `constructor`.
+ */
+export function parsePlanOrganizationNames(raw: string | undefined): { readonly [key: string]: string } {
+	const names: { [key: string]: string } = Object.create(null);
+	try {
+		const stored: unknown = raw ? JSON.parse(raw) : undefined;
+		if (typeof stored === 'object' && stored !== null) {
+			for (const [key, name] of Object.entries(stored)) {
+				if (typeof name === 'string') {
+					names[key] = name;
+				}
+			}
+		}
+	} catch {
+		// Stored by an incompatible version
+	}
+	return names;
+}
+
+const MAX_CHAT_WELCOME_TITLE_LENGTH = 60;
+const MAX_CHAT_WELCOME_FACT_LENGTH = 120;
+
+/**
+ * Fills the `{name}` placeholders of a text treatment with the given values, and
+ * emphasizes the first `emphasized` placeholder, which the text requires. Returns
+ * `undefined` when the treatment is missing or invalid: not a string, empty, longer
+ * than `maxLength`, without the emphasized placeholder or with another placeholder
+ * that has no value.
+ */
+export function formatPlanTextTreatment(template: unknown, values: { readonly [name: string]: string | undefined }, emphasized: string | undefined, maxLength: number): IPlanFact | undefined {
+	if (typeof template !== 'string' || !template.trim() || template.length > maxLength) {
+		return undefined;
+	}
+	const placeholder = /\{(?<name>\w+)\}/g;
+	for (const match of template.matchAll(placeholder)) {
+		const name = match.groups?.name;
+		if (!name || !Object.hasOwn(values, name) || values[name] === undefined) {
+			return undefined;
+		}
+	}
+	const fill = (text: string) => text.replace(placeholder, (_match, name: string) => values[name] ?? '');
+	if (emphasized === undefined) {
+		return { before: fill(template).trim(), emphasis: '', after: '' };
+	}
+	const marker = `{${emphasized}}`;
+	const index = template.indexOf(marker);
+	const emphasis = values[emphasized];
+	if (index === -1 || !emphasis) {
+		return undefined;
+	}
+	return { before: fill(template.slice(0, index)).trimStart(), emphasis, after: fill(template.slice(index + marker.length)).trimEnd() };
+}
+
+/** The {@link ChatWelcomeTreatment} text treatments, as assigned. */
+export interface IChatWelcomeTextTreatments {
+	readonly title: unknown;
+	readonly credits: unknown;
+	readonly organizationCovered: unknown;
+}
+
+/** The title and facts of the plan in the empty Chat view. */
+export interface IChatWelcomePresentation {
+	readonly title: string;
+	readonly facts: readonly IPlanFact[];
+	/** Whether the text names the organization, so that its name is worth resolving. */
+	readonly namesOrganization: boolean;
+}
+
+/**
+ * The title and facts of the plan in the empty Chat view, of which treatments may
+ * replace the title and the first fact for plans that an organization pays for.
+ * Without a valid treatment, the text is the same as without treatments. Logs the
+ * experiment triggers of the text that renders, as it renders in every arm.
+ * @param organizationName The name of the {@link IPlanSummary.organization}, if
+ * any, else the text says `your organization`.
+ * @param telemetryService Omitted for previews, which are not part of experiments.
+ */
+export function getChatWelcomePresentation(
+	summary: IPlanSummary,
+	language: string,
+	treatments: IChatWelcomeTextTreatments,
+	defaultTitle: string,
+	organizationName: string | undefined,
+	telemetryService: ITelemetryService | undefined,
+): IChatWelcomePresentation {
+	const facts = getPlanFacts(summary, language);
+	if (!summary.paidByOrganization) {
+		return { title: defaultTitle, facts, namesOrganization: false };
+	}
+
+	const values = {
+		plan: summary.planName,
+		organization: summary.organization && organizationName ? organizationName : localize('planAwareness.welcome.yourOrganization', "your organization"),
+	};
+	const names = (template: unknown) => typeof template === 'string' && template.includes('{organization}');
+	let namesOrganization = false;
+
+	if (telemetryService) {
+		logExperimentTrigger(telemetryService, ChatWelcomeTreatment.Title);
+	}
+	const title = formatPlanTextTreatment(treatments.title, values, undefined, MAX_CHAT_WELCOME_TITLE_LENGTH);
+	namesOrganization ||= !!title && names(treatments.title);
+
+	// The first fact is about the AI credits or the usage, which getPlanFacts always lists
+	const credits = getPlanCreditsAmount(summary.credits, language);
+	let fact: IPlanFact | undefined;
+	if (credits) {
+		if (telemetryService) {
+			logExperimentTrigger(telemetryService, ChatWelcomeTreatment.CreditsText);
+		}
+		fact = formatPlanTextTreatment(treatments.credits, { ...values, credits }, 'credits', MAX_CHAT_WELCOME_FACT_LENGTH);
+		namesOrganization ||= !!fact && names(treatments.credits);
+	} else if (summary.credits?.kind === 'organizationCovered') {
+		if (telemetryService) {
+			logExperimentTrigger(telemetryService, ChatWelcomeTreatment.OrganizationCoveredText);
+		}
+		fact = formatPlanTextTreatment(treatments.organizationCovered, values, 'organization', MAX_CHAT_WELCOME_FACT_LENGTH);
+		namesOrganization ||= !!fact;
+	}
+
+	return {
+		title: title ? getPlanFactText(title) : defaultTitle,
+		facts: fact ? [fact, ...facts.slice(1)] : facts,
+		namesOrganization: namesOrganization && !!summary.organization,
+	};
 }
 
 //#endregion

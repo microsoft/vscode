@@ -863,7 +863,7 @@ suite('VoiceSessionController', () => {
 	let storageService: InMemoryStorageService;
 
 	setup(() => {
-		clock = sinon.useFakeTimers();
+		clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		storageService = store.add(new InMemoryStorageService());
 	});
 
@@ -1224,7 +1224,7 @@ suite('VoiceSessionController', () => {
 	});
 
 	test('bounds a stalled availability check with the connect watchdog', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const availability = new DeferredPromise<boolean>();
 		const voiceClientService = new TestVoiceClientService();

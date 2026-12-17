@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
-import { Disposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { localize } from '../../../../../../nls.js';
@@ -18,6 +18,7 @@ import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../../../../../platform/a
 import { isModelHidden } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { readLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { ConfigPropertySchema, ConfigSchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, isAgentModelFusion, readAgentModelFusionInlineChatTier, readAgentModelPricingMeta, type IAgentModelAutoTierPromotion, type IAgentModelAutoTiersMeta } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { readAgentManagedModelDefaults, readAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
@@ -29,6 +30,8 @@ import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
 import type { IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
+import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
+import { MODEL_GATEWAY_VENDOR } from '../../../common/modelGateway.js';
 
 /**
  * Returns whether an agent host provider exposes a synthetic "Auto" model to
@@ -70,6 +73,8 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 	private readonly _promotionChange = this._register(new MutableDisposable());
 
 	private _models: readonly SessionModelInfo[] = [];
+	private _gateways: Record<string, { label: string; needsSignIn: boolean }> = {};
+	private readonly _gatewayPresentations = this._register(new DisposableStore());
 	/** Whether {@link updateModels} was called, whose first call publishes even an empty list so the vendor resolves. */
 	private _receivedModels = false;
 	private _additionalModels: readonly SessionModelInfo[] = [];
@@ -113,11 +118,22 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 	/**
 	 * Called by {@link AgentHostContribution} when models change in root state.
 	 */
-	updateModels(models: readonly SessionModelInfo[]): void {
+	updateModels(models: readonly SessionModelInfo[], sources?: readonly ModelSource[]): void {
+		const gateways = Object.fromEntries((sources ?? []).filter(source =>
+			parseByokModelSourceId(source.id)?.vendor === MODEL_GATEWAY_VENDOR && models.some(model => model.modelSourceId === source.id)
+		).map(source => [source.id, { label: source.displayName, needsSignIn: source.state.kind === ModelSourceStatus.AuthRequired }]));
 		// Agents are republished on every root state change, so most updates repeat the same models.
-		if (this._receivedModels && equals(this._models, models)) {
+		if (this._receivedModels && equals(this._models, models) && equals(this._gateways, gateways)) {
 			return;
 		}
+		this._gatewayPresentations.clear();
+		for (const [sourceId, { label }] of Object.entries(gateways)) {
+			this._gatewayPresentations.add(languageModelSourcePresentationRegistry.register({
+				ownerVendor: this._vendor, sourceId, label, icon: Codicon.server,
+				description: localize('gateway.modelSource', "Models provided by {0}", label),
+			}));
+		}
+		this._gateways = gateways;
 		this._receivedModels = true;
 		this._models = models;
 		this._onDidChange.fire();
@@ -198,7 +214,9 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 				// A model router keeps its description, and its warning is shown beside it as one.
 				const routerWarning = isModelRouterRow(m) ? notices?.rowWarning : undefined;
 				const tooltip = routerWarning ? description : notices?.rowWarning ?? description;
-				const warningText = routerWarning ? { modelRouter: routerWarning, ...notices?.warningText } : notices?.warningText;
+				const needsSignIn = m.modelSourceId && this._gateways[m.modelSourceId]?.needsSignIn;
+				const warningText = needsSignIn ? { ...notices?.warningText, gateway: localize('gateway.signInAgain', "Run Chat: Manage Model Gateways to sign in again.") }
+					: routerWarning ? { modelRouter: routerWarning, ...notices?.warningText } : notices?.warningText;
 				const byokModelIdentifier = readAgentModelByokIdentifier(m);
 				// A host that derives its list from the Copilot SDK advertises no billing and no
 				// token counts, so fall back to the workbench's own catalogue entry for the same
@@ -231,7 +249,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 						maxContextWindowTokens: m.maxContextWindow ?? known?.maxContextWindowTokens,
 						isDefaultForLocation: {},
 						isUserSelectable: true,
-						statusIcon: notices?.rowWarning ? Codicon.warning : undefined,
+						statusIcon: needsSignIn || notices?.rowWarning ? Codicon.warning : undefined,
 						warningText,
 						infoText: notices?.infoText,
 						pricing: isAuto ? undefined : multiplierNumeric !== undefined ? `${multiplierNumeric}x` : known?.pricing,
@@ -254,6 +272,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 						// undifferentiated bucket. Presentation-only; routing stays by vendor.
 						...(modelGroup ? { modelGroup } : {}),
 						...(byokModelIdentifier !== undefined && { byokModelIdentifier }),
+						...(modelGroup?.id === MODEL_GATEWAY_VENDOR && m.modelSourceId && { isBYOK: true }),
 						capabilities: {
 							vision: m.supportsVision ?? known?.capabilities?.vision ?? false,
 							toolCalling: true,
@@ -515,7 +534,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		if (!groupVendorId) {
 			return undefined;
 		}
-		const sourceId = readAgentModelSourceId(model);
+		const sourceId = byokSource?.vendor === MODEL_GATEWAY_VENDOR ? model.modelSourceId : readAgentModelSourceId(model);
 		return { id: groupVendorId, ...(sourceId !== undefined && { sourceId }) };
 	}
 

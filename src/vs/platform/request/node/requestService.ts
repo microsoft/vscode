@@ -50,6 +50,7 @@ export interface IRawRequestFunction {
 export interface NodeRequestOptions extends IRequestOptions {
 	agent?: Agent;
 	strictSSL?: boolean;
+	ca?: string[];
 	isChromiumNetwork?: boolean;
 	getRawRequest?(options: IRequestOptions): IRawRequestFunction;
 }
@@ -66,6 +67,7 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 	private strictSSL: boolean | undefined;
 	private authorization?: string;
 	private shellEnvErrorLogged?: boolean;
+	private certificatesErrorLogged?: boolean;
 
 	constructor(
 		private readonly machine: 'local' | 'remote',
@@ -105,12 +107,15 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 			...process.env,
 			...shellEnv
 		};
-		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL });
+		const ca = options.isChromiumNetwork ? undefined : await this.getTrustedCertificates(options.url);
+		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL, ca });
 
 		options.agent = agent;
 		options.strictSSL = strictSSL;
+		options.ca ??= ca;
 
-		if (this.authorization) {
+		// Chromium fails requests that set Proxy-* headers with net::ERR_INVALID_ARGUMENT and authenticates with the proxy itself.
+		if (this.authorization && !options.isChromiumNetwork) {
 			options.headers = {
 				...(options.headers || {}),
 				'Proxy-Authorization': this.authorization
@@ -145,6 +150,27 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 			loadSystemCertificatesFromNode: () => this.getConfigValue<boolean>('http.systemCertificatesNode', systemCertificatesNodeDefault),
 			log: this.logService,
 		});
+	}
+
+	/**
+	 * The CA certificates to trust for an HTTPS request made with Node.js networking: the system certificates when
+	 * `http.systemCertificates` is enabled, together with Node.js' default certificates (including those from
+	 * `NODE_EXTRA_CA_CERTS`), which an explicit `ca` would otherwise replace.
+	 */
+	private async getTrustedCertificates(url: string | undefined): Promise<string[] | undefined> {
+		if (!url || parseUrl(url).protocol !== 'https:' || !this.getConfigValue<boolean>('http.systemCertificates', true)) {
+			return undefined;
+		}
+		try {
+			const [{ getCACertificates }, systemCertificates] = await Promise.all([import('tls'), this.loadCertificates()]);
+			return systemCertificates.length ? [...getCACertificates('default'), ...systemCertificates] : undefined;
+		} catch (error) {
+			if (!this.certificatesErrorLogged) {
+				this.certificatesErrorLogged = true;
+				this.logService.error(`loading system certificates failed`, getErrorMessage(error));
+			}
+			return undefined;
+		}
 	}
 
 	private getConfigValue<T>(key: string, fallback?: T): T | undefined {
@@ -263,6 +289,10 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 
 		if (options.user && options.password) {
 			opts.auth = options.user + ':' + options.password;
+		}
+
+		if (options.ca) {
+			opts.ca = options.ca;
 		}
 
 		if (options.disableCache) {

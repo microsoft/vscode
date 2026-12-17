@@ -17,7 +17,7 @@ import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChan
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind, ResponsePartKind, TurnState, withSessionGitState, type Turn } from '../../common/state/sessionState.js';
-import { readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { NextActionSuggestionIdenticalMetaKey, NextActionSuggestionIdMetaKey, readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext, IOutgoingTurn } from '../../common/agentHostChatContributionsService.js';
 import type { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
@@ -246,6 +246,38 @@ suite('CopilotNextActionPrediction', () => {
 		const inputsApplied = session.suggests;
 		await enabled.complete();
 		assert.deepStrictEqual({ before, inputsApplied, outcome: await outcome, after: session.suggests }, { before: 0, inputsApplied: 0, outcome: { outcome: 'produced', suggestionId: 'p' }, after: 1 });
+	});
+
+	test('input shared before the update that turns Next Action Prediction on lands is sent again once it does, as the runtime refused it', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.start();
+		bridge.updatePresence('w', sharingPresence);
+		bridge.updateInput('w', { kind: 'composer', text: 'then update the docs' });
+		const sent = session.inputs.length;
+		await bridge.updateOptions({ suggestReplies: false });
+		const afterOther = session.inputs.length;
+		await bridge.updateOptions({ enabled: true });
+		const resent = session.inputs.slice(sent).map(i => [i.text, i.focused, i.version > session.inputs[sent - 1].version]);
+		assert.deepStrictEqual({ afterOther: afterOther - sent, resent }, { afterOther: 0, resent: [['then update the docs', true, true]] });
+	});
+
+	test('a suggestion waiting for the update that turns Next Action Prediction on reaches the runtime after the input that update sends again', async () => {
+		const session = new FakeSession();
+		let enabling: Promise<unknown> = Promise.resolve();
+		const { bridge } = createBridge(session, { optionsApplied: () => enabling });
+		bridge.start();
+		bridge.updatePresence('w', sharingPresence);
+		bridge.updateInput('w', { kind: 'composer', text: 'then update the docs' });
+		const written = new DeferredPromise<void>();
+		session.inputResult = written.p;
+		enabling = bridge.updateOptions({ enabled: true });
+		const outcome = bridge.suggest();
+		await timeout(0);
+		const before = session.suggests;
+		await written.complete();
+		await outcome;
+		assert.deepStrictEqual({ before, after: session.suggests }, { before: 0, after: 1 });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {
@@ -718,17 +750,16 @@ suite('CopilotNextActionPrediction', () => {
 		]);
 	});
 
-	test('a send that is exactly a suggestion\'s words, untaken, applies it without accepting it', () => {
+	test('a send an older window marks as exactly a suggestion\'s words, untaken, applies nothing', () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
 		bridge.start();
 		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
-		// As the message's metadata carries the take from the window.
-		const take = readNextActionSuggestion(withNextActionSuggestion(undefined, { id: 'r', identical: true }));
+		const take = readNextActionSuggestion({ [NextActionSuggestionIdMetaKey]: 'r', [NextActionSuggestionIdenticalMetaKey]: true });
 		bridge.beforeSend(take);
 		bridge.sent(take, 'm1');
 		bridge.messageRecorded('m1');
-		assert.deepStrictEqual({ take, reports: session.reports }, { take: { id: 'r', identical: true }, reports: [{ suggestionId: 'r', action: 'applied', messageId: 'm1', suggestedText: 'text r' }] });
+		assert.deepStrictEqual({ take, reports: session.reports }, { take: undefined, reports: [] });
 	});
 
 	test('a kept reply the user dismisses is no longer offered, whether its session is released or resumed', () => {

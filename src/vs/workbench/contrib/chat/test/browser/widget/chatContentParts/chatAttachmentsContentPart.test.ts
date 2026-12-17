@@ -28,6 +28,8 @@ import { IFileService } from '../../../../../../../platform/files/common/files.j
 import { IHoverService, WorkbenchHoverDelegate } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { ILabelService } from '../../../../../../../platform/label/common/label.js';
+import { asCssVariableName, getSizeRegistry, sizeValueToCss } from '../../../../../../../platform/theme/common/sizeRegistry.js';
+import { TestColorTheme } from '../../../../../../../platform/theme/test/common/testThemeService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../../../browser/labels.js';
 import { BrowserViewAttachmentWidget, DefaultChatAttachmentWidget, ImageAttachmentWidget, PasteAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
@@ -372,16 +374,18 @@ suite('ChatAttachmentsContentPart', () => {
 			label: 'microsoft/vscode-internalbacklog-of-a-repository-with-a-long-name#10823',
 			number: '#10823',
 			repositoryIsShortened: true,
+			repositoryOverflowsWith: 'ellipsis',
 			numberIsShortened: false,
 			numberIsInPill: true,
 		};
 		assert.deepStrictEqual(widgets.map(widget => {
-			const repository = widget.element.querySelector<HTMLElement>('.monaco-highlighted-label');
+			const repository = widget.element.querySelector<HTMLElement>('.monaco-icon-name-container');
 			const number = widget.element.querySelector<HTMLElement>('.monaco-icon-suffix-container');
 			return {
 				label: widget.label.element.textContent?.trim(),
 				number: number?.textContent,
 				repositoryIsShortened: !!repository && repository.scrollWidth > repository.clientWidth,
+				repositoryOverflowsWith: repository && mainWindow.getComputedStyle(repository).textOverflow,
 				numberIsShortened: !!number && number.scrollWidth > number.clientWidth,
 				numberIsInPill: !!number && number.getBoundingClientRect().right <= widget.element.getBoundingClientRect().right,
 			};
@@ -866,6 +870,49 @@ suite('ChatAttachmentsContentPart', () => {
 			});
 		});
 
+		test('should keep the width of a pill while it shows its actions', () => {
+			const workbench = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
+			disposables.add(toDisposable(() => workbench.remove()));
+			const theme = new TestColorTheme();
+			for (const contribution of getSizeRegistry().getSizes()) {
+				const value = getSizeRegistry().resolveDefaultSize(contribution.id, theme);
+				if (value) {
+					workbench.style.setProperty(asCssVariableName(contribution.id), sizeValueToCss(value));
+				}
+			}
+			const session = dom.append(workbench, dom.$('.interactive-session'));
+			const container = dom.append(session, dom.$('.chat-attached-context'));
+			const contextResourceLabels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+			const hover = (name: string, markUp?: () => Promise<void>) => {
+				const widget = disposables.add(instantiationService.createInstance(
+					ImageAttachmentWidget,
+					undefined,
+					{ kind: 'image', id: name, name, value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png' },
+					undefined,
+					{ shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true, markUp },
+					container,
+					contextResourceLabels
+				));
+				const actions = widget.element.querySelector<HTMLElement>('.chat-attachment-actions')!;
+				const resting = widget.element.getBoundingClientRect().width;
+				widget.element.dispatchEvent(new MouseEvent('mouseenter'));
+				const pill = widget.element.getBoundingClientRect();
+				const shown = actions.getBoundingClientRect();
+				const result = {
+					keepsWidth: Math.round(pill.width) === Math.round(resting),
+					actionsFit: shown.width > 0 && shown.right <= pill.right,
+				};
+				widget.element.dispatchEvent(new MouseEvent('mouseleave'));
+				return { ...result, hidesActions: actions.getBoundingClientRect().width === 0, restoresWidth: widget.element.getBoundingClientRect().width === resting };
+			};
+
+			const markUp = async () => { };
+			assert.deepStrictEqual({ long: hover('A screenshot of the settings editor', markUp), short: hover('a.png') }, {
+				long: { keepsWidth: true, actionsFit: true, hidesActions: true, restoresWidth: true },
+				short: { keepsWidth: true, actionsFit: true, hidesActions: true, restoresWidth: true },
+			});
+		});
+
 		suite('images that are rendered again', () => {
 			/** The reads of an image wait for these, in order. A read without one completes right away. */
 			let heldReads: Promise<void>[];
@@ -1059,10 +1106,10 @@ suite('ChatAttachmentsContentPart', () => {
 
 				assert.deepStrictEqual({
 					ariaLabel: widget.element.ariaLabel,
-					clearButtonClass: widget.element.querySelector('.monaco-button')?.className,
+					clearButtonLabel: widget.element.querySelector('.chat-attachment-remove')?.getAttribute('aria-label'),
 				}, {
 					ariaLabel: 'Attached image, pasted-image.png (Delete)',
-					clearButtonClass: 'monaco-button codicon codicon-close-compact',
+					clearButtonLabel: 'Remove from context',
 				});
 			});
 		});

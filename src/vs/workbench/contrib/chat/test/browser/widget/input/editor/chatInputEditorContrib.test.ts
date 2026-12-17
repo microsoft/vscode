@@ -42,12 +42,12 @@ import { TestInstantiationService } from '../../../../../../../../platform/insta
 import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
 import { TestThemeService } from '../../../../../../../../platform/theme/test/common/testThemeService.js';
 import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
-import { IChatWidget, IChatWidgetService } from '../../../../../browser/chat.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../../browser/chat.js';
 import { ChatWidget } from '../../../../../browser/widget/chatWidget.js';
 import '../../../../../browser/widget/input/editor/chatInputEditorContrib.js';
 import { ChatContextKeys } from '../../../../../common/actions/chatContextKeys.js';
 import { AgentHostCompletionReferenceKind, IChatRequestVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
-import { IChatMode } from '../../../../../common/chatModes.js';
+import { ChatMode } from '../../../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../../../common/customizationHarnessService.js';
 import { IChatAgentService } from '../../../../../common/participants/chatAgents.js';
 import { IPromptsService, IResolvedChatPromptSlashCommand } from '../../../../../common/promptSyntax/service/promptsService.js';
@@ -178,6 +178,7 @@ suite('InputEditorDecorations', () => {
 		assert.ok(ctor, 'InputEditorDecorations should be registered as a chat widget contribution');
 		const activeEditorChanged = store.add(new Emitter<void>());
 		const parsedInputChanged = store.add(new Emitter<void>());
+		const viewModelChanged = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		const decorations = new Map<string, IDecorationOptions[]>();
 		const openedResources: string[] = [];
 		const openEditor = sinon.stub().callsFake(async (input: IResourceEditorInput) => {
@@ -247,21 +248,22 @@ suite('InputEditorDecorations', () => {
 		}
 		const mainEditor = createEditor(parts);
 		let activeEditor = mainEditor;
+		let viewModel: IChatWidget['viewModel'] = upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+			sessionResource: URI.parse('agent-host-copilot:/test'),
+			onDidChange: Event.None,
+			get editing() { return activeEditor === mainEditor ? undefined : upcastPartial<IChatRequestViewModel>({}); },
+		});
 		const widget = upcastPartial<IChatWidget>({
 			get inputEditor() { return activeEditor.inputEditor; },
 			get parsedInput() { return activeEditor.parsedInput; },
 			getContrib: () => undefined,
-			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
-				sessionResource: URI.parse('agent-host-copilot:/test'),
-				onDidChange: Event.None,
-				get editing() { return activeEditor === mainEditor ? undefined : upcastPartial<IChatRequestViewModel>({}); },
-			}),
+			get viewModel() { return viewModel; },
 			input: upcastPartial<IChatWidget['input']>({
 				sandboxToggleChecked: observableValue('sandboxToggleChecked', false),
-				currentModeObs: constObservable(upcastPartial<IChatMode>({ description: constObservable(undefined) })),
+				currentModeObs: constObservable(ChatMode.Agent),
 			}),
 			onDidChangeParsedInput: parsedInputChanged.event,
-			onDidChangeViewModel: Event.None,
+			onDidChangeViewModel: viewModelChanged.event,
 			onDidSubmitAgent: Event.None,
 			onDidChangeActiveInputEditor: activeEditorChanged.event,
 		});
@@ -297,6 +299,11 @@ suite('InputEditorDecorations', () => {
 			openedResources,
 			resolvePromptSlashCommand,
 			decorations,
+			unbind: () => {
+				const previousSessionResource = viewModel?.sessionResource;
+				viewModel = undefined;
+				viewModelChanged.fire({ previousSessionResource, currentSessionResource: undefined });
+			},
 			openSkillAtCursor: async () => {
 				const command = CommandsRegistry.getCommand('workbench.action.chat.openSkillAtCursor');
 				assert.ok(command, 'Open Skill at Cursor should be registered');
@@ -318,6 +325,13 @@ suite('InputEditorDecorations', () => {
 			setInput: (parts: readonly IParsedChatRequestPart[]) => activeEditor.setInput(parts),
 		};
 	}
+
+	test('removes the mode decoration from an empty input while the next chat loads', () => {
+		const fixture = createDecorations([]);
+		const before = fixture.decorations.get('chat-session-detail')?.[0].renderOptions?.after?.contentText;
+		fixture.unbind();
+		assert.deepStrictEqual({ before, during: fixture.decorations.get('chat-session-detail') }, { before: 'Describe what to build', during: [] });
+	});
 
 	test('hides the placeholder decoration while ghost text shows in the empty input', () => {
 		const ghostText = observableValue('ghostText', false);

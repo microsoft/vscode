@@ -77,6 +77,7 @@ export enum ChatViewSessionsOpenChatIn {
 }
 
 export enum ChatConfiguration {
+	MaxContentWidth = 'chat.maxContentWidth',
 	PluginsEnabled = 'chat.plugins.enabled',
 	PluginLocations = 'chat.pluginLocations',
 	PluginMarketplaces = 'chat.plugins.marketplaces',
@@ -897,6 +898,8 @@ export const AGENTS_LAUNCHER_COMMAND_METADATA: ICommandMetadata = {
 export const ATTACH_APP_WINDOW_SCREENSHOT_COMMAND_ID = 'workbench.action.chat.attachAppWindowScreenshot';
 /** Turns Computer Use on for Copilot on the local Agent Host, as `/computer on` does. */
 export const TURN_ON_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.turnOnComputerUse';
+/** Turns on the setting that offers Computer Use to Copilot chats on the Agent Host, which takes effect after a restart. */
+export const ENABLE_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.enableComputerUse';
 export { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY } from '../../../../platform/chat/common/agentsWindowInvitation.js';
 export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),

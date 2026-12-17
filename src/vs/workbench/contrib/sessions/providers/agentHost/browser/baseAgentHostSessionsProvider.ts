@@ -27,6 +27,7 @@ import { getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { isAgentHostScheduledChatOrigin } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
 import { isNativeAgentHost } from '../../../../../../platform/agentHost/common/meta/agentHostSessionUrisMeta.js';
+import { branchCreationSourcesRequestMeta } from '../../../../../../platform/agentHost/common/meta/branchCreationSources.js';
 import { getSessionAnnotationsResource } from '../../../../../../platform/agentHost/common/agentHostProtocolTransition.js';
 import { localize } from '../../../../../../nls.js';
 import { AgentSession, type AgentProvider, AuthenticateParams, AuthenticateResult, CODEX_AGENT_PROVIDER_ID, type IAgentCreateChatWorkspace, type IAgentPluginInstallation, type IAgentSessionChatMetadata, IAgentSessionMetadata, protectedResourcesRequireGitHubCopilotSignIn, type IAgentCreateChatRequestOptions } from '../../../../../../platform/agentHost/common/agent.js';
@@ -42,7 +43,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
-import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateChatWorkspace, supportsAgentHostPullRequestCheckout } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
+import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateBranch, supportsAgentHostCreateChatWorkspace, supportsAgentHostPullRequestCheckout } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { supportsAgentHostSessionImport } from '../../../../../../platform/agentHost/common/meta/agentHostSessionImportMeta.js';
 import { supportsAgentHostSessionMove } from '../../../../../../platform/agentHost/common/meta/agentHostSessionMoveMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeDiskUsageMeta.js';
@@ -97,7 +98,7 @@ import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSe
 import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { AgentHostBackgroundShellOutputs } from '../../../../chat/browser/agentSessions/agentHost/agentHostBackgroundShells.js';
 import { IChatWidgetService } from '../../../../chat/browser/chat.js';
-import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js';
+import { AgentHostCanvas, getAgentHostCanvasDefinitionsChangedEvent } from '../../../../canvases/common/agentHostCanvas.js';
 import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agentHostCanvasConsent.js';
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
@@ -140,7 +141,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
-import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, createChatCurrentTurnChangesObservable, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
@@ -1132,6 +1133,7 @@ interface IChatOutputObs {
 	readonly lastTurnChanges: IObservable<readonly ISessionTurnFileChange[]>;
 	readonly customizations: IObservable<readonly ISessionChatCustomization[]>;
 	readonly canvases: IObservable<readonly ISessionCanvas[] | undefined>;
+	readonly onDidChangeCanvasDefinitions: Event<void>;
 	readonly observeCanvases: () => IDisposable;
 	/** Keeps the chat's changesets observed while no window shows its session. */
 	readonly observeChanges: () => IDisposable;
@@ -1290,6 +1292,7 @@ class AdditionalChat extends Disposable {
 			lastTurnChanges: output?.lastTurnChanges,
 			customizations: output?.customizations,
 			canvases: output?.canvases,
+			onDidChangeCanvasDefinitions: output?.onDidChangeCanvasDefinitions,
 			observeCanvases: output?.observeCanvases,
 			observeChanges: output?.observeChanges,
 			backgroundShells,
@@ -3435,23 +3438,13 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	/** Live while a window shows this session, as are the turn changes it reads; otherwise the changesets' own files apply. */
 	private _createChatCurrentTurnChangesObservable(chatUriObs: IObservable<URI | undefined>): IObservable<IAgentHostCurrentTurnChanges | undefined> {
-		const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
+		return createChatCurrentTurnChangesObservable(
 			this._options,
 			this.isActiveSessionObs,
-			StateComponents.Chat,
 			chatUriObs,
+			chatUri => this._sessionOutput.getLastTurnChanges(chatUri),
+			this,
 		);
-		return derived(reader => {
-			const chatUri = chatUriObs.read(reader);
-			const chatState = chatStateObs.read(reader).read(reader);
-			if (!chatUri || !chatState || chatState instanceof Error || !chatState.activeTurn) {
-				return undefined;
-			}
-			return {
-				id: chatState.activeTurn.id,
-				changes: this._sessionOutput.getLastTurnChanges(chatUri).read(reader).filter(change => !change.isOutsideWorkspace),
-			};
-		});
 	}
 
 	/** Background shells come from the chat channel, which is only subscribed while the session is active. */
@@ -3469,7 +3462,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		});
 	}
 
-	private _createChatCanvases(chatUri?: URI): Required<Pick<IChat, 'canvases' | 'observeCanvases'>> {
+	private _createChatCanvases(chatUri?: URI): Required<Pick<IChat, 'canvases' | 'onDidChangeCanvasDefinitions' | 'observeCanvases'>> {
 		const { subscribed, observe } = this._createObservedSubscriptionGate();
 		const sessionStateObs = createActiveSessionSubscriptionObs<SessionState>(
 			this._options, subscribed, StateComponents.Session, constObservable(this.backendUri),
@@ -3479,13 +3472,27 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const resource = state && !(state instanceof Error) ? state.defaultChat : undefined;
 			return resource ? URI.parse(resource) : undefined;
 		});
-		const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
-			this._options,
-			subscribed,
-			StateComponents.Chat,
-			chatUriObs,
-		);
-		const canvases = derived(this, reader => {
+		const chatSubscriptionObs = derived<IAgentSubscription<ChatState> | undefined>(this, reader => {
+			const connection = this._options.getConnection(reader);
+			if (!connection || !subscribed.read(reader)) {
+				return undefined;
+			}
+			const resource = chatUriObs.read(reader);
+			if (!resource) {
+				return undefined;
+			}
+			return reader.store.add(connection.getSubscription(StateComponents.Chat, resource, 'AgentHostChatCanvases')).object;
+		});
+		const chatStateObs = derived<IObservable<ChatState | Error | undefined | null>>(this, reader => {
+			const subscription = chatSubscriptionObs.read(reader);
+			return subscription
+				? observableFromEvent(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => subscription.value)
+				: constObservable(null);
+		});
+		const canvases = derivedOpts<ChatState['canvases']>({
+			owner: this,
+			equalsFn: (a, b) => a === b || (!!a && !!b && arrayEquals(a, b, (first, second) => first.resource === second.resource)),
+		}, reader => {
 			const chatState = chatStateObs.read(reader).read(reader);
 			return !chatState || chatState instanceof Error ? undefined : chatState.canvases ?? [];
 		});
@@ -3500,13 +3507,30 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 					state && !(state instanceof Error) ? state : undefined);
 			});
 		}, canvas => canvas.resource);
+		const definitionsChangedSignal = derived<IObservable<void> | undefined>(this, reader => {
+			const subscription = chatSubscriptionObs.read(reader);
+			return subscription ? observableSignalFromEvent(this, getAgentHostCanvasDefinitionsChangedEvent(subscription)) : undefined;
+		});
+		// Emit on every registry action, snapshot, or subscription activation, but never on deactivation/disconnect.
+		const definitionsChanged = derivedOpts<number | undefined>({
+			owner: this,
+			equalsFn: (_previous, next) => next === undefined,
+		}, reader => {
+			const signal = definitionsChangedSignal.read(reader);
+			signal?.read(reader);
+			return signal ? 0 : undefined;
+		});
 		return {
-			canvases: derived(reader => {
+			canvases: derivedOpts<readonly ISessionCanvas[] | undefined>({
+				owner: this,
+				equalsFn: (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((canvas, index) => canvas === b[index])),
+			}, reader => {
 				if (canvases.read(reader) === undefined) {
 					return undefined;
 				}
 				return canvasStates.read(reader).map(canvas => canvas.read(reader));
 			}),
+			onDidChangeCanvasDefinitions: Event.fromObservableLight(definitionsChanged),
 			observeCanvases: observe,
 		};
 	}
@@ -4485,13 +4509,14 @@ class NewSession extends Disposable {
 		}
 	}
 
-	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri) {
+	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri, _meta?: Record<string, unknown>) {
 		return connection.sessionConfigCompletions({
 			provider: this.agentProvider,
 			workingDirectory,
 			config: this.getConfigValues(),
 			property,
 			query,
+			...(_meta ? { _meta } : {}),
 		});
 	}
 
@@ -4503,18 +4528,14 @@ class NewSession extends Disposable {
 		if (!this._branchLoad) {
 			const load = this.getConfigCompletions(connection, branch.key, undefined).then(result => result.items);
 			this._branchLoad = load;
-			// The host reports a timed-out or failed git query as an empty list, which is
-			// likely right after startup, so only keep a non-empty result for later picker opens.
+			// Share concurrent requests, but refresh on the next picker open so
+			// branch creation and external Git changes are reflected.
 			const forget = () => {
 				if (this._branchLoad === load) {
 					this._branchLoad = undefined;
 				}
 			};
-			load.then(items => {
-				if (items.length === 0) {
-					forget();
-				}
-			}, forget);
+			load.then(forget, forget);
 		}
 		return this._branchLoad;
 	}
@@ -6726,18 +6747,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (sourceWorkspace && findDevContainerSample(sourceWorkspace)) {
 			return;
 		}
-		if (newSession.workspaceUri) {
-			void newSession.waitForConfigResolution().then(() => {
-				if (this._getNewSession(newSession.sessionId) === newSession) {
-					return newSession.loadBranches(connection);
-				}
-				return undefined;
-			}).catch(error => {
-				if (this._getNewSession(newSession.sessionId) === newSession) {
-					this._logService.warn(`[${this.id}] Failed to load branches for ${newSession.sessionId}: ${error}`);
-				}
-			});
-		}
 
 		// Defense-in-depth: never eagerly spawn an agent backend in an
 		// untrusted folder. The interactive trust prompt lives at folder-pick
@@ -7998,6 +8007,24 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return result.items;
 	}
 
+	async getBranchCreationSources(sessionId: string): Promise<readonly SessionConfigValueItem[]> {
+		const newSession = this._getNewSession(sessionId);
+		const connection = this.connection;
+		if (!newSession || !connection) {
+			return [];
+		}
+		const config = await this.whenSessionConfigResolved(sessionId, CancellationToken.None);
+		const branch = config && getSessionWorkspaceProperties(config.schema).baseBranch;
+		if (!branch) {
+			throw new Error('Branch configuration is not advertised.');
+		}
+		return (await newSession.getConfigCompletions(connection, branch.key, undefined, undefined, branchCreationSourcesRequestMeta())).items;
+	}
+
+	getDraftWorkspaceUri(sessionId: string): URI | undefined {
+		return this._getNewSession(sessionId)?.session.workspace.get()?.uri;
+	}
+
 	getWorktreeFolderBranch(sessionId: string, folder: URI): string | undefined {
 		const branches = this._getNewSession(sessionId)?.getConfig()?.values[SessionConfigKey.WorktreeFolderBranches];
 		const branch = isObject(branches) ? (branches as Record<string, unknown>)[this.mapWorkingDirectoryToHost(folder).toString()] : undefined;
@@ -9158,6 +9185,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return supportsAgentHostPullRequestCheckout(this.connection?.initializeResult.get());
 	}
 
+	get supportsCreateBranch(): boolean {
+		return supportsAgentHostCreateBranch(this.connection?.initializeResult.get());
+	}
+
 	async prepareSessionWorktreeCleanup(sessionId: string): Promise<void> {
 		this._assertSessionAvailable(sessionId);
 		const rawId = this._sessionKeyFromChatId(sessionId);
@@ -10075,7 +10106,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				(candidate): candidate is IChat => !!candidate,
 			);
 			// Retain the hydrated input state; the new peer's catalog may not yet carry its model or mode.
-			await this._retainChatSessionModel(chat.resource);
+			// Not awaited: the chat opens while its model loads, and opening joins that same load.
+			this._retainChatSessionModel(chat.resource).catch(error => this._logService.error(`[AgentHostSessions] Failed to retain the model of fork ${chat.resource.toString()}`, error));
 			return chat;
 		}
 

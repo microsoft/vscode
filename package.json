@@ -2,12 +2,12 @@
   "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
+  "distro": "5b99643927e0f824c4a9910634a94cf57835fdcf",
   "nativeBuild": {
     "runtime": "electron",
-    "target": "43.8.13",
+    "target": "45.7.0",
     "disturl": "https://electronjs.org/headers",
-    "msBuildId": "16141353",
+    "msBuildId": "16349625",
     "buildFromSource": true
   },
   "author": {
@@ -117,7 +117,7 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.13-preview.4",
+    "@microsoft/copilot-sdk": "2.0.15-preview.1",
     "@microsoft/dev-tunnels-connections": "^1.3.61",
     "@microsoft/dev-tunnels-contracts": "^1.3.61",
     "@microsoft/dev-tunnels-management": "^1.3.61",
@@ -125,10 +125,10 @@
     "@microsoft/dev-tunnels-ssh-tcp": "^3.12.22",
     "@novnc/novnc": "1.7.0",
     "@parcel/watcher": "^2.5.6",
-    "@vscode/codicons": "^0.0.46-54",
+    "@vscode/codicons": "^0.0.46-62",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
-    "@vscode/diff": "0.0.2-176",
+    "@vscode/diff": "0.0.2-184",
     "@vscode/fs-copyfile": "2.0.0",
     "@vscode/iconv-lite-umd": "0.7.1",
     "@vscode/native-watchdog": "^1.4.6",
@@ -138,7 +138,7 @@
     "@vscode/ripgrep-universal": "^1.18.0",
     "@vscode/sandbox-runtime": "0.0.1",
     "@vscode/spdlog": "^0.15.8",
-    "@vscode/sqlite3": "5.1.12-vscode",
+    "@vscode/sqlite3": "5.1.15-vscode",
     "@vscode/sudo-prompt": "9.3.2",
     "@vscode/tree-sitter-wasm": "^0.3.1",
     "@vscode/vscode-languagedetection": "1.0.23",
@@ -246,6 +246,7 @@
     "js-yaml": "^4.2.0",
     "json-schema-to-typescript": "16.0.0",
     "lazy.js": "^0.4.2",
+    "minimatch": "^3.1.5",
     "mocha": "^10.8.2",
     "mocha-junit-reporter": "^2.2.1",
     "mocha-multi-reporters": "^1.5.1",
@@ -278,5 +279,5 @@
   "optionalDependencies": {
     "windows-foreground-love": "0.6.1"
   },
-  "copilotRuntimeVersion": "1.0.126-4"
+  "copilotRuntimeVersion": "1.0.128-1"
 }

@@ -14,7 +14,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
-import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandHandler, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
@@ -29,7 +29,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { ActiveGroupEditorsByMostRecentlyUsedQuickAccess } from './editorQuickAccess.js';
 import { SideBySideEditor } from './sideBySideEditor.js';
 import { TextDiffEditor } from './textDiffEditor.js';
-import { ActiveEditorCanSplitInGroupContext, ActiveEditorGroupEmptyContext, ActiveEditorGroupLockedContext, ActiveEditorStickyContext, EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, IsSessionsWindowContext, MultipleEditorGroupsContext, SideBySideEditorActiveContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
+import { ActiveEditorCanSplitInGroupContext, ActiveEditorDirtyContext, ActiveEditorGroupEmptyContext, ActiveEditorGroupLockedContext, ActiveEditorStickyContext, EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, IsSessionsWindowContext, MultipleEditorGroupsContext, SideBySideEditorActiveContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
 import { CloseDirection, EditorInputCapabilities, EditorsOrder, IEditorCommandsContext, IResourceDiffEditorInput, IUntitledTextResourceEditorInput, isDiffEditorInput, isEditorCommandsContext, isEditorInputWithOptionsAndGroup } from '../../../common/editor.js';
 import { IMultiDiffEditorOptions } from '../../../../editor/common/multiDiffEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -355,7 +355,7 @@ function registerEditorMoveCopyCommand(): void {
 				}
 				break;
 			case 'center':
-				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[(editorGroupsService.count / 2) - 1];
+				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[Math.round(editorGroupsService.count / 2) - 1];
 				break;
 			case 'position':
 				targetGroup = editorGroupsService.getGroups(GroupsOrder.GRID_APPEARANCE)[(args.value ?? 1) - 1];
@@ -1657,11 +1657,12 @@ function registerModalEditorCommands(): void {
 		}
 	});
 
+	const closeModalEditorTitle = localize2('closeModalEditor', 'Close Modal Editor');
 	registerAction2(class extends Action2 {
 		constructor() {
 			super({
 				id: CLOSE_MODAL_EDITOR_COMMAND_ID,
-				title: localize2('closeModalEditor', 'Close Modal Editor'),
+				title: closeModalEditorTitle,
 				category: Categories.View,
 				f1: true,
 				icon: Codicon.close,
@@ -1687,7 +1688,8 @@ function registerModalEditorCommands(): void {
 				menu: {
 					id: MenuId.ModalEditorTitle,
 					group: 'navigation',
-					order: 100
+					order: 100,
+					when: ActiveEditorDirtyContext.toNegated()
 				}
 			});
 		}
@@ -1701,6 +1703,20 @@ function registerModalEditorCommands(): void {
 				}
 			}
 		}
+	});
+
+	// Like the close action of an editor group without tabs, the close action
+	// of the modal header signals unsaved changes of its editor
+	MenuRegistry.appendMenuItem(MenuId.ModalEditorTitle, {
+		command: {
+			id: CLOSE_MODAL_EDITOR_COMMAND_ID,
+			title: closeModalEditorTitle,
+			icon: Codicon.closeDirty,
+			precondition: EditorPartModalContext
+		},
+		group: 'navigation',
+		order: 100,
+		when: ActiveEditorDirtyContext
 	});
 
 	registerAction2(class extends Action2 {

@@ -45,7 +45,8 @@
 	flex-shrink: 0;
 }
 
-.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start {
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start,
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-continue {
 	width: 18px;
 	height: 22px;
 	padding-left: 2px;

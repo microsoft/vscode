@@ -410,7 +410,7 @@
 	 * The host carries the `.interactive-session` class so the shared
 	 * chat input CSS (chip colors, focus borders, etc.) matches what
 	 * users see in a real chat session. That class also sets
-	 * `max-width: 950px; margin: auto; height: 100%` (chat.css), which
+	 * `max-width` (`chat.maxContentWidth`), `margin: auto` and `height: 100%` (chat.css), which
 	 * is meant for the full chat panel. In our flex column it makes
 	 * the host take its content's min-content width and center,
 	 * collapsing the chat input to ~chip-bar width. Re-assert
