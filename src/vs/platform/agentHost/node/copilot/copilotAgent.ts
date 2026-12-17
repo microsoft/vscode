@@ -2246,7 +2246,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const credentials = this._githubCredentials.forSession();
 		return {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
-				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
+				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token, this._clientStartupAuthentication?.enterpriseHost === this._getEnterpriseHost() ? this._clientStartupAuthentication?.token : undefined)
 				: credentials,
 			internalAccount: () => this._resolveInternalAccount(credentials.token),
 		};

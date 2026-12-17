@@ -1884,6 +1884,13 @@ export class CopilotAgentSession extends Disposable {
 	get heldGitHubToken(): string | undefined { return this._wrapper?.githubToken; }
 	get launchClient(): CopilotSessionLaunchPlan['client'] { return this._launchPlan.client; }
 
+	/** Whether the SDK session holds its GitHub credential, which Next Action Prediction's options must follow. */
+	private _holdsRuntimeCredential(wrapper: CopilotSessionWrapper): boolean {
+		const credentials = this._launchPlan.githubCredentials;
+		return this._launchPlan.accountContext !== undefined
+			|| (credentials.clientAuthenticated ?? (credentials.usesStaticToken ? wrapper.githubToken !== undefined : credentials.token !== undefined));
+	}
+
 	installSandboxCertificate(scopeId: string): Promise<void> {
 		return this._sandbox.installCertificate(scopeId);
 	}
@@ -5814,6 +5821,7 @@ export class CopilotAgentSession extends Disposable {
 			this._readCommittedAutoTier(wrapper);
 			this._subscribeForMemoInvalidation(this._wrapperDisposables);
 			this._subscribeForInstructionsCollectedTelemetry(this._wrapperDisposables);
+			await this._nextActionPredictionSync;
 			this._appliedImageGenerationEnabled = wrapper.launchImageGenerationEnabled;
 			this._appliedImageGenerationWatermark = wrapper.launchImageGenerationWatermark;
 			await this._syncImageGeneration();
@@ -7044,6 +7052,10 @@ export class CopilotAgentSession extends Disposable {
 		if (result.success) {
 			wrapper.githubToken = token;
 			this._launchPlan.githubCredentials.updateStaticToken(token);
+			if (wrapper === this._wrapper) {
+				this._syncNextActionPredictionOptions();
+				await this._nextActionPredictionSync;
+			}
 		}
 		return result;
 	}
@@ -9199,11 +9211,11 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
+		this._nextActionPredictionSync = Promise.resolve();
 		const launched = this._launchedNextActionPredictionChange;
 		this._launchedNextActionPredictionChange = undefined;
 		this._nextActionPrediction = undefined;
-		// What this launch asked for; a setting changed while it launched, or options the runtime didn't take, are applied below.
-		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
+		this._nextActionPredictionApplied = undefined;
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
@@ -9261,14 +9273,14 @@ export class CopilotAgentSession extends Disposable {
 	private _syncNextActionPredictionOptions(): void {
 		// Revocation must not wait for a queued SDK update or depend on its success.
 		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
-		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
+		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions(wrapper));
 	}
 
-	private async _applyNextActionPredictionOptions(): Promise<void> {
-		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+	private async _applyNextActionPredictionOptions(wrapper: CopilotSessionWrapper | undefined): Promise<void> {
 		const applied = this._nextActionPredictionApplied;
 		const bridge = this._nextActionPrediction;
-		if (!bridge || !wrapper || this._store.isDisposed) {
+		if (!bridge || !wrapper || wrapper !== this._wrapper || !this._holdsRuntimeCredential(wrapper) || this._store.isDisposed) {
 			return;
 		}
 		const now = this._nextActionPredictionOptionsNow();

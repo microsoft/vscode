@@ -13213,7 +13213,7 @@ suite('CopilotAgent', () => {
 		await raceTimeout(sendStarted.p, 200);
 		signInDone.complete();
 		await Promise.all([signIn, sent]);
-		assert.deepStrictEqual(calls, ['options', 'credential T', 'send']);
+		assert.deepStrictEqual(calls, ['credential T', 'options', 'send']);
 	});
 
 	test('serializes concurrent changed auth tokens so the final session credentials use the latest token', async () => {
