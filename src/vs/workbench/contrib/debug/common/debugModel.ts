@@ -579,7 +579,8 @@ export class StackFrame implements IStackFrame {
 		if (this.instructionPointerReference &&
 			((threadStopReason === 'instruction breakpoint' && !preserveFocus) ||
 				(threadStopReason === 'step' && this.thread.lastSteppingGranularity === 'instruction' && !preserveFocus) ||
-				editorService.activeEditor instanceof DisassemblyViewInput)) {
+				editorService.activeEditor instanceof DisassemblyViewInput ||
+				(!this.source.available && this.thread.session.capabilities.supportsDisassembleRequest))) {
 			return editorService.openEditor(DisassemblyViewInput.instance, { pinned: true, revealIfOpened: true, preserveFocus });
 		}
 

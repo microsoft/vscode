@@ -609,13 +609,15 @@ suite('Debug - CallStack', () => {
 		const withDisassembly = focusedFrame();
 		callStack.returns([addressFrame, sourceFrame]);
 		const withSource = focusedFrame();
+		const withDisassemblyOpen = getStackFrameThreadAndSessionToFocus(model, undefined, thread, session, undefined, true).stackFrame;
 		callStack.returns([addressFrame]);
 		mockRawSession.capabilities.supportsDisassembleRequest = false;
 		const withoutDisassembly = focusedFrame();
 
-		assert.deepStrictEqual({ withDisassembly, withSource, withoutDisassembly }, {
+		assert.deepStrictEqual({ withDisassembly, withSource, withDisassemblyOpen, withoutDisassembly }, {
 			withDisassembly: addressFrame,
 			withSource: sourceFrame,
+			withDisassemblyOpen: addressFrame,
 			withoutDisassembly: undefined,
 		});
 	});
