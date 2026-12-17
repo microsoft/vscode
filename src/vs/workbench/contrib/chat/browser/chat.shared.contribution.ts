@@ -14,7 +14,6 @@ import { Event } from '../../../../base/common/event.js';
 import { createMarkdownCommandLink } from '../../../../base/common/htmlContent.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { autorun, observableFromEvent } from '../../../../base/common/observable.js';
 import { isMacintosh, isWeb } from '../../../../base/common/platform.js';
 import { PolicyCategory } from '../../../../base/common/policy.js';
 import { registerEditorFeature } from '../../../../editor/common/editorFeatures.js';
@@ -69,7 +68,7 @@ import { autoApprovePolicyValue, getDefaultConfigurationPolicyDescription } from
 import { IChatVariablesService } from '../common/attachments/chatVariables.js';
 import { IChatDebugService } from '../common/chatDebugService.js';
 import { ChatDebugServiceImpl } from '../common/chatDebugServiceImpl.js';
-import { ChatModeService, IChatMode, IChatModeService, IChatModes } from '../common/chatModes.js';
+import { ChatModeService, IChatModeService } from '../common/chatModes.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { ChatRequestOriginService, IChatRequestOriginService } from '../common/chatRequestOrigin.js';
 import { ChatService } from '../common/chatService/chatServiceImpl.js';
@@ -119,7 +118,7 @@ import { ChatTerminalOutputTextModelService, ChatTerminalOutputTextModelWorkbenc
 import { ChatWidgetHistoryService, IChatWidgetHistoryService } from '../common/widget/chatWidgetHistoryService.js';
 import { registerChatAccessibilityActions } from './actions/chatAccessibilityActions.js';
 import { AgentChatAccessibilityHelp, EditsChatAccessibilityHelp, PanelChatAccessibilityHelp, QuickChatAccessibilityHelp } from './actions/chatAccessibilityHelp.js';
-import { ModeOpenChatGlobalAction, registerChatActions } from './actions/chatActions.js';
+import { registerChatActions, registerCustomModeActions } from './actions/chatActions.js';
 import { ChatAgentRecommendation } from './actions/chatAgentRecommendationActions.js';
 import { CodeBlockActionRendering, registerChatCodeBlockActions, registerChatCodeCompareBlockActions } from './actions/chatCodeblockActions.js';
 import { ChatContextContributions } from './actions/chatContext.js';
@@ -3357,90 +3356,18 @@ class ChatForegroundSessionCountContribution extends Disposable implements IWork
 
 
 /**
- * Given builtin and custom modes, returns only the custom mode IDs that should have actions registered.
- * Custom modes whose names conflict with builtin modes are excluded.
- * If there are name collisions among custom modes, the later mode in the list wins.
- */
-function getCustomModesWithUniqueNames(builtinModes: readonly IChatMode[], customModes: readonly IChatMode[]): Set<string> {
-	const customModeIds = new Set<string>();
-	const builtinNames = new Set(builtinModes.map(mode => mode.name.get()));
-	const customNameToId = new Map<string, string>();
-
-	for (const mode of customModes) {
-		const modeName = mode.name.get();
-
-		// Skip custom modes that conflict with builtin mode names
-		if (builtinNames.has(modeName)) {
-			continue;
-		}
-
-		// If there is a name collision among custom modes, the later one in the list wins
-		const existingId = customNameToId.get(modeName);
-		if (existingId) {
-			customModeIds.delete(existingId);
-		}
-
-		customNameToId.set(modeName, mode.id);
-		customModeIds.add(mode.id);
-	}
-
-	return customModeIds;
-}
-
-/**
  * Workbench contribution to register actions for custom chat modes via events
  */
 class ChatAgentActionsContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.chatAgentActions';
 
-	private readonly _modeActionDisposables = new DisposableMap<string>();
-
 	constructor(
-		@IChatModeService _chatModeService: IChatModeService,
-		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+		@IChatModeService chatModeService: IChatModeService,
+		@IChatWidgetService chatWidgetService: IChatWidgetService,
 	) {
 		super();
-		this._store.add(this._modeActionDisposables);
-
-		const focusedWidget = observableFromEvent(this, this.chatWidgetService.onDidChangeFocusedSession, () => this.chatWidgetService.lastFocusedWidget);
-		this._register(autorun(reader => {
-			const chatModes = focusedWidget.read(reader)?.input.currentChatModesObs.read(reader);
-			this._syncModeActions(chatModes);
-		}));
-	}
-
-	private _syncModeActions(chatModes: IChatModes | undefined): void {
-		if (!chatModes) {
-			this._modeActionDisposables.clearAndDisposeAll();
-			return;
-		}
-
-		const { builtin, custom } = chatModes;
-		const currentModeIds = getCustomModesWithUniqueNames(builtin, custom);
-
-		// Remove modes that no longer exist and those replaced by modes later in the list with same name.
-		for (const modeId of this._modeActionDisposables.keys()) {
-			if (!currentModeIds.has(modeId)) {
-				this._modeActionDisposables.deleteAndDispose(modeId);
-			}
-		}
-
-		// Register new modes.
-		for (const mode of custom) {
-			if (currentModeIds.has(mode.id) && !this._modeActionDisposables.has(mode.id)) {
-				this._registerModeAction(mode);
-			}
-		}
-	}
-
-	private _registerModeAction(mode: IChatMode): void {
-		const actionClass = class extends ModeOpenChatGlobalAction {
-			constructor() {
-				super(mode);
-			}
-		};
-		this._modeActionDisposables.set(mode.id, registerAction2(actionClass));
+		this._register(registerCustomModeActions(chatWidgetService, chatModeService));
 	}
 }
 

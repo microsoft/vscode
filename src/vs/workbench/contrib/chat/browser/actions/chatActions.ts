@@ -8,13 +8,13 @@ import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../../../../base/common/actions.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
 import { disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, observableFromEvent, ObservablePromise } from '../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../base/common/date.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { language } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -56,7 +56,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatInputNoticeHubService } from '../widget/input/chatInputNoticeHub.js';
 import { ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatModel, IChatResponseModel } from '../../common/model/chatModel.js';
-import { ChatMode, IChatMode } from '../../common/chatModes.js';
+import { ChatMode, IChatMode, IChatModes, IChatModeService } from '../../common/chatModes.js';
 import { agentReg } from '../../common/requestParser/chatRequestParser.js';
 import { ElicitationState, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
 import { IChatRequestVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -745,6 +745,46 @@ class PrimaryOpenChatGlobalAction extends OpenChatGlobalAction {
 
 export function getOpenChatActionIdForMode(mode: IChatMode): string {
 	return `workbench.action.chat.open${mode.name.get()}`;
+}
+
+export function registerCustomModeActions(chatWidgetService: IChatWidgetService, chatModeService: IChatModeService): IDisposable {
+	const store = new DisposableStore();
+	const actions = store.add(new DisposableMap<string, IDisposable & { mode: IChatMode }>());
+
+	function sync(modes: IChatModes): void {
+		// The last custom mode with a given name wins, but never shadows a builtin.
+		const byName = new Map(modes.custom.map(mode => [mode.name.get(), mode]));
+		for (const mode of modes.builtin) {
+			byName.delete(mode.name.get());
+		}
+		for (const [name, action] of actions) {
+			if (byName.get(name) !== action.mode) {
+				actions.deleteAndDispose(name);
+			}
+		}
+		for (const [name, mode] of byName) {
+			if (!actions.has(name)) {
+				const registration = registerAction2(class extends ModeOpenChatGlobalAction {
+					constructor() { super(mode); }
+				});
+				actions.set(name, { mode, dispose: () => registration.dispose() });
+			}
+		}
+	}
+
+	const focusedWidget = observableFromEvent(chatWidgetService, chatWidgetService.onDidChangeFocusedSession, () => chatWidgetService.lastFocusedWidget);
+	let localModes: ObservablePromise<IChatModes> | undefined;
+	store.add(autorun(reader => {
+		const chatModes = focusedWidget.read(reader)?.input.currentChatModesObs.read(reader)
+			?? (localModes ??= new ObservablePromise(chatModeService.getLocalModes())).resolvedValue.read(reader);
+		if (!chatModes) {
+			actions.clearAndDisposeAll();
+			return;
+		}
+		reader.store.add(chatModes.onDidChange(() => sync(chatModes)));
+		sync(chatModes);
+	}));
+	return store;
 }
 
 export abstract class ModeOpenChatGlobalAction extends OpenChatGlobalAction {
