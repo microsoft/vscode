@@ -3432,8 +3432,8 @@ export interface IEditorInlayHintsOptions {
 	maximumLength?: number;
 
 	/**
-	 * Maximum number of inlay hints per editor.
-	 * Set to 0 to have an unlimited number of inlay hints.
+	 * Maximum number of rendered inlay hint decorations (segments) per editor.
+	 * Set to 0 to have an unlimited number of rendered inlay hint decorations.
 	 */
 	maxHintsCount?: number;
 }
