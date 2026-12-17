@@ -700,7 +700,7 @@ export class InlayHintsController implements IEditorContribution {
 			if (item.hint.paddingRight) {
 				addInjectedWhitespace(item, true);
 			}
-			if (maxHintsCount !== 0 && newDecorationsData.length > maxHintsCount) {
+			if (maxHintsCount !== 0 && newDecorationsData.length >= maxHintsCount) {
 				break;
 			}
 		}
