@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { PondFerry } from './unwrappedPondFerry.js';
 import { PondFishing } from './unwrappedPondFishing.js';
 import { IPondGame, IPondGameHost, PondGameId } from './unwrappedPondGames.js';
 import { PondRipples } from './unwrappedPondRipples.js';
@@ -15,6 +16,8 @@ export function createPondGame(id: PondGameId, host: IPondGameHost): IPondGame {
 			return new PondRipples(host);
 		case 'fishing':
 			return new PondFishing(host);
+		case 'ferry':
+			return new PondFerry(host);
 		case 'skip':
 		default:
 			return new PondSkip(host);
