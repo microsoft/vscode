@@ -269,6 +269,7 @@ export class ChatSessionWorkingSet extends Disposable {
 				}
 			},
 			ariaLabel: localize('chat.sessionWorkingSet.list', "Session changes"),
+			getFileLabel: resource => resource.path,
 			rowActionIcons: true,
 			getRowActions: (diff, reader) => {
 				fileMenuChanged.read(reader);

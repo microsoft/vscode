@@ -59,6 +59,8 @@ export interface IChangesSummaryFileListOptions {
 	/** Overrides how activating a row opens its file. */
 	readonly openEditor?: (diff: IEditSessionEntryDiff, inDiffEditor: boolean, options: IEditorOptions, sideBySide: boolean) => void;
 	readonly ariaLabel?: string;
+	/** Overrides the full file label for hovers, type navigation and screen readers. */
+	readonly getFileLabel?: (resource: URI) => string;
 	/**
 	 * Provides the actions shown in a per-row action bar (right-aligned). Return
 	 * an empty array for rows that should have no actions. When omitted, no action
@@ -430,6 +432,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 		store.add(createFileIconThemableTreeContainerScope(container, this.themeService));
 		const columnWidths: IChangesSummaryColumnWidths = { insertions: 2, deletions: 2 };
 		const renderer = new CollapsibleChangesSummaryListRenderer(this._resourceLabels, this.options, columnWidths);
+		const getFileLabel = this.options?.getFileLabel ?? ((resource: URI) => this.labelService.getUriLabel(resource));
 		const list = store.add(this.instantiationService.createInstance(
 			WorkbenchList<IEditSessionEntryDiff>,
 			'ChatListRenderer',
@@ -439,11 +442,11 @@ export class ChangesSummaryFileListPool extends Disposable {
 			{
 				alwaysConsumeMouseWheel: false,
 				identityProvider: { getId: diff => getComparisonKey(diff.modifiedURI) },
-				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => this.labelService.getUriLabel(diff.modifiedURI) },
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => getFileLabel(diff.modifiedURI) },
 				accessibilityProvider: {
 					getWidgetAriaLabel: () => this.options?.ariaLabel ?? localize('chat.fileChanges.list', "Changed files"),
 					getAriaLabel: diff => {
-						const label = this.labelService.getUriLabel(diff.modifiedURI);
+						const label = getFileLabel(diff.modifiedURI);
 						const lineCounts = getChatFileChangeLineCounts(diff.added, diff.removed);
 						return diff.isDeleted
 							? localize('chat.fileChanges.deletedFile', "{0}, deleted, {1}", label, lineCounts)
@@ -576,7 +579,10 @@ class CollapsibleChangesSummaryListRenderer implements IListRenderer<IEditSessio
 		templateData.elementDisposables.clear();
 		templateData.element = data;
 		const label = templateData.label;
-		label.setFile(data.modifiedURI, { fileKind: FileKind.FILE });
+		label.setFile(data.modifiedURI, {
+			fileKind: FileKind.FILE,
+			title: this.options?.getFileLabel?.(data.modifiedURI)
+		});
 
 		templateData.changesElement?.remove();
 
