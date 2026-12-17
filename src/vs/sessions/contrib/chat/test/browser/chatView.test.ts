@@ -5249,6 +5249,7 @@ suite('Sessions - Chat View', () => {
 		const requests: DeferredPromise<IChatModelReference | undefined>[] = [];
 		const progressDelays: (number | undefined)[] = [];
 		const loadingStates: boolean[] = [];
+		const loadingResources: (URI | undefined)[] = [];
 		const boundModels: (string | undefined)[] = [];
 		const selectionBindings: { resource: URI | undefined; readOnly: boolean }[] = [];
 		const onDidDisposeSession = disposables.add(new Emitter<{ readonly sessionResources: readonly URI[]; readonly reason: 'cleared' | 'disposed' }>());
@@ -5294,7 +5295,10 @@ suite('Sessions - Chat View', () => {
 				getInputState: () => undefined,
 				clear: () => Promise.resolve(),
 				viewModel: undefined,
-				setLoading: (isLoading: boolean) => loadingStates.push(isLoading),
+				setLoading: (isLoading: boolean, resource?: URI) => {
+					loadingStates.push(isLoading);
+					loadingResources.push(resource);
+				},
 				setModel: (model: IChatModel | undefined) => boundModels.push(model?.sessionResource.path),
 			},
 		});
@@ -5311,7 +5315,7 @@ suite('Sessions - Chat View', () => {
 			view._reloadChatForReplacedProvider(['remote-agent']);
 		};
 		const release = (resource: URI) => onDidDisposeSession.fire({ sessionResources: [resource], reason: 'disposed' });
-		return { open, attach, reload, release, dispose: () => viewStore.dispose(), requests, progressDelays, loadingStates, boundModels, selectionBindings };
+		return { open, attach, reload, release, dispose: () => viewStore.dispose(), requests, progressDelays, loadingStates, loadingResources, boundModels, selectionBindings };
 	}
 
 	test('shows loading progress within 100ms of opening a chat', () => {
@@ -5323,15 +5327,16 @@ suite('Sessions - Chat View', () => {
 	test('keeps loading without an intermediate stop when switching chats mid-load', async () => {
 		const first = URI.parse('remote-agent:/first');
 		const second = URI.parse('remote-agent:/second');
-		const { open, attach, requests, progressDelays, loadingStates, boundModels } = createLoadingFeedbackView();
+		const { open, attach, requests, progressDelays, loadingStates, loadingResources, boundModels } = createLoadingFeedbackView();
 		open(first);
 		open(second);
 		await requests[0].complete(undefined);
 		await timeout(0);
 		await attach(1, second);
-		assert.deepStrictEqual({ progressDelays, loadingStates, boundModels }, {
+		assert.deepStrictEqual({ progressDelays, loadingStates, loadingResources, boundModels }, {
 			progressDelays: [100, 100],
 			loadingStates: [true, true, false],
+			loadingResources: [first, second, undefined],
 			boundModels: ['/second'],
 		});
 	});

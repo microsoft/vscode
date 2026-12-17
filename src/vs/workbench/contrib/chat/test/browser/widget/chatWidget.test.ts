@@ -424,6 +424,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			_isLoading: observableValue('isLoading', false),
 			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
@@ -437,6 +438,7 @@ suite('ChatWidget', () => {
 			viewModelDisposables: store.add(new DisposableStore()),
 			logService: new NullLogService(),
 			_onDidChangeViewModel: store.add(new Emitter<IChatWidgetViewModelChangeEvent>()),
+			_gettingStartedTip: { value: undefined },
 			updateSessionStateIndicator: () => { },
 			clearGettingStartedTip: () => { },
 			updateWorkingProgressBorder: () => { },
@@ -500,6 +502,33 @@ suite('ChatWidget', () => {
 		const harness = createRespondentWidget(true);
 		harness.widget.setModel(undefined);
 		assert.deepStrictEqual(harness.listViewModelsOnRefresh, [undefined]);
+	});
+
+	test('shows the incoming agent placeholder while switching chats before the model binds', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		const copilot = URI.parse('agent-host-copilotcli:/next');
+		const cloud = URI.parse('cloud:/other');
+		Object.assign(widget, {
+			chatSessionsService: upcastPartial<IChatSessionsService>({
+				getChatSessionContribution: type => type === copilot.scheme
+					? upcastPartial<ResolvedChatSessionsExtensionPoint>({ name: 'copilot', displayName: 'Copilot' })
+					: upcastPartial<ResolvedChatSessionsExtensionPoint>({ inputPlaceholder: 'Chat with Copilot Cloud' }),
+			}),
+		});
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		const before = editorPlaceholders.at(-1);
+		widget.setModel(undefined);
+		widget.setLoading(true, copilot);
+		const during = editorPlaceholders.at(-1);
+		widget.setLoading(true, copilot, { label: 'Claude', icon: Codicon.claude, modelSessionType: undefined });
+		const peer = editorPlaceholders.at(-1);
+		widget.setLoading(true, cloud);
+		const other = editorPlaceholders.at(-1);
+		widget.setLoading(false);
+
+		assert.deepStrictEqual({ before, during, peer, other, failed: editorPlaceholders.at(-1) }, {
+			before: 'Chat with Copilot', during: 'Chat with Copilot', peer: 'Chat with Claude', other: 'Chat with Copilot Cloud', failed: undefined,
+		});
 	});
 
 	test('presents a chat answered by another agent with that agent, and restores its session type\'s presentation', () => {

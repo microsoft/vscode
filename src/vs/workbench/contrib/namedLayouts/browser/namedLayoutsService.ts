@@ -15,7 +15,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { IViewDescriptorService, IViewLocationCustomizations, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
+import { IViewDescriptorService, IViewLocationCustomizations, IViewStates, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
 import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
 import { parseLayoutSettings } from '../../../services/configuration/common/configurationModels.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
@@ -83,11 +83,20 @@ interface INamedLayoutState {
 	 * view containers and views that the window does not have. The default layout shares those of the profile.
 	 */
 	readonly viewLocations?: IViewLocationCustomizations;
+
+	/**
+	 * The state of the views of the view containers: whether the user hid each view, the order of the views, and whether each view is
+	 * collapsed and its size. While a named layout is active, the window has its own, so that hiding, moving, collapsing or resizing a view
+	 * changes neither the other layouts nor the other windows of the profile, and they are saved with the layout, as its parts are. Saving
+	 * merges the view containers whose views the window changed, so that what another window changed of the others stays, also of view
+	 * containers that the window does not have. The default layout shares the state of the profile and of the workspace.
+	 */
+	readonly viewStates?: IViewStates;
 }
 
 type NamedLayoutStateKey = keyof INamedLayoutState;
 
-const NAMED_LAYOUT_STATE_KEYS: readonly NamedLayoutStateKey[] = ['sideBar', 'panel', 'auxiliaryBar', 'editorGroups', 'sideBarPinnedViewContainers', 'panelPinnedViewContainers', 'auxiliaryBarPinnedViewContainers', 'viewLocations'];
+const NAMED_LAYOUT_STATE_KEYS: readonly NamedLayoutStateKey[] = ['sideBar', 'panel', 'auxiliaryBar', 'editorGroups', 'sideBarPinnedViewContainers', 'panelPinnedViewContainers', 'auxiliaryBarPinnedViewContainers', 'viewLocations', 'viewStates'];
 
 /** The pinned view containers of a layout, with the locations of their bars. */
 const PINNED_VIEW_CONTAINERS = [
@@ -97,7 +106,7 @@ const PINNED_VIEW_CONTAINERS = [
 ] as const;
 
 /**
- * The values of the parts that changed, and the editor groups, pinned view containers and view locations when they changed.
+ * The values of the parts that changed, and the editor groups, pinned view containers, view locations and view states when they changed.
  */
 interface INamedLayoutChanges {
 	readonly sideBar?: Partial<IPartsLayoutState['sideBar']>;
@@ -108,6 +117,7 @@ interface INamedLayoutChanges {
 	readonly panelPinnedViewContainers?: readonly IPinnedViewContainerState[];
 	readonly auxiliaryBarPinnedViewContainers?: readonly IPinnedViewContainerState[];
 	readonly viewLocations?: IViewLocationCustomizations;
+	readonly viewStates?: IViewStates;
 }
 
 export class NamedLayoutsService extends Disposable implements INamedLayoutsService {
@@ -189,6 +199,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.applyChanges(this.readLayoutState(this.activeLayoutId));
 			}
 			this.updateWindowViewLocations();
+			this.updateWindowViewStates();
 			this.updateWindowPinnedViewContainers();
 			this.baseline = this.captureBaseline();
 		});
@@ -255,10 +266,12 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 			this.showFullArrangement();
 
-			// The default layout is the window's own layout, so it keeps what the window shows
+			// The default layout is the window's own layout, so it keeps what the window shows, and a named layout saves what changed in it
 			const state = this.captureState();
 			if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 				this.storeDefaultLayoutState(this.captureDefaultLayoutState());
+			} else {
+				this.saveActiveLayout();
 			}
 			this.storeEditorPlacement();
 
@@ -439,23 +452,32 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * While named layouts are disabled, the window shares the pinned view containers and the view locations of the profile and has no
-	 * layout settings. Once they are enabled again, it has those of the active named layout again, as they are stored.
+	 * While named layouts are disabled, the window shares the pinned view containers, the view locations and the state of the views of the
+	 * profile and has no layout settings. Once they are enabled again, it has those of the active named layout again, as they are stored.
+	 * The state of the views is saved into the active named layout before the window gives up its own, as it is saved with the layout.
 	 */
 	private onDidChangeEnablement(): void {
 		this.applyLayoutSettings();
 		if (!this.baseline || !this.isEnabled() || this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
+			if (this.baseline && !this.isEnabled() && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
+				this.saveChanges(this.baseline, { viewStates: this.viewDescriptorService.getViewStates() });
+			}
 			this.updateWindowViewLocations();
+			this.updateWindowViewStates();
 			this.updateWindowPinnedViewContainers();
 			return;
 		}
 
 		const state = this.readLayoutState(this.activeLayoutId);
+		// View containers that move change the state of their views, such as the sizes of the views, which changes the window's own state
+		// rather than the state of the profile and of the workspace that the window shared, as when it switches layouts
+		this.setWindowViewStates(this.viewDescriptorService.getViewStates());
 		this.setWindowViewLocations(state.viewLocations ?? this.viewDescriptorService.getViewLocationCustomizations());
+		this.setWindowViewStates(state.viewStates ?? this.viewDescriptorService.getViewStates());
 		for (const [key, location] of PINNED_VIEW_CONTAINERS) {
 			this.setWindowPinnedViewContainers(location, state[key] ?? this.paneCompositePartService.getPinnedViewContainers(location));
 		}
-		this.baseline = { ...this.baseline, ...this.captureBarPinnedViewContainers(), viewLocations: this.viewDescriptorService.getViewLocationCustomizations() };
+		this.baseline = { ...this.baseline, ...this.captureBarPinnedViewContainers(), viewLocations: this.viewDescriptorService.getViewLocationCustomizations(), viewStates: this.viewDescriptorService.getViewStates() };
 	}
 
 	/**
@@ -538,6 +560,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			...withChanges(stored, changes, current),
 			...withPinnedViewContainerChanges(stored, registeredBaseline, changes),
 			...(changes.viewLocations ? { viewLocations: mergeViewLocations(stored.viewLocations, baseline.viewLocations, changes.viewLocations, id => this.viewDescriptorService.isGeneratedViewContainer(id)) } : {}),
+			...(changes.viewStates ? { viewStates: mergeViewStates(stored.viewStates, baseline.viewStates, changes.viewStates) } : {}),
 		});
 		const bars = this.captureBarPinnedViewContainers();
 		this.baseline = {
@@ -549,6 +572,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: bars.panelPinnedViewContainers } : {}),
 			...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: bars.auxiliaryBarPinnedViewContainers } : {}),
 			...(changes.viewLocations ? { viewLocations: changes.viewLocations } : {}),
+			...(changes.viewStates ? { viewStates: changes.viewStates } : {}),
 		};
 	}
 
@@ -607,6 +631,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.storeActiveLayoutId();
 		this.applyLayoutSettings();
 		this.updateWindowViewLocations();
+		this.updateWindowViewStates();
 		this.updateWindowPinnedViewContainers();
 		this.baseline = this.captureBaseline();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
@@ -673,6 +698,24 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		}
 	}
 
+	/**
+	 * While a named layout is active, the window has its own state of the views, which is saved with the layout, so that hiding, moving,
+	 * collapsing or resizing a view changes neither the other layouts nor the other windows of the profile. While the default layout is
+	 * active, and while named layouts are disabled, the window shares the state of the profile and of its workspace, as without named layouts.
+	 */
+	private updateWindowViewStates(): void {
+		const own = this.isEnabled() && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID;
+		this.setWindowViewStates(own ? this.viewDescriptorService.getViewStates() : undefined);
+	}
+
+	/**
+	 * Gives the window its own state of the views, which applies, or with `undefined`, makes it share the state of the profile and of its
+	 * workspace again.
+	 */
+	private setWindowViewStates(viewStates: IViewStates | undefined): void {
+		this.viewDescriptorService.setWindowViewStates(viewStates);
+	}
+
 	private captureState(): INamedLayoutState {
 		// Zen mode hides the parts, and a maximized editor group hides the other groups: what they show then is not the layout's
 		const parts = this.layoutService.isZenModeActive() ? undefined : this.layoutService.getPartsLayoutState();
@@ -683,6 +726,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			...(editorPart.hasMaximizedGroup() ? {} : { editorGroups: toFractions(editorPart.getLayout()) }),
 			...this.capturePinnedViewContainers(),
 			viewLocations: this.viewDescriptorService.getViewLocationCustomizations(),
+			viewStates: this.viewDescriptorService.getViewStates(),
 		};
 	}
 
@@ -773,6 +817,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		// into a part of their own, which a part can show
 		this.applyState(getChangedParts({ viewLocations: state.viewLocations }, this.captureState()));
 
+		// The state of the views of the layout, or else the window's as it is before the parts apply, such as when Zen mode ends
+		const viewStates = state.viewStates ?? this.viewDescriptorService.getViewStates();
+
 		const withoutMissingViewContainer = <T extends { readonly viewContainerId?: string }>(part: T): Omit<T, 'viewContainerId'> => {
 			if (!part.viewContainerId || this.viewDescriptorService.getViewContainerById(part.viewContainerId)) {
 				return part;
@@ -788,6 +835,10 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			panelPinnedViewContainers: state.panelPinnedViewContainers,
 			auxiliaryBarPinnedViewContainers: state.auxiliaryBarPinnedViewContainers,
 		}, this.captureState()));
+
+		// The state of the views compares once the parts have their sizes, as the views resize with the parts, which changes the window's
+		// own state also when it has the state of the layout: the sizes that the views had then apply again
+		this.applyState(getChangedParts({ viewStates }, this.captureState()));
 	}
 
 	/**
@@ -809,6 +860,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private async applyLayoutState(layoutId: string, state: INamedLayoutState): Promise<boolean> {
 		this.baseline = undefined;
+		if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
+			// What changes of the state of the views as the layout applies, such as the sizes of the views as the parts resize, changes the
+			// window's own state rather than the state of the profile and of the workspace that the default layout shares
+			this.setWindowViewStates(this.viewDescriptorService.getViewStates());
+		}
 		const editorGroupsApplied = this.applyEditorGroups(state);
 		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
 		if (placement) {
@@ -819,6 +875,10 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			this.setWindowViewLocations(undefined);
 		}
 		this.applyParts(state);
+		if (layoutId === DEFAULT_NAMED_LAYOUT_ID) {
+			// And the state of the views of the profile and of the workspace, once its parts have their sizes
+			this.setWindowViewStates(undefined);
+		}
 		return editorGroupsApplied;
 	}
 
@@ -848,6 +908,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			if (pinnedViewContainers) {
 				this.setWindowPinnedViewContainers(location, pinnedViewContainers);
 			}
+		}
+
+		// The state of the views applies once the parts have their sizes, which the sizes of the views are for
+		if (state.viewStates) {
+			this.setWindowViewStates(state.viewStates);
 		}
 	}
 
@@ -945,7 +1010,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	private storeDefaultLayoutState({ sideBar, panel, auxiliaryBar, editorGroups }: INamedLayoutState): void {
-		// The default layout shares the pinned view containers and the view locations of the profile
+		// The default layout shares the pinned view containers, the view locations and the state of the views of the profile
 		this.storageService.store(DEFAULT_LAYOUT_STORAGE_KEY, JSON.stringify({ sideBar, panel, auxiliaryBar, editorGroups }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 	}
 
@@ -1078,17 +1143,24 @@ export function applyNamedLayoutSettingsAtStartup(configurationService: IWorkben
 
 /**
  * While no named layout is active in a window, as named layouts are disabled or the active one was deleted in another window, the window
- * shares the view locations and the pinned view containers of the profile. A window that still has its own, from a named layout that was
- * active, gives them up as it starts, before the bars read their pinned view containers as the workbench renders, so that the window
- * does not show them until the named layouts service is created. The view locations go first, so that a view container that moves back
- * to where the profile has it moves while the bars still have the window's own pinned view containers.
+ * shares the view locations, the state of the views and the pinned view containers of the profile. A window that still has its own, from
+ * a named layout that was active, gives them up as it starts, before the bars read their pinned view containers as the workbench renders,
+ * so that the window does not show them until the named layouts service is created. The view locations go first, so that a view container
+ * that moves back to where the profile has it moves while the bars still have the window's own pinned view containers.
+ *
+ * While a named layout is active, the window has its own state of the views from the start, which is a copy of the state that it shares
+ * when it has none, as it closed while named layouts were disabled, so that what changes as the workbench restores, such as the sizes of
+ * the views as the parts get their sizes, and as the layout applies once the window restored, does not change the shared state that the
+ * default layout keeps.
  */
-export function shareProfileViewsUnlessNamedLayoutActive(storageService: IStorageService, configurationService: IConfigurationService, viewDescriptorService: IViewDescriptorService, paneCompositePartService: IPaneCompositePartService): void {
+export function initializeWindowViews(storageService: IStorageService, configurationService: IConfigurationService, viewDescriptorService: IViewDescriptorService, paneCompositePartService: IPaneCompositePartService): void {
 	if (getActiveNamedLayoutId(storageService, configurationService)) {
+		viewDescriptorService.setWindowViewStates(viewDescriptorService.getViewStates());
 		return;
 	}
 
 	viewDescriptorService.setWindowViewLocationCustomizations(undefined);
+	viewDescriptorService.setWindowViewStates(undefined);
 	for (const [, location] of PINNED_VIEW_CONTAINERS) {
 		paneCompositePartService.setWindowPinnedViewContainers(location, undefined);
 	}
@@ -1165,6 +1237,7 @@ function getChanges(state: INamedLayoutState, other: INamedLayoutState): INamedL
 		...(differs(state.panelPinnedViewContainers, other.panelPinnedViewContainers) ? { panelPinnedViewContainers: state.panelPinnedViewContainers } : {}),
 		...(differs(state.auxiliaryBarPinnedViewContainers, other.auxiliaryBarPinnedViewContainers) ? { auxiliaryBarPinnedViewContainers: state.auxiliaryBarPinnedViewContainers } : {}),
 		...(differs(state.viewLocations, other.viewLocations) ? { viewLocations: state.viewLocations } : {}),
+		...(differs(state.viewStates, other.viewStates) ? { viewStates: state.viewStates } : {}),
 	};
 }
 
@@ -1184,6 +1257,7 @@ function getChangedParts(state: INamedLayoutState, other: INamedLayoutState): IN
 		...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: changes.panelPinnedViewContainers } : {}),
 		...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: changes.auxiliaryBarPinnedViewContainers } : {}),
 		...(changes.viewLocations ? { viewLocations: changes.viewLocations } : {}),
+		...(changes.viewStates ? { viewStates: changes.viewStates } : {}),
 	};
 }
 
@@ -1297,6 +1371,25 @@ function mergeViewLocations(stored: IViewLocationCustomizations | undefined, bas
 }
 
 /**
+ * Returns the stored state of the views with the view containers whose views a window changed since its baseline, so that what another
+ * window changed of the views of the others stays, also of view containers that the window does not have. The views of a view container
+ * stay together, as their order is one of the whole view container.
+ */
+function mergeViewStates(stored: IViewStates | undefined, baseline: IViewStates | undefined, current: IViewStates): IViewStates {
+	if (!stored || !baseline) {
+		return current;
+	}
+
+	const result: Record<string, IViewStates[string]> = { ...stored };
+	for (const [viewContainerId, viewStates] of Object.entries(current)) {
+		if (!equals(viewStates, Object.hasOwn(baseline, viewContainerId) ? baseline[viewContainerId] : undefined)) {
+			result[viewContainerId] = viewStates;
+		}
+	}
+	return result;
+}
+
+/**
  * Returns pinned view containers in which the given view containers, which a bar added, are as the bar adds them, pinned, at the index
  * where the bar has them, so that the user unpinning one is a change. The other view containers stay as they are.
  */
@@ -1356,6 +1449,7 @@ function toNamedLayoutState(read: (key: NamedLayoutStateKey) => unknown): INamed
 	const panelPinnedViewContainers = read('panelPinnedViewContainers');
 	const auxiliaryBarPinnedViewContainers = read('auxiliaryBarPinnedViewContainers');
 	const viewLocations = read('viewLocations');
+	const viewStates = read('viewStates');
 
 	return {
 		...(isSideBarState(sideBar) ? { sideBar } : {}),
@@ -1366,6 +1460,7 @@ function toNamedLayoutState(read: (key: NamedLayoutStateKey) => unknown): INamed
 		...(isPinnedViewContainers(panelPinnedViewContainers) ? { panelPinnedViewContainers } : {}),
 		...(isPinnedViewContainers(auxiliaryBarPinnedViewContainers) ? { auxiliaryBarPinnedViewContainers } : {}),
 		...(isViewLocations(viewLocations) ? { viewLocations } : {}),
+		...(isViewStates(viewStates) ? { viewStates } : {}),
 	};
 }
 
@@ -1377,6 +1472,14 @@ function isViewLocations(value: unknown): value is IViewLocationCustomizations {
 	return isRecord(value)
 		&& isRecord(value.viewContainerLocations) && Object.values(value.viewContainerLocations).every(location => location === ViewContainerLocation.Sidebar || location === ViewContainerLocation.Panel || location === ViewContainerLocation.AuxiliaryBar)
 		&& isRecord(value.viewLocations) && Object.values(value.viewLocations).every(viewContainerId => typeof viewContainerId === 'string');
+}
+
+/** Whether a value is the state of the views of view containers, with the values that a view container stores for each of its views. */
+function isViewStates(value: unknown): value is IViewStates {
+	const isOrder = (order: unknown) => order === undefined || typeof order === 'number';
+	return isRecord(value) && Object.values(value).every(viewStates => isRecord(viewStates)
+		&& Array.isArray(viewStates.global) && viewStates.global.every(state => isRecord(state) && typeof state.id === 'string' && typeof state.isHidden === 'boolean' && isOrder(state.order))
+		&& isRecord(viewStates.workspace) && Object.values(viewStates.workspace).every(state => isRecord(state) && typeof state.collapsed === 'boolean' && typeof state.isHidden === 'boolean' && (state.size === undefined || isSize(state.size)) && isOrder(state.order)));
 }
 
 /** Whether a value is a size that can apply. Stored JSON can have sizes such as `1e999`, which parse as infinite. */
