@@ -6,6 +6,9 @@
 import 'mocha';
 import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors } from '../git';
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
 import { splitInChunks } from '../util';
 
@@ -795,6 +798,65 @@ suite('git', () => {
 				[...splitInChunks(['0', '01', '012', '0', '01', '012', '0', '01', '012'], 9)],
 				[['0', '01', '012', '0', '01'], ['012', '0', '01', '012']]
 			);
+		});
+	});
+
+	suite('Repository.revert', () => {
+		let git: Git;
+		let logger: LogOutputChannel;
+		let directory: string;
+		const originalGitConfigCount = process.env.GIT_CONFIG_COUNT;
+
+		suiteSetup(async () => {
+			process.env.GIT_CONFIG_COUNT = '0';
+			logger = window.createOutputChannel('git revert test', { log: true });
+			const foundGit = await findGit(['git'], () => true, logger);
+			git = new Git({ gitPath: foundGit.path, userAgent: 'git-revert-test', version: foundGit.version });
+		});
+
+		suiteTeardown(() => {
+			if (originalGitConfigCount === undefined) {
+				delete process.env.GIT_CONFIG_COUNT;
+			} else {
+				process.env.GIT_CONFIG_COUNT = originalGitConfigCount;
+			}
+			logger?.dispose();
+		});
+
+		setup(async () => {
+			directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-revert-'));
+		});
+
+		teardown(async () => {
+			if (directory) {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('unstages a file modified after staging in a repository with no commits', async () => {
+			const root = path.join(directory, 'repository');
+			await fs.promises.mkdir(root);
+			await git.init(root);
+			await git.exec(root, ['config', 'core.autocrlf', 'false']);
+
+			const dotGit = await git.getRepositoryDotGit(root);
+			const repository = git.open(root, undefined, dotGit, logger);
+
+			const filePath = path.join(root, 'file.txt');
+			await fs.promises.writeFile(filePath, 'staged\n', 'utf8');
+			await repository.add([filePath]);
+
+			await fs.promises.writeFile(filePath, 'modified\n', 'utf8');
+			const statusBeforeRevert = await repository.getStatus();
+			assert.deepStrictEqual(statusBeforeRevert.status, [{ x: 'A', y: 'M', path: 'file.txt', rename: undefined }]);
+
+			await repository.revert('HEAD', [filePath]);
+
+			const statusAfterRevert = await repository.getStatus();
+			const content = await fs.promises.readFile(filePath, 'utf8');
+
+			assert.deepStrictEqual(statusAfterRevert.status, [{ x: '?', y: '?', path: 'file.txt', rename: undefined }]);
+			assert.strictEqual(content, 'modified\n');
 		});
 	});
 });
