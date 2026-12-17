@@ -46,7 +46,6 @@ enum NewPageLocation {
 export class BrowserView extends Disposable {
 	private readonly _view: WebContentsView;
 	private readonly _dialogProbeToken = randomUUID();
-	private readonly _faviconRequestCache = new Map<string, Promise<string>>();
 	presentation = BrowserViewPresentation.Listed;
 
 	private _lastScreenshot: VSBuffer | undefined = undefined;
@@ -179,7 +178,8 @@ export class BrowserView extends Disposable {
 			// Passing an `undefined` webContents triggers an error in Electron.
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
-		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
+		this._favicon = this._register(new BrowserViewFavicon(this));
+		this._register(this._favicon.onDidChange(favicon => this._onDidChangeFavicon.fire({ favicon })));
 		this._updateBackgroundThrottling();
 		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
 		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
@@ -343,44 +343,8 @@ export class BrowserView extends Disposable {
 
 		// Favicon events
 		webContents.on('page-favicon-updated', async (_event, favicons) => {
-			// try each url in order until one works
-			for (const url of favicons) {
-				if (!this._faviconRequestCache.has(url)) {
-					this._faviconRequestCache.set(url, (async () => {
-						if (url.startsWith('data:image/')) {
-							return url;
-						}
-						const response = await webContents.session.fetch(url, {
-							cache: 'force-cache'
-						});
-						if (!response.ok) {
-							throw new Error(`Failed to fetch favicon: ${response.status} ${response.statusText}`);
-						}
-						const type = await response.headers.get('content-type');
-						if (!type?.startsWith('image/')) {
-							throw new Error(`Favicon is not an image: ${type}`);
-						}
-						const buffer = await response.arrayBuffer();
-
-						return `data:${type};base64,${Buffer.from(buffer).toString('base64')}`;
-					})());
-				}
-
-				try {
-					const favicon = await this._faviconRequestCache.get(url)!;
-					if (this._favicon.update(favicon)) {
-						this._currentHistoryHandle?.update({ favicon });
-					}
-					// On success, stop searching
-					return;
-				} catch (e) {
-					// On failure, just try the next one
-				}
-			}
-
-			// If we searched all favicons and none worked, clear the favicon
-			if (this._favicon.value && this._favicon.update(undefined)) {
-				this._currentHistoryHandle?.update({ favicon: null });
+			if (await this._favicon.load(favicons)) {
+				this._currentHistoryHandle?.update({ favicon: this._favicon.value ?? null });
 			}
 		});
 		webContents.on('will-navigate', (event) => {
@@ -401,8 +365,8 @@ export class BrowserView extends Disposable {
 			this._currentHistoryHandle?.update({ title });
 		});
 
-		const fireNavigationEvent = (url: string) => {
-			this._favicon.didNavigate(url);
+		const fireNavigationEvent = async (url: string, isSameDocument = false) => {
+			const faviconLoad = this._favicon.didNavigate(url, isSameDocument);
 			this._onDidNavigate.fire({
 				url,
 				title: webContents.getTitle(),
@@ -411,6 +375,9 @@ export class BrowserView extends Disposable {
 				certificateError: this.session.trust.getCertificateError(url)
 			});
 			this._recordNavigation(url);
+			if (await faviconLoad) {
+				this._currentHistoryHandle?.update({ favicon: this._favicon.value ?? null });
+			}
 		};
 
 		const fireLoadingEvent = (loading: boolean) => {
@@ -514,7 +481,7 @@ export class BrowserView extends Disposable {
 			// Ignore subframe (iframe) navigations: they must not rewrite the
 			// main frame's URL bar or its history entry.
 			if (isMainFrame) {
-				fireNavigationEvent(url);
+				fireNavigationEvent(url, true);
 			}
 		});
 
