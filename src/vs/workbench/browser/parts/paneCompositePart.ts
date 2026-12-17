@@ -263,7 +263,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	protected override hideActiveComposite(): Composite | undefined {
 		const composite = super.hideActiveComposite();
 		this.layoutCompositeBar();
-		this.layoutEmptyMessage(true);
+		this.layoutEmptyMessage();
 		return composite;
 	}
 
