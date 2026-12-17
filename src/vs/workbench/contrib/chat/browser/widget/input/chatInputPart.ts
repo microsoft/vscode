@@ -4002,7 +4002,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.chatInputOverlay = dom.$('.chat-input-overlay');
 		this.chatCustomizationMigrationNoticeContainer = elements.chatCustomizationMigrationNoticeContainer;
 		container.append(this.container);
-		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container);
+		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container, {
+			container: elements.inputContainer,
+			editor: elements.editorContainer,
+			focus: () => this.focus(),
+		});
 		this.container.append(this.chatInputOverlay);
 		this.container.classList.toggle('compact', this.options.renderStyle === 'compact');
 
