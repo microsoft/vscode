@@ -326,7 +326,7 @@ export class LinkDetector implements ILinkDetector {
 	 */
 	private async resolveFile(uri: URI): Promise<URI | undefined> {
 		const remoteAuthority = this.environmentService.remoteAuthority;
-		const candidates = remoteAuthority ? [uri.with({ scheme: Schemas.vscodeRemote, authority: remoteAuthority }), uri] : [uri];
+		const candidates = remoteAuthority && !uri.authority ? [uri.with({ scheme: Schemas.vscodeRemote, authority: remoteAuthority }), uri] : [uri];
 		for (const candidate of candidates) {
 			// If the uri can not be resolved we should not spam the console with error, remain quiet #86587
 			const stat = await this.fileService.stat(candidate).catch(() => undefined);

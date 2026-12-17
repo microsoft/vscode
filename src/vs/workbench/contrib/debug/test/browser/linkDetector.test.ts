@@ -448,4 +448,17 @@ suite('Debug - Link Detector - remote', () => {
 			onlyLocalExists: [localFile.toString(), localFile.toString()],
 		});
 	});
+
+	test('preserves explicit file authorities', async () => {
+		if (!isWindows) {
+			return;
+		}
+
+		const uncFile = URI.parse('file://fileserver/share/foo.js');
+		const remoteUncFile = uncFile.with({ scheme: Schemas.vscodeRemote, authority: 'test+test' });
+		assert.deepStrictEqual(
+			await openLinks([uncFile.toString()], [remoteUncFile, uncFile]),
+			[uncFile.toString()]
+		);
+	});
 });
