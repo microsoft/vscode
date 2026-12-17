@@ -35,7 +35,7 @@ export interface IExplorerService {
 	findClosest(resource: URI): ExplorerItem | null;
 	findClosestRoot(resource: URI): ExplorerItem | null;
 	refresh(): Promise<void>;
-	setToCopy(stats: ExplorerItem[], cut: boolean): Promise<void>;
+	setToCopy(stats: readonly { readonly resource: URI }[], cut: boolean): Promise<void>;
 	isCut(stat: ExplorerItem): boolean;
 
 	/**
@@ -66,7 +66,7 @@ export interface IExplorerView {
 	refresh(recursive: boolean, item?: ExplorerItem, cancelEditing?: boolean): Promise<void>;
 	selectResource(resource: URI | undefined, reveal?: boolean | string, retry?: number): Promise<void>;
 	setTreeInput(): Promise<void>;
-	itemsCopied(tats: ExplorerItem[], cut: boolean, previousCut: ExplorerItem[] | undefined): void;
+	itemsCopied(stats: readonly { readonly resource: URI }[], cut: boolean, previousCut: readonly { readonly resource: URI }[] | undefined): void;
 	setEditable(stat: ExplorerItem, isEditing: boolean): Promise<void>;
 	isItemVisible(item: ExplorerItem): boolean;
 	isItemCollapsed(item: ExplorerItem): boolean;

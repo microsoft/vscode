@@ -54,7 +54,7 @@ export class ExplorerService implements IExplorerService {
 	private isReplacingEditable = false;
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
-	private cutItems: ExplorerItem[] | undefined;
+	private cutItems: readonly { readonly resource: URI }[] | undefined;
 	private view: IExplorerView | undefined;
 	private decorationsProviderRegistered = false;
 	private model: ExplorerModel;
@@ -379,7 +379,7 @@ export class ExplorerService implements IExplorerService {
 		}
 	}
 
-	async setToCopy(items: ExplorerItem[], cut: boolean): Promise<void> {
+	async setToCopy(items: readonly { readonly resource: URI }[], cut: boolean): Promise<void> {
 		const previouslyCutItems = this.cutItems;
 		this.cutItems = cut ? items : undefined;
 		await this.clipboardService.writeResources(items.map(s => s.resource));

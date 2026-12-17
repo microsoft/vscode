@@ -13,6 +13,7 @@ import { Action } from '../../../../base/common/actions.js';
 import { dispose, IDisposable } from '../../../../base/common/lifecycle.js';
 import { VIEWLET_ID, IFilesConfiguration, UndoConfirmLevel } from '../common/files.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../common/editor.js';
 import { IQuickInputService, ItemActivation } from '../../../../platform/quickinput/common/quickInput.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -77,6 +78,75 @@ export const UPLOAD_LABEL = nls.localize('upload', "Upload...");
 const CONFIRM_DELETE_SETTING_KEY = 'explorer.confirmDelete';
 const MAX_UNDO_FILE_SIZE = 5000000; // 5mb
 
+interface IFileOperationElement {
+	readonly resource: URI;
+	readonly name: string;
+	readonly isDirectory: boolean;
+	readonly isSymbolicLink: boolean;
+	readonly isUnknown: boolean;
+}
+
+/**
+ * Extracts the explicitly targeted resources from command arguments. Context menus pass the
+ * clicked resource as first argument and the selected resources (or action context) as second.
+ * Returns undefined for invocations that rely on the current Explorer selection.
+ */
+function getCommandResources(resourceArg: unknown, selectionArg: unknown): URI[] | undefined {
+	if (Array.isArray(selectionArg) && selectionArg.length > 0 && selectionArg.every(URI.isUri)) {
+		return selectionArg;
+	}
+	if (URI.isUri(resourceArg)) {
+		return [resourceArg];
+	}
+	if (Array.isArray(resourceArg) && resourceArg.length > 0 && resourceArg.every(URI.isUri)) {
+		return resourceArg;
+	}
+	return undefined;
+}
+
+/**
+ * Returns explicitly targeted resources unless the Explorer view currently owns focus, in which
+ * case the regular Explorer selection (including nested file children) must be respected.
+ */
+function getExplicitCommandResources(explorerService: IExplorerService, resourceArg: unknown, selectionArg: unknown): URI[] | undefined {
+	const resources = getCommandResources(resourceArg, selectionArg);
+	if (!resources || explorerService.hasViewFocus()) {
+		return undefined;
+	}
+	return resources;
+}
+
+/**
+ * Workspace root folders are managed through workspace actions, never through delete/cut.
+ */
+function excludeWorkspaceRoots(accessor: ServicesAccessor, resources: readonly URI[]): URI[] {
+	const workspaceService = accessor.get(IWorkspaceContextService);
+	const uriIdentityService = accessor.get(IUriIdentityService);
+	const folders = workspaceService.getWorkspace().folders;
+	return resources.filter(resource => !folders.some(folder => uriIdentityService.extUri.isEqual(folder.uri, resource)));
+}
+
+async function resolveFileOperationElements(fileService: IFileService, resources: readonly URI[]): Promise<IFileOperationElement[]> {
+	return coalesce(await Promise.all(resources.map(async resource => {
+		try {
+			const stat = await fileService.stat(resource);
+			return {
+				resource: stat.resource,
+				name: stat.name,
+				isDirectory: stat.isDirectory,
+				isSymbolicLink: stat.isSymbolicLink,
+				isUnknown: !stat.isFile && !stat.isDirectory
+			};
+		} catch {
+			return undefined;
+		}
+	})));
+}
+
+function isFileList(value: unknown): value is FileList {
+	return !!value && typeof value === 'object' && typeof (value as FileList).length === 'number' && typeof (value as FileList).item === 'function';
+}
+
 async function refreshIfSeparator(value: string, explorerService: IExplorerService): Promise<void> {
 	if (value && ((value.indexOf('/') >= 0) || (value.indexOf('\\') >= 0))) {
 		// New input contains separator, multiple resources will get created workaround for #68204
@@ -84,7 +154,7 @@ async function refreshIfSeparator(value: string, explorerService: IExplorerServi
 	}
 }
 
-async function deleteFiles(explorerService: IExplorerService, workingCopyFileService: IWorkingCopyFileService, dialogService: IDialogService, configurationService: IConfigurationService, filesConfigurationService: IFilesConfigurationService, elements: ExplorerItem[], useTrash: boolean, skipConfirm = false, ignoreIfNotExists = false): Promise<void> {
+async function deleteFiles(explorerService: IExplorerService, workingCopyFileService: IWorkingCopyFileService, dialogService: IDialogService, configurationService: IConfigurationService, filesConfigurationService: IFilesConfigurationService, elements: IFileOperationElement[], useTrash: boolean, skipConfirm = false, ignoreIfNotExists = false): Promise<void> {
 	let primaryButton: string;
 	if (useTrash) {
 		primaryButton = isWindows ? nls.localize('deleteButtonLabelRecycleBin', "&&Move to Recycle Bin") : nls.localize({ key: 'deleteButtonLabelTrash', comment: ['&& denotes a mnemonic'] }, "&&Move to Trash");
@@ -252,7 +322,7 @@ async function deleteFiles(explorerService: IExplorerService, workingCopyFileSer
 	}
 }
 
-function getMoveToTrashMessage(distinctElements: ExplorerItem[]): { message: string; detail: string } {
+function getMoveToTrashMessage(distinctElements: readonly IFileOperationElement[]): { message: string; detail: string } {
 	if (containsBothDirectoryAndFile(distinctElements)) {
 		return {
 			message: nls.localize('confirmMoveTrashMessageFilesAndDirectories', "Are you sure you want to delete the following {0} files/directories and their contents?", distinctElements.length),
@@ -281,7 +351,7 @@ function getMoveToTrashMessage(distinctElements: ExplorerItem[]): { message: str
 	return { message: nls.localize('confirmMoveTrashMessageFile', "Are you sure you want to delete '{0}'?", distinctElements[0].name), detail: '' };
 }
 
-function getDeleteMessage(distinctElements: ExplorerItem[]): { message: string; detail: string } {
+function getDeleteMessage(distinctElements: readonly IFileOperationElement[]): { message: string; detail: string } {
 	if (containsBothDirectoryAndFile(distinctElements)) {
 		return {
 			message: nls.localize('confirmDeleteMessageFilesAndDirectories', "Are you sure you want to permanently delete the following {0} files/directories and their contents?", distinctElements.length),
@@ -310,7 +380,7 @@ function getDeleteMessage(distinctElements: ExplorerItem[]): { message: string; 
 	return { message: nls.localize('confirmDeleteMessageFile', "Are you sure you want to permanently delete '{0}'?", distinctElements[0].name), detail: '' };
 }
 
-function containsBothDirectoryAndFile(distinctElements: ExplorerItem[]): boolean {
+function containsBothDirectoryAndFile(distinctElements: readonly IFileOperationElement[]): boolean {
 	const directory = distinctElements.find(element => element.isDirectory);
 	const file = distinctElements.find(element => !element.isDirectory);
 
@@ -319,16 +389,15 @@ function containsBothDirectoryAndFile(distinctElements: ExplorerItem[]): boolean
 
 
 export async function findValidPasteFileTarget(
-	explorerService: IExplorerService,
 	fileService: IFileService,
 	dialogService: IDialogService,
-	targetFolder: ExplorerItem,
+	targetFolder: URI,
 	fileToPaste: { resource: URI | string; isDirectory?: boolean; allowOverwrite: boolean },
 	incrementalNaming: 'simple' | 'smart' | 'disabled'
 ): Promise<URI | undefined> {
 
 	let name = typeof fileToPaste.resource === 'string' ? fileToPaste.resource : resources.basenameOrAuthority(fileToPaste.resource);
-	let candidate = resources.joinPath(targetFolder.resource, name);
+	let candidate = resources.joinPath(targetFolder, name);
 
 	// In the disabled case we must ask if it's ok to overwrite the file if it exists
 	if (incrementalNaming === 'disabled') {
@@ -339,14 +408,14 @@ export async function findValidPasteFileTarget(
 	}
 
 	while (true && !fileToPaste.allowOverwrite) {
-		if (!explorerService.findClosest(candidate)) {
+		if (!(await fileService.exists(candidate))) {
 			break;
 		}
 
 		if (incrementalNaming !== 'disabled') {
 			name = incrementFileName(name, !!fileToPaste.isDirectory, incrementalNaming);
 		}
-		candidate = resources.joinPath(targetFolder.resource, name);
+		candidate = resources.joinPath(targetFolder, name);
 	}
 
 	return candidate;
@@ -898,7 +967,7 @@ function onErrorWithRetry(notificationService: INotificationService, error: unkn
 	);
 }
 
-async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boolean): Promise<void> {
+async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boolean, resourceArg?: unknown, selectionArg?: unknown): Promise<void> {
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
 	const configService = accessor.get(IConfigurationService);
@@ -909,6 +978,8 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 	const remoteAgentService = accessor.get(IRemoteAgentService);
 	const commandService = accessor.get(ICommandService);
 	const pathService = accessor.get(IPathService);
+	const uriIdentityService = accessor.get(IUriIdentityService);
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
 
 	const explorerViewId = explorerService.getViewId();
 	const wasHidden = !viewsService.isViewVisible(explorerViewId);
@@ -927,14 +998,40 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 		return commandService.executeCommand(NEW_UNTITLED_FILE_COMMAND_ID);
 	}
 
+	let targetFolder: ExplorerItem | undefined;
+	if (targetResources?.length) {
+		const targetResource = targetResources[0];
+		const root = explorerService.findClosestRoot(targetResource);
+		if (!root) {
+			return;
+		}
+		if (uriIdentityService.extUri.isEqual(root.resource, targetResource)) {
+			targetFolder = root;
+		} else {
+			await explorerService.select(targetResource, 'force');
+			const resolved = explorerService.findClosest(targetResource);
+			if (!resolved) {
+				return;
+			}
+			targetFolder = resolved.isDirectory ? resolved : resolved.parent;
+			if (!targetFolder) {
+				return;
+			}
+		}
+	}
+
 	// A placeholder is never part of the context. While a new item is named, create the next one next to it.
-	const editing = explorerService.getEditable()?.stat;
-	const stat = editing instanceof NewExplorerItem ? editing.parent : explorerService.getContext(false).at(0);
 	let folder: ExplorerItem;
-	if (stat) {
-		folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
+	if (targetFolder) {
+		folder = targetFolder;
 	} else {
-		folder = explorerService.roots[0];
+		const editing = explorerService.getEditable()?.stat;
+		const stat = editing instanceof NewExplorerItem ? editing.parent : explorerService.getContext(false).at(0);
+		if (stat) {
+			folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
+		} else {
+			folder = explorerService.roots[0];
+		}
 	}
 
 	if (folder.isReadonly) {
@@ -986,28 +1083,52 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 
 CommandsRegistry.registerCommand({
 	id: NEW_FILE_COMMAND_ID,
-	handler: async (accessor) => {
-		await openExplorerAndCreate(accessor, false);
+	handler: async (accessor, resourceArg?: unknown, selectionArg?: unknown) => {
+		await openExplorerAndCreate(accessor, false, resourceArg, selectionArg);
 	}
 });
 
 CommandsRegistry.registerCommand({
 	id: NEW_FOLDER_COMMAND_ID,
-	handler: async (accessor) => {
-		await openExplorerAndCreate(accessor, true);
+	handler: async (accessor, resourceArg?: unknown, selectionArg?: unknown) => {
+		await openExplorerAndCreate(accessor, true, resourceArg, selectionArg);
 	}
 });
 
-export const renameHandler = async (accessor: ServicesAccessor) => {
+export const renameHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
 	const notificationService = accessor.get(INotificationService);
 	const remoteAgentService = accessor.get(IRemoteAgentService);
 	const pathService = accessor.get(IPathService);
 	const configurationService = accessor.get(IConfigurationService);
 
-	const stats = explorerService.getContext(false);
-	const stat = stats.length > 0 ? stats[0] : undefined;
-	if (!stat) {
+	let stat: ExplorerItem | undefined;
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	if (targetResources?.length) {
+		const targetResource = targetResources[0];
+		const viewsService = accessor.get(IViewsService);
+		const uriIdentityService = accessor.get(IUriIdentityService);
+		const explorerViewId = explorerService.getViewId();
+		const wasHidden = !viewsService.isViewVisible(explorerViewId);
+		const view = await viewsService.openView(explorerViewId, true);
+		if (!view) {
+			return;
+		}
+		if (wasHidden) {
+			// Give explorer some time to resolve itself #111218
+			await timeout(500);
+		}
+		await explorerService.select(targetResource, 'force');
+		const candidate = explorerService.findClosest(targetResource);
+		if (!candidate || !uriIdentityService.extUri.isEqual(candidate.resource, targetResource)) {
+			return;
+		}
+		stat = candidate;
+	} else {
+		const stats = explorerService.getContext(false);
+		stat = stats.length > 0 ? stats[0] : undefined;
+	}
+	if (!stat || stat.isRoot || !stat.parent) {
 		return;
 	}
 
@@ -1037,26 +1158,53 @@ export const renameHandler = async (accessor: ServicesAccessor) => {
 	});
 };
 
-export const moveFileToTrashHandler = async (accessor: ServicesAccessor) => {
+async function getFileOperationElements(accessor: ServicesAccessor, resourceArg: unknown, selectionArg: unknown): Promise<IFileOperationElement[]> {
 	const explorerService = accessor.get(IExplorerService);
-	const stats = explorerService.getContext(true).filter(s => !s.isRoot);
-	if (stats.length) {
-		await deleteFiles(accessor.get(IExplorerService), accessor.get(IWorkingCopyFileService), accessor.get(IDialogService), accessor.get(IConfigurationService), accessor.get(IFilesConfigurationService), stats, true);
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	if (targetResources) {
+		return resolveFileOperationElements(accessor.get(IFileService), excludeWorkspaceRoots(accessor, targetResources));
+	}
+
+	return explorerService.getContext(true).filter(s => !s.isRoot);
+}
+
+export const moveFileToTrashHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
+	const explorerService = accessor.get(IExplorerService);
+	const workingCopyFileService = accessor.get(IWorkingCopyFileService);
+	const dialogService = accessor.get(IDialogService);
+	const configurationService = accessor.get(IConfigurationService);
+	const filesConfigurationService = accessor.get(IFilesConfigurationService);
+	const elements = await getFileOperationElements(accessor, resourceArg, selectionArg);
+	if (elements.length) {
+		await deleteFiles(explorerService, workingCopyFileService, dialogService, configurationService, filesConfigurationService, elements, true);
 	}
 };
 
-export const deleteFileHandler = async (accessor: ServicesAccessor) => {
+export const deleteFileHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
-	const stats = explorerService.getContext(true).filter(s => !s.isRoot);
-
-	if (stats.length) {
-		await deleteFiles(accessor.get(IExplorerService), accessor.get(IWorkingCopyFileService), accessor.get(IDialogService), accessor.get(IConfigurationService), accessor.get(IFilesConfigurationService), stats, false);
+	const workingCopyFileService = accessor.get(IWorkingCopyFileService);
+	const dialogService = accessor.get(IDialogService);
+	const configurationService = accessor.get(IConfigurationService);
+	const filesConfigurationService = accessor.get(IFilesConfigurationService);
+	const elements = await getFileOperationElements(accessor, resourceArg, selectionArg);
+	if (elements.length) {
+		await deleteFiles(explorerService, workingCopyFileService, dialogService, configurationService, filesConfigurationService, elements, false);
 	}
 };
 
 let pasteShouldMove = false;
-export const copyFileHandler = async (accessor: ServicesAccessor) => {
+export const copyFileHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	if (targetResources) {
+		const resources = excludeWorkspaceRoots(accessor, targetResources);
+		if (resources.length > 0) {
+			await explorerService.setToCopy(resources.map(resource => ({ resource })), false);
+			pasteShouldMove = false;
+		}
+		return;
+	}
+
 	const stats = explorerService.getContext(true);
 	if (stats.length > 0) {
 		await explorerService.setToCopy(stats, false);
@@ -1064,8 +1212,18 @@ export const copyFileHandler = async (accessor: ServicesAccessor) => {
 	}
 };
 
-export const cutFileHandler = async (accessor: ServicesAccessor) => {
+export const cutFileHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	if (targetResources) {
+		const resources = excludeWorkspaceRoots(accessor, targetResources);
+		if (resources.length > 0) {
+			await explorerService.setToCopy(resources.map(resource => ({ resource })), true);
+			pasteShouldMove = true;
+		}
+		return;
+	}
+
 	const stats = explorerService.getContext(true);
 	if (stats.length > 0) {
 		await explorerService.setToCopy(stats, true);
@@ -1073,18 +1231,34 @@ export const cutFileHandler = async (accessor: ServicesAccessor) => {
 	}
 };
 
-const downloadFileHandler = async (accessor: ServicesAccessor) => {
+const downloadFileHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
+	const fileService = accessor.get(IFileService);
 	const notificationService = accessor.get(INotificationService);
 	const instantiationService = accessor.get(IInstantiationService);
 
-	const context = explorerService.getContext(true);
-	const explorerItems = context.length ? context : explorerService.roots;
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	let explorerItems: readonly { resource: URI; name: string; isDirectory: boolean }[];
+	if (targetResources) {
+		explorerItems = coalesce(await Promise.all(targetResources.map(async resource => {
+			try {
+				const stat = await fileService.stat(resource);
+				return { resource: stat.resource, name: stat.name, isDirectory: stat.isDirectory };
+			} catch {
+				return undefined;
+			}
+		})));
+	} else {
+		const context = explorerService.getContext(true);
+		explorerItems = context.length ? context : explorerService.roots;
+	}
 
 	const downloadHandler = instantiationService.createInstance(FileDownload);
 
 	try {
-		await downloadHandler.download(explorerItems);
+		if (explorerItems.length) {
+			await downloadHandler.download(explorerItems);
+		}
 	} catch (error) {
 		notificationService.error(error);
 
@@ -1097,13 +1271,40 @@ CommandsRegistry.registerCommand({
 	handler: downloadFileHandler
 });
 
-const uploadFileHandler = async (accessor: ServicesAccessor) => {
+const uploadFileHandler = async (accessor: ServicesAccessor, resourceArg?: unknown, selectionArg?: unknown) => {
 	const explorerService = accessor.get(IExplorerService);
+	const fileService = accessor.get(IFileService);
+	const configurationService = accessor.get(IConfigurationService);
+	const filesConfigurationService = accessor.get(IFilesConfigurationService);
+	const uriIdentityService = accessor.get(IUriIdentityService);
 	const notificationService = accessor.get(INotificationService);
 	const instantiationService = accessor.get(IInstantiationService);
 
-	const context = explorerService.getContext(false);
-	const element = context.length ? context[0] : explorerService.roots[0];
+	const targetResources = getExplicitCommandResources(explorerService, resourceArg, selectionArg);
+	let element: ExplorerItem | undefined;
+	if (targetResources?.length) {
+		const targetResource = targetResources[0];
+		const existing = explorerService.findClosest(targetResource);
+		if (existing && uriIdentityService.extUri.isEqual(existing.resource, targetResource) && existing.isDirectory) {
+			element = existing;
+		} else {
+			try {
+				const stat = await fileService.resolve(targetResource);
+				if (!stat.isDirectory) {
+					return;
+				}
+				element = ExplorerItem.create(fileService, configurationService, filesConfigurationService, stat, undefined);
+			} catch {
+				return;
+			}
+		}
+	} else {
+		const context = explorerService.getContext(false);
+		element = context.length ? context[0] : explorerService.roots[0];
+	}
+	if (!element) {
+		return;
+	}
 
 	try {
 		const files = await triggerUpload();
@@ -1123,7 +1324,7 @@ CommandsRegistry.registerCommand({
 	handler: uploadFileHandler
 });
 
-export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: FileList) => {
+export const pasteFileHandler = async (accessor: ServicesAccessor, fileListOrResource?: FileList | URI | object, selectionArg?: unknown) => {
 	const clipboardService = accessor.get(IClipboardService);
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
@@ -1134,8 +1335,15 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const dialogService = accessor.get(IDialogService);
 	const hostService = accessor.get(IHostService);
 
-	const context = explorerService.getContext(false);
-	const hasNativeFilesToPaste = fileList && fileList.length > 0;
+	let fileList: FileList | undefined;
+	let targetResources: URI[] | undefined;
+	if (isFileList(fileListOrResource)) {
+		fileList = fileListOrResource;
+	} else {
+		targetResources = getExplicitCommandResources(explorerService, fileListOrResource, selectionArg);
+	}
+
+	const hasNativeFilesToPaste = !!fileList && fileList.length > 0;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
 	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
@@ -1176,7 +1384,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 			await configurationService.updateValue('explorer.confirmPasteNative', false);
 		}
 	}
-	const element = context.length ? context[0] : explorerService.roots[0];
+
 	const incrementalNaming = configurationService.getValue<IFilesConfiguration>().explorer.incrementalNaming;
 
 	const editableItem = explorerService.getEditable();
@@ -1185,6 +1393,29 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 		return;
 	}
 
+	let targetResource: URI;
+	let targetIsDirectory: boolean;
+	if (targetResources?.length) {
+		const resource = targetResources[0];
+		try {
+			const stat = await fileService.stat(resource);
+			targetResource = stat.resource;
+			targetIsDirectory = stat.isDirectory;
+		} catch (error) {
+			notificationService.error(toErrorMessage(error, false));
+			return;
+		}
+	} else {
+		const context = explorerService.getContext(false);
+		const element = context.length ? context[0] : explorerService.roots[0];
+		if (!element) {
+			return;
+		}
+		targetResource = element.resource;
+		targetIsDirectory = element.isDirectory;
+	}
+	const targetFolderResource = targetIsDirectory ? targetResource : resources.dirname(targetResource);
+
 	try {
 		let targets: URI[] = [];
 
@@ -1192,24 +1423,18 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 
 			// Check if target is ancestor of pasted folder
 			const sourceTargetPairs = coalesce(await Promise.all(toPaste.files.map(async fileToPaste => {
-				if (element.resource.toString() !== fileToPaste.toString() && resources.isEqualOrParent(element.resource, fileToPaste)) {
+				if (targetResource.toString() !== fileToPaste.toString() && resources.isEqualOrParent(targetResource, fileToPaste)) {
 					throw new Error(nls.localize('fileIsAncestor', "File to paste is an ancestor of the destination folder"));
 				}
 				const fileToPasteStat = await fileService.stat(fileToPaste);
-
-				// Find target
-				let target: ExplorerItem;
-				if (uriIdentityService.extUri.isEqual(element.resource, fileToPaste)) {
-					target = element.parent!;
-				} else {
-					target = element.isDirectory ? element : element.parent!;
-				}
+				const pasteTargetFolder = uriIdentityService.extUri.isEqual(targetResource, fileToPaste)
+					? resources.dirname(targetResource)
+					: targetFolderResource;
 
 				const targetFile = await findValidPasteFileTarget(
-					explorerService,
 					fileService,
 					dialogService,
-					target,
+					pasteTargetFolder,
 					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
@@ -1243,13 +1468,10 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 
 		} else { // Pasting from file data
 			const targetAndEdits = coalesce(await Promise.all(toPaste.files.map(async file => {
-				const target = element.isDirectory ? element : element.parent!;
-
 				const targetFile = await findValidPasteFileTarget(
-					explorerService,
 					fileService,
 					dialogService,
-					target,
+					targetFolderResource,
 					{ resource: file.name, isDirectory: false, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
@@ -1274,8 +1496,16 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 			await explorerService.select(firstTarget);
 			if (targets.length === 1) {
 				const item = explorerService.findClosest(firstTarget);
-				if (item && !item.isDirectory) {
-					await editorService.openEditor({ resource: item.resource, options: { pinned: true, preserveFocus: true } });
+				let isDirectory = item?.isDirectory;
+				if (isDirectory === undefined) {
+					try {
+						isDirectory = (await fileService.stat(firstTarget)).isDirectory;
+					} catch {
+						isDirectory = undefined;
+					}
+				}
+				if (isDirectory === false) {
+					await editorService.openEditor({ resource: firstTarget, options: { pinned: true, preserveFocus: true } });
 				}
 			}
 		}

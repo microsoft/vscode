@@ -1013,12 +1013,18 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 	}
 
-	itemsCopied(stats: ExplorerItem[], cut: boolean, previousCut: ExplorerItem[] | undefined): void {
+	itemsCopied(stats: readonly { readonly resource: URI }[], cut: boolean, previousCut: readonly { readonly resource: URI }[] | undefined): void {
 		this.fileCopiedContextKey.set(stats.length > 0);
 		this.resourceCutContextKey.set(cut && stats.length > 0);
-		previousCut?.forEach(item => this.tree.rerender(item));
+		const rerender = (item: { readonly resource: URI }) => {
+			const explorerItem = this.explorerService.findClosest(item.resource);
+			if (explorerItem && this.uriIdentityService.extUri.isEqual(explorerItem.resource, item.resource)) {
+				this.tree.rerender(explorerItem);
+			}
+		};
+		previousCut?.forEach(rerender);
 		if (cut) {
-			stats.forEach(s => this.tree.rerender(s));
+			stats.forEach(rerender);
 		}
 	}
 
