@@ -30,6 +30,7 @@ import { Extensions, PaneCompositeDescriptor } from '../../../../browser/panecom
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_BACKGROUND, ACTIVITY_BAR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { editorBackground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -1258,12 +1259,14 @@ suite('ActivitybarPart', () => {
 			override getViewContainerLocation(viewContainer: ViewContainer) { return getLocation(viewContainer); }
 			override getViewContainerBadgeEnablementState() { return true; }
 			override getViewContainerModel(viewContainer: ViewContainer) { return getViewContainerModel(viewContainer); }
+			override getDefaultViewContainer(location: ViewContainerLocation) { return viewContainers.find(viewContainer => getLocation(viewContainer) === location); }
 		});
 		const storageService = instantiationService.get(IStorageService);
 		const storePinned = (entries: IStoredPinnedViewContainer[]) => storageService.store(ActivitybarPart.pinnedViewContainersKey, JSON.stringify(entries), StorageScope.PROFILE, StorageTarget.USER);
 		storePinned(pinned);
 
 		return {
+			instantiationService,
 			createBar: (options = activityBarOptions) => disposables.add(instantiationService.createInstance(PaneCompositeBar, ViewContainerLocation.Sidebar, options, Parts.ACTIVITYBAR_PART, new StubPaneCompositePart())),
 			storageService,
 			storePinned,
@@ -1452,6 +1455,25 @@ suite('ActivitybarPart', () => {
 		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey));
 
 		assert.deepStrictEqual(getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey), [{ id: 'explorer', pinned: true }, { id: 'extension', pinned: true }]);
+	});
+
+	test('a bar does not create actions for a view container that it hides because it is empty', () => {
+		const { instantiationService, createBar } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'empty', pinned: true, visible: true }], [createViewContainer('explorer'), { ...createViewContainer('empty'), hideIfEmpty: true }]);
+		instantiationService.stub(IViewsService, new class extends mock<IViewsService>() {
+			override isViewContainerActive() { return false; }
+		});
+		const viewContainersWithActions: string[] = [];
+		instantiationService.stub(IActivityService, new class extends mock<IActivityService>() {
+			override readonly onDidChangeActivity = Event.None;
+			override getViewContainerActivities(viewContainerId: string) {
+				viewContainersWithActions.push(viewContainerId);
+				return [];
+			}
+		});
+
+		const bar = createBar();
+
+		assert.deepStrictEqual({ visible: bar.getPaneCompositeIds(), actionsOfEmpty: viewContainersWithActions.filter(id => id === 'empty') }, { visible: ['explorer'], actionsOfEmpty: [] });
 	});
 
 	test('the pinned view containers of the bars that store them under a key change as those of the window or those of the profile change', () => {

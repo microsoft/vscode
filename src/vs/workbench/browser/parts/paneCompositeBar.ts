@@ -455,12 +455,16 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private updateCompositeBarActionItem(viewContainer: ViewContainer, viewContainerModel: IViewContainerModel): void {
-		const compositeBarActionItem = this.toCompositeBarActionItemFrom(viewContainerModel);
-		const { activityAction, pinnedAction } = this.getCompositeActions(viewContainer.id);
-		activityAction.updateCompositeBarActionItem(compositeBarActionItem);
+		// Only update actions that exist: actions are created when the bar shows the view container, from its
+		// current info, so creating them here would only create actions for hidden view containers to dispose them
+		const compositeActions = this.compositeActions.get(viewContainer.id);
+		if (compositeActions) {
+			const compositeBarActionItem = this.toCompositeBarActionItemFrom(viewContainerModel);
+			compositeActions.activityAction.updateCompositeBarActionItem(compositeBarActionItem);
 
-		if (pinnedAction instanceof PlaceHolderToggleCompositePinnedAction) {
-			pinnedAction.setActivity(compositeBarActionItem);
+			if (compositeActions.pinnedAction instanceof PlaceHolderToggleCompositePinnedAction) {
+				compositeActions.pinnedAction.setActivity(compositeBarActionItem);
+			}
 		}
 
 		if (this.options.recomputeSizes) {
