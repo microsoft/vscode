@@ -222,7 +222,7 @@ export class CloudSessionApiClient {
 	 * List VS Code cloud sessions for the authenticated user.
 	 * Paginates through all pages and filters to only VS Code Chat sessions.
 	 */
-	async listSessions(token = CancellationToken.None): Promise<Array<{ id: string; task_id?: string; agent_task_id?: string; agent_id?: number; state: string; created_at: string }>> {
+	async listSessions(): Promise<Array<{ id: string; task_id?: string; agent_task_id?: string; agent_id?: number; state: string; created_at: string }>> {
 		const allSessions: Array<{ id: string; task_id?: string; agent_task_id?: string; agent_id?: number; state: string; created_at: string }> = [];
 		const pageSize = 100;
 		let page = 1;
@@ -233,7 +233,7 @@ export class CloudSessionApiClient {
 					method: 'GET',
 					callSite: 'chronicle.cloudListSessions',
 					operation: 'listSessions',
-				}, token);
+				});
 				if (outcome.kind !== 'response' || !outcome.response.ok) {
 					return allSessions;
 				}

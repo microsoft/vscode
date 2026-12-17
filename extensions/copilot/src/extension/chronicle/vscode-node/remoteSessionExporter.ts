@@ -100,8 +100,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	/** Per-session cloud IDs — persisted to globalStorage JSON file. */
 	private readonly _cloudSessions: CloudSessionIdStore;
 
-	/** Whether we've reconciled the disk cache with the cloud API this window. */
-	private _cloudReconciled = false;
+	private _cloudReconciliation: Promise<void> | undefined;
 
 	/** Per-session translation state (parentId chaining, session.start tracking). */
 	private readonly _translationStates = new Map<string, SessionTranslationState>();
@@ -246,18 +245,15 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	 * Called lazily on first delete or reindex — not at startup.
 	 * Idempotent within a window lifetime.
 	 */
-	private async _reconcileWithCloud(token = CancellationToken.None): Promise<void> {
-		if (this._cloudReconciled || token.isCancellationRequested) {
-			return;
-		}
-		this._cloudReconciled = true;
+	private _reconcileWithCloud(): Promise<void> {
+		// Deletion shares this read, so revoking upload consent must not cancel it.
+		return this._cloudReconciliation ??= this._loadCloudSessions();
+	}
+
+	private async _loadCloudSessions(): Promise<void> {
 		await this._cloudSessions.load();
 		try {
-			const cloudSessions = await this._cloudClient.listSessions(token);
-			if (token.isCancellationRequested) {
-				this._cloudReconciled = false;
-				return;
-			}
+			const cloudSessions = await this._cloudClient.listSessions();
 			this._cloudSessions.mergeFromCloud(cloudSessions);
 			this._invalidateLocalSyncedCount();
 			this._setSyncState({ kind: 'up-to-date', syncedCount: this._getLocalSyncedCount() });
@@ -284,7 +280,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 		super();
 
 		this._cloudSessions = new CloudSessionIdStore(this._extensionContext.globalStorageUri.fsPath);
-		this._indexingPreference = new SessionIndexingPreference(this._configService);
+		this._indexingPreference = new SessionIndexingPreference(this._configService, () => vscode.env.isTelemetryEnabled);
 		this._cloudClient = new CloudSessionApiClient(this._tokenManager, this._authService, this._fetcherService);
 		this._cloudClient.onRateLimited = (callSite, retryAfterSec) => {
 			this._telemetryService.sendMSFTTelemetryEvent('chronicle.cloudSync', {
@@ -739,7 +735,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 		const token = consent.token;
 
 		// Reconcile with cloud to know which sessions already exist (lazy, once per window)
-		await this._reconcileWithCloud(token);
+		await this._reconcileWithCloud();
 		if (token.isCancellationRequested || commandToken.isCancellationRequested) {
 			return undefined;
 		}
