@@ -124,13 +124,24 @@ suite('Open Chat', () => {
 		const name = constObservable('Plan');
 		const plan = upcastPartial<IChatMode>({ id: 'local-plan', name, label: name, kind: ChatModeKind.Agent });
 		const custom: IChatMode[] = [];
-		const session = new MockChatModeService({ builtin: [ChatMode.Agent], custom });
+		const session = new MockChatModeService({ builtin: [ChatMode.Agent, ChatMode.Ask], custom });
+		const cached = new MockChatModeService({ builtin: [ChatMode.Agent], custom: [plan] });
+		const modes = observableValue('widget modes', await cached.getLocalModes());
+		const modelChanged = disposables.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		let viewModel: IChatViewModel | undefined;
 		const selected: string[] = [];
+		const afterRestore: string[] = [];
+		let currentMode: IChatMode = ChatMode.Agent;
 		const widget = upcastPartial<IChatWidget>({
+			get viewModel() { return viewModel; },
+			onDidChangeViewModel: modelChanged.event,
 			input: upcastPartial<IChatWidget['input']>({
-				currentModeKind: ChatModeKind.Agent,
-				currentChatModesObs: constObservable(await session.getLocalModes()),
-				setChatMode: id => selected.push(id),
+				get currentModeKind() { return currentMode.kind; },
+				currentChatModesObs: modes,
+				setChatMode: id => {
+					currentMode = modes.get().findModeById(id) ?? ChatMode.Agent;
+					selected.push(id);
+				},
 			}),
 			focusInput: () => { },
 		});
@@ -147,15 +158,29 @@ suite('Open Chat', () => {
 		const open = () => instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
 			constructor() { super(plan); }
 		}().run(accessor));
-		const opening = open();
-		await timeout(10);
-		custom.push(upcastPartial<IChatMode>({ id: 'other-plan', name, label: name, kind: ChatModeKind.Agent }));
-		custom.push(upcastPartial<IChatMode>({ id: 'session-plan', name, label: name, kind: ChatModeKind.Agent }));
-		session.fireDidChange();
-		await opening;
+		for (const restoredMode of [ChatMode.Agent, ChatMode.Ask]) {
+			viewModel = undefined;
+			modes.set(await cached.getLocalModes(), undefined);
+			custom.length = 0;
+			const opening = open();
+			await timeout(10);
+			modes.set(await session.getLocalModes(), undefined);
+			currentMode = restoredMode;
+			viewModel = upcastPartial<IChatViewModel>({});
+			modelChanged.fire({ previousSessionResource: undefined, currentSessionResource: URI.parse('chat:shown') });
+			await timeout(10);
+			custom.push(upcastPartial<IChatMode>({ id: 'other-plan', name, label: name, kind: ChatModeKind.Agent }));
+			custom.push(upcastPartial<IChatMode>({ id: 'session-plan', name, label: name, kind: ChatModeKind.Agent }));
+			session.fireDidChange();
+			await opening;
+			afterRestore.push(currentMode.id);
+		}
 		custom.unshift(upcastPartial<IChatMode>({ id: plan.id, name, label: name, kind: ChatModeKind.Agent }));
 		await open();
-		assert.deepStrictEqual(selected, ['session-plan', 'local-plan']);
+		assert.deepStrictEqual({ afterRestore, selected }, {
+			afterRestore: ['session-plan', 'session-plan'],
+			selected: ['session-plan', 'session-plan', 'local-plan'],
+		});
 	}));
 
 	test('a partial query waits until the chat it opens is shown, or that chat\'s input would replace it, but sets it after 5 seconds if the chat is never shown', () => runWithFakedTimers({}, async () => {

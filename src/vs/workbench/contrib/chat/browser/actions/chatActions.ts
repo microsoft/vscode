@@ -14,7 +14,7 @@ import { safeIntl } from '../../../../../base/common/date.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { language } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -198,7 +198,9 @@ function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService,
 			?? custom.findLast(mode => mode.name.get() === requested.name.get());
 	}
 
-	const initial = findMode(widget.input.currentChatModesObs.get());
+	// Before model binding the input can still offer cached local modes, not the destination's modes.
+	const waitForModel = typeof requested !== 'string' && !widget.viewModel;
+	const initial = waitForModel ? undefined : findMode(widget.input.currentChatModesObs.get());
 	if (initial) {
 		return Promise.resolve(initial);
 	}
@@ -208,15 +210,18 @@ function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService,
 			store.dispose();
 			resolve(mode);
 		};
-		const modesListener = store.add(new MutableDisposable());
+		const viewModel = waitForModel ? observableFromEvent(widget, widget.onDidChangeViewModel, () => widget.viewModel) : undefined;
 		store.add(autorun(reader => {
+			if (viewModel && !viewModel.read(reader)) {
+				return;
+			}
 			const modes = widget.input.currentChatModesObs.read(reader);
-			modesListener.value = modes.onDidChange(() => {
+			reader.store.add(modes.onDidChange(() => {
 				const mode = findMode(modes);
 				if (mode) {
 					settle(mode);
 				}
-			});
+			}));
 			const mode = findMode(modes);
 			if (mode) {
 				settle(mode);
