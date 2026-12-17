@@ -3010,7 +3010,11 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			meta = withSessionInitiator(meta, initiator);
 		}
 		const metaChanged = !equals(this._meta, meta);
-		this._meta = meta;
+		// Keep the current object when the content is equal: observers compare by identity,
+		// and every host session-state update would otherwise re-run everything derived from `_meta`.
+		if (metaChanged) {
+			this._meta = meta;
+		}
 		let didChange = metaChanged;
 		subtransaction(tx, tx => {
 			this._metaObs.set(this._meta, tx);
