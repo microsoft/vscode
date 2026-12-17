@@ -1069,6 +1069,17 @@ suite('Debug - ANSI Handling', () => {
 		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => link.textContent), [`${path}:1:7`, path]);
 	});
 
+	test('path links across styles exclude enclosing punctuation', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const pathStart = isWindows ? 'C:/foo/' : '/Users/foo/';
+		const pathEnd = '(bar).js';
+		const root = handleANSIOutput(`(\x1b[1m${pathStart}\x1b[36m${pathEnd}\x1b[0m)`, linkDetector, session.root, [], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		assert.strictEqual(root.textContent, `(${pathStart}${pathEnd})`);
+		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => link.textContent), [`${pathStart}${pathEnd}`]);
+	});
+
 	test('Invalid codes treated as regular text', () => {
 
 		// Individual components of ANSI code start are printed

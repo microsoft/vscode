@@ -546,15 +546,24 @@ function appendStyledSegmentsToContainer(
 		length += segment.text.length;
 	}
 
-	// Calls `callback` for the part of each segment that is in [start, end).
+	let segmentIndex = 0;
 	const forEachPart = (start: number, end: number, callback: (segment: IStyledSegment, text: string, offset: number) => void) => {
-		segments.forEach((segment, i) => {
+		while (segmentIndex < segments.length && starts[segmentIndex] + segments[segmentIndex].text.length <= start) {
+			segmentIndex++;
+		}
+		for (let i = segmentIndex; i < segments.length && starts[i] < end; i++) {
+			const segment = segments[i];
 			const partStart = Math.max(start, starts[i]) - starts[i];
 			const partEnd = Math.min(end, starts[i] + segment.text.length) - starts[i];
 			if (partStart < partEnd) {
 				callback(segment, segment.text.substring(partStart, partEnd), segment.offset + partStart);
 			}
-		});
+			if (starts[i] + segment.text.length <= end) {
+				segmentIndex = i + 1;
+			} else {
+				break;
+			}
+		}
 	};
 
 	const appendRange = (start: number, end: number) => {
@@ -566,9 +575,59 @@ function appendStyledSegmentsToContainer(
 	const text = segments.map(segment => segment.text).join('');
 	// Paths may contain spaces, so a link only continues across a style change that is not next to whitespace,
 	// otherwise `\x1b[1m/foo/bar.js\x1b[0m (5 s)` would link `/foo/bar.js (5 s)`.
+	let boundaryIndex = 0;
 	const crossesSegments = (start: number, end: number) => {
-		const crossed = starts.filter(segmentStart => segmentStart > start && segmentStart < end);
-		return crossed.length > 0 && crossed.every(segmentStart => !/\s/.test(text.substring(segmentStart - 1, segmentStart + 1)));
+		while (boundaryIndex < starts.length && starts[boundaryIndex] <= start) {
+			boundaryIndex++;
+		}
+		let crossed = false;
+		while (boundaryIndex < starts.length && starts[boundaryIndex] < end) {
+			crossed = true;
+			const segmentStart = starts[boundaryIndex++];
+			if (/\s/.test(text.substring(segmentStart - 1, segmentStart + 1))) {
+				return false;
+			}
+		}
+		return crossed;
+	};
+	const trimPathPunctuation = (value: string) => {
+		const balance = { parentheses: 0, brackets: 0, braces: 0 };
+		for (const character of value) {
+			switch (character) {
+				case '(':
+					balance.parentheses++;
+					break;
+				case ')':
+					balance.parentheses--;
+					break;
+				case '[':
+					balance.brackets++;
+					break;
+				case ']':
+					balance.brackets--;
+					break;
+				case '{':
+					balance.braces++;
+					break;
+				case '}':
+					balance.braces--;
+					break;
+			}
+		}
+
+		let end = value.length;
+		while (end > 0 && (
+			(value[end - 1] === ')' && balance.parentheses < 0) ||
+			(value[end - 1] === ']' && balance.brackets < 0) ||
+			(value[end - 1] === '}' && balance.braces < 0)
+		)) {
+			switch (value[--end]) {
+				case ')': balance.parentheses++; break;
+				case ']': balance.brackets++; break;
+				case '}': balance.braces++; break;
+			}
+		}
+		return value.substring(0, end);
 	};
 	const links: LinkPart[] = [];
 	if (segments.length > 1) {
@@ -577,8 +636,9 @@ function appendStyledSegmentsToContainer(
 		for (const line of text.matchAll(/[^\r\n]+/g)) {
 			for (const part of detectLinks(line[0])) {
 				const index = line.index + part.index;
-				if (part.kind !== 'text' && crossesSegments(index, index + part.value.length)) {
-					links.push({ ...part, index });
+				const value = part.kind === 'path' ? trimPathPunctuation(part.value) : part.value;
+				if (part.kind !== 'text' && crossesSegments(index, index + value.length)) {
+					links.push({ ...part, value, index });
 				}
 			}
 		}
