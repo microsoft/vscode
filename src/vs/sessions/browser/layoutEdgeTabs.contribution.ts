@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/layoutEdgeTabs.css';
-import { $, append, DisposableResizeObserver, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
+import { getZoomFactor } from '../../base/browser/browser.js';
+import { $, addDisposableListener, append, DisposableResizeObserver, EventType, getWindow, isHTMLElement, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
 import { ActionsOrientation } from '../../base/browser/ui/actionbar/actionbar.js';
 import { createInstantHoverDelegate } from '../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { IAction, toAction } from '../../base/common/actions.js';
+import { disposableTimeout } from '../../base/common/async.js';
 import { Codicon } from '../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { clamp } from '../../base/common/numbers.js';
@@ -23,7 +25,7 @@ import { IKeybindingService } from '../../platform/keybinding/common/keybinding.
 import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { RESTORE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
-import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAND_ID } from './layoutActions.js';
@@ -86,12 +88,12 @@ export interface ILayoutEdgeTabs {
 
 /**
  * The tabs on the boundaries of the chat, whose segments move a boundary in the direction of their chevron. The
- * boundary of the Sessions list hides or shows it. The boundary of the side pane has three stops: the left one, where
- * the side pane is wide, the right one, where it is narrow, and the right edge of the window, where it is closed. Its
- * tab offers the two stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to
- * the last one. While the side pane shows no editor content or the two widths do not fit, the boundary can only move
- * to the edge, and back from it: a closed side pane that would reopen that way only opens. The title of the side
- * pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
+ * boundary of the Sessions list hides or shows it. The boundary of the side pane has three stops: the editor stop on
+ * the left, where the side pane is wide enough for editor content, the panel stop on the right, where it is as narrow
+ * as its Details or editor content allow, and the right edge of the window, where it is closed. Its tab offers the two
+ * stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to the last one. Only
+ * where the window is too narrow for both stops can the boundary just move to the edge, and back from it. The title
+ * of the side pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
 	const close = (double: boolean): ILayoutEdgeTabSegment => ({ action: LayoutEdgeTabAction.CloseSidePanel, double, linked: state.sessionsListHiddenForSidePane });
@@ -163,6 +165,30 @@ interface IVerticalExtent {
 	readonly bottom: number;
 }
 
+interface IRect extends IVerticalExtent {
+	readonly left: number;
+	readonly right: number;
+}
+
+/** Where the pointer shows a tab and where it keeps showing it, in client coordinates. */
+interface IRevealZones {
+	/** The sash of the tab's boundary, along its whole length. */
+	readonly sash: IRect;
+	readonly tab: IRect;
+}
+
+function contains(rect: IRect, point: { readonly x: number; readonly y: number }, margin = 0): boolean {
+	return point.x >= rect.left - margin && point.x <= rect.right + margin && point.y >= rect.top - margin && point.y <= rect.bottom + margin;
+}
+
+/**
+ * The size of the sashes, of which the pointer shows a tab within half, plus {@link LayoutEdgeTabs.SASH_HOVER_MARGIN}, on
+ * either side of its boundary.
+ */
+const SASH_SIZE_SETTING = 'workbench.sash.size';
+/** The delay of the hover feedback of the sashes, after which a tab shows together with its sash's hover color. */
+const SASH_HOVER_DELAY_SETTING = 'workbench.sash.hoverDelay';
+
 /** Space between a tab and a control that it keeps clear of. */
 const KEEP_CLEAR_GAP = 8;
 
@@ -195,14 +221,28 @@ function keepClear(top: number, height: number, left: number, right: number, ext
  * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
  * pane, move the boundary of the side pane between its stops, and restore a maximized side pane. They are pointer
  * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
- * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher.
+ * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher. A tab shows
+ * only while the pointer rests near the sash of its boundary or near the tab, so that it does not cover the content beside
+ * the boundary.
  */
 export class LayoutEdgeTabs extends Disposable {
 
-	/** Distance of tabs at the top from the top of their boundary, below the headers of the chat and the side pane. */
-	static readonly TOP_INSET = 48;
-	/** Distance of tabs at the bottom from the bottom of their boundary, beside the chat input. */
-	static readonly BOTTOM_INSET = 24;
+	/** Distance of a tab below the middle of its boundary, which clears the grip that a sash draws there. */
+	static readonly HANDLE_CLEARANCE = 12;
+	/**
+	 * How far around a tab the pointer shows it and keeps it showing, so that it is easy to find below the grip of the sash
+	 * and to hit, while the rest of the boundary only takes the area around the sash and leaves the content beside it alone.
+	 */
+	static readonly HOVER_MARGIN = 24;
+	/**
+	 * How far on either side of the sash of a boundary, anywhere along it, the pointer shows the boundary's tab, so that it
+	 * does not take aiming at the sash. The sash itself keeps its size.
+	 */
+	static readonly SASH_HOVER_MARGIN = 12;
+	/** A boundary at most this far from an edge of the window takes in the rest of the way, which the pointer stops at. */
+	static readonly WINDOW_EDGE_SNAP = 8;
+	/** How long the pointer may be over a frame before it counts as gone, unless the frame reports it, as webviews do. */
+	static readonly FRAME_REPORT_GRACE = 150;
 
 	private readonly element: HTMLElement;
 	private readonly leftTab: HTMLElement;
@@ -211,6 +251,20 @@ export class LayoutEdgeTabs extends Disposable {
 	private readonly rightToolBar: WorkbenchToolBar;
 	private readonly scheduledLayout = this._register(new MutableDisposable());
 	private readonly keptClearObservations = this._register(new DisposableMap<HTMLElement>());
+	private readonly revealZones = new Map<HTMLElement, IRevealZones>();
+	private readonly scheduledReveal = this._register(new MutableDisposable());
+	/** The tab that {@link scheduledReveal} shows. */
+	private tabToReveal: HTMLElement | undefined;
+	/** The last position of the pointer in the window, in client coordinates, or undefined while it is elsewhere. */
+	private pointer: { readonly x: number; readonly y: number } | undefined;
+	/** Whether a mouse button is held at {@link pointer}, such as while dragging a sash, which shows no tab until released. */
+	private pointerPressed = false;
+	/** Whether {@link pointer} comes from content that reports the pointer itself, such as a webview. */
+	private pointerFromEmbeddedContent = false;
+	/** Treats the pointer as gone after it moved onto a frame that has not reported it since. */
+	private readonly pointerOntoFrame = this._register(new MutableDisposable());
+	/** The screen position of the window's client origin, as the last pointer event in the window gave it. */
+	private screenOrigin: { readonly x: number; readonly y: number } | undefined;
 	private renderedTabs: string | undefined;
 
 	constructor(
@@ -249,7 +303,7 @@ export class LayoutEdgeTabs extends Disposable {
 			scheduleLayout();
 		}));
 		this._register(configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING) || e.affectsConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING)) {
+			if (e.affectsConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) || e.affectsConfiguration(SASH_SIZE_SETTING)) {
 				scheduleLayout();
 			}
 		}));
@@ -289,12 +343,63 @@ export class LayoutEdgeTabs extends Disposable {
 			scheduleLayout();
 		}));
 
+		// The pointer shows a tab near it, so the window's pointer reaches the tabs before any handler can consume it.
+		const targetWindow = getWindow(container);
+		const clientPosition = (e: PointerEvent) => {
+			const zoom = getZoomFactor(targetWindow);
+			this.screenOrigin = { x: e.screenX - e.clientX * zoom, y: e.screenY - e.clientY * zoom };
+			return { x: e.clientX, y: e.clientY };
+		};
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_MOVE, (e: PointerEvent) => this.trackPointer(clientPosition(e), { pressed: e.pointerType === 'mouse' && e.buttons !== 0 }), true));
+		// Touch and pens cannot hover, so pressing near a boundary shows its tab right away.
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer(clientPosition(e), e.pointerType === 'mouse' ? { pressed: true } : { immediately: true }), true));
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_UP, (e: PointerEvent) => {
+			if (e.pointerType === 'mouse') {
+				this.trackPointer(clientPosition(e), { pressed: e.buttons !== 0 });
+			}
+		}, true));
+		// The window gets no pointer moves while the pointer is outside it, over a native view such as the integrated
+		// browser, or over a frame such as a webview, so a tab shown before would stay. Webviews report the pointer's
+		// screen position instead, so that the area around a tab works over a webview beside it too. A frame gets a moment
+		// to report the pointer before it counts as gone, and the window may only tell about a webview once the pointer
+		// is over it already.
+		this._register(addDisposableListener(targetWindow, 'pointerout', (e: PointerEvent) => {
+			// Touch, and pens that cannot hover, also leave this way when their contact ends, which would hide the tab that they
+			// showed; the next press elsewhere hides it.
+			if (e.pointerType !== 'mouse') {
+				return;
+			}
+			const to = e.relatedTarget;
+			if (!to) {
+				this.trackPointer(undefined, {});
+			} else if (isHTMLElement(to) && (to.tagName === 'IFRAME' || to.tagName === 'WEBVIEW') && !this.pointerFromEmbeddedContent) {
+				this.pointerOntoFrame.value = disposableTimeout(() => this.trackPointer(undefined, {}), LayoutEdgeTabs.FRAME_REPORT_GRACE);
+				this.updateRevealedTab({});
+			}
+		}, true));
+		this._register(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, screenY, pressed }) => {
+			if (this.screenOrigin) {
+				const zoom = getZoomFactor(targetWindow);
+				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, { pressed }, true);
+			}
+		}));
+
 		this.layout();
 	}
 
 	/** Shows the tabs for the current layout and places them on the boundaries of the chat. */
 	layout(): void {
 		this.scheduledLayout.clear();
+		this.revealZones.clear();
+		try {
+			this.layoutTabs();
+		} finally {
+			// A tab that moved away from the pointer, such as after one of its segments moved its boundary, hides.
+			this.updateRevealedTab({});
+		}
+	}
+
+	private layoutTabs(): void {
 		const tabs = this.getTabs();
 		// A maximized side pane covers the chat, so its tab sits at its own left edge.
 		const anchor = tabs && this.getPartRect(tabs.left ? Parts.SESSIONS_PART : Parts.EDITOR_PART);
@@ -306,7 +411,6 @@ export class LayoutEdgeTabs extends Disposable {
 		this.render(tabs);
 
 		const origin = this.container.getBoundingClientRect();
-		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
 		// Chats in auxiliary windows register their controls too, measured in their own window's viewport. A control that
 		// `visibility` hides keeps its place, so that a tab does not move as hovering an inactive chat reveals the control.
 		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()]
@@ -315,13 +419,13 @@ export class LayoutEdgeTabs extends Disposable {
 			.filter(rect => rect.width > 0 && rect.height > 0);
 		if (!tabs.left) {
 			this.leftTab.classList.add('hidden');
-			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, position, keptClear);
+			this.place(this.rightTab, anchor.left, intersect(anchor, undefined), origin, keptClear);
 			return;
 		}
 		const sidebar = tabs.left.edge ? undefined : this.getPartRect(Parts.SIDEBAR_PART);
 		const editor = tabs.right.edge ? undefined : this.getPartRect(Parts.EDITOR_PART);
-		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, position, keptClear);
-		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, position, keptClear);
+		this.place(this.leftTab, sidebar ? (sidebar.right + anchor.left) / 2 : anchor.left, intersect(anchor, sidebar), origin, keptClear);
+		this.place(this.rightTab, editor ? (anchor.right + editor.left) / 2 : anchor.right, intersect(anchor, editor), origin, keptClear);
 	}
 
 	private scheduleLayout(): void {
@@ -390,7 +494,7 @@ export class LayoutEdgeTabs extends Disposable {
 		return linkDescription ? localize('layoutEdgeTab.linkedTooltip', "{0}\n{1}", title, linkDescription) : title;
 	}
 
-	private place(tab: HTMLElement, x: number, extent: IVerticalExtent | undefined, origin: DOMRect, position: LayoutEdgeTabsPosition, keptClear: readonly DOMRect[]): void {
+	private place(tab: HTMLElement, x: number, extent: IVerticalExtent | undefined, origin: DOMRect, keptClear: readonly DOMRect[]): void {
 		tab.classList.remove('hidden');
 		const width = tab.offsetWidth;
 		const height = tab.offsetHeight;
@@ -398,22 +502,69 @@ export class LayoutEdgeTabs extends Disposable {
 			tab.classList.add('hidden');
 			return;
 		}
-		let top: number;
-		switch (position) {
-			case 'top':
-				top = extent.top + LayoutEdgeTabs.TOP_INSET;
-				break;
-			case 'bottom':
-				top = extent.bottom - LayoutEdgeTabs.BOTTOM_INSET - height;
-				break;
-			default:
-				top = extent.top + (extent.bottom - extent.top - height) / 2;
-		}
-		top = clamp(top, extent.top, extent.bottom - height);
+		let top = clamp((extent.top + extent.bottom) / 2 + LayoutEdgeTabs.HANDLE_CLEARANCE, extent.top, extent.bottom - height);
 		const left = clamp(x - width / 2, origin.left, origin.right - width);
 		top = keepClear(top, height, left, left + width, extent, keptClear);
 		tab.style.left = `${Math.round(left - origin.left)}px`;
 		tab.style.top = `${Math.round(top - origin.top)}px`;
+
+		// The sash is centered on the boundary; the area around it reaches over the chat's scrollbar and into the side pane.
+		const sashSize = clamp(this.configurationService.getValue<number>(SASH_SIZE_SETTING) ?? 4, 4, 20);
+		const reach = sashSize / 2 + LayoutEdgeTabs.SASH_HOVER_MARGIN;
+		// The pointer stops at the edges of a maximized window.
+		const sashLeft = x - reach - origin.left <= LayoutEdgeTabs.WINDOW_EDGE_SNAP ? origin.left : x - reach;
+		const sashRight = origin.right - (x + reach) <= LayoutEdgeTabs.WINDOW_EDGE_SNAP ? origin.right : x + reach;
+		this.revealZones.set(tab, {
+			sash: { left: sashLeft, right: sashRight, top: extent.top, bottom: extent.bottom },
+			tab: { left, right: left + width, top, bottom: top + height },
+		});
+	}
+
+	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, { pressed = false, immediately = false }: { readonly pressed?: boolean; readonly immediately?: boolean }, fromEmbeddedContent = false): void {
+		this.pointerOntoFrame.clear();
+		this.pointerFromEmbeddedContent = fromEmbeddedContent;
+		this.pointer = pointer;
+		this.pointerPressed = pressed;
+		this.updateRevealedTab({ immediately });
+	}
+
+	/**
+	 * Hides a shown tab once the pointer is no longer on the sash of its boundary or near the tab, and shows the tab whose
+	 * sash the pointer is on or that it is near, after the delay of the sashes' hover feedback unless `immediately`. A
+	 * pressed mouse button, such as for dragging a scrollbar or selecting text, does not show a tab, nor does the pointer
+	 * that moved onto a frame which has not reported it yet.
+	 */
+	private updateRevealedTab({ immediately = false }: { readonly immediately?: boolean }): void {
+		const pointer = this.pointer;
+		const onSashOrNearTab = (zones: IRevealZones | undefined) => !!pointer && !!zones && (contains(zones.sash, pointer) || contains(zones.tab, pointer, LayoutEdgeTabs.HOVER_MARGIN));
+		for (const tab of [this.leftTab, this.rightTab]) {
+			if (tab.classList.contains('revealed') && !onSashOrNearTab(this.revealZones.get(tab))) {
+				tab.classList.remove('revealed');
+			}
+		}
+		let toReveal = [this.leftTab, this.rightTab].find(tab => onSashOrNearTab(this.revealZones.get(tab)));
+		if (toReveal?.classList.contains('revealed') || (this.pointerPressed && !immediately) || this.pointerOntoFrame.value) {
+			toReveal = undefined;
+		}
+		if (toReveal === this.tabToReveal && !immediately) {
+			return;
+		}
+		this.scheduledReveal.clear();
+		this.tabToReveal = undefined;
+		if (!toReveal) {
+			return;
+		}
+		const tab = toReveal;
+		const delay = immediately ? 0 : this.configurationService.getValue<number>(SASH_HOVER_DELAY_SETTING) ?? 0;
+		if (delay > 0) {
+			this.tabToReveal = tab;
+			this.scheduledReveal.value = disposableTimeout(() => {
+				this.tabToReveal = undefined;
+				tab.classList.add('revealed');
+			}, delay);
+		} else {
+			tab.classList.add('revealed');
+		}
 	}
 
 	private async run(action: LayoutEdgeTabAction): Promise<void> {

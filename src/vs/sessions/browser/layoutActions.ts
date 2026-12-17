@@ -19,7 +19,7 @@ import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../platform/accessibility/common/accessibility.js';
 import { TogglePanelAction } from '../../workbench/browser/parts/panel/panelActions.js';
 import { LayoutDensityMenu } from '../../workbench/browser/actions/layoutDensityActions.js';
-import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, MainEditorAreaVisibleContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
+import { AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, MainEditorAreaVisibleContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
 import { IAgentWorkbenchLayoutService } from './workbench.js';
 import { SessionsWelcomeVisibleContext, DesktopLayoutContext, IsPhoneLayoutContext, SessionActivityBarSizeContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
 import { MenuActivityBarSize } from '../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -387,8 +387,9 @@ registerAction2(class SwapChatAndSidePanelWidthsAction extends Action2 {
 			title: localize2('swapChatAndSidePanelWidths', "Swap Chat and Side Panel Widths"),
 			category: Categories.View,
 			f1: true,
-			// Part of the experimental layout edge tabs, whose swap chevron runs it.
-			precondition: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true), DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), MainEditorAreaVisibleContext, CustomViewVisibleContext.negate()),
+			// Part of the experimental layout edge tabs, whose swap chevron runs it. The side pane has its stops also while it
+			// shows only Details.
+			precondition: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true), DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), ContextKeyExpr.or(MainEditorAreaVisibleContext, AuxiliaryBarVisibleContext), CustomViewVisibleContext.negate()),
 		});
 	}
 

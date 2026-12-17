@@ -12,6 +12,7 @@ import { toDisposable } from '../../../base/common/lifecycle.js';
 import { constObservable } from '../../../base/common/observable.js';
 import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { IMenuService } from '../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -24,7 +25,7 @@ import { MockContextKeyService, MockKeybindingService } from '../../../platform/
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
-import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../../workbench/services/layout/browser/layoutService.js';
 import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID } from '../../browser/layoutActions.js';
 import { getLayoutEdgeTabs, ILayoutEdgeTab, ILayoutEdgeTabSegment, ILayoutEdgeTabsState, LayoutEdgeTabs } from '../../browser/layoutEdgeTabs.contribution.js';
@@ -147,7 +148,7 @@ suite('Sessions - Layout edge tabs', () => {
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
 		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		const layoutEdgeTabsService = new LayoutEdgeTabsService();
+		const layoutEdgeTabsService = disposables.add(new LayoutEdgeTabsService());
 		instantiationService.stub(ILayoutEdgeTabsService, layoutEdgeTabsService);
 		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container, TestResizeObserver));
 		const [leftTab, rightTab] = container.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab');
@@ -157,61 +158,51 @@ suite('Sessions - Layout edge tabs', () => {
 	const segmentSelector = '.action-label';
 	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
-	test('places each tab on its boundary of the chat, or at an edge of the chat while the part beyond it is hidden, at the chosen position', async () => {
+	test('places each tab on its boundary of the chat, or at an edge of the chat while the part beyond it is hidden, below the middle', async () => {
 		const { tabs, parts, state, configurationService, leftTab, rightTab } = createTabs();
 		const describe = (tab: HTMLElement) => tab.classList.contains('hidden') ? 'hidden' : ({
 			left: tab.style.left,
 			top: tab.style.top,
 			segments: [...tab.querySelectorAll(segmentSelector)].map(segment => segment.getAttribute('aria-label') + (segment.classList.contains('double') ? ' (double)' : '')),
 		});
-		const placed = async (position: LayoutEdgeTabsPosition) => {
-			await configurationService.setUserConfiguration(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, position);
+		const placed = () => {
 			tabs.layout();
 			return { left: describe(leftTab), right: describe(rightTab) };
 		};
 
-		const middle = await placed('middle');
-		const top = await placed('top');
-		const bottom = await placed('bottom');
+		const sessionsListChatAndSidePane = placed();
 		// The Sessions list and the side pane hide, and the chat takes the window's width.
 		Object.assign(state, { sessionsListVisible: false, sidePaneVisible: false, sidePaneWidth: undefined });
 		parts.get(Parts.SESSIONS_PART)!.style.cssText = 'position: absolute; left: 0; top: 40px; width: 1000px; height: 560px;';
-		const chatOnly = await placed('middle');
+		const chatOnly = placed();
 		// While the Sessions list shows, opening the side pane hides it.
 		state.sessionsListVisible = true;
 		parts.get(Parts.SESSIONS_PART)!.style.cssText = 'position: absolute; left: 280px; top: 40px; width: 720px; height: 560px;';
 		await configurationService.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, true);
-		const sessionsListAndChatLinked = await placed('middle');
+		const sessionsListAndChatLinked = placed();
 		// A maximized side pane covers the Sessions list and the chat.
 		Object.assign(state, { sessionsListVisible: false, sidePaneVisible: true, sidePaneMaximized: true });
 		parts.get(Parts.EDITOR_PART)!.style.cssText = 'position: absolute; left: 0; top: 40px; width: 1000px; height: 560px;';
-		const maximized = await placed('middle');
+		const maximized = placed();
 
-		// 14px wide tabs centered on the boundaries at 280px and 700px of a chat from 40px to 600px; 20px per segment.
-		assert.deepStrictEqual({ middle, top, bottom, chatOnly, sessionsListAndChatLinked, maximized }, {
-			middle: {
-				left: { left: '273px', top: '310px', segments: ['Hide Sessions List'] },
-				right: { left: '693px', top: '300px', segments: ['Widen Chat', 'Close Side Panel (double)'] },
-			},
-			top: {
-				left: { left: '273px', top: '88px', segments: ['Hide Sessions List'] },
-				right: { left: '693px', top: '88px', segments: ['Widen Chat', 'Close Side Panel (double)'] },
-			},
-			bottom: {
-				left: { left: '273px', top: '556px', segments: ['Hide Sessions List'] },
-				right: { left: '693px', top: '536px', segments: ['Widen Chat', 'Close Side Panel (double)'] },
+		// 14px wide tabs centered on the boundaries at 280px and 700px of a chat from 40px to 600px, 12px below its middle
+		// to clear the grip of the sash; 20px per segment.
+		assert.deepStrictEqual({ sessionsListChatAndSidePane, chatOnly, sessionsListAndChatLinked, maximized }, {
+			sessionsListChatAndSidePane: {
+				left: { left: '273px', top: '332px', segments: ['Hide Sessions List'] },
+				right: { left: '693px', top: '332px', segments: ['Widen Chat', 'Close Side Panel (double)'] },
 			},
 			chatOnly: {
-				left: { left: '0px', top: '310px', segments: ['Show Sessions List'] },
-				right: { left: '986px', top: '300px', segments: ['Open Narrow Side Panel', 'Open Wide Side Panel (double)'] },
+				left: { left: '0px', top: '332px', segments: ['Show Sessions List'] },
+				right: { left: '986px', top: '332px', segments: ['Open Narrow Side Panel', 'Open Wide Side Panel (double)'] },
 			},
 			sessionsListAndChatLinked: {
-				left: { left: '273px', top: '310px', segments: ['Hide Sessions List'] },
-				right: { left: '986px', top: '300px', segments: ['Open Narrow Side Panel\nLinked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Wide Side Panel\nLinked to the Sessions list: opening the side panel hides the Sessions list. (double)'] },
+				left: { left: '273px', top: '332px', segments: ['Hide Sessions List'] },
+				right: { left: '986px', top: '332px', segments: ['Open Narrow Side Panel\nLinked to the Sessions list: opening the side panel hides the Sessions list.', 'Open Wide Side Panel\nLinked to the Sessions list: opening the side panel hides the Sessions list. (double)'] },
 			},
 			maximized: {
 				left: 'hidden',
-				right: { left: '0px', top: '300px', segments: ['Restore Side Panel', 'Close Side Panel (double)'] },
+				right: { left: '0px', top: '332px', segments: ['Restore Side Panel', 'Close Side Panel (double)'] },
 			},
 		});
 	});
@@ -251,16 +242,167 @@ suite('Sessions - Layout edge tabs', () => {
 		registration.dispose();
 		await nextFrame();
 
-		// The tab in the middle of the Sessions list boundary spans 273px to 287px and 310px to 330px.
+		// The tab below the middle of the Sessions list boundary spans 273px to 287px and 332px to 352px.
 		assert.deepStrictEqual({ below, movedAway, above, hidden, otherWindow, unregistered: leftTab.style.top }, {
 			below: '358px',
-			movedAway: '310px',
+			movedAway: '332px',
 			above: '282px',
-			hidden: '310px',
-			otherWindow: '310px',
-			unregistered: '310px',
+			hidden: '332px',
+			otherWindow: '332px',
+			unregistered: '332px',
 		});
 	});
+
+	test('shows a tab only while the pointer rests near the sash of its boundary or near the tab, until it moves elsewhere', async () => {
+		const { tabs, parts, leftTab, rightTab } = createTabs();
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const movePointer = (x: number, y: number, buttons = 0) => {
+			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, buttons, pointerType: 'mouse', bubbles: true }));
+			return shown();
+		};
+		const pointerOut = (relatedTarget: EventTarget | null) => {
+			mainWindow.document.body.dispatchEvent(new PointerEvent('pointerout', { relatedTarget, pointerType: 'mouse', bubbles: true }));
+			return shown();
+		};
+
+		// The pointer shows a tab within 14px either side of its boundary at 280px or 700px, 2px of sash and 12px more. The tabs
+		// span 273px to 287px and 693px to 707px across, and 332px to 352px and 332px to 372px down; the pointer shows them
+		// within 24px of that.
+		const steps = {
+			inTheChat: movePointer(500, 300),
+			onTheSessionsListSashNearTheTop: movePointer(281, 60),
+			onTheSidePaneSash: movePointer(700, 100),
+			alongTheSashToTheTab: movePointer(701, 350),
+			nearTheTab: movePointer(728, 390),
+			pastTheHoverAreaOfTheTab: movePointer(735, 360),
+			nearTheHiddenTab: movePointer(672, 312),
+			nearTheSashAwayFromTheTab: movePointer(712, 100),
+			onTheScrollbarOfTheChatBesideTheSash: movePointer(690, 200),
+			pastTheHoverAreaOfTheSash: movePointer(716, 100),
+			nearTheSashWithAButtonPressed: movePointer(690, 200, 1),
+			boundaryMovedAwayFromThePointer: (() => {
+				movePointer(700, 200);
+				// Such as after Widen Chat moved the boundary to its other stop.
+				parts.get(Parts.SESSIONS_PART)!.style.cssText = 'position: absolute; left: 280px; top: 40px; width: 570px; height: 560px;';
+				parts.get(Parts.EDITOR_PART)!.style.cssText = 'position: absolute; left: 850px; top: 40px; width: 150px; height: 560px;';
+				tabs.layout();
+				return shown();
+			})(),
+			outOfTheWindow: `${movePointer(850, 300)}, then ${pointerOut(null)}`,
+		};
+
+		assert.deepStrictEqual(steps, {
+			inTheChat: 'none',
+			onTheSessionsListSashNearTheTop: 'left',
+			onTheSidePaneSash: 'right',
+			alongTheSashToTheTab: 'right',
+			nearTheTab: 'right',
+			pastTheHoverAreaOfTheTab: 'none',
+			nearTheHiddenTab: 'right',
+			nearTheSashAwayFromTheTab: 'right',
+			onTheScrollbarOfTheChatBesideTheSash: 'right',
+			pastTheHoverAreaOfTheSash: 'none',
+			nearTheSashWithAButtonPressed: 'none',
+			boundaryMovedAwayFromThePointer: 'none',
+			outOfTheWindow: 'right, then none',
+		});
+	});
+
+	test('follows the pointer over a webview, which reports it, and treats it as gone over a frame that does not', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { container, layoutEdgeTabsService, leftTab, rightTab } = createTabs();
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const frame = append(container, $('iframe'));
+		// The window's client area starts at 100px, 50px on the screen.
+		const movePointer = (x: number, y: number) => mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, screenX: x + 100, screenY: y + 50, pointerType: 'mouse', bubbles: true }));
+		const pointerOntoTheFrame = () => mainWindow.document.body.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: frame, pointerType: 'mouse', bubbles: true }));
+		const reportFromTheWebview = (x: number, y: number, pressed = false) => layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: x + 100, screenY: y + 50, pressed });
+
+		// The tab spans 693px to 707px across and 332px to 372px down.
+		movePointer(700, 350);
+		pointerOntoTheFrame();
+		const ontoTheWebview = shown();
+		reportFromTheWebview(720, 350);
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+		const nearTheTab = shown();
+		// The window may tell about the webview only once the pointer is over it already.
+		pointerOntoTheFrame();
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+		const toldLate = shown();
+		reportFromTheWebview(900, 100);
+		const awayFromTheTab = shown();
+		// Such as while selecting text in the webview.
+		reportFromTheWebview(725, 360, true);
+		const nearTheTabWithAButtonHeld = shown();
+		reportFromTheWebview(725, 360);
+		const backNearTheTab = shown();
+		movePointer(700, 350);
+		pointerOntoTheFrame();
+		const ontoAFrameThatDoesNotReport = shown();
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+
+		assert.deepStrictEqual({ ontoTheWebview, nearTheTab, toldLate, awayFromTheTab, nearTheTabWithAButtonHeld, backNearTheTab, ontoAFrameThatDoesNotReport, afterAWhile: shown() }, {
+			ontoTheWebview: 'right',
+			nearTheTab: 'right',
+			toldLate: 'right',
+			awayFromTheTab: 'none',
+			nearTheTabWithAButtonHeld: 'none',
+			backNearTheTab: 'right',
+			ontoAFrameThatDoesNotReport: 'right',
+			afterAWhile: 'none',
+		});
+	}));
+
+	test('shows a tab after the hover delay of the sashes unless the pointer leaves first, or right away when a touch presses near it, until a touch presses elsewhere', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { container, configurationService, leftTab, rightTab } = createTabs();
+		await configurationService.setUserConfiguration('workbench.sash.hoverDelay', 300);
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const point = (type: string, pointerType: string, x: number, relatedTarget: EventTarget | null = null) => mainWindow.document.body.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 300, pointerType, relatedTarget, bubbles: true }));
+
+		point('pointermove', 'mouse', 280);
+		const atFirst = shown();
+		await timeout(200);
+		const before = shown();
+		// Moving along the sash keeps the delay running.
+		point('pointermove', 'mouse', 282);
+		await timeout(100);
+		const after = shown();
+		// Moving on into a frame, which reports no pointer moves to the window, before the delay is up.
+		point('pointermove', 'mouse', 700);
+		await timeout(100);
+		point('pointerout', 'mouse', 700, append(container, $('iframe')));
+		await timeout(300);
+		const intoAWebviewBeforeTheDelay = shown();
+		point('pointerdown', 'touch', 700);
+		const touch = shown();
+		// The touch ends with a pointerout without a related target.
+		point('pointerout', 'touch', 700);
+		const touchEnded = shown();
+		point('pointerdown', 'touch', 500);
+		const touchElsewhere = shown();
+		point('pointerdown', 'pen', 700);
+		point('pointerout', 'pen', 700);
+
+		assert.deepStrictEqual({ atFirst, before, after, intoAWebviewBeforeTheDelay, touch, touchEnded, touchElsewhere, penEnded: shown() }, { atFirst: 'none', before: 'none', after: 'left', intoAWebviewBeforeTheDelay: 'none', touch: 'right', touchEnded: 'right', touchElsewhere: 'none', penEnded: 'right' });
+	}));
+
+	test('shows no tab while a mouse button is held, also when the layout changes, until it is released', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { tabs, configurationService, leftTab, rightTab } = createTabs();
+		await configurationService.setUserConfiguration('workbench.sash.hoverDelay', 300);
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const point = (type: string, buttons: number) => mainWindow.document.body.dispatchEvent(new PointerEvent(type, { clientX: 700, clientY: 300, buttons, pointerType: 'mouse', bubbles: true }));
+
+		// Pressing on the side pane sash before the delay is up, such as to drag it, and holding still while the layout changes.
+		point('pointermove', 0);
+		await timeout(100);
+		point('pointerdown', 1);
+		tabs.layout();
+		await timeout(400);
+		const whileHeld = shown();
+		point('pointerup', 0);
+		await timeout(400);
+
+		assert.deepStrictEqual({ whileHeld, released: shown() }, { whileHeld: 'none', released: 'right' });
+	}));
 
 	test('runs the layout command of each segment', async () => {
 		const { tabs, state, calls, rightTab } = createTabs();

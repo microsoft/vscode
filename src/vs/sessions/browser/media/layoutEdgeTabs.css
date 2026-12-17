@@ -26,6 +26,23 @@
 	background-color: var(--vscode-agentsPanel-background);
 	box-shadow: 0 1px 3px var(--vscode-widget-shadow);
 	pointer-events: auto;
+	/* Hidden, and out of the way of the sash below, until the pointer rests near the tab's boundary. */
+	visibility: hidden;
+	opacity: 0;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab.revealed {
+	visibility: visible;
+	opacity: 1;
+}
+
+/* Fades out before it stops taking the pointer, and in as it starts taking it. */
+.monaco-enable-motion .sessions-layout-edge-tabs > .sessions-layout-edge-tab {
+	transition: opacity 0.15s ease-out, visibility 0s linear 0.15s;
+}
+
+.monaco-enable-motion .sessions-layout-edge-tabs > .sessions-layout-edge-tab.revealed {
+	transition: opacity 0.1s ease-out, visibility 0s;
 }
 
 /* A block, so that no line box adds space below the last segment. */
