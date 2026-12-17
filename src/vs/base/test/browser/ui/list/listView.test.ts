@@ -1358,16 +1358,6 @@ suite('ListView', function () {
 			assert.deepStrictEqual(renderedIndexes(), [0, 10, 11, 12, 26]);
 		});
 
-		test('keeps the selection edges when opening the context menu', () => {
-			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(0, 900);
-			listView.setScrollTop(500 * rowHeight);
-
-			listView.domElement(501)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
-
-			assert.deepStrictEqual(renderedIndexes(), [0, 500, 501, 502, 900]);
-		});
-
 		test('tracks the selection edges across splices', () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(100);
 			selectRows(10, 11);

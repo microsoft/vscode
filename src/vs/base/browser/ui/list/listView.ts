@@ -1351,14 +1351,7 @@ export class ListView<T> implements IListView<T> {
 		const doc = getDocument(this.domNode);
 		this.currentSelectionMovementDisposable.clear();
 
-		const hasSelection = this.currentSelectionBounds && doc.getSelection()?.isCollapsed === false;
-
-		// A secondary click opens the context menu, whose Copy action needs the selection intact.
-		if (hasSelection && e.button !== 0) {
-			return;
-		}
-
-		if (hasSelection && e.shiftKey) {
+		if (e.shiftKey && this.currentSelectionBounds && doc.getSelection()?.isCollapsed === false) {
 			this.currentSelectionMovementDisposable.value = this.createSelectionMovementStore(doc);
 			return;
 		}
