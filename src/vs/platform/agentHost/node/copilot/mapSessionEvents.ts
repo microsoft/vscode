@@ -30,6 +30,7 @@ import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusion
 import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutAutomaticAnswerNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
+import { isModelSourceProviderName } from './copilotModelSources.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
 import { decodeTextBlobAttachmentData, normalizeBase64AttachmentData, readSimpleAttachmentDisplayKindFromMimeType } from './copilotAttachmentUtils.js';
 import { IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, parseImportedToolCalls, parseImportedTurnDurations, withImportedToolCalls, withImportedTurnDurations } from './buildSessionEvents.js';
@@ -92,6 +93,52 @@ export function stripPromptScaffolding(text: string): string {
 	}
 	const inner = withoutAux.match(/<userRequest>([\s\S]*?)<\/userRequest>/) ?? withoutAux.match(/<user_query>([\s\S]*?)<\/user_query>/);
 	return inner ? inner[1].trim() : withoutAux.trim();
+}
+
+type CopilotUserMessage = Extract<SessionEvent, { type: 'user.message' }>;
+
+/** Newer SDK histories may store the model source provider separately from the model ID. */
+function restoredModelId(model: string, providerId: string | undefined): string {
+	return providerId && isModelSourceProviderName(providerId) && !model.startsWith(`${providerId}/`) ? `${providerId}/${model}` : model;
+}
+
+export function getCopilotUserMessageText(event: CopilotUserMessage, savedText: string | undefined): string {
+	return savedText ?? stripPromptScaffolding(event.data.content ?? '');
+}
+
+/** Finds a leading user turn, or requests reconstruction if the prefix may produce an earlier turn. */
+export async function findCopilotFirstTurnPrompt(pages: AsyncIterable<readonly SessionEvent[]>): Promise<CopilotUserMessage | 'reconstruct' | undefined> {
+	for await (const page of pages) {
+		for (const event of page) {
+			if (event.checkpoint) {
+				return 'reconstruct';
+			}
+			switch (event.type) {
+				case 'user.message':
+					if (isSyntheticUserMessage(event)) {
+						if (isNextActionPredictionSteer(event) && event.id) {
+							return 'reconstruct';
+						}
+					} else if (!event.agentId) {
+						return event;
+					}
+					break;
+				case 'session.start':
+				case 'session.resume':
+				case 'session.info':
+				case 'session.model_change':
+				case 'session.mode_changed':
+				case 'session.permissions_changed':
+				case 'session.context_changed':
+				case 'session.auto_mode_resolved':
+				case 'subagent.selected':
+					break;
+				default:
+					return 'reconstruct';
+			}
+		}
+	}
+	return undefined;
 }
 
 /**
@@ -880,17 +927,17 @@ export async function mapSessionEvents(
 					touch(parentBuilder);
 				}
 				break;
-			case 'session.start': {
-				// Restore the initial model; later model-change events take precedence.
+			case 'session.start':
+			case 'session.resume': {
 				if (!e.agentId && e.data.selectedModel) {
-					currentModel = { id: e.data.selectedModel };
+					currentModel = { id: restoredModelId(e.data.selectedModel, e.data.providerId) };
 				}
 				break;
 			}
 			case 'session.model_change': {
 				if (e.agentId) {
 					const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);
-					recordSubagentModel(parentToolCallId, e.data.newModel);
+					recordSubagentModel(parentToolCallId, restoredModelId(e.data.newModel, e.data.providerId));
 					if (parentToolCallId && e.data.previousModel !== e.data.newModel) {
 						pendingSubagentAutoModeResolved.delete(parentToolCallId);
 						const builder = subagentBuilders.get(parentToolCallId);
@@ -902,7 +949,7 @@ export async function mapSessionEvents(
 						}
 					}
 				} else {
-					currentModel = { id: e.data.newModel };
+					currentModel = { id: restoredModelId(e.data.newModel, e.data.providerId) };
 				}
 				break;
 			}
@@ -939,7 +986,7 @@ export async function mapSessionEvents(
 				const d = e.data;
 				const messageId = d.interactionId ?? '';
 				const completionReferenceMessage = completionReferences.get(e.id);
-				const content = completionReferenceMessage?.text ?? stripPromptScaffolding(d.content ?? '');
+				const content = getCopilotUserMessageText(e, completionReferenceMessage?.text);
 				const attachments = mergeCopilotCompletionReferences(sdkAttachmentsToProtocol(d.attachments, pathMapper), completionReferenceMessage?.references);
 				// User messages carry no deprecated `parentToolCallId`; route
 				// sub-agent user messages by the envelope `agentId` only.
@@ -1093,7 +1140,7 @@ export async function mapSessionEvents(
 					const builder = ensureSubagentBuilder(parentToolCallId);
 					subagentTurnStates.set(parentToolCallId, TurnState.Error);
 					terminatedSubagentTurns.add(parentToolCallId);
-					builder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data)));
+					builder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, subagentModels.get(parentToolCallId))));
 					touch(builder);
 					break;
 				}
@@ -1103,7 +1150,7 @@ export async function mapSessionEvents(
 					rootRequestActive = false;
 					parentTurnState = TurnState.Error;
 					parentTurnTerminated = true;
-					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), true));
+					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, currentModel?.id), true));
 					parentBuilder.waitingStartedAt = currentEventTimestamp;
 					touch(parentBuilder);
 				}
@@ -1170,9 +1217,13 @@ export async function mapSessionEvents(
 				}
 				break;
 			}
-			case 'human_response.recorded':
-				automaticAnswers.recorded(e);
+			case 'human_response.recorded': {
+				const automaticAnswer = automaticAnswers.recorded(e, toolCallId => toolInfoByCallId.has(toolCallId));
+				if (automaticAnswer) {
+					targetBuilderFor(undefined)?.responseParts.push(automaticAnswer);
+				}
 				break;
+			}
 			case 'skill.invoked': {
 				const synth = synthesizeSkillToolCall(e.data, e.id, options?.resolveSkill);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);

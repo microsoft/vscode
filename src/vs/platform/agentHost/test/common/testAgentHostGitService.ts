@@ -22,6 +22,7 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	getBranch(...args: Parameters<IAgentHostGitService['getBranch']>) { return defaultGitService.getBranch(...args); }
 	getRefs(...args: Parameters<IAgentHostGitService['getRefs']>) { return defaultGitService.getRefs(...args); }
 	getBranches(...args: Parameters<IAgentHostGitService['getBranches']>) { return defaultGitService.getBranches(...args); }
+	getBranchCreationSources(...args: Parameters<IAgentHostGitService['getBranchCreationSources']>) { return defaultGitService.getBranchCreationSources(...args); }
 	hasGitRoot(...args: Parameters<IAgentHostGitService['hasGitRoot']>) { return defaultGitService.hasGitRoot(...args); }
 	getRepositoryRoot(...args: Parameters<IAgentHostGitService['getRepositoryRoot']>) { return defaultGitService.getRepositoryRoot(...args); }
 	getWorktreeRoots(...args: Parameters<IAgentHostGitService['getWorktreeRoots']>) { return defaultGitService.getWorktreeRoots(...args); }
@@ -44,6 +45,7 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	restore(...args: Parameters<IAgentHostGitService['restore']>) { return defaultGitService.restore(...args); }
 	hasUpstream(...args: Parameters<IAgentHostGitService['hasUpstream']>) { return defaultGitService.hasUpstream(...args); }
 	fetch(...args: Parameters<IAgentHostGitService['fetch']>) { return defaultGitService.fetch(...args); }
+	fastForwardBranch(...args: Parameters<IAgentHostGitService['fastForwardBranch']>) { return defaultGitService.fastForwardBranch(...args); }
 	pull(...args: Parameters<IAgentHostGitService['pull']>) { return defaultGitService.pull(...args); }
 	push(...args: Parameters<IAgentHostGitService['push']>) { return defaultGitService.push(...args); }
 	getSessionGitState(...args: Parameters<IAgentHostGitService['getSessionGitState']>) { return defaultGitService.getSessionGitState(...args); }
@@ -84,6 +86,7 @@ export function createNoopGitService(): IAgentHostGitService {
 		getBranch: async () => undefined,
 		getRefs: async () => [],
 		getBranches: async () => [],
+		getBranchCreationSources: async () => [],
 		hasGitRoot: () => constObservable(undefined),
 		getRepositoryRoot: async () => undefined,
 		getWorktreeRoots: async () => [],
@@ -106,6 +109,7 @@ export function createNoopGitService(): IAgentHostGitService {
 		restore: async () => { },
 		hasUpstream: async () => false,
 		fetch: async () => { },
+		fastForwardBranch: async () => false,
 		pull: async () => { },
 		push: async () => { },
 		getSessionGitState: async () => undefined,

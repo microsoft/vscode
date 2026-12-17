@@ -30,7 +30,7 @@ import { IPathService } from '../../../../../platform/path/common/pathService.js
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
-import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { getGitHubEnvironmentAuthentication, getGitHubEnvironmentSessions } from './gitHubEnvironmentAccount.js';
 
 const sharingStorageKey = 'agentHost.missionControl.sharing';
@@ -502,6 +502,10 @@ export class MissionControlSharingService extends Disposable implements IMission
 				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.policyDisabled', "Your organization does not allow sharing this computer as a GitHub environment."), 'policyDisabled', { cause: error, diagnostic });
 			}
 			const { errorCategory } = getConnectionTelemetryError(diagnostic);
+			// Only an account that can sign up for Copilot Free is known to have no plan. Unavailable is also the fallback for plans the client does not recognize.
+			if (errorCategory === 'authorization' && this._entitlement.entitlement === ChatEntitlement.Available) {
+				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.copilotRequired', "Sharing this computer as a GitHub environment requires GitHub Copilot. Set up Copilot or use a Dev Tunnel."), 'copilotRequired', { cause: error, diagnostic });
+			}
 			let message: string;
 			switch (errorCategory) {
 				case 'timeout':

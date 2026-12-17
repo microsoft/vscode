@@ -8,12 +8,15 @@ import * as DOM from '../../../../base/browser/dom.js';
 import { Button, IButton } from '../../../../base/browser/ui/button/button.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
+import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { CodeWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
+import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -620,8 +623,9 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 
 				adoptButtons(this.renderHeader(container, controls, disposables));
 
-				const scrollable = DOM.append(container, $('.automation-dialog-scrollable'));
+				const scrollable = $('.automation-dialog-scrollable');
 				const formPane = DOM.append(scrollable, $('.automation-form-pane'));
+				DOM.append(container, this.formPresentation.nativeScrollbar ? scrollable : createFormScrollbar(scrollable, formPane, DOM.getWindow(container), disposables));
 				const form = DOM.append(formPane, $('.automation-form'));
 				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, inline?.contextKeyService ?? this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
 				getPrompt = handle.getPrompt;
@@ -703,6 +707,31 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 			disposables.dispose();
 		}
 	}
+}
+
+/**
+ * Shows the VS Code scrollbar for `scrollable`, which holds `content`, and returns the element that takes its place.
+ * The form still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its
+ * native scrollbar.
+ */
+function createFormScrollbar(scrollable: HTMLElement, content: HTMLElement, targetWindow: CodeWindow, store: DisposableStore): HTMLElement {
+	const scrollbar = store.add(new DomScrollableElement(scrollable, {
+		className: 'automation-dialog-scrollbar',
+		horizontal: ScrollbarVisibility.Hidden,
+		vertical: ScrollbarVisibility.Auto,
+	}));
+	scrollable.style.overflowY = 'auto';
+	store.add(DOM.addDisposableListener(scrollable, DOM.EventType.SCROLL, () => scrollbar.setScrollPosition({ scrollTop: scrollable.scrollTop })));
+	// The form changes height, such as when Advanced Settings expands, and the surface resizes with the window.
+	// The scrollbar keeps the position the browser scrolled to, which a shorter form may have reduced.
+	const resizeObserver = store.add(new DOM.DisposableResizeObserver('AutomationDialogScrollable', () => {
+		const scrollTop = scrollable.scrollTop;
+		scrollbar.scanDomNode();
+		scrollbar.setScrollPosition({ scrollTop });
+	}, targetWindow));
+	store.add(resizeObserver.observe(scrollable));
+	store.add(resizeObserver.observe(content));
+	return scrollbar.getDomNode();
 }
 
 /**

@@ -46,6 +46,7 @@ import { AgentHostPluginManagementCapability, AgentHostSessionMcpEnablementCapab
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SecondaryAssignmentContextChangedNotification, type ISecondaryAssignmentContextChangedParams } from './meta/agentHostSecondaryAssignmentContextMeta.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
@@ -123,6 +124,7 @@ export const devContainerConnectFailureValidator = vObj({
 	cause: vOptionalProp(vString()),
 	configCause: vOptionalProp(vString()),
 	engineErrorCode: vOptionalProp(vString()),
+	cliInstallStep: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),
@@ -231,6 +233,13 @@ export const ListAgentExtensionsExtensionMethod = 'vscode/listAgentExtensions';
 export const SetAgentExtensionEnabledExtensionMethod = 'vscode/setAgentExtensionEnabled';
 export const AgentHostChatStateFileCapabilityMetaKey = 'vscode.getAgentHostSessionStateFile.chat';
 const AgentHostDetachedWorktreeCapabilityMetaKey = 'vscode.detachedWorktrees';
+/**
+ * Declares that the host starts a draft from a pull request picked after it was created: it takes the pull request's
+ * URL with the draft's first request, and its Checkout changeset operation checks out the head branch of a pull request
+ * given in its request metadata.
+ */
+const AgentHostPullRequestCheckoutCapabilityMetaKey = 'vscode.checkoutPullRequest';
+const AgentHostCreateBranchCapabilityMetaKey = 'vscode.createBranch';
 
 /** Namespaced VS Code implementation capabilities carried alongside standardized AHP initialize capabilities. */
 export interface IAgentHostExtensionInitializeResultMeta extends Record<string, unknown> {
@@ -244,6 +253,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostNativeImplementationMetaKey]?: true;
 	readonly [AgentHostChatStateFileCapabilityMetaKey]?: true;
 	readonly [AgentHostDetachedWorktreeCapabilityMetaKey]?: true;
+	readonly [AgentHostPullRequestCheckoutCapabilityMetaKey]?: true;
+	readonly [AgentHostCreateBranchCapabilityMetaKey]?: true;
 	/** Present when `createChat` honors a requested chat workspace (folder, worktree or scratch folder). */
 	readonly [AgentHostCreateChatWorkspaceCapabilityMetaKey]?: true;
 	/** Present when side chats can retain their origin without inheriting source context. */
@@ -289,6 +300,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
 	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
 	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
+	/** Present when the host has observed a valid CAPI secondary experiment assignment context. */
+	readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string;
 }
 
 /** Standard AHP initialize response with typed VS Code-specific capability metadata. */
@@ -304,6 +317,8 @@ export function getAgentHostExtensionInitializeResultMeta(artifactRemoval = true
 		[AgentHostNativeImplementationMetaKey]: true,
 		[AgentHostChatStateFileCapabilityMetaKey]: true,
 		[AgentHostDetachedWorktreeCapabilityMetaKey]: true,
+		[AgentHostPullRequestCheckoutCapabilityMetaKey]: true,
+		[AgentHostCreateBranchCapabilityMetaKey]: true,
 		[AgentHostCreateChatWorkspaceCapabilityMetaKey]: true,
 		[AgentHostSideChatWithoutContextMetaKey]: true,
 		[AgentHostCreateSessionImportCapabilityMetaKey]: true,
@@ -334,6 +349,21 @@ export function supportsAgentHostChatStateFile(result: IAgentHostExtensionInitia
 export function supportsAgentHostDetachedWorktrees(result: IAgentHostExtensionInitializeResult | undefined): boolean {
 	const meta = result?._meta;
 	return meta?.[AgentHostDetachedWorktreeCapabilityMetaKey] === true;
+}
+
+/**
+ * Whether the host starts a draft from a pull request picked after it was created, taking the pull request with the
+ * draft's first request, and checks one out with its Checkout changeset operation.
+ */
+export function supportsAgentHostPullRequestCheckout(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostPullRequestCheckoutCapabilityMetaKey] === true;
+}
+
+/** Whether Checkout accepts a new branch name and starting ref. */
+export function supportsAgentHostCreateBranch(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostCreateBranchCapabilityMetaKey] === true;
 }
 
 /** Whether the host honors a workspace requested for a new peer chat on `createChat`. */
@@ -605,6 +635,7 @@ export interface IAgentHostExtensionNotificationMap {
 	[DevContainerConnectFailureNotification]: ValidatorType<typeof devContainerConnectFailureValidator>;
 	[ClientForwardingDataNotification]: ValidatorType<typeof clientForwardingDataParamsValidator>;
 	[ClientForwardingCloseNotification]: ValidatorType<typeof clientForwardingCloseParamsValidator>;
+	[SecondaryAssignmentContextChangedNotification]: ISecondaryAssignmentContextChangedParams;
 }
 
 export interface IAgentHostWorkspaceTrustRequest {

@@ -184,6 +184,11 @@ class TestNotebookEditorWidget extends NotebookEditorWidget {
 	}
 }
 
+/** Warmup places the first cell at zero; live layout translates it by the webview boundary. */
+function preAttachScrollTopUpdates(recorded: IRecordedWebview): { id: string; top: number }[] {
+	return recorded.updateScrollTopsCalls.flat().filter(update => update.top === 0);
+}
+
 suite('NotebookEditorWidget markdown renderer warmup', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
@@ -191,7 +196,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
-		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {
 			...getDefaultNotebookCreationOptions(),
@@ -337,7 +342,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				visibilityAtInitializeMarkup: recorded.visibilityAtInitializeMarkup,
 				visibilityAfterAttach: recorded.element.style.visibility,
 				initializeMarkupCellCounts: recorded.initializeMarkupCalls.map(c => c.length),
-				updateScrollTopsCount: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCount: preAttachScrollTopUpdates(recorded).length,
 			},
 			{
 				attachCount: 1,
@@ -379,7 +384,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				attachedAfterTimeout,
 				visibilityAtCreateWebview: recorded.visibilityAtCreateWebview,
 				initializeMarkupCallsAfterLateResolve: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateResolve: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCallsAfterLateResolve: preAttachScrollTopUpdates(recorded).length,
 				visibilityAfterLateResolve: recorded.element.style.visibility,
 			},
 			{
@@ -407,6 +412,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		const setModelPromise = widget.setModel(textModel, undefined);
 		await clock.tickAsync(2000);
 		await setModelPromise;
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
 		const visibilityAfterTimeout = recorded.element.style.visibility;
 
@@ -419,7 +425,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				attachCount,
 				visibilityAfterTimeout,
 				initializeMarkupCalls: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateAck: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCallsAfterLateAck: preAttachScrollTopUpdates(recorded).length,
 			},
 			{
 				attachCount: 1,

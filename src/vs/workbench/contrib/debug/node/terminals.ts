@@ -74,7 +74,7 @@ export function prepareCommand(shell: string, args: string[], argsCanBeInterpret
 		shellType = ShellType.bash;	// pick a good default for anything else
 	}
 
-	let quote: (s: string) => string;
+	let quote: (s: string, inCmdWrapper?: boolean) => string;
 	// begin command with a space to avoid polluting shell history
 	let command = ' ';
 
@@ -110,7 +110,8 @@ export function prepareCommand(shell: string, args: string[], argsCanBeInterpret
 			if (args.length > 0) {
 				const arg = args.shift()!;
 				const cmd = argsCanBeInterpretedByShell ? arg : quote(arg);
-				command += (cmd[0] === '\'') ? `& ${cmd} ` : `${cmd} `;
+				// a quoted command is a string expression in PowerShell, so it must be invoked with the call operator
+				command += (cmd[0] === '\'' || cmd[0] === '"') ? `& ${cmd} ` : `${cmd} `;
 				for (const a of args) {
 					command += (a === '<' || a === '>' || argsCanBeInterpretedByShell) ? a : quote(a);
 					command += ' ';
@@ -120,14 +121,18 @@ export function prepareCommand(shell: string, args: string[], argsCanBeInterpret
 
 		case ShellType.cmd:
 
-			quote = (s: string) => {
+			quote = (s: string, inCmdWrapper = !!env) => {
 				// Note: Wrapping in cmd /C "..." complicates the escaping.
 				// cmd /C "node -e "console.log(process.argv)" """A^>0"""" # prints "A>0"
 				// cmd /C "node -e "console.log(process.argv)" "foo^> bar"" # prints foo> bar
-				// Outside of the cmd /C, it could be a simple quoting, but here, the ^ is needed too
+				// Inside the cmd /C, the ^ is needed too. Outside of it, cmd treats ^ literally
+				// in quotes, so a simple quoting is enough.
 				s = s.replace(/\"/g, '""');
-				s = s.replace(/([><!^&|])/g, '^$1');
-				return (' "'.split('').some(char => s.includes(char)) || s.length === 0) ? `"${s}"` : s;
+				const needsQuotes = /[ "]/.test(s) || s.length === 0;
+				if (inCmdWrapper || !needsQuotes) {
+					s = s.replace(/([><!^&|])/g, '^$1');
+				}
+				return needsQuotes ? `"${s}"` : s;
 			};
 
 			if (cwd) {
@@ -135,7 +140,7 @@ export function prepareCommand(shell: string, args: string[], argsCanBeInterpret
 				if (driveLetter) {
 					command += `${driveLetter}: && `;
 				}
-				command += `cd ${quote(cwd)} && `;
+				command += `cd ${quote(cwd, false)} && `;
 			}
 			if (env) {
 				command += 'cmd /C "';

@@ -33,12 +33,15 @@ export function isManagedSettingGovernanceActive(key: string): boolean {
 
 /** Detect raw governance without counting the harness permission controls or their containing object. */
 export function hasRawManagedSettings(data: RawManagedSettingsData | undefined): boolean {
-	return data !== undefined && Object.entries(data).some(([key, value]) => {
-		if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
-			return Object.keys(value).some(key => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${key}`));
-		}
-		return isManagedSettingGovernanceActive(key);
-	});
+	return data !== undefined && Object.keys(data).some(key => isRawGovernanceKey(data, key));
+}
+
+function isRawGovernanceKey(data: RawManagedSettingsData, key: string): boolean {
+	const value = data[key];
+	if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
+		return Object.keys(value).some(child => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${child}`));
+	}
+	return isManagedSettingGovernanceActive(key);
 }
 
 /** Windows registry root for GitHub Copilot policies. */
@@ -608,20 +611,28 @@ export interface IManagedSettingsLayer {
 	readonly settings?: unknown;
 }
 
-/**
- * Presence-based governance across the Copilot runtime's managed-settings channels, counted per channel
- * the way the client counts its own: the device channel counts only keys VS Code reads, and any other
- * channel counts any governance key.
- */
+const MODEL_DEFAULT_KEYS: readonly string[] = [COPILOT_TOP_LEVEL_MODEL_KEY, COPILOT_MODEL_KEY, COPILOT_FUSION_TIER_KEY];
+
+/** Model defaults don't restrict model choice, and remote control is enforced by the host, not the harness. */
+function governsThirdPartyHarnesses(settings: RawManagedSettingsData, key: string): boolean {
+	if (isManagedSettingInBlock(key, 'remoteControl') || MODEL_DEFAULT_KEYS.includes(key)) {
+		return false;
+	}
+	// The server may also send the legacy model default inside a permissions block.
+	if (key === 'permissions' && isManagedSettingsObject(settings.permissions) && Object.hasOwn(settings.permissions, 'model')) {
+		return Object.keys(settings.permissions).length > 1;
+	}
+	return isRawGovernanceKey(settings, key);
+}
+
+/** Checks harness governance per runtime channel. Only device keys read by VS Code participate. */
 export function isManagedGovernanceActiveInLayers(layers: readonly IManagedSettingsLayer[]): boolean {
 	return layers.some(({ source, settings }) => {
 		if (!isManagedSettingsObject(settings)) {
 			return false;
 		}
-		if (source === 'device') {
-			return Object.keys(normalizeManagedSettings(settings)).some(key => DEVICE_GOVERNANCE_KEYS.has(key) && isManagedSettingGovernanceActive(key));
-		}
-		return hasRawManagedSettings(settings);
+		const values = source === 'device' ? normalizeManagedSettings(settings) : settings;
+		return Object.keys(values).some(key => (source !== 'device' || DEVICE_GOVERNANCE_KEYS.has(key)) && governsThirdPartyHarnesses(values, key));
 	});
 }
 

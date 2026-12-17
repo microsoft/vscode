@@ -251,6 +251,15 @@
 	margin-right: var(--agents-floating-panel-gap);
 }
 
+/* When the panel reaches the dock, align its edge with the inset frame above it. */
+.agent-sessions-workbench.session-activity-bar-column-visible:not(.panel-alignment-center) .part.panel {
+	margin-right: var(--agents-side-pane-frame-inset);
+}
+
+.agent-sessions-workbench.session-activity-bar-column-visible.noeditorpane .part.panel {
+	margin-right: var(--agents-session-frame-inset);
+}
+
 /* Compact surfaces share a single separator without reserving space for card frames. */
 .monaco-workbench.agent-sessions-workbench.modern-ui-compact .agents-card-surface,
 .monaco-workbench.agent-sessions-workbench.modern-ui-compact .part:is(.panel, .auxiliarybar),

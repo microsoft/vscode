@@ -22,7 +22,7 @@ import { ICommandService } from '../../../../../../platform/commands/common/comm
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { Link } from '../../../../../../platform/opener/browser/link.js';
-import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, getSharingSwitchDetail, GitHubEnvironmentsAvailability, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
+import { getDevTunnelsDetail, getGitHubEnvironmentsDetail, getOffDetail, getSharingSwitchDetail, GitHubEnvironmentsAvailability, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState, setUpCopilot } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
 import { TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../common/sessionCommands.js';
 
@@ -51,12 +51,17 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly sharingSwitch: Switch;
 	private readonly status: HTMLElement;
 	private readonly policy: HTMLElement;
+	private policyIcon: HTMLElement;
 	private readonly policyMessage: HTMLElement;
+	private readonly policyLink: Link;
+	/** The availability the notice below the options explains, so its icon and link are only replaced when it changes. */
+	private policyAvailability: GitHubEnvironmentsAvailability | undefined;
 	private readonly allowLabel = localize('segmentedThisComputer.allowConnectionsHere', "Allow Connections Here");
-	private readonly shareLabel = localize('segmentedThisComputer.shareWithOtherDevices', "Share with other devices");
+	private readonly shareLabel = localize('segmentedThisComputer.accessFromOtherDevices', "Access from your other devices");
 	private readonly policyText = localize('segmentedThisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private readonly requireSSOPolicyText = localize('segmentedThisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
-	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.");
+	private readonly copilotRequiredText = localize('segmentedThisComputer.copilotRequired', "GitHub Environments requires GitHub Copilot. Use Dev Tunnels instead, or set up Copilot.");
+	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets you use this computer's agents and folders from your other devices. Files and tools stay here.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private itemsKey: string | undefined;
 	/** Whether a switch turns sharing on and off in place of the options. */
@@ -109,15 +114,20 @@ export class SegmentedThisComputerSection extends Disposable {
 		this._register(this.sharingSwitch.onChange(checked => { void this.sharing.selectMethod(checked ? 'githubEnvironment' : 'off'); }));
 		this.status = dom.append(controls, dom.$('p.remotes-segmented-this-computer-status', { role: 'status' }));
 
-		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
+		// A disabled option cannot be focused, so the reason GitHub Environments cannot be chosen and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-policy', { id: generateUuid() }));
-		dom.append(this.policy, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
-		this.policyMessage = dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
-		this._register(instantiationService.createInstance(Link, this.policy, {
-			label: localize('segmentedThisComputer.viewSetting', "View Setting"),
-			href: '#',
-			title: localize('segmentedThisComputer.viewManagedSetting', "View the Organization-Managed GitHub Environments Setting"),
-		}, { opener: () => { void preferencesService.openSettings({ query: `@id:${GitHubEnvironmentsEnabledSettingId}` }); } }));
+		this.policyIcon = dom.append(this.policy, renderIcon(Codicon.briefcase));
+		this.policyIcon.setAttribute('aria-hidden', 'true');
+		this.policyMessage = dom.append(this.policy, dom.$('span'));
+		this.policyLink = this._register(instantiationService.createInstance(Link, this.policy, { label: '', href: '#' }, {
+			opener: () => {
+				if (this.policyAvailability === 'copilotRequired') {
+					void setUpCopilot(commandService);
+				} else {
+					void preferencesService.openSettings({ query: `@id:${GitHubEnvironmentsEnabledSettingId}` });
+				}
+			}
+		}));
 
 		const description = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-description', undefined, `${this.descriptionText} `));
 		this._register(instantiationService.createInstance(Link, description, {
@@ -211,10 +221,28 @@ export class SegmentedThisComputerSection extends Disposable {
 				this.focusMethod(focused, availability);
 			}
 		}
-		const policyDisabled = availability === 'policyDisabled';
+		const notice = availability === 'policyDisabled' || availability === 'copilotRequired' ? availability : undefined;
 		this.policyMessage.textContent = `${this.getPolicyText()} `;
-		this.policy.hidden = !policyDisabled;
-		if (policyDisabled) {
+		this.policy.hidden = !notice;
+		if (notice && notice !== this.policyAvailability) {
+			const icon = renderIcon(notice === 'copilotRequired' ? Codicon.copilot : Codicon.briefcase);
+			icon.setAttribute('aria-hidden', 'true');
+			this.policyIcon.replaceWith(icon);
+			this.policyIcon = icon;
+			this.policyLink.link = notice === 'copilotRequired'
+				? {
+					label: localize('segmentedThisComputer.setUpCopilot', "Set Up Copilot"),
+					href: '#',
+					title: localize('segmentedThisComputer.setUpCopilotTitle', "Set Up GitHub Copilot to Use GitHub Environments"),
+				}
+				: {
+					label: localize('segmentedThisComputer.viewSetting', "View Setting"),
+					href: '#',
+					title: localize('segmentedThisComputer.viewManagedSetting', "View the Organization-Managed GitHub Environments Setting"),
+				};
+		}
+		this.policyAvailability = notice;
+		if (notice) {
 			this.radio.domNode.setAttribute('aria-describedby', this.policy.id);
 		} else {
 			this.radio.domNode.removeAttribute('aria-describedby');
@@ -250,6 +278,9 @@ export class SegmentedThisComputerSection extends Disposable {
 	}
 
 	private getPolicyText(): string {
+		if (this.sharing.gitHubEnvironmentsAvailability === 'copilotRequired') {
+			return this.copilotRequiredText;
+		}
 		return this.sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied' ? this.requireSSOPolicyText : this.policyText;
 	}
 

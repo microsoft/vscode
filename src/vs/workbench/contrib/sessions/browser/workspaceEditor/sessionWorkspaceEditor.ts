@@ -1095,11 +1095,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const color = this.shownColor;
 		DOM.clearNode(this.colorButton);
 		if (color && isCustomSessionWorkspaceColor(color)) {
-			DOM.append(this.colorButton, DOM.$('span.session-workspace-editor-custom-dot', { 'aria-hidden': 'true' })).style.backgroundColor = color;
+			DOM.append(this.colorButton, DOM.$('span.session-workspace-editor-color-dot.custom', { 'aria-hidden': 'true' })).style.backgroundColor = color;
+		} else if (color) {
+			DOM.append(this.colorButton, DOM.$('span.session-workspace-editor-color-dot', { 'aria-hidden': 'true' })).style.backgroundColor = asCssVariable(color);
 		} else {
-			const dot = DOM.append(this.colorButton, renderIcon(color ? Codicon.circleFilled : Codicon.circle));
-			dot.setAttribute('aria-hidden', 'true');
-			dot.style.color = color ? asCssVariable(color) : '';
+			DOM.append(this.colorButton, DOM.$('span.session-workspace-editor-color-dot.default', { 'aria-hidden': 'true' }));
 		}
 		const colorName = !color
 			? localize('workspaceEditor.defaultColor', "Default")
@@ -1183,10 +1183,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			...colors,
 		].map(choice => {
 			const element = renderSwatch(choice.label);
-			const swatch = DOM.append(element, renderIcon(choice.id ? Codicon.circleFilled : Codicon.circleSlash));
-			swatch.setAttribute('aria-hidden', 'true');
 			if (choice.id) {
-				swatch.style.color = asCssVariable(choice.id);
+				const swatch = DOM.append(element, DOM.$('span.session-workspace-editor-color-dot', { 'aria-hidden': 'true' }));
+				swatch.style.backgroundColor = asCssVariable(choice.id);
+			} else {
+				const swatch = DOM.append(element, renderIcon(Codicon.circleSlash));
+				swatch.setAttribute('aria-hidden', 'true');
 			}
 			return { id: (): string | undefined => choice.id, element };
 		});
@@ -1207,7 +1209,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const split = DOM.append(group, DOM.$('.session-workspace-editor-custom-split', { role: 'presentation' }));
 		const customElement = DOM.append(split, DOM.$('.session-workspace-editor-swatch.custom', { role: 'radio' }));
 		store.add(this.hoverService.setupDelayedHover(customElement, () => ({ content: customElement.getAttribute('aria-label') ?? '' })));
-		const customDot = DOM.append(customElement, DOM.$('span.session-workspace-editor-custom-dot', { 'aria-hidden': 'true' }));
+		const customDot = DOM.append(customElement, DOM.$('span.session-workspace-editor-color-dot.custom', { 'aria-hidden': 'true' }));
 		const chooseLabel = localize('workspaceEditor.chooseCustomColor', "Choose Custom Color...");
 		const palette = DOM.append(split, DOM.$('.session-workspace-editor-custom-palette', { role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-label': chooseLabel }));
 		store.add(this.hoverService.setupDelayedHover(palette, { content: chooseLabel }));
