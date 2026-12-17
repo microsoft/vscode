@@ -20,6 +20,7 @@ import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationE
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey, supportsAgentHostClientForwarding } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification, readAgentHostClientAssignmentContext, readClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, getAgentHostSecondaryAssignmentContextMeta, readValidSecondaryAssignmentContext, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification, type ISecondaryAssignmentContextChangedParams } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, clientGitConfigResultValidator, ClientGitCredentialExtensionMethod, clientGitCredentialResultValidator, ClientGpgKeysExtensionMethod, clientGpgKeysResultValidator, DescribeClientForwardingExtensionMethod, describeClientForwardingResultValidator, OpenClientForwardingExtensionMethod } from '../common/clientForwardingProtocol.js';
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -135,6 +136,8 @@ import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agen
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { type IAgentHostConnectionChannel, type IAgentHostConnectionChannelAction, type IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import { AgentHostConnectionChannelsMetaKey } from '../common/meta/agentHostConnectionChannelsMeta.js';
+import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionSuggestCapability } from '../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
@@ -928,6 +931,18 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (this._config.devTunnel) {
 			this._register(this._config.devTunnel.onDidChangeStatus(status => this._broadcastDevTunnelStatus(status)));
 		}
+
+		if (isAgentHostTelemetryService(this._telemetryService)) {
+			this._register(this._telemetryService.onDidChangeExperimentProperty(({ name, value }) => {
+				if (name !== SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY) {
+					return;
+				}
+				const valid = readValidSecondaryAssignmentContext(value);
+				if (valid) {
+					this._broadcastSecondaryAssignmentContext(valid);
+				}
+			}));
+		}
 	}
 
 	// ---- Connection handling -------------------------------------------------
@@ -1208,6 +1223,24 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return { ...this._getGitHubEnvironmentMeta(transport), ...this._getDevTunnelMeta(transport) };
 	}
 
+	private _servesSecondaryAssignmentContext(transport: IProtocolTransport): boolean {
+		return transport.relayAuthentication?.authenticated !== false;
+	}
+
+	private _getValidSecondaryAssignmentContext(): string | undefined {
+		if (!isAgentHostTelemetryService(this._telemetryService)) {
+			return undefined;
+		}
+		return readValidSecondaryAssignmentContext(this._telemetryService.getExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY));
+	}
+
+	private _getSecondaryAssignmentContextMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostSecondaryAssignmentContextMetaKey> {
+		if (!this._servesSecondaryAssignmentContext(transport)) {
+			return {};
+		}
+		return getAgentHostSecondaryAssignmentContextMeta(this._getValidSecondaryAssignmentContext());
+	}
+
 	private _getUpgradeMeta(): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostUpgradeMethodCapabilityMetaKey | typeof AgentHostBuildMetaKey> {
 		const build = this._config.build ?? getAgentHostBuild();
 		return { [AgentHostUpgradeMethodCapabilityMetaKey]: VSCODE_UPGRADE_METHOD, ...(build ? { [AgentHostBuildMetaKey]: build } : {}) };
@@ -1403,6 +1436,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							? { [agentHostRestartCapability]: true } : {}),
 						...this._getSharingMeta(transport),
 						...(this._agentService.connectionChannels?.size && !this._config.relayRoots ? { [AgentHostConnectionChannelsMetaKey]: [...this._agentService.connectionChannels.keys()].filter(scheme => scheme.startsWith('x-')) } : {}),
+						...(this._agentService.connectionChannels?.has(NextActionPredictionChannelScheme) && !this._config.relayRoots ? { [NextActionPredictionSuggestCapability]: true } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),
@@ -1410,6 +1444,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					}),
 					// Relay-root hosts drop client notifications, so they take the context from the handshake only.
 					...(!this._config.relayRoots ? { [AgentHostClientAssignmentContextMetaKey]: true } : {}),
+					...this._getSecondaryAssignmentContextMeta(transport),
 					...getAgentHostAhpLogDirectoryMeta(this._config.ahpLogDirectory),
 				},
 				snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, snapshot)),
@@ -1428,7 +1463,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				response: pendingSnapshots.length === 0 && !clientForwardingReady ? response : Promise.all([...pendingSnapshots, clientForwardingReady]).then(() => ({
 					...response,
 					// A status change while snapshots load was broadcast before this response, so report the latest.
-					_meta: { ...response._meta, ...this._getSharingMeta(transport) },
+					_meta: { ...response._meta, ...this._getSharingMeta(transport), ...this._getSecondaryAssignmentContextMeta(transport) },
 					serverSeq: this._stateManager.serverSeq,
 					snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, this._getSnapshot(snapshot.resource) ?? snapshot)),
 				})).catch(error => {
@@ -1762,10 +1797,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				&& params.lastSeenServerSeq <= this._stateManager.serverSeq
 				&& !this._hasBaselineDebt(params.clientId, params.subscriptions);
 			const responsePromise = this._restoreReconnectSubscriptions(client, params, canReplay, views, sameViewPrincipal).then(result => {
-				// Notifications are not replayed, so a reconnecting client also needs the current GitHub environment and Dev Tunnel status.
-				const sharingMeta = this._getSharingMeta(transport);
-				return (transport.relayHandshakeMeta || Object.keys(sharingMeta).length > 0) && typeof result === 'object' && result !== null
-					? { ...result, _meta: { ...sharingMeta, ...transport.relayHandshakeMeta } }
+				// Notifications are not replayed, so a reconnecting client also needs the current status and secondary assignment context.
+				const meta = {
+					...this._getSharingMeta(transport),
+					...this._getSecondaryAssignmentContextMeta(transport),
+					...transport.relayHandshakeMeta,
+				};
+				return (transport.relayHandshakeMeta || Object.keys(meta).length > 0) && typeof result === 'object' && result !== null
+					? { ...result, _meta: meta }
 					: result;
 			}).catch(error => {
 				this._rollbackFailedInitialization(client, existingRecord);
@@ -3034,6 +3073,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				config: this._config.sessionConfigAdapter ? this._config.sessionConfigAdapter.fromClientValues(params.config) : params.config,
 				property: this._config.sessionConfigAdapter ? this._config.sessionConfigAdapter.fromClientProperty(params.property) : params.property,
 				query: params.query,
+				...(params._meta ? { _meta: params._meta } : {}),
 			});
 		},
 		completions: async (_client, params) => {
@@ -3117,6 +3157,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				await this._agentService.authenticate(opened, undefined, _client.clientId);
 				return {};
 			}
+			const wasUnauthenticated = _client.transport.relayAuthentication?.authenticated === false;
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
 					throw new ProtocolError(AhpErrorCodes.PermissionDenied, readOnlyConnectionMessage);
@@ -3134,6 +3175,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						this._logService.error('[ProtocolServer] Failed to discover connection-scoped models', error);
 					}
 				});
+				this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 				return {};
 			}
 			const authentication = _client.transport.relayAuthenticate ? await _client.transport.relayAuthenticate(params) : params;
@@ -3144,6 +3186,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (_client.transport.relayPassive) {
 				await this._config.extension?.initialize();
 				checkAuthorization();
+				this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 				return {};
 			}
 			const result = await this._agentService.authenticate(authentication, undefined, _client.clientId);
@@ -3155,6 +3198,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			await this._config.extension?.initialize();
 			checkAuthorization();
+			this._replaySecondaryAssignmentContextAfterAuthenticate(_client, wasUnauthenticated, params.resource);
 			return {};
 		},
 		createTerminal: async (client, params) => {
@@ -6041,6 +6085,33 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const client = this._getActiveClientFromRecord(record);
 			if (client && this._servesDevTunnel(client.transport)) {
 				client.channels.send({ jsonrpc: '2.0', method: DevTunnelChangedNotification, params: status });
+			}
+		}
+	}
+
+	private _sendSecondaryAssignmentContext(client: IConnectedClient, assignmentContext: string): void {
+		const params: ISecondaryAssignmentContextChangedParams = { assignmentContext };
+		client.channels.send({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params });
+	}
+
+	private _replaySecondaryAssignmentContextAfterAuthenticate(client: IConnectedClient, wasUnauthenticated: boolean, authenticatedResource: string): void {
+		if (client.disposables.isDisposed || !this._servesSecondaryAssignmentContext(client.transport)) {
+			return;
+		}
+		if (!wasUnauthenticated && client.transport.relayAuthentication?.resource !== authenticatedResource) {
+			return;
+		}
+		const assignmentContext = this._getValidSecondaryAssignmentContext();
+		if (assignmentContext) {
+			this._sendSecondaryAssignmentContext(client, assignmentContext);
+		}
+	}
+
+	private _broadcastSecondaryAssignmentContext(assignmentContext: string): void {
+		for (const record of this._clients.values()) {
+			const client = this._getActiveClientFromRecord(record);
+			if (client && this._servesSecondaryAssignmentContext(client.transport)) {
+				this._sendSecondaryAssignmentContext(client, assignmentContext);
 			}
 		}
 	}

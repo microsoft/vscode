@@ -115,9 +115,6 @@ jobs:
 
       - template: ../common/install-pnpm.yml@self
 
-      - task: NuGetAuthenticate@1
-        displayName: Setup NuGet Authentication
-
       - template: ../common/setup-qemu.yml@self
         parameters:
           condition: and(succeeded(), eq(variables['NPM_ARCH'], 'arm64'))
@@ -158,6 +155,9 @@ jobs:
 
       - script: pnpm run preinstall
         displayName: Install Electron headers
+
+      - task: NuGetAuthenticate@1
+        displayName: Setup NuGet Authentication
 
       - script: |
           set -e

@@ -18,9 +18,10 @@ suite('osProxyResolver', () => {
 		assert.deepStrictEqual(getOSProxyResolverPlatformFiles('darwin', 'x64'), [
 			'node_modules/@vscode/os-proxy-resolver-darwin-x64/**',
 		]);
-		assert.deepStrictEqual(getOSProxyResolverPlatformFiles('linux', 'armhf'), [
-			'node_modules/@vscode/os-proxy-resolver-linux-arm-gnueabihf/**',
+		assert.deepStrictEqual(getOSProxyResolverPlatformFiles('linux', 'arm64'), [
+			'node_modules/@vscode/os-proxy-resolver-linux-arm64-gnu/**',
 		]);
+		assert.deepStrictEqual(getOSProxyResolverPlatformFiles('linux', 'armhf'), []);
 		assert.deepStrictEqual(getOSProxyResolverPlatformFiles('win32', 'arm64'), [
 			'node_modules/@vscode/os-proxy-resolver-win32-arm64-msvc/**',
 		]);

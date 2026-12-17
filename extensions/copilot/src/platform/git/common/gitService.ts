@@ -130,7 +130,11 @@ export function getOrderedRemoteUrlsFromContext(repoContext: RepoContext): Itera
 
 	// Strategy 1: If there's only one remote, use that
 	if (repoContext.remoteFetchUrls?.length === 1) {
-		out.add(repoContext.remoteFetchUrls[0]!);
+		// A remote can have no fetch url, e.g. when it only has a `pushurl`
+		const fetchUrl = repoContext.remoteFetchUrls[0];
+		if (fetchUrl) {
+			out.add(fetchUrl);
+		}
 		return out;
 	}
 

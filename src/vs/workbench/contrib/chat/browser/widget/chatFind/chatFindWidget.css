@@ -3,6 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+.agent-sessions-workbench .interactive-session > .simple-find-part-wrapper > .simple-find-part {
+	border-radius: var(--vscode-cornerRadius-large);
+	overflow: clip; /* Keep the resize sash inside the rounded frame. */
+}
+
 /* Painted via the CSS Custom Highlight API; see chatFindHighlights.ts. */
 ::highlight(chat-find-current-match) {
 	background-color: var(--vscode-chat-findMatchBackground);
