@@ -1497,6 +1497,41 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
+	test('shows the Sessions list again at its own width when the opening side pane squeezes it first, as in a single row', () => {
+		const scenario = (showAgain: (host: ITestWorkbench) => void) => {
+			const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
+			toggleSidePane.call(host);
+			const sideBarPartView: object = Reflect.get(host, 'sideBarPartView');
+			const grid = host.workbenchGrid as ITestWorkbench['workbenchGrid'] & { setViewVisible(view: object, visible: boolean): void };
+			const setViewVisible = grid.setViewVisible;
+			// With the center panel alignment, the Sessions list, the chat and the side pane share one row, so revealing
+			// the side pane shrinks the chat to its minimum and then the Sessions list, whose squeezed width the grid keeps.
+			grid.setViewVisible = (view, visible) => {
+				setViewVisible(view, visible);
+				if (view === host.editorPartView && visible) {
+					grid.resizeView(sideBarPartView, { width: 170, height: 800 });
+				}
+			};
+			toggleSidePane.call(host);
+			grid.setViewVisible = setViewVisible;
+
+			let saved: { sidebar?: number } | undefined;
+			Object.assign(host, { _detailsPosition: 'right', storageService: { store: (_key: string, value: string) => { saved = JSON.parse(value); } } });
+			Object.assign(host.workbenchGrid, { getViewCachedVisibleSize: (view: object) => host.workbenchGrid.getViewSize(view).width });
+			savePartSizes.call(host as unknown as ISavePartSizesTestHarness);
+			showAgain(host);
+			return { savedWhileHidden: saved?.sidebar, shown: host.partVisibility.sidebar, width: grid.getViewSize(sideBarPartView).width };
+		};
+
+		assert.deepStrictEqual({
+			closingTheSidePane: scenario(host => toggleSidePane.call(host)),
+			togglingTheSessionsList: scenario(host => toggleSessionsList.call(host)),
+		}, {
+			closingTheSidePane: { savedWhileHidden: 280, shown: true, width: 280 },
+			togglingTheSessionsList: { savedWhileHidden: 280, shown: true, width: 280 },
+		});
+	});
+
 	test('leaves the Sessions list to session-switch restores and to the user', () => {
 		const host = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: false });
 
