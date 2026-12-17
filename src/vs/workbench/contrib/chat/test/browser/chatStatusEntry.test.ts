@@ -7,9 +7,12 @@ import assert from 'assert';
 import { restore, stub } from 'sinon';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../../base/common/platform.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -17,6 +20,8 @@ import { MockContextKeyService } from '../../../../../platform/keybinding/test/c
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import product from '../../../../../platform/product/common/product.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IActivity, IActivityService } from '../../../../services/activity/common/activity.js';
 import { ChatEntitlement, IChatEntitlementService, IChatSentiment } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
@@ -29,6 +34,7 @@ import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemS
 import { ChatStatusPromo } from '../../browser/chatStatus/chatStatusPromo.js';
 import { UpdateTitleBarChatInProgressContext, UpdateTitleBarContext, UpdateTitleBarEditorVisibleContext } from '../../../update/common/update.js';
 import { CHAT_SETUP_ACTION_ID } from '../../browser/actions/chatActions.js';
+import { ChatConfiguration } from '../../common/constants.js';
 
 type Quotas = IChatEntitlementService['quotas'];
 
@@ -140,14 +146,17 @@ suite('ChatStatusBarEntry', () => {
 		};
 	}
 
-	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string }) {
+	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string; entryPoint?: string }) {
 		const instantiationService = workbenchInstantiationService({
 			contextKeyService: () => new TestContextKeyService(),
 		}, store);
-		if (opts.completionsEnablement) {
+		if (opts.completionsEnablement || opts.entryPoint !== undefined) {
 			const setting = product.defaultChatAgent?.completionsEnablementSetting;
 			assert.ok(setting);
-			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [setting]: opts.completionsEnablement }));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({
+				...opts.completionsEnablement ? { [setting]: opts.completionsEnablement } : {},
+				...opts.entryPoint !== undefined ? { [ChatConfiguration.CopilotEntryPoint]: opts.entryPoint } : {},
+			}));
 		}
 		if (opts.languageId) {
 			instantiationService.stub(IEditorService, {
@@ -201,6 +210,26 @@ suite('ChatStatusBarEntry', () => {
 			deleteEntry: () => { },
 		});
 		instantiationService.stub(IMarkdownRendererService, { _serviceBrand: undefined });
+		const accountsBadges = new Set<{ readonly description: string }>();
+		instantiationService.stub(IActivityService, new class extends mock<IActivityService>() {
+			override showAccountsActivity(activity: IActivity): IDisposable {
+				const shown = { description: activity.badge.getDescription() };
+				accountsBadges.add(shown);
+				return toDisposable(() => accountsBadges.delete(shown));
+			}
+		}());
+		// The dashboard's actions run commands that these tests don't register
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override executeCommand<R>(): Promise<R | undefined> {
+				return Promise.resolve(undefined);
+			}
+		}());
+		const telemetry: { eventName: string; data: unknown }[] = [];
+		instantiationService.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
+			override publicLog2(eventName: string, data?: unknown): void {
+				telemetry.push({ eventName, data });
+			}
+		}());
 		const contextKeyService = instantiationService.get(IContextKeyService);
 		UpdateTitleBarContext.bindTo(contextKeyService).set(opts.updateTitleBar ?? false);
 		UpdateTitleBarChatInProgressContext.bindTo(contextKeyService).set(opts.updateTitleBarChatInProgress ?? false);
@@ -218,7 +247,8 @@ suite('ChatStatusBarEntry', () => {
 			svc,
 			statusbar,
 			storageService,
-			lifecycle, promo, promoQueries, promoChanged, visibility,
+			lifecycle, promo, promoQueries, promoChanged, visibility, telemetry,
+			accountsBadges: () => Array.from(accountsBadges, badge => badge.description),
 			updateTitleBarVisible: contextKeyService.contextMatchesRules(UpdateTitleBarEditorVisibleContext),
 		};
 	}
@@ -246,6 +276,24 @@ suite('ChatStatusBarEntry', () => {
 			ariaLabel: 'Inline suggestions disabled',
 			command: ToggleTooltipCommand,
 		})));
+	});
+
+	test('leaves the status bar while Copilot\'s plan and usage live in the Accounts panel or the activity bar', () => {
+		const signedIn = { entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available } };
+
+		assert.deepStrictEqual({
+			statusBar: createEntry({ ...signedIn, entryPoint: 'statusBar' }).statusbar.current?.text,
+			unknownValue: createEntry({ ...signedIn, entryPoint: 'somewhereElse' }).statusbar.current?.text,
+			accountsPanel: createEntry({ ...signedIn, entryPoint: 'accountsPanel' }).statusbar.current,
+			activityBar: createEntry({ ...signedIn, entryPoint: 'activityBar' }).statusbar.current,
+			signedOut: createEntry({ entitlement: ChatEntitlement.Unknown, entryPoint: 'accountsPanel' }).statusbar.current,
+		}, {
+			statusBar: '$(copilot)',
+			unknownValue: '$(copilot)',
+			accountsPanel: undefined,
+			activityBar: undefined,
+			signedOut: undefined,
+		});
 	});
 
 	test('keeps the unavailable icon when Copilot is disabled or untrusted', () => {
@@ -431,6 +479,70 @@ suite('ChatStatusBarEntry', () => {
 
 		assert.strictEqual(statusbar.current?.text, '$(copilot)');
 		assert.strictEqual(persistedState(storageService), undefined);
+	});
+
+	test('tells telemetry when the dashboard opens and which of the plan\'s actions run, to compare with the other entry points', async () => {
+		const { statusbar, telemetry } = createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available, canUpgradePlan: true } });
+		const tooltip = statusbar.current?.tooltip as { element: (token: CancellationToken) => HTMLElement };
+		const cts = new CancellationTokenSource();
+		const dashboard = tooltip.element(cts.token);
+		dashboard.querySelector<HTMLElement>('.header-cta-button:not(.secondary)')?.click();
+		await flushTimers();
+		cts.dispose(true);
+
+		assert.deepStrictEqual(telemetry.filter(event => event.eventName.startsWith('copilotEntryPoint.')), [
+			{ eventName: 'copilotEntryPoint.opened', data: { entryPoint: 'statusBar', trigger: 'command', showsCopilot: true } },
+			{ eventName: 'copilotEntryPoint.action', data: { entryPoint: 'statusBar', action: 'upgrade' } },
+		]);
+	});
+
+	test('badges the Accounts item when Copilot needs a sign in or reached its limit, only while the Accounts panel shows its plan', () => {
+		const signIn = 'Sign in to use GitHub Copilot';
+		const limit = 'Copilot quota reached';
+		const reached = { entitlement: ChatEntitlement.Free, quotas: { premiumChat: exhausted } };
+
+		assert.deepStrictEqual({
+			signedOut: createEntry({ entitlement: ChatEntitlement.Unknown, entryPoint: 'accountsPanel' }).accountsBadges(),
+			signedOutWhileUpdateOwnsTitleBar: createEntry({ entitlement: ChatEntitlement.Unknown, entryPoint: 'accountsPanel', updateTitleBar: true }).accountsBadges(),
+			limitReached: createEntry({ ...reached, entryPoint: 'accountsPanel' }).accountsBadges(),
+			available: createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available }, entryPoint: 'accountsPanel' }).accountsBadges(),
+			aiFeaturesOff: createEntry({ ...reached, entryPoint: 'accountsPanel', sentiment: { completed: true, hidden: true } }).accountsBadges(),
+			statusBar: createEntry({ ...reached, entryPoint: 'statusBar' }).accountsBadges(),
+			activityBar: createEntry({ ...reached, entryPoint: 'activityBar' }).accountsBadges(),
+		}, {
+			// The title bar asks to sign in on desktop
+			signedOut: isWeb ? [signIn] : [],
+			signedOutWhileUpdateOwnsTitleBar: [signIn],
+			limitReached: [limit],
+			available: [],
+			aiFeaturesOff: [],
+			statusBar: [],
+			activityBar: [],
+		});
+	});
+
+	test('logs the trigger of the entry point experiment once Copilot shows, unless the setting is set by hand', () => {
+		const triggers = (opts: Parameters<typeof createEntry>[0]) => createEntry(opts).telemetry
+			.filter(event => event.eventName === 'experimentTrigger')
+			.map(event => (event.data as { treatmentName: string }).treatmentName);
+
+		assert.deepStrictEqual({
+			shown: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available } }),
+			aiFeaturesOff: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available }, sentiment: { completed: true, hidden: true } }),
+			setByHand: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available }, entryPoint: 'accountsPanel' }),
+		}, {
+			shown: [`config.${ChatConfiguration.CopilotEntryPoint}`],
+			aiFeaturesOff: [],
+			setByHand: [],
+		});
+	});
+
+	test('forgets that Copilot resumed while its plan and usage live in the Accounts panel', async () => {
+		const { statusbar, storageService } = createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available }, persisted: 'blocked', entryPoint: 'accountsPanel' });
+
+		await flushTimers();
+
+		assert.deepStrictEqual({ entry: statusbar.current, persisted: persistedState(storageService) }, { entry: undefined, persisted: undefined });
 	});
 
 	test('resumed is overridden when the user becomes blocked again', () => {

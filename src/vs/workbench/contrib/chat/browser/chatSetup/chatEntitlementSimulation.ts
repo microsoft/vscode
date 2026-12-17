@@ -17,6 +17,7 @@ import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarA
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
 const SIMULATE_ENTITLEMENT_COMMAND_ID = 'workbench.action.chat.simulateEntitlement';
+const SIMULATE_OUT_OF_CREDITS_COMMAND_ID = 'workbench.action.chat.simulateOutOfCredits';
 
 function getSimulatedEntitlementLabel(entitlement: SimulatedChatEntitlement): string {
 	switch (entitlement) {
@@ -117,6 +118,45 @@ export class SimulateChatEntitlementAction extends Action2 {
 }
 
 /**
+ * Lets developers try a simulated Copilot plan that has used up its credits,
+ * or switch back to one that has credits left.
+ */
+export class SimulateOutOfCreditsAction extends Action2 {
+
+	constructor() {
+		super({
+			id: SIMULATE_OUT_OF_CREDITS_COMMAND_ID,
+			title: localize2('simulateOutOfCredits', "Toggle Simulated Copilot Plan Out of Credits"),
+			category: Categories.Developer,
+			f1: true,
+			precondition: ChatContextKeys.enabled
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const chatEntitlementService = accessor.get(IChatEntitlementService);
+		const notificationService = accessor.get(INotificationService);
+
+		const requests = getChatEntitlementRequests(chatEntitlementService);
+		if (!requests) {
+			notificationService.info(localize('simulateEntitlement.unsupported', "Simulating a Copilot plan is not supported in this environment."));
+			return;
+		}
+
+		const outOfCredits = !requests.simulatedOutOfCredits;
+		await requests.setSimulatedOutOfCredits(outOfCredits);
+
+		if (requests.simulatedEntitlement === undefined) {
+			notificationService.info(localize('simulateOutOfCredits.noPlan', "Running out of credits applies once you simulate a Copilot plan."));
+		} else {
+			status(outOfCredits
+				? localize('simulateOutOfCredits.started', "The simulated Copilot plan is out of credits")
+				: localize('simulateOutOfCredits.stopped', "The simulated Copilot plan has credits left"));
+		}
+	}
+}
+
+/**
  * Shows a status bar entry while a Copilot plan is simulated.
  */
 export class ChatEntitlementSimulationContribution extends Disposable implements IWorkbenchContribution {
@@ -136,17 +176,19 @@ export class ChatEntitlementSimulationContribution extends Disposable implements
 			return;
 		}
 
-		this.update(requests.simulatedEntitlement);
-		this._register(requests.onDidChangeSimulatedEntitlement(() => this.update(requests.simulatedEntitlement)));
+		this.update(requests.simulatedEntitlement, requests.simulatedOutOfCredits);
+		this._register(requests.onDidChangeSimulatedEntitlement(() => this.update(requests.simulatedEntitlement, requests.simulatedOutOfCredits)));
 	}
 
-	private update(simulatedEntitlement: SimulatedChatEntitlement | undefined): void {
+	private update(simulatedEntitlement: SimulatedChatEntitlement | undefined, outOfCredits: boolean): void {
 		if (simulatedEntitlement === undefined) {
 			this.entry.clear();
 			return;
 		}
 
-		const label = getSimulatedEntitlementLabel(simulatedEntitlement);
+		const label = outOfCredits
+			? localize('simulateEntitlement.outOfCreditsLabel', "{0}, Out of Credits", getSimulatedEntitlementLabel(simulatedEntitlement))
+			: getSimulatedEntitlementLabel(simulatedEntitlement);
 		const props: IStatusbarEntry = {
 			name: localize('simulateEntitlement.statusName', "Simulated Copilot Plan"),
 			text: `$(beaker) ${localize('simulateEntitlement.statusText', "Simulating: {0}", label)}`,

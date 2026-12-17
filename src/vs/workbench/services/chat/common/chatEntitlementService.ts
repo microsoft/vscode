@@ -1078,6 +1078,7 @@ export function getChatEntitlement(entitlementsData: IEntitlementsData): ChatEnt
 //#region Entitlement Simulation
 
 const SIMULATED_ENTITLEMENT_STORAGE_KEY = 'chat.entitlement.simulated';
+const SIMULATED_OUT_OF_CREDITS_STORAGE_KEY = 'chat.entitlement.simulatedOutOfCredits';
 
 /**
  * Entitlements a signed-in developer can simulate to try the product as such a user.
@@ -1129,17 +1130,19 @@ const SIMULATED_PLANS: { readonly [K in SimulatedChatEntitlement]: ISimulatedPla
  * Synthesizes the entitlements response of a user with the given entitlement.
  * Account identity (organisations, staff flag, tracking id, endpoints) is kept
  * from the actual response so that internal-user checks keep working.
+ * Limited allowances are three quarters left, or used up when `outOfCredits`.
  */
-export function simulateEntitlementsData(entitlement: SimulatedChatEntitlement, actual: IEntitlementsData | null | undefined): IEntitlementsData {
+export function simulateEntitlementsData(entitlement: SimulatedChatEntitlement, actual: IEntitlementsData | null | undefined, outOfCredits = false): IEntitlementsData {
 	const plan = SIMULATED_PLANS[entitlement];
 	const hasCopilot = entitlement !== ChatEntitlement.Available && entitlement !== ChatEntitlement.Unavailable;
 
 	const now = new Date();
 	const resetDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 
+	const percentRemaining = outOfCredits ? 0 : 75;
 	const snapshot = (allowance: number | undefined): IQuotaSnapshotData => allowance === undefined
 		? { overage_count: 0, overage_entitlement: 0, overage_permitted: false, percent_remaining: 100, unlimited: true }
-		: { overage_count: 0, overage_entitlement: 0, overage_permitted: false, percent_remaining: 75, unlimited: false, entitlement: String(allowance), quota_remaining: allowance * 0.75 };
+		: { overage_count: 0, overage_entitlement: 0, overage_permitted: false, percent_remaining: percentRemaining, unlimited: false, entitlement: String(allowance), quota_remaining: allowance * percentRemaining / 100 };
 
 	return {
 		access_type_sku: plan.sku,
@@ -1179,6 +1182,13 @@ export class ChatEntitlementRequests extends Disposable {
 	 */
 	get simulatedEntitlement(): SimulatedChatEntitlement | undefined { return this._simulatedEntitlement; }
 
+	private _simulatedOutOfCredits: boolean;
+
+	/**
+	 * Whether the simulated entitlement has used up its limited allowances.
+	 */
+	get simulatedOutOfCredits(): boolean { return this._simulatedOutOfCredits; }
+
 	private readonly _onDidChangeSimulatedEntitlement = this._register(new Emitter<void>());
 	readonly onDidChangeSimulatedEntitlement = this._onDidChangeSimulatedEntitlement.event;
 
@@ -1199,6 +1209,7 @@ export class ChatEntitlementRequests extends Disposable {
 
 		this.state = { entitlement: this.context.state.entitlement };
 		this._simulatedEntitlement = readSimulatedEntitlement(this.storageService);
+		this._simulatedOutOfCredits = this.storageService.getBoolean(SIMULATED_OUT_OF_CREDITS_STORAGE_KEY, StorageScope.PROFILE, false);
 
 		this.registerListeners();
 
@@ -1210,6 +1221,7 @@ export class ChatEntitlementRequests extends Disposable {
 
 		// Apply simulation changes from other windows of the same profile
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, SIMULATED_ENTITLEMENT_STORAGE_KEY, this._store)(() => this.onDidChangeSimulatedEntitlementStorage()));
+		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, SIMULATED_OUT_OF_CREDITS_STORAGE_KEY, this._store)(() => this.onDidChangeSimulatedEntitlementStorage()));
 
 		this._register(this.context.onDidChange(() => {
 			if (this.context.state.disabled || this.context.state.entitlement === ChatEntitlement.Unknown) {
@@ -1236,17 +1248,38 @@ export class ChatEntitlementRequests extends Disposable {
 		await this.pendingSimulationResolve;
 	}
 
+	/**
+	 * Simulates that the simulated entitlement has used up its limited
+	 * allowances, or not. Persists across reloads.
+	 */
+	async setSimulatedOutOfCredits(outOfCredits: boolean): Promise<void> {
+		if (outOfCredits) {
+			this.storageService.store(SIMULATED_OUT_OF_CREDITS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(SIMULATED_OUT_OF_CREDITS_STORAGE_KEY, StorageScope.PROFILE);
+		}
+
+		this.onDidChangeSimulatedEntitlementStorage();
+		await this.pendingSimulationResolve;
+	}
+
 	private pendingSimulationResolve: Promise<void> = Promise.resolve();
 
 	private onDidChangeSimulatedEntitlementStorage(): void {
 		const entitlement = readSimulatedEntitlement(this.storageService);
-		if (entitlement === this._simulatedEntitlement) {
+		const outOfCredits = this.storageService.getBoolean(SIMULATED_OUT_OF_CREDITS_STORAGE_KEY, StorageScope.PROFILE, false);
+		if (entitlement === this._simulatedEntitlement && outOfCredits === this._simulatedOutOfCredits) {
 			return;
 		}
 
-		this.logService.info(entitlement === undefined ? '[chat entitlement]: stopped simulating an entitlement' : `[chat entitlement]: simulating entitlement ${entitlement}`);
+		this.logService.info(entitlement === undefined ? '[chat entitlement]: stopped simulating an entitlement' : `[chat entitlement]: simulating entitlement ${entitlement}${outOfCredits ? ' out of credits' : ''}`);
+		const affectsSimulation = entitlement !== undefined || this._simulatedEntitlement !== undefined;
 		this._simulatedEntitlement = entitlement;
+		this._simulatedOutOfCredits = outOfCredits;
 		this._onDidChangeSimulatedEntitlement.fire();
+		if (!affectsSimulation) {
+			return; // running out of credits only applies while an entitlement is simulated
+		}
 
 		// Never merge actual and simulated quotas
 		this.chatQuotasAccessor.clearQuotas();
@@ -1298,7 +1331,7 @@ export class ChatEntitlementRequests extends Disposable {
 
 		const simulatedEntitlement = this._simulatedEntitlement;
 		const entitlementsData = simulatedEntitlement !== undefined
-			? simulateEntitlementsData(simulatedEntitlement, defaultAccount.entitlementsData)
+			? simulateEntitlementsData(simulatedEntitlement, defaultAccount.entitlementsData, this._simulatedOutOfCredits)
 			: defaultAccount.entitlementsData;
 		if (!entitlementsData) {
 			this.logService.trace('[chat entitlement]: no entitlements data available on default account');
