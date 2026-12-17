@@ -6,12 +6,13 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { Emitter } from '../../../../../../../base/common/event.js';
+import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ConfigurationTarget, IConfigurationInspectOverrides, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInputOptions, IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, QuickInputHideReason } from '../../../../../../../platform/quickinput/common/quickInput.js';
-import { IUrlApprovalSettings } from '../../../../../../../platform/url/common/urlApprovalPatterns.js';
+import { extractUrlPatterns, IUrlApprovalSettings } from '../../../../../../../platform/url/common/urlApprovalPatterns.js';
 import { IPreferencesService } from '../../../../../../services/preferences/common/preferences.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
@@ -199,6 +200,26 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		onDidHide.fire({ reason: QuickInputHideReason.Other });
 
 		assert.deepStrictEqual({ approved: await result, writes: update.callCount }, { approved: false, writes: 0 });
+	});
+
+	test('restoring a default URL approval in a remote window keeps the remote override', async () => {
+		const url = 'https://default.example/page';
+		const pattern = extractUrlPatterns(URI.parse(url))[0];
+		const override = { [pattern]: { approveRequest: false, approveResponse: true } };
+		const configurationService = new TestConfigurationService();
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		sinon.stub(configurationService, 'getValue').callsFake(() => override);
+		sinon.stub(configurationService, 'inspect').callsFake(() => ({ value: override, defaultValue: { [pattern]: true }, userRemoteValue: override, userLocalValue: override }));
+		const writes: { value: unknown; target: unknown }[] = [];
+		sinon.stub(configurationService, 'updateValue').callsFake(async (_key: string, value: unknown, target?: unknown) => { writes.push({ value, target }); });
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => [url]);
+		await contribution.getPreConfirmActions({ toolId: 'fetch', source: ToolDataSource.Internal, parameters: {} })[0].select();
+
+		assert.deepStrictEqual(writes, [{ value: { [pattern]: true }, target: ConfigurationTarget.USER_REMOTE }]);
 	});
 
 	test('adding an existing default URL pattern preserves response approval', async () => {

@@ -390,7 +390,7 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 
 	/**
 	 * Writes a whole effective value as an untargeted update would: nothing when it is unchanged, otherwise to its
-	 * most specific effective layer, removing a user value that equals the default.
+	 * most specific effective layer, removing a local user value that equals the default.
 	 */
 	private async _writeEffectiveApprovals(approvals: Record<string, boolean | IUrlApprovalSettings>): Promise<void> {
 		const inspected = this._inspectEffectiveApprovals();
@@ -399,8 +399,12 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		}
 		const target = inspected.workspaceFolderValue !== undefined ? ConfigurationTarget.WORKSPACE_FOLDER
 			: inspected.workspaceValue !== undefined ? ConfigurationTarget.WORKSPACE
-				: ConfigurationTarget.USER;
-		const value = target === ConfigurationTarget.USER && equals(approvals, inspected.defaultValue) ? undefined : approvals;
+				: inspected.userRemoteValue !== undefined ? ConfigurationTarget.USER_REMOTE
+					: inspected.userLocalValue !== undefined ? ConfigurationTarget.USER_LOCAL
+						: inspected.applicationValue !== undefined ? ConfigurationTarget.APPLICATION
+							: ConfigurationTarget.USER;
+		const removesDefault = (target === ConfigurationTarget.USER || target === ConfigurationTarget.USER_LOCAL) && equals(approvals, inspected.defaultValue);
+		const value = removesDefault ? undefined : approvals;
 		await this._configurationService.updateValue(ChatConfiguration.AutoApprovedUrls, value, target);
 	}
 
