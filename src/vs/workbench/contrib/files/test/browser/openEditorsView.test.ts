@@ -187,6 +187,75 @@ suite('Files - OpenEditorsView', () => {
 		});
 	}
 
+	test('keeps the replaced preview row labeled until the delayed refresh removes it', async () => {
+		const configurationService = new TestConfigurationService({
+			files: {},
+			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
+		});
+		const modelChanged = store.add(new Emitter<IGroupModelChangeEvent>());
+		const group = new class extends TestEditorGroupView {
+			override readonly onDidModelChange = modelChanged.event;
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+			override isPinned(): boolean {
+				return false;
+			}
+		}(1);
+		class NamedEditorInput extends TestEditorInput {
+			override getName(): string {
+				return this.resource.path.slice(1);
+			}
+		}
+		const first = store.add(new NamedEditorInput(URI.file('/first.txt'), 'testEditor'));
+		const second = store.add(new NamedEditorInput(URI.file('/second.txt'), 'testEditor'));
+		group.editors = [first];
+		group.count = 1;
+		group.activeEditor = first;
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			const { view, decorations } = createView([group], configurationService);
+			const requested: string[] = [];
+			store.add(decorations.registerDecorationsProvider({
+				label: 'Test',
+				onDidChange: Event.None,
+				provideDecorations: uri => {
+					requested.push(uri.path);
+					return { letter: 'M', color: 'testColor' };
+				}
+			}));
+			view.setVisible(true);
+			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
+			list.layout(200, 400);
+			await clock.runAllAsync();
+			const rows = () => [...view.element.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => ({
+				name: row.querySelector('.label-name')?.textContent,
+				italic: !!row.querySelector('.italic'),
+				decorated: !!row.querySelector('.monaco-decoration-itemColor')
+			}));
+			assert.deepStrictEqual(rows(), [{ name: 'first.txt', italic: true, decorated: true }]);
+
+			// Replace the preview editor while Explorer delays the structural refresh.
+			view.setStructuralRefreshDelay(250);
+			group.editors = [second];
+			group.activeEditor = second;
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: first });
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_OPEN, editor: second });
+			await clock.tickAsync(100);
+			requested.length = 0;
+			const closedRow = { name: 'first.txt', italic: true, decorated: false };
+			assert.deepStrictEqual(rows(), [closedRow], 'the closed row keeps its name until the refresh');
+			list.rerender();
+			assert.deepStrictEqual(rows(), [closedRow], 'rerendering the closed row keeps its name');
+			assert.deepStrictEqual(requested, [], 'the closed row does not query decorations');
+
+			await clock.runAllAsync();
+			assert.deepStrictEqual(rows(), [{ name: 'second.txt', italic: true, decorated: true }]);
+		} finally {
+			clock.restore();
+		}
+	});
+
 	for (const visibility of ['hidden', 'collapsed'] as const) {
 		for (const editorCount of [1, 3]) {
 			for (const groupCount of [1, 2]) {

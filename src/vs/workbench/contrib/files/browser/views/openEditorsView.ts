@@ -23,7 +23,7 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { asCssVariable, badgeBackground, badgeForeground, contrastBorder } from '../../../../../platform/theme/common/colorRegistry.js';
 import { WorkbenchList } from '../../../../../platform/list/browser/listService.js';
 import { IListVirtualDelegate, IListRenderer, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
-import { ResourceLabels, IResourceLabel } from '../../../../browser/labels.js';
+import { ResourceLabels, IResourceLabel, IResourceLabelOptions, IResourceLabelProps } from '../../../../browser/labels.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { DisposableMap, IDisposable, dispose } from '../../../../../base/common/lifecycle.js';
@@ -50,7 +50,8 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { extUriIgnorePathCase } from '../../../../../base/common/resources.js';
+import { extUriIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { ILocalizedString } from '../../../../../platform/action/common/action.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { EditorGroupView } from '../../../../browser/parts/editor/editorGroupView.js';
@@ -146,7 +147,7 @@ export class OpenEditorsView extends ViewPane {
 			const groupModelChangeListener = group.onDidModelChange(e => {
 				// Closed labels must stop querying decorations even while a list refresh is delayed.
 				if (e.kind === GroupModelChangeKind.EDITOR_CLOSE && e.editor) {
-					this.editorRenderer?.clearEditor(e.editor, group);
+					this.editorRenderer?.markEditorClosed(e.editor, group);
 				}
 				if (!this.isBodyVisible() || !this.list) {
 					this.needsRefresh = true;
@@ -653,6 +654,8 @@ interface IOpenEditorTemplateData {
 	root: IResourceLabel;
 	actionBar: ActionBar;
 	actionRunner: OpenEditorActionRunner;
+	/** What the label shows, kept without the editor so a closed row can be shown unchanged without retaining it. */
+	rendered?: { label: IResourceLabelProps; options: IResourceLabelOptions };
 }
 
 interface IEditorGroupTemplateData {
@@ -768,24 +771,27 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 	renderElement(openedEditor: OpenEditor, _index: number, templateData: IOpenEditorTemplateData): void {
 		const editor = openedEditor.editor;
 		if (!openedEditor.group.contains(editor)) {
-			this.clearTemplate(templateData);
+			this.renderClosedEditor(editor, templateData, false);
 			return;
 		}
 		this.renderedTemplates.add(templateData);
 		templateData.actionRunner.editor = openedEditor;
 		templateData.container.classList.toggle('dirty', editor.isDirty() && !editor.isSaving());
 		templateData.container.classList.toggle('sticky', openedEditor.isSticky());
-		templateData.root.setResource({
+		const label: IResourceLabelProps = {
 			resource: EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH }),
 			name: editor.getName(),
 			description: editor.getDescription(Verbosity.MEDIUM)
-		}, {
+		};
+		const options: IResourceLabelOptions = {
 			italic: openedEditor.isPreview(),
 			extraClasses: ['open-editor'].concat(openedEditor.editor.getLabelExtraClasses()),
 			fileDecorations: this.configurationService.getValue<IFilesConfiguration>().explorer.decorations,
 			title: editor.getTitle(Verbosity.LONG),
 			icon: editor.getIcon()
-		});
+		};
+		templateData.rendered = { label, options };
+		templateData.root.setResource(label, options);
 		const editorAction = openedEditor.isSticky() ? this.unpinEditorAction : this.closeEditorAction;
 		if (!templateData.actionBar.hasAction(editorAction)) {
 			if (!templateData.actionBar.isEmpty()) {
@@ -795,13 +801,37 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		}
 	}
 
-	clearEditor(editor: EditorInput, group: IEditorGroup): void {
+	markEditorClosed(editor: EditorInput, group: IEditorGroup): void {
 		for (const templateData of this.renderedTemplates) {
 			const openedEditor = templateData.actionRunner.editor;
 			if (openedEditor?.editor === editor && openedEditor.groupId === group.id) {
-				this.clearTemplate(templateData);
+				this.renderClosedEditor(editor, templateData, true);
 			}
 		}
+	}
+
+	/**
+	 * A closed editor keeps its row until the delayed list refresh replaces it. Keep showing the row as it was,
+	 * but stop querying decorations, which would recreate evicted cache entries, and running actions on it.
+	 */
+	private renderClosedEditor(editor: EditorInput, templateData: IOpenEditorTemplateData, showsEditor: boolean): void {
+		this.renderedTemplates.delete(templateData);
+		templateData.actionRunner.editor = undefined;
+		const resource = EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
+		const name = editor.getName();
+		const rendered = templateData.rendered;
+		const reuse = rendered && (showsEditor || (rendered.label.name === name && isSameLabelResource(rendered.label.resource, resource))) ? rendered : undefined;
+		const label: IResourceLabelProps = reuse?.label ?? { resource, name, description: editor.getDescription(Verbosity.MEDIUM) };
+		const options: IResourceLabelOptions = {
+			...(reuse?.options ?? {
+				extraClasses: ['open-editor'].concat(editor.getLabelExtraClasses()),
+				title: editor.getTitle(Verbosity.LONG),
+				icon: editor.getIcon()
+			}),
+			fileDecorations: undefined
+		};
+		templateData.rendered = { label, options };
+		templateData.root.setResource(label, options);
 	}
 
 	disposeElement(_element: OpenEditor, _index: number, templateData: IOpenEditorTemplateData): void {
@@ -812,6 +842,7 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		this.renderedTemplates.delete(templateData);
 		templateData.root.clear();
 		templateData.actionRunner.editor = undefined;
+		templateData.rendered = undefined;
 	}
 
 	disposeTemplate(templateData: IOpenEditorTemplateData): void {
@@ -820,6 +851,13 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		templateData.root.dispose();
 		templateData.actionRunner.dispose();
 	}
+}
+
+function isSameLabelResource(a: IResourceLabelProps['resource'], b: IResourceLabelProps['resource']): boolean {
+	if (URI.isUri(a) || URI.isUri(b)) {
+		return URI.isUri(a) && URI.isUri(b) && isEqual(a, b);
+	}
+	return isEqual(a?.primary, b?.primary) && isEqual(a?.secondary, b?.secondary);
 }
 
 class OpenEditorsDragAndDrop implements IListDragAndDrop<OpenEditor | IEditorGroup> {
