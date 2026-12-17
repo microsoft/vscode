@@ -1378,6 +1378,7 @@ export class QuickInputList extends Disposable {
 		// A separator can itself be visible at the bottom of the viewport while its item is offscreen.
 		this._tree.reveal(item);
 	}
+
 	clearFocus() {
 		this._tree.setFocus([]);
 	}

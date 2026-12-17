@@ -596,15 +596,20 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 			last,
 		];
 		picker.show();
-		assert.deepStrictEqual(picker.activeItems, [first]);
 		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
 		const tree = getRegisteredLists().find(widget => widget.getHTMLElement() === list);
-		assert.ok(tree instanceof ObjectTree);
+		if (!(tree instanceof ObjectTree)) {
+			throw new Error('Expected the Quick Input tree');
+		}
+		const initiallyActive = picker.activeItems;
 
 		picker.focus(QuickPickFocus.Previous);
 
-		assert.deepStrictEqual(picker.activeItems, [last]);
-		assert.notStrictEqual(tree.getRelativeTop(tree.getFocus()[0]), null);
+		assert.deepStrictEqual({
+			initiallyActive,
+			active: picker.activeItems,
+			revealed: tree.getRelativeTop(tree.getFocus()[0]) !== null,
+		}, { initiallyActive: [first], active: [last], revealed: true });
 	});
 
 	test('previous section distinguishes an action section interior, first item, and header', () => {
