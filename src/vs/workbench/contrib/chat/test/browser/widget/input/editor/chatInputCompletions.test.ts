@@ -13,13 +13,14 @@ import { URI } from '../../../../../../../../base/common/uri.js';
 import { Schemas } from '../../../../../../../../base/common/network.js';
 import { upcastDeepPartial, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
+import { ICodeEditor } from '../../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../../editor/browser/services/codeEditorService.js';
 import { EditorOptions } from '../../../../../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Selection } from '../../../../../../../../editor/common/core/selection.js';
-import { Handler, IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
+import { EditorType, Handler, IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
 import { CompletionItem, CompletionItemKind, CompletionList, CompletionTriggerKind, SymbolKind } from '../../../../../../../../editor/common/languages.js';
 import { ITextModel, TrackedRangeStickiness } from '../../../../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../../../../editor/common/services/languageFeatures.js';
@@ -51,7 +52,8 @@ import { AgentHostInputCompletionsBase } from '../../../../../browser/widget/inp
 import { AgentHostInputCompletions } from '../../../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { AgentCompletions, BuiltinDynamicCompletions, SlashCommandCompletions } from '../../../../../browser/widget/input/editor/chatInputCompletions.js';
 import { InputEditorCommandArgumentHint } from '../../../../../browser/widget/input/editor/chatInputCommandArgumentHint.js';
-import { AgentHostCompletionReferenceKind, createChatReferenceVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
+import { getInlineRequestAttachments } from '../../../../../common/attachments/chatInlineAttachments.js';
+import { AgentHostCompletionReferenceKind, ChatRequestVariableSet, createChatReferenceVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IChatVariablesService, IDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
 import { attachedContextCompletionAdditionalTriggerCharacters, attachedContextCompletionSortText, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, isAtTriggerCharacterToken } from '../../../../../browser/widget/input/editor/chatInputCompletionUtils.js';
 import { IChatInputCompletionItem, IChatInputCompletionsParams, IChatInputCompletionsResult, IChatSession, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../../../../common/chatSessionsService.js';
@@ -75,6 +77,73 @@ import { IAgentHostUntitledProvisionalSessionService } from '../../../../../brow
 import { IsSessionsWindowContext } from '../../../../../../../common/contextkeys.js';
 import { PromptsType } from '../../../../../common/promptSyntax/promptTypes.js';
 import { IPromptsService, PromptsStorage } from '../../../../../common/promptSyntax/service/promptsService.js';
+
+suite('BuiltinDynamicCompletions selections', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const uri = URI.file('/workspace/a/file.ts');
+	const range = new Selection(1, 1, 1, 4);
+
+	for (const [scenario, second] of [
+		['different files', { uri: URI.file('/workspace/b/file.ts'), range }],
+		['different columns in one file', { uri, range: new Selection(1, 5, 1, 8) }],
+	] as const) {
+		test(`keeps both explicit selections in the request and inline (${scenario})`, async () => {
+			const instantiationService = workbenchInstantiationService(undefined, store);
+			const languageFeaturesService = new LanguageFeaturesService();
+			const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/test' })));
+			const widget = upcastPartial<IChatWidget>({ supportsFileReferences: true, location: ChatAgentLocation.Chat });
+			instantiationService.stub(IChatWidgetService, { getWidgetByInputUri: () => widget });
+			instantiationService.stub(ILanguageFeaturesService, languageFeaturesService);
+			instantiationService.stub(IChatAgentService, { getDefaultAgent: () => undefined });
+			instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
+			instantiationService.stub(IOutlineModelService, {});
+			let active = { uri, range };
+			instantiationService.stub(ICodeEditorService, {
+				getActiveCodeEditor: () => upcastPartial<ICodeEditor>({
+					getEditorType: () => EditorType.ICodeEditor,
+					getModel: () => upcastPartial<ITextModel>({ uri: active.uri }),
+					getSelection: () => active.range,
+				}),
+			});
+			store.add(instantiationService.createInstance(BuiltinDynamicCompletions));
+			const provider = languageFeaturesService.completionProvider.ordered(model).find(provider => provider._debugDisplayName === 'chatVarCompletions-selection')!;
+			const references: IDynamicVariable[] = [];
+			const selections = [{ uri, range }, second];
+			let text = '';
+			for (const selection of selections) {
+				active = selection;
+				model.setValue(text + '#selection');
+				const result = await provider.provideCompletionItems(model, model.getFullModelRange().getEndPosition(), { triggerKind: CompletionTriggerKind.Invoke }, CancellationToken.None);
+				const suggestion = result?.suggestions[0];
+				assert.ok(suggestion?.command?.arguments);
+				const argument = suggestion.command.arguments[0] as { variable: IDynamicVariable };
+				references.push(argument.variable);
+				text += suggestion.insertText;
+			}
+
+			const parser = new ChatRequestParser(
+				instantiationService.get(IChatAgentService),
+				upcastPartial<IChatVariablesService>({}),
+				upcastPartial<IChatSlashCommandService>({ getCommands: () => [] }),
+				upcastPartial<IPromptsService>({ hasPromptSlashCommand: () => false, isValidSlashCommandName: () => false }),
+			);
+			const { parts } = parser.parseChatRequestWithReferences(references, ToolAndToolSetEnablementMap.fromEntries([]), text);
+			const entries = parts.filter(part => part instanceof ChatRequestDynamicVariablePart).map(part => part.toVariableEntry());
+			const attachments = store.add(new ChatAttachmentModel(
+				instantiationService.get(IFileService),
+				upcastPartial<ISharedWebContentExtractorService>({}),
+				upcastPartial<IChatAttachmentResolveService>({}),
+			));
+			attachments.addContext(attachments.asFileVariableEntry(uri), ...entries);
+			const request = new ChatRequestVariableSet([...attachments.attachments]).asArray();
+			const inline = getInlineRequestAttachments(parts, request, text);
+			assert.deepStrictEqual({
+				request: request.map(entry => entry.value),
+				inline: Array.from(inline.values(), entry => entry.value),
+			}, { request: [uri, ...selections], inline: selections });
+		});
+	}
+});
 
 suite('BuiltinDynamicCompletions symbols', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
