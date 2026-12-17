@@ -4,15 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IFileService } from '../../../files/common/files.js';
 import { FileService } from '../../../files/common/fileService.js';
+import { DiskFileSystemProvider } from '../../../files/node/diskFileSystemProvider.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
+import { NullLogService } from '../../../log/common/log.js';
 import { AhpErrorCodes, ContentEncoding, ResourceType, type ResourceReadResult } from '../../common/state/sessionProtocol.js';
 import { AgentHostResourceProviders } from '../../node/agentHostResourceProviders.js';
 
@@ -64,6 +69,47 @@ suite('AgentHostResourceProviders', () => {
 			{ data: 'content', encoding: ContentEncoding.Utf8, contentType: 'text/plain' },
 			{ data: 'Y29udGVudA==', encoding: ContentEncoding.Base64, contentType: 'text/plain' },
 		]);
+	});
+
+	test('filesystem fallback resolves symlink targets for resourceResolve', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'vscode-agent-host-resolve-'));
+		try {
+			const granted = join(root, 'granted');
+			const outside = join(root, 'outside');
+			const link = join(granted, 'link');
+			const outsideFile = join(outside, 'content.txt');
+			const insideFile = join(granted, 'inside.txt');
+			await mkdir(granted);
+			await mkdir(outside);
+			await writeFile(outsideFile, 'outside');
+			await writeFile(insideFile, 'inside');
+			await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
+
+			const linkUri = URI.file(link);
+			const linkedFileUri = URI.file(join(link, 'content.txt'));
+			const insideFileUri = URI.file(insideFile);
+			const channel = 'ahp-root://';
+			const [linkedFolder, linkedFile, noFollow, insideFileResult] = await Promise.all([
+				resources.resolve({ channel, uri: linkUri.toString() }),
+				resources.resolve({ channel, uri: linkedFileUri.toString() }),
+				resources.resolve({ channel, uri: linkUri.toString(), followSymlinks: false }),
+				resources.resolve({ channel, uri: insideFileUri.toString() }),
+			]);
+			assert.deepStrictEqual({
+				linkedFolder: linkedFolder.uri,
+				linkedFile: linkedFile.uri,
+				noFollow: { uri: noFollow.uri, type: noFollow.type },
+				insideFile: insideFileResult.uri,
+			}, {
+				linkedFolder: URI.file(await realpath(outside)).toString(),
+				linkedFile: URI.file(await realpath(outsideFile)).toString(),
+				noFollow: { uri: linkUri.toString(), type: ResourceType.Symlink },
+				insideFile: URI.file(await realpath(insideFile)).toString(),
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 
 	test('routes operations by their resource or source URI and forwards parameters', async () => {

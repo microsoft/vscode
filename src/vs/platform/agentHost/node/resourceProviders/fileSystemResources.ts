@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { open, unlink, type FileHandle } from 'fs/promises';
+import { open, realpath, unlink, type FileHandle } from 'fs/promises';
 import { ResourceQueue } from '../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
@@ -287,6 +287,14 @@ export class FileSystemResources extends Disposable implements IAgentHostResourc
 		const uri = typeof params.uri === 'string' ? URI.parse(params.uri) : URI.revive(params.uri);
 		try {
 			const stat = await this._fileService.stat(uri);
+			let resolvedUri = uri;
+			if (params.followSymlinks !== false) {
+				if (uri.scheme === Schemas.file) {
+					resolvedUri = URI.file(await realpath(uri.fsPath)).with({ query: uri.query, fragment: uri.fragment });
+				} else {
+					resolvedUri = await this._fileService.realpath(uri) ?? uri;
+				}
+			}
 			let type: ResourceType;
 			if (stat.isSymbolicLink && params.followSymlinks === false) {
 				// `IFileService.stat` always follows symlinks in its
@@ -300,7 +308,7 @@ export class FileSystemResources extends Disposable implements IAgentHostResourc
 				type = ResourceType.File;
 			}
 			const result: ResourceResolveResult = {
-				uri: uri.toString(),
+				uri: resolvedUri.toString(),
 				type,
 				...(stat.size !== undefined ? { size: stat.size } : {}),
 				...(stat.mtime !== undefined ? { mtime: new Date(stat.mtime).toISOString() } : {}),
