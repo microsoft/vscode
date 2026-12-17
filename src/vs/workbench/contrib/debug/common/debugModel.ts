@@ -42,6 +42,8 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	public type: string | undefined;
 	public valueChanged = false;
+	/** Whether the value is the error message of a failed lazy evaluation. */
+	public lazyEvaluationFailed = false;
 	private _value: string = '';
 	private lazyEvaluationId = 0;
 	protected children?: Promise<IExpression[]>;
@@ -80,6 +82,7 @@ export class ExpressionContainer implements IExpressionContainer {
 		} catch (e) {
 			if (evaluationId === this.lazyEvaluationId) {
 				this.value = e.message;
+				this.lazyEvaluationFailed = true;
 			}
 			return;
 		}
@@ -90,6 +93,7 @@ export class ExpressionContainer implements IExpressionContainer {
 		const dummyVar = response.body.variables[0];
 		this.reference = dummyVar.variablesReference;
 		this._value = dummyVar.value;
+		this.lazyEvaluationFailed = false;
 		this.namedVariables = dummyVar.namedVariables;
 		this.indexedVariables = dummyVar.indexedVariables;
 		this.memoryReference = dummyVar.memoryReference;
@@ -196,6 +200,7 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	set value(value: string) {
 		this._value = value;
+		this.lazyEvaluationFailed = false;
 		this.valueChanged = !!ExpressionContainer.allValues.get(this.getId()) &&
 			ExpressionContainer.allValues.get(this.getId()) !== Expression.DEFAULT_VALUE && ExpressionContainer.allValues.get(this.getId()) !== value;
 		ExpressionContainer.allValues.set(this.getId(), value);

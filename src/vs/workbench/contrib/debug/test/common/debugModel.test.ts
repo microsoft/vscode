@@ -36,10 +36,10 @@ suite('DebugModel', () => {
 				return { seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [{ name: 'resolved', value: '42', variablesReference: 0 }] } };
 			});
 			await variable.evaluateLazy();
-			assert.deepStrictEqual({ value: variable.value, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: 'Cannot evaluate variable', reference: 2, lazy: true });
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: 'Cannot evaluate variable', failed: true, reference: 2, lazy: true });
 			fail = false;
 			await variable.evaluateLazy();
-			assert.deepStrictEqual({ value: variable.value, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: '42', reference: 0, lazy: undefined });
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: '42', failed: false, reference: 0, lazy: undefined });
 		});
 
 		for (const staleFailure of [true, false]) {

@@ -125,7 +125,7 @@ suite('Debug - Base Debug View', () => {
 			disposables.add(renderer.renderVariable({ expression, name, type, value, label, lazyButton }, e as Variable));
 		}));
 		await viewModel.evaluateLazyExpression(variable);
-		assert.deepStrictEqual({ value: value.textContent, retry: expression.classList.contains('lazy'), refreshes }, { value: 'Cannot evaluate variable', retry: true, refreshes: 1 });
+		assert.deepStrictEqual({ value: value.textContent, error: value.classList.contains('error'), retry: expression.classList.contains('lazy'), refreshes }, { value: 'Cannot evaluate variable', error: true, retry: true, refreshes: 1 });
 	});
 
 	test('render view tree', () => {

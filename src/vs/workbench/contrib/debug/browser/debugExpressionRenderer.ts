@@ -150,7 +150,7 @@ export class DebugExpressionRenderer {
 		}
 		container.classList.add(Cls.Value);
 		// when resolving expressions we represent errors from the server as a variable with name === null.
-		if (value === null || ((expressionOrValue instanceof Expression || expressionOrValue instanceof Variable || expressionOrValue instanceof ReplEvaluationResult) && !expressionOrValue.available)) {
+		if (value === null || ((expressionOrValue instanceof Expression || expressionOrValue instanceof Variable || expressionOrValue instanceof ReplEvaluationResult) && !expressionOrValue.available) || (expressionOrValue instanceof ExpressionContainer && expressionOrValue.lazyEvaluationFailed)) {
 			container.classList.add(Cls.Unavailable);
 			if (value !== Expression.DEFAULT_VALUE) {
 				container.classList.add(Cls.Error);
