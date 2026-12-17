@@ -1,0 +1,14 @@
+{
+	"displayName": "PDF Preview",
+	"description": "Provides a built-in preview for PDF files.",
+	"customEditor.accessibilityHelpContent": "The PDF preview shows the pages of a PDF file. You can read and select their text and follow links. The commands of the preview are in the status bar, in the editor title, in the toolbar at the bottom of the preview and in the Command Palette:\n- Find<keybinding:pdfPreview.find> opens the find widget at the top of the preview. It searches the whole document and shows the number of matches. Press Enter for the next match, Shift+Enter for the previous one and Escape to close the find widget.\n- Find Next<keybinding:pdfPreview.findNext> and Find Previous<keybinding:pdfPreview.findPrevious> continue the last search.\n- Go to Page<keybinding:pdfPreview.goToPage> moves the focus to the page number in the toolbar. Type the number or the label of a page and press Enter to go there, or press Escape to return to the document.\n- Go to Symbol in Editor<keybinding:workbench.action.gotoSymbol> lists the sections of the document's outline and moves to the one you pick. Go to Section in the editor title does the same. The Outline view and the breadcrumbs show the sections too, with the section of the current page.\n- Select Zoom Level<keybinding:pdfPreview.selectZoom>, Zoom In<keybinding:pdfPreview.zoomIn> and Zoom Out<keybinding:pdfPreview.zoomOut> change the size of the pages. The toolbar has them too: press Tab from the page number to reach them.\n- Save As<keybinding:workbench.action.files.saveAs> saves a copy of the file.",
+	"command.category": "PDF",
+	"command.zoomIn": "Zoom In",
+	"command.zoomOut": "Zoom Out",
+	"command.selectZoom": "Select Zoom Level...",
+	"command.goToPage": "Go to Page...",
+	"command.goToSection": "Go to Section...",
+	"command.find": "Find",
+	"command.findNext": "Find Next",
+	"command.findPrevious": "Find Previous"
+}

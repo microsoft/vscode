@@ -6,13 +6,13 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ResolveSessionConfigResult, SessionConfigSchema } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { IConfigurationOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationInspectOverrides, IConfigurationOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { applyAgentHostCompletionAction, isPolicyBlockedCompletionAction } from '../../browser/agentHostCompletionAction.js';
-import { autoApprovePolicyValue, getAgentHostApprovalDefault, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, resolveInitialAgentHostApprovalConfig } from '../../common/agentHostConfigPolicy.js';
+import { autoApprovePolicyValue, getAgentHostApprovalDefault, getChatDefaultConfiguration, getDefaultConfigurationPolicyDescription, getOrganizationDefaultApprovalLevel, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, resolveInitialAgentHostApprovalConfig } from '../../common/agentHostConfigPolicy.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { resetShownWarnings } from '../../common/chatPermissionWarnings.js';
 
@@ -144,6 +144,60 @@ suite('applyAgentHostCompletionAction', () => {
 		const initial = getAgentHostApprovalDefault(config);
 		await config.setUserConfiguration(ChatConfiguration.DefaultConfiguration, { approvals: 'manual' });
 		assert.deepStrictEqual({ initial, explicit: getAgentHostApprovalDefault(config) }, { initial: undefined, explicit: 'default' });
+	});
+
+	test('an organization-managed approval default keeps the configured mode and is explained without the preference it supersedes', () => {
+		const configured = { mode: 'plan', approvals: 'allowAll' };
+		const config = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const value = super.inspect<T>(key);
+				return key === ChatConfiguration.DefaultConfiguration
+					? { ...value, policyValue: { approvals: 'assisted' } as T, userValue: configured as T, value: { approvals: 'assisted' } as T }
+					: value;
+			}
+		}();
+		assert.deepStrictEqual({
+			effective: getChatDefaultConfiguration(config),
+			organizationDefault: getOrganizationDefaultApprovalLevel(config),
+			unmanaged: getChatDefaultConfiguration(new TestConfigurationService({ [ChatConfiguration.DefaultConfiguration]: configured })),
+			description: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }),
+		}, {
+			effective: { mode: 'plan', approvals: 'assisted' },
+			organizationDefault: 'assisted',
+			unmanaged: configured,
+			description: 'Your organization sets Assisted permissions as the default for new agent sessions. You can choose other permissions for each session.',
+		});
+	});
+
+	test('managed defaults merge only effective workspace values, and approval preferences ignore filtered values', () => {
+		const config = new class extends TestConfigurationService {
+			trusted = false;
+			managed = false;
+			override inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<T> {
+				const value = super.inspect<T>(key, overrides);
+				if (key !== ChatConfiguration.DefaultConfiguration) {
+					return value;
+				}
+				return {
+					...value,
+					userValue: { mode: 'plan', approvals: 'manual' } as T,
+					workspaceValue: this.trusted || overrides?.includeFilteredWorkspaceSettings !== false ? { mode: 'interactive', approvals: 'assisted' } as T : undefined,
+					policyValue: this.managed ? { approvals: 'manual' } as T : undefined,
+				};
+			}
+		}();
+		const untrustedApprovals = getAgentHostApprovalDefault(config);
+		config.trusted = true;
+		const trustedApprovals = getAgentHostApprovalDefault(config);
+		config.managed = true;
+		const trustedManaged = getChatDefaultConfiguration(config);
+		config.trusted = false;
+		assert.deepStrictEqual({ untrustedApprovals, trustedApprovals, trustedManaged, untrustedManaged: getChatDefaultConfiguration(config) }, {
+			untrustedApprovals: 'default',
+			trustedApprovals: 'assisted',
+			trustedManaged: { mode: 'interactive', approvals: 'manual' },
+			untrustedManaged: { mode: 'plan', approvals: 'manual' },
+		});
 	});
 
 	for (const native of [false, true]) {

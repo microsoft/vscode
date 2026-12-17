@@ -18,10 +18,16 @@ import { IEditorService, PreferredGroup, SIDE_GROUP } from '../../../../services
 import { IEditorGroupsView, IEditorGroupView } from '../../../../browser/parts/editor/editor.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { TextEditorPaneSelection } from '../../../../browser/parts/editor/textEditor.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { Schemas } from '../../../../../base/common/network.js';
 
 suite('Editor Type Picker', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const noModels = new class extends mock<IModelService>() {
+		override getModel() { return null; }
+	};
 
 	function createGroup(input: IUntypedEditorInput | undefined, activate: (group: IEditorGroupView) => void = () => { }, getSelection?: () => IEditorPaneSelection, capabilities = EditorInputCapabilities.None): IEditorGroupView {
 		const sourceEditor = disposables.add(new class extends EditorInput {
@@ -96,7 +102,7 @@ suite('Editor Type Picker', () => {
 			}
 		};
 
-		const result = getAvailableEditorTypes(input, editorResolverService);
+		const result = getAvailableEditorTypes(input, editorResolverService, noModels);
 
 		assert.deepStrictEqual({ requestedResources, requestedOptions, result }, {
 			requestedResources: [modified],
@@ -139,7 +145,7 @@ suite('Editor Type Picker', () => {
 		};
 		const markdownEditor = disposables.add(new TestEditorInput('test.markdownEditor'));
 		const markdownPreview = disposables.add(new TestEditorInput('test.markdownPreview'));
-		const getEditorIds = (input: EditorInput) => getAvailableEditorTypes(input, editorResolverService, ['test.markdownPreview'])?.editors.map(editor => editor.id);
+		const getEditorIds = (input: EditorInput) => getAvailableEditorTypes(input, editorResolverService, noModels, ['test.markdownPreview'])?.editors.map(editor => editor.id);
 
 		assert.deepStrictEqual({
 			hidden: getEditorIds(markdownEditor),
@@ -169,7 +175,73 @@ suite('Editor Type Picker', () => {
 			}
 		};
 
-		assert.strictEqual(getAvailableEditorTypes(input, editorResolverService), undefined);
+		assert.strictEqual(getAvailableEditorTypes(input, editorResolverService, noModels), undefined);
+	});
+
+	test('untitled files in a custom editor only offer other editors when backed by a live text model', () => {
+		const resource = URI.from({ scheme: Schemas.untitled, path: 'example.md' });
+		const registeredEditors = [
+			editor(DEFAULT_EDITOR_ASSOCIATION.id, RegisteredEditorPriority.builtin),
+			editor('test.textCustomEditor', RegisteredEditorPriority.default),
+			editor('test.binaryCustomEditor', RegisteredEditorPriority.option),
+		];
+		const matches = editorMatches(registeredEditors, 'test.textCustomEditor');
+		class TestCustomEditorInput extends EditorInput {
+			constructor(
+				private readonly id: string,
+				private readonly caps: EditorInputCapabilities,
+			) {
+				super();
+			}
+
+			override get typeId(): string { return 'test.customEditorInput'; }
+			override get editorId(): string { return this.id; }
+			override get resource(): URI { return resource; }
+			override get capabilities(): EditorInputCapabilities { return this.caps; }
+			override getName(): string { return 'test'; }
+		}
+		const textCustomEditor = disposables.add(new TestCustomEditorInput('test.textCustomEditor', EditorInputCapabilities.Untitled | EditorInputCapabilities.UsesTextModel));
+		const binaryCustomEditor = disposables.add(new TestCustomEditorInput('test.binaryCustomEditor', EditorInputCapabilities.Untitled));
+		const editorResolverService = new class extends mock<IEditorResolverService>() {
+			override getEditorMatches(): EditorMatches {
+				return matches;
+			}
+		};
+		const withModel = new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return new class extends mock<ITextModel>() { }; }
+		};
+
+		assert.deepStrictEqual({
+			textWithoutModel: getAvailableEditorTypes(textCustomEditor, editorResolverService, noModels),
+			textWithModel: getAvailableEditorTypes(textCustomEditor, editorResolverService, withModel)?.editors.map(editor => editor.id),
+			binaryWithStaleModel: getAvailableEditorTypes(binaryCustomEditor, editorResolverService, withModel),
+		}, {
+			textWithoutModel: undefined,
+			textWithModel: [DEFAULT_EDITOR_ASSOCIATION.id, 'test.textCustomEditor', 'test.binaryCustomEditor'],
+			binaryWithStaleModel: undefined,
+		});
+	});
+
+	test('returns undefined when the active editor is not among the matched editors', () => {
+		const resource = URI.file('/workspace/test.txt');
+		const registeredEditors = [
+			editor(DEFAULT_EDITOR_ASSOCIATION.id, RegisteredEditorPriority.builtin),
+			editor('test.markdownEditor', RegisteredEditorPriority.option),
+		];
+		const matches = editorMatches(registeredEditors);
+		const input = disposables.add(new class extends EditorInput {
+			override get typeId(): string { return 'test.customEditorInput'; }
+			override get editorId(): string { return 'luna.editor'; }
+			override get resource(): URI { return resource; }
+			override getName(): string { return 'test'; }
+		}());
+		const editorResolverService = new class extends mock<IEditorResolverService>() {
+			override getEditorMatches(): EditorMatches {
+				return matches;
+			}
+		};
+
+		assert.strictEqual(getAvailableEditorTypes(input, editorResolverService, noModels), undefined);
 	});
 
 	test('unconfigured universal optional matches only make the picker visible while active', () => {
@@ -204,8 +276,8 @@ suite('Editor Type Picker', () => {
 		const universalPreview = disposables.add(new TestEditorInput('test.universalPreview'));
 
 		assert.deepStrictEqual({
-			inactive: getAvailableEditorTypes(textEditor, editorResolverService),
-			activeEditorIds: getAvailableEditorTypes(universalPreview, editorResolverService)?.editors.map(editor => editor.id)
+			inactive: getAvailableEditorTypes(textEditor, editorResolverService, noModels),
+			activeEditorIds: getAvailableEditorTypes(universalPreview, editorResolverService, noModels)?.editors.map(editor => editor.id)
 		}, {
 			inactive: undefined,
 			activeEditorIds: [DEFAULT_EDITOR_ASSOCIATION.id, 'test.universalPreview']
@@ -267,6 +339,30 @@ suite('Editor Type Picker', () => {
 				id: 'reopenActiveEditorWith',
 				args: [DEFAULT_EDITOR_ASSOCIATION.id, { groupId: 42, editorIndex: 3 }]
 			}]
+		});
+	});
+
+	test('set default submenu is omitted for extensionless resources', () => {
+		const registeredEditors = [
+			editor(DEFAULT_EDITOR_ASSOCIATION.id, RegisteredEditorPriority.builtin),
+			editor('test.markdownEditor', RegisteredEditorPriority.option),
+		];
+		const matches = editorMatches(registeredEditors);
+		const hasSetDefaultSubmenu = (resource: URI) => createEditorTypeActions({
+			resource,
+			isDiffEditor: false,
+			currentId: DEFAULT_EDITOR_ASSOCIATION.id,
+			editorMatches: matches,
+			editors: registeredEditors
+		}, createGroup({ resource }), new class extends mock<IEditorResolverService>() { }, new class extends mock<ICommandService>() { }, new class extends mock<IEditorService>() { })
+			.some(action => action instanceof SubmenuAction);
+
+		assert.deepStrictEqual({
+			extensionlessUntitled: hasSetDefaultSubmenu(URI.from({ scheme: Schemas.untitled, path: 'Untitled-1' })),
+			untitledWithExtension: hasSetDefaultSubmenu(URI.from({ scheme: Schemas.untitled, path: 'example.md' })),
+		}, {
+			extensionlessUntitled: false,
+			untitledWithExtension: true,
 		});
 	});
 

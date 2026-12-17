@@ -7,7 +7,7 @@ import { disposableTimeout } from '../../../base/common/async.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import type { IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
+import { TOOL_NOT_FOUND_ERROR_CODE, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
 import type { AgentSubagentKind, IAgentTelemetryContext } from '../common/agent.js';
 import type { McpServerSource } from '../common/meta/mcpCustomizationMeta.js';
 import { SessionInputRequestKind, type SessionToolAuthenticationRequest, type SessionToolClientExecutionRequest, type SessionToolConfirmationRequest } from '../common/state/protocol/state.js';
@@ -173,6 +173,8 @@ export class AgentHostToolCallTracker extends Disposable {
 		const resultBucket = deriveToolInvokedResult(result);
 		const totalTimeMs = timing.lifecycleStopWatch.elapsed();
 		const resultSizeInCharacters = JSON.stringify(result).length;
+		// A call to a tool the session does not offer is not a built-in tool that failed.
+		const unknownTool = timing.toolSourceKind === 'agentHost' && !result.success && result.error?.code === TOOL_NOT_FOUND_ERROR_CODE;
 
 		const report: IAgentHostToolInvokedReport = {
 			clientContext: timing.clientContext,
@@ -183,7 +185,7 @@ export class AgentHostToolCallTracker extends Disposable {
 			subagentKind: timing.subagentKind,
 			turnId: timing.turnId,
 			toolId: timing.toolId,
-			toolSourceKind: timing.toolSourceKind,
+			toolSourceKind: unknownTool ? 'unknown' : timing.toolSourceKind,
 			mcpSourceKind: timing.mcpSourceKind,
 			toolCallId,
 			result: resultBucket,
@@ -215,6 +217,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId,
 				toolId: timing.toolId,
 				toolSourceKind: timing.toolSourceKind,
+				mcpSourceKind: timing.mcpSourceKind,
 				executorClientConnectionState: stalled.executorClientConnectionState,
 				result: resultBucket,
 				totalTimeMs,
@@ -247,6 +250,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId: request.toolCall.toolCallId,
 				toolId: request.toolCall.toolName,
 				toolSourceKind: toolSourceKindFromContributor(request.toolCall.contributor),
+				mcpSourceKind: this._toolCalls.get(toolCallKey)?.mcpSourceKind,
 				executorClientConnectionState,
 				stalledTimeMs,
 			});

@@ -23,24 +23,25 @@ import { ILogService } from '../../../platform/log/common/logService';
 import { emitCloudSessionInvokeEvent } from '../../../platform/otel/common/genAiEvents';
 import { GenAiMetrics } from '../../../platform/otel/common/genAiMetrics';
 import { IOTelService } from '../../../platform/otel/common/otelService';
+import { PromptFileParser } from '../../../platform/promptFiles/common/promptsService';
 import { IExperimentationService } from '../../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
 import { IntervalTimer, Limiter, RunOnceScheduler, timeout } from '../../../util/vs/base/common/async';
 import { Event } from '../../../util/vs/base/common/event';
-import { CancellationError } from '../../../util/vs/base/common/errors';
+import { CancellationError, isCancellationError } from '../../../util/vs/base/common/errors';
 import { Disposable, DisposableStore, toDisposable } from '../../../util/vs/base/common/lifecycle';
 import { LRUCache, ResourceMap } from '../../../util/vs/base/common/map';
 import { joinPath } from '../../../util/vs/base/common/resources';
 import { IInstantiationService } from '../../../util/vs/platform/instantiation/common/instantiation';
 import { SingleSlotTtlCache, TtlCache } from '../common/ttlCache';
 import { isUntitledSessionId } from '../common/utils';
-import { IChatDelegationSummaryService } from '../copilotcli/common/delegationSummaryService';
+import { IChatDelegationSummaryService } from '../common/delegationSummaryService';
 import { CONTINUE_TRUNCATION, extractTitle, getRepoId, isActiveTaskState, SessionIdForTask, truncatePrompt } from '../vscode/copilotCodingAgentUtils';
 import { CloudAgentBackend, CloudDelegationResult, CloudSessionData, TaskContent } from '../vscode/cloudAgentBackend';
 import { CopilotCloudGitOperationsManager } from './copilotCloudGitOperationsManager';
 import { ChatSessionContentBuilder } from './copilotCloudSessionContentBuilder';
 import { StreamBaseline, TaskTurnStreamer } from './taskTurnStreamer';
-import { CloudBackendInstrumentation } from './cloudBackendTelemetry';
+import { CloudBackendInstrumentation, CloudTaskTelemetry } from './cloudBackendTelemetry';
 import { CloudTaskOwnership } from './cloudTaskOwnership';
 import { parseRepoFromTaskUrl, TaskApiBackend, TaskApiError, TaskApiHttpClient } from './taskApiBackend';
 import { resolvePullArtifact } from './pullArtifactResolver';
@@ -346,8 +347,17 @@ const OPEN_ISSUE_COMMAND_ID = 'github.copilot.chat.cloudSessions.openIssue';
 const OPEN_PULL_REQUEST_COMMAND_ID = 'github.copilot.chat.cloudSessions.openPullRequest';
 const CLEAR_CACHES_COMMAND_ID = 'github.copilot.chat.cloudSessions.clearCaches';
 const RESOLVE_TASK_COMMAND_ID = 'github.copilot.chat.cloudSessions.resolveTask';
+const MARK_TASK_OPEN_COMMAND_ID = 'github.copilot.chat.cloudSessions.markTaskOpen';
 const CREATE_PULL_REQUEST_FOR_TASK_COMMAND_ID = 'github.copilot.chat.cloudSessions.createPullRequestForTask';
 const OPEN_PULL_REQUEST_FOR_TASK_COMMAND_ID = 'github.copilot.chat.cloudSessions.openPullRequestForTask';
+
+function cloudTaskId(resource: vscode.Uri | undefined): string | undefined {
+	if (resource?.scheme !== CopilotCloudSessionsProvider.TYPE || resource.authority || resource.query || resource.fragment || typeof resource.path !== 'string') {
+		return undefined;
+	}
+	const taskId = SessionIdForTask.parseTaskId(resource);
+	return taskId && !taskId.includes('/') ? taskId : undefined;
+}
 
 type RepositoryPickResult = {
 	readonly repository?: string;
@@ -508,7 +518,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	private readonly sessionRepositoryMap = new ResourceMap<string>();
 	private readonly sessionReferencesMap = new ResourceMap<readonly vscode.ChatPromptReference[]>();
 	public chatParticipant = vscode.chat.createChatParticipant(CopilotCloudSessionsProvider.TYPE, async (request, context, stream, token) => {
-		await this.chatParticipantImpl(request, context, stream, token);
+		return this.chatParticipantImpl(request, context, stream, token);
 	});
 	private cachedSessionsSize: number = 0;
 	private cachedSessionItems: vscode.ChatSessionItem[] | undefined;
@@ -569,6 +579,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	private readonly WORKSPACE_CONTEXT_PREFIX = 'copilot.cloudAgent';
 
 	private readonly _backend: CloudAgentBackend;
+	private readonly _taskTelemetry = new CloudTaskTelemetry(this.telemetry);
 	private readonly _ownership: CloudTaskOwnership;
 	/**
 	 * {@link getRecentInternalActivityCutoff} snapshotted at the first listing, like the Agent Host's
@@ -600,7 +611,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 
 		const instrumentation = new CloudBackendInstrumentation(this.telemetry, this._otelService);
 		const taskApiClient = new TaskApiHttpClient(capiClientService, this._authenticationService, this.logService);
-		this._backend = new TaskApiBackend(taskApiClient, this.logService, this._octoKitService, instrumentation);
+		this._backend = new TaskApiBackend(taskApiClient, this.logService, this._octoKitService, instrumentation, this._taskTelemetry);
 		this._ownership = new CloudTaskOwnership(this._extensionContext.globalState);
 
 		this.registerCommands();
@@ -614,18 +625,21 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		this._register(this._authenticationService.onDidAuthenticationChange(() => {
 			this.sessionSourceGeneration++;
 			this.explicitlyResolvedSessions.clear();
+			this._taskTelemetry.clear();
 			this.refresh();
 		}));
+
+		const onDebouncedAuthRefresh = Event.debounce(this._authenticationService.onDidAuthenticationChange, () => { }, 500);
+		this._register(onDebouncedAuthRefresh(() => this.refreshSessionsAndOptions()));
 
 		// Refresh when CAPI URL changes (e.g., when GHE Copilot token arrives and updates the base URL)
 		this._register(this._domainService.onDidChangeDomains(e => {
 			if (e.capiUrlChanged) {
 				this.sessionSourceGeneration++;
 				this.explicitlyResolvedSessions.clear();
+				this._taskTelemetry.clear();
 				this.logService.debug('copilotCloudSessionsProvider: CAPI URL changed, refreshing sessions');
-				this.clearOptionsCaches();
-				this.refresh();
-				this._onDidChangeChatSessionProviderOptions.fire();
+				this.refreshSessionsAndOptions();
 			}
 		}));
 
@@ -680,11 +694,6 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 				}));
 
 			}
-			const onDebouncedAuthRefresh = Event.debounce(this._authenticationService.onDidAuthenticationChange, () => { }, 500);
-			this._register(onDebouncedAuthRefresh(() => {
-				this.clearOptionsCaches();
-				this.refresh();
-			}));
 			this.telemetry.sendTelemetryEvent('copilotCloudSessions.refreshInterval', { microsoft: true, github: false }, telemetryObj);
 		});
 	}
@@ -911,16 +920,19 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 
 		this._register(vscode.commands.registerCommand(CLEAR_CACHES_COMMAND_ID, () => {
 			this.logService.debug('copilotCloudSessionsProvider#clearCaches: clearing all cloud agent caches');
-			this.clearOptionsCaches();
-			this.refresh();
-			this._onDidChangeChatSessionProviderOptions.fire();
+			this.refreshSessionsAndOptions();
 		}));
 
 		this._register(vscode.commands.registerCommand(CREATE_PULL_REQUEST_FOR_TASK_COMMAND_ID, (sessionItemOrResource?: vscode.ChatSessionItem | vscode.Uri) => this.handleCreatePullRequestForTaskCommand(sessionItemOrResource)));
+		this._register(vscode.commands.registerCommand(MARK_TASK_OPEN_COMMAND_ID, (resource: vscode.Uri, entryPoint: unknown) => {
+			const taskId = cloudTaskId(resource);
+			if (taskId && (entryPoint === 'automationHistory' || entryPoint === 'sessionsList' || entryPoint === 'other')) {
+				this._taskTelemetry.forTask(taskId).entryPoint = entryPoint;
+			}
+		}));
 		this._register(vscode.commands.registerCommand(RESOLVE_TASK_COMMAND_ID, async (resource: vscode.Uri) => {
-			const taskId = resource?.scheme === CopilotCloudSessionsProvider.TYPE && !resource.authority && !resource.query && !resource.fragment
-				? SessionIdForTask.parseTaskId(resource) : undefined;
-			if (!taskId || taskId.includes('/')) {
+			const taskId = cloudTaskId(resource);
+			if (!taskId) {
 				throw new Error(l10n.t('Invalid Copilot cloud task resource.'));
 			}
 			const sourceGeneration = this.sessionSourceGeneration;
@@ -982,7 +994,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		this.cachedSessionItemsExpiresAt = Infinity;
 		this.chatSessionItemsPromise = undefined;
 		// Note: _ccaEnabledCache and _optionsCache are TTL-based and NOT cleared on refresh.
-		// Use clearOptionsCaches() to force-clear them (e.g. on auth change).
+		// Use refreshSessionsAndOptions() to force-clear them (e.g. on auth change).
 		this._onDidChangeChatSessionItems.fire();
 	}
 
@@ -997,13 +1009,11 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		this.cachedSessionItemsExpiryScheduler.schedule(Math.min(delay, 2 ** 31 - 1));
 	}
 
-	/**
-	 * Force-clears the TTL-based caches for /enabled and session provider options.
-	 * Use for auth changes or explicit user-initiated refresh where stale data is unacceptable.
-	 */
-	private clearOptionsCaches(): void {
+	private refreshSessionsAndOptions(): void {
 		this._ccaEnabledCache.clear();
 		this._optionsCache.clear();
+		this.refresh();
+		this._onDidChangeChatSessionProviderOptions.fire();
 	}
 
 	/**
@@ -1109,7 +1119,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	 * Scans local .github/agents/ directory and categorizes agent files.
 	 * Returns two groups:
 	 * - matches: local files that correlate with remote agents (name exists in both)
-	 * - localOnly: local files that don't have a corresponding remote agent
+	 * - localOnly: user-invocable local files that don't have a corresponding remote agent
 	 */
 	private async getLocalCustomAgentFiles(remoteAgents: { name: string }[]): Promise<{
 		matches: Set<string>;
@@ -1150,11 +1160,19 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 					// This local file matches a remote agent
 					matches.add(agentName.toLowerCase());
 				} else {
-					// This local file has no corresponding remote agent
-					localOnly.push({
-						name: agentName,
-						path: vscode.workspace.asRelativePath(fileUri)
-					});
+					try {
+						const content = await this._fileSystemService.readFile(fileUri);
+						const agent = new PromptFileParser().parse(fileUri, new TextDecoder().decode(content));
+						if (agent.header?.userInvocable === false) {
+							continue;
+						}
+						localOnly.push({
+							name: agentName,
+							path: vscode.workspace.asRelativePath(fileUri)
+						});
+					} catch (error) {
+						this.logService.warn(`Error reading local agent ${fileUri.toString()}: ${error}`);
+					}
 				}
 			}
 		} catch (error) {
@@ -1243,12 +1261,12 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 				});
 			}
 
-			// Find local agent files and categorize them
-			const { matches, localOnly } = await this.getLocalCustomAgentFiles(
-				customAgents.status === 'fulfilled' ? customAgents.value : []
-			);
+			// Match all remote names so hidden agents cannot reappear as local-only entries.
+			const remoteAgents = customAgents.status === 'fulfilled' ? customAgents.value : [];
+			const { matches, localOnly } = await this.getLocalCustomAgentFiles(remoteAgents);
+			const userInvocableAgents = remoteAgents.filter(agent => agent.user_invocable !== false);
 
-			if ((customAgents.status === 'fulfilled' && customAgents.value.length > 0) || (repoIds?.length === 1 && localOnly.length > 0)) {
+			if (userInvocableAgents.length > 0 || (repoIds?.length === 1 && localOnly.length > 0)) {
 				const agentItems: vscode.ChatSessionProviderOptionItem[] = [
 					{
 						id: DEFAULT_CUSTOM_AGENT_ID,
@@ -1256,11 +1274,11 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 						name: vscode.l10n.t('Agent'),
 						icon: new vscode.ThemeIcon('agent')
 					},
-					...(customAgents.status === 'fulfilled' ? customAgents.value.map(agent => ({
+					...userInvocableAgents.map(agent => ({
 						id: agent.name,
 						name: agent.display_name || agent.name,
 						...(matches.has(agent.name.toLowerCase()) && { description: `${agent.name}.md` })
-					})) : []),
+					})),
 					// Add local-only agents as disabled items with "push to remote" hint
 					...localOnly.map(localAgent => ({
 						id: localAgent.name,
@@ -1461,7 +1479,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	}
 
 	private async fetchSessionList(repoIds: GithubRepoId[] | undefined) {
-		const sessions = await this._backend.fetchSessionList(repoIds, vscode.workspace.isAgentSessionsWorkspace);
+		const sessions = await this._backend.fetchSessionList(repoIds, vscode.workspace.isAgentManaged);
 		const ownedTaskIds = this._ownership.getOwnedTaskIds();
 		const isExternal = (taskId: string) => !ownedTaskIds.has(taskId);
 		this._recentInternalActivityCutoff ??= { value: getRecentInternalActivityCutoff(sessions, isExternal) };
@@ -1486,8 +1504,8 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		const exactItemsToRefresh = new Map(this.explicitlyResolvedSessions);
 		this.chatSessionItemsPromise = (async (): Promise<vscode.ChatSessionItem[]> => {
 			const repoIds = await getRepoId(this._gitService);
-			this.logService.debug(`copilotCloudSessionsProvider#provideChatSessionItems: repoIds=${JSON.stringify(repoIds?.map(r => ({ org: r.org, repo: r.repo, host: r.host })))}, isAgentSessionsWorkspace=${vscode.workspace.isAgentSessionsWorkspace}`);
-			const canDiscover = vscode.workspace.isAgentSessionsWorkspace || this.isGitHubRepoOrEmpty(repoIds);
+			this.logService.debug(`copilotCloudSessionsProvider#provideChatSessionItems: repoIds=${JSON.stringify(repoIds?.map(r => ({ org: r.org, repo: r.repo, host: r.host })))}, isAgentManaged=${vscode.workspace.isAgentManaged}`);
+			const canDiscover = vscode.workspace.isAgentManaged || this.isGitHubRepoOrEmpty(repoIds);
 			const { sessions: sessionList, expiresAt, isExternal } = canDiscover
 				? await this.fetchSessionList(repoIds)
 				: { sessions: [], expiresAt: Infinity, isExternal: (taskId: string) => !this._ownership.getOwnedTaskIds().has(taskId) };
@@ -1599,6 +1617,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		const metadata = {
 			...getCloudSessionItemMetadata(entry.repo, entry.diffRefs, pr),
 			event_type: entry.eventType || this._ownership.getApplication(entry.taskId) || (external ? 'github/autopilot' : 'vscode'),
+			...(entry.application ? { application: entry.application } : {}),
 			...(entry.automationId ? { isAutomation: true } : {}),
 			...(external ? { external: true } : {}),
 		};
@@ -1624,7 +1643,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		return hasGitHubRepo;
 	}
 
-	async provideChatSessionContent(resource: Uri, _token: vscode.CancellationToken): Promise<vscode.ChatSession> {
+	async provideChatSessionContent(resource: Uri, token: vscode.CancellationToken): Promise<vscode.ChatSession> {
 		this._activeToolbarTaskId = undefined;
 		this.setCanCreatePullRequestContext(false);
 		this.setCanOpenPullRequestContext(false);
@@ -1634,19 +1653,31 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 			this.logService.error(`Invalid cloud task resource: ${resource}`);
 			return this.createEmptySession(resource);
 		}
-		return this.provideTaskChatSessionContent(resource, taskId);
+		const finish = this._taskTelemetry.begin(cloudTaskId(resource), 'open');
+		try {
+			const taskContent = await this._backend.fetchTaskContent(taskId);
+			if (!taskContent) {
+				this.logService.error(`Task not found for ID: ${taskId}`);
+				finish(token.isCancellationRequested ? 'cancelled' : 'failed');
+				return this.createEmptySession(resource);
+			}
+			const { session, complete } = await this.provideTaskChatSessionContent(resource, taskId, taskContent);
+			finish(token.isCancellationRequested ? 'cancelled' : complete ? 'loaded' : 'partial');
+			return session;
+		} catch (error) {
+			finish(token.isCancellationRequested || isCancellationError(error) ? 'cancelled' : 'failed');
+			throw error;
+		}
 	}
 
 	/** Render one task as a thread of turns from `task.sessions[]`. */
-	private async provideTaskChatSessionContent(resource: Uri, taskId: string): Promise<vscode.ChatSession> {
+	private async provideTaskChatSessionContent(resource: Uri, taskId: string, taskContent: TaskContent): Promise<{ session: vscode.ChatSession; complete: boolean }> {
 		const backend = this._backend;
-		const taskContent = await backend.fetchTaskContent(taskId);
-		if (!taskContent) {
-			this.logService.error(`Task not found for ID: ${taskId}`);
-			return this.createEmptySession(resource);
-		}
 
-		const events = await backend.fetchTaskEvents(taskId);
+		const [{ events, complete }, initialAutomationPrompt] = await Promise.all([
+			backend.fetchTaskEvents(taskId),
+			backend.getInitialAutomationPrompt(taskContent.task),
+		]);
 
 		// Best-effort PR decoration for the header card.
 		let pullRequest: PullRequestSearchItem | undefined;
@@ -1661,6 +1692,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 			events,
 			pullRequest,
 			storedReferences,
+			initialAutomationPrompt,
 		);
 
 		const latestTurn = taskContent.task.sessions?.[taskContent.task.sessions.length - 1];
@@ -1679,10 +1711,8 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 			: undefined;
 
 		return {
-			history,
-			options: {},
-			activeResponseCallback,
-			requestHandler: undefined,
+			complete,
+			session: { history, options: {}, activeResponseCallback, requestHandler: undefined },
 		};
 	}
 
@@ -1790,7 +1820,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	private getPullRequestBadge(repoIds: GithubRepoId[] | undefined, pr: PullRequestSearchItem): vscode.MarkdownString | undefined {
 		if (
 			vscode.workspace.workspaceFolders === undefined || // empty window
-			vscode.workspace.isAgentSessionsWorkspace ||       // agent sessions workspace
+			vscode.workspace.isAgentManaged ||                 // agent-managed workspace
 			(repoIds && repoIds.length > 1)                    // multiple repositories
 		) {
 			const badgeLabel = `${pr.repository.owner.login}/${pr.repository.name}`;
@@ -2414,7 +2444,13 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 	}
 
 	private async chatParticipantImpl(request: vscode.ChatRequest, context: vscode.ChatContext, stream: vscode.ChatResponseStream, token: vscode.CancellationToken) {
+		const chatResource = context.chatSessionContext?.chatSessionItem?.resource;
+		const isFollowUp = context.chatSessionContext && !this.isUntitledChatSession(context) && request.sessionResource?.scheme === CopilotCloudSessionsProvider.TYPE;
+		const taskId = cloudTaskId(chatResource);
 		if (token.isCancellationRequested) {
+			if (isFollowUp && !request.acceptedConfirmationData && !request.rejectedConfirmationData) {
+				this._taskTelemetry.begin(taskId, 'reply')('cancelled');
+			}
 			stream.warning(vscode.l10n.t('Cloud session cancelled.'));
 			return {};
 		}
@@ -2426,8 +2462,6 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		}
 
 		// Look up the partner agent and model for telemetry
-		const chatResource = context.chatSessionContext?.chatSessionItem?.resource;
-
 		const initialOptions = context.chatSessionContext?.initialSessionOptions;
 		if (chatResource) {
 			this.logService.trace(`[chatParticipantImpl] initialSessionOptions for ${chatResource.toString()}: ${describeRuntimeValue(initialOptions)}`);
@@ -2454,10 +2488,11 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		/* __GDPR__
 			"copilotcloud.chat.invoke" : {
 				"owner": "joshspicer",
-				"comment": "Event sent when a Copilot Cloud chat request is made.",
+				"comment": "Cloud chat invocation before new-task confirmation/delegation or an existing-task follow-up. Does not indicate an accepted write.",
 				"chatRequestId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The unique chat request ID." },
 				"hasChatSessionItem": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Invoked with a chat session item." },
 				"isUntitled": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Indicates if the chat session is untitled." },
+				"taskOrigin": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Automation or regular from a previously read detail for the existing task, or unknown (including new requests)." },
 				"partnerAgent": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The partner agent name (e.g., Copilot, Claude, Codex)." },
 				"model": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The selected model ID." }
 			}
@@ -2466,6 +2501,7 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 			chatRequestId: request.id,
 			hasChatSessionItem: String(!!context.chatSessionContext?.chatSessionItem),
 			isUntitled: String(context.chatSessionContext?.isUntitled),
+			taskOrigin: isFollowUp ? this._taskTelemetry.forTask(taskId).taskOrigin : 'unknown',
 			partnerAgent: partnerAgent?.name ?? 'unknown',
 			model: modelId ?? 'unknown',
 		});
@@ -2473,9 +2509,18 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		emitCloudSessionInvokeEvent(this._otelService, partnerAgent?.name ?? 'unknown', modelId ?? 'unknown', request.id);
 
 		// Follow up
-		if (context.chatSessionContext && !this.isUntitledChatSession(context) && request.sessionResource.scheme === CopilotCloudSessionsProvider.TYPE) {
-			await this.handleFollowUp(request, context, stream, token);
-			return {};
+		if (isFollowUp) {
+			const finish = this._taskTelemetry.begin(taskId, 'reply');
+			try {
+				const result = await this.handleFollowUp(request, context, stream, token, () => finish('accepted'));
+				if (result.errorDetails) {
+					finish(token.isCancellationRequested ? 'cancelled' : 'failed');
+				}
+				return result;
+			} catch (error) {
+				finish(token.isCancellationRequested || isCancellationError(error) ? 'cancelled' : 'failed');
+				throw error;
+			}
 		}
 
 		// New request
@@ -2510,48 +2555,45 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		}
 	}
 
-	private async handleTaskFollowUp(taskId: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken, context: vscode.ChatContext): Promise<{}> {
+	private async handleTaskFollowUp(taskId: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken, context: vscode.ChatContext, onAccepted: () => void): Promise<vscode.ChatResult> {
 		const backend = this._backend;
 		// Sending a message adopts an external task. It stays adopted even if the message fails.
 		if (await this.recordTaskFromVSCode(taskId)) {
 			this.refresh();
 		}
 		// Active stream present: only POST the steer; that stream renders the injection (no second streamer).
+		let baseline: StreamBaseline | undefined;
 		if (this._activeTaskStreams.has(taskId)) {
 			stream.progress(vscode.l10n.t('Steering'));
-			const steerResult = await backend.sendFollowUpToTask(taskId, prompt);
-			if (!steerResult) {
-				stream.markdown(vscode.l10n.t('Failed to send follow-up to the task.'));
+		} else {
+			// Snapshot prior turn count + event ids BEFORE steering so the streamer can
+			// wait for the new turn and skip the events already rendered as history.
+			const [before, priorEvents] = await Promise.all([
+				backend.fetchTaskContent(taskId),
+				backend.fetchTaskEvents(taskId).then(result => result.events).catch(e => {
+					this.logService.warn(`[handleTaskFollowUp] fetchTaskEvents failed for ${taskId}: ${e}`);
+					return [] as readonly AgentTaskSessionEvent[];
+				}),
+			]);
+			if (!before) {
+				return { errorDetails: { message: vscode.l10n.t('Could not find the task for this chat session.') } };
 			}
-			return {};
+			const seedEventIds = new Set(priorEvents.map(e => e.id));
+			// A steer into an active turn does not create a new task.sessions[] row. Require
+			// both states to be active (a terminal task can have a stale in_progress turn).
+			const latestBefore = before.task.sessions?.[before.task.sessions.length - 1];
+			baseline = isActiveTaskState(before.task.state) && latestBefore && isActiveTaskState(latestBefore.state)
+				? { mode: 'current', seedEventIds }
+				: { mode: 'next', seedEventIds, priorTurnCount: before.task.sessions?.length ?? 0 };
+			stream.progress(vscode.l10n.t('Delegating'));
 		}
 
-		// Snapshot prior turn count + event ids BEFORE steering so the streamer can
-		// (a) wait for the new turn to actually appear in `task.sessions[]` and
-		// (b) skip the events already rendered as history.
-		const [before, priorEvents] = await Promise.all([
-			backend.fetchTaskContent(taskId),
-			backend.fetchTaskEvents(taskId).catch(e => {
-				this.logService.warn(`[handleTaskFollowUp] fetchTaskEvents failed for ${taskId}: ${e}`);
-				return [] as readonly AgentTaskSessionEvent[];
-			}),
-		]);
-		if (!before) {
-			stream.warning(vscode.l10n.t('Could not find the task for this chat session.'));
-			return {};
-		}
-		const priorTurnCount = before.task.sessions?.length ?? 0;
-		const seedEventIds = new Set(priorEvents.map(e => e.id));
-		// A steer into a genuinely active turn injects into the current turn (no new `task.sessions[]`
-		// row), so render `mode:'current'`; `mode:'next'` would time out. Require both the task and its
-		// latest turn to be active so a terminal task with a stale `in_progress` latest turn isn't misread.
-		const latestBefore = before.task.sessions?.[before.task.sessions.length - 1];
-		const isMidTurnSteer = isActiveTaskState(before.task.state) && !!latestBefore && isActiveTaskState(latestBefore.state);
-
-		stream.progress(vscode.l10n.t('Delegating'));
 		const result = await backend.sendFollowUpToTask(taskId, prompt);
 		if (!result) {
-			stream.markdown(vscode.l10n.t('Failed to send follow-up to the task.'));
+			return { errorDetails: { message: vscode.l10n.t('Failed to send follow-up to the task.') } };
+		}
+		onAccepted();
+		if (!baseline) {
 			return {};
 		}
 
@@ -2568,9 +2610,6 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 			}
 		}, 100);
 		try {
-			const baseline: StreamBaseline = isMidTurnSteer
-				? { mode: 'current', seedEventIds }
-				: { mode: 'next', seedEventIds, priorTurnCount };
 			await this._createTaskStreamCallback(taskId, baseline)(stream, yieldCts.token);
 		} finally {
 			disposables.dispose();
@@ -2578,25 +2617,23 @@ export class CopilotCloudSessionsProvider extends Disposable implements vscode.C
 		return {};
 	}
 
-	private async handleFollowUp(request: vscode.ChatRequest, context: vscode.ChatContext, stream: vscode.ChatResponseStream, token: vscode.CancellationToken) {
+	private async handleFollowUp(request: vscode.ChatRequest, context: vscode.ChatContext, stream: vscode.ChatResponseStream, token: vscode.CancellationToken, onAccepted: () => void): Promise<vscode.ChatResult> {
 		if (!context.chatSessionContext || this.isUntitledChatSession(context)) {
 			return {};
 		}
 		const { prompt } = request;
 		if (!prompt || prompt.trim().length === 0) {
-			stream.markdown(vscode.l10n.t('Please provide a message for the cloud agent.'));
-			return {};
+			return { errorDetails: { message: vscode.l10n.t('Please provide a message for the cloud agent.') } };
 		}
 
 		stream.progress(vscode.l10n.t('Preparing'));
 		const resource = context.chatSessionContext.chatSessionItem.resource;
 		const taskId = SessionIdForTask.parseTaskId(resource);
 		if (!taskId) {
-			stream.warning(vscode.l10n.t('Could not resolve the task for this chat session.'));
 			this.logService.error(`Invalid cloud task resource: ${resource}`);
-			return {};
+			return { errorDetails: { message: vscode.l10n.t('Could not resolve the task for this chat session.') } };
 		}
-		return this.handleTaskFollowUp(taskId, prompt, stream, token, context);
+		return this.handleTaskFollowUp(taskId, prompt, stream, token, context, onAccepted);
 	}
 
 	/**

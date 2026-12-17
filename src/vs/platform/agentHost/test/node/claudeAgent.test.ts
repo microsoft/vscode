@@ -9,6 +9,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { CCAModel } from '@vscode/copilot-api';
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
@@ -26,6 +27,7 @@ import {
 	makeStreamEvent,
 	makeSystemInitMessage,
 	makeTextDelta,
+	makeTextResponseMessages,
 	makeThinkingDelta,
 	makeUserToolResultMessage,
 } from './claudeMapSessionEventsTestUtils.js';
@@ -33,6 +35,7 @@ import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { waitForState } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
@@ -44,12 +47,13 @@ import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { IFileService } from '../../../files/common/files.js';
-import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
-import { AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
+import { AgentPermissionKind, AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentPermissionResponseContext, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { AgentFeedbackAttachmentDisplayKind } from '../../common/meta/agentFeedbackAttachments.js';
@@ -61,11 +65,15 @@ import { McpServerStatus as McpCustomizationServerStatus, type ChildCustomizatio
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { AHP_AUTH_REQUIRED, ProtocolError } from '../../common/state/sessionProtocol.js';
-import { ChatOriginKind, CustomizationEnablementKind, ProtectedResourceMetadata, ChatInputAnswerState, ChatInputAnswerValueKind, ToolCallStatus, type SessionConfigState, type ChatInputRequest, type ToolDefinition } from '../../common/state/protocol/state.js';
+import { ChatOriginKind, CustomizationEnablementKind, ProtectedResourceMetadata, ChatInputAnswerState, ChatInputAnswerValueKind, ToolCallStatus, type SessionConfigState, type ChatInputRequest, type ToolCallResult, type ToolDefinition } from '../../common/state/protocol/state.js';
+import { SessionServerToolName } from '../../common/serverToolNames.js';
+import { serverToolAllowList } from '../../node/claude/claudeServerToolMcpServer.js';
+import { moveSessionToolDefinition } from '../../node/shared/sessionMoveTools.js';
+import { sessionToolRequiresConfirmation } from '../../node/shared/sessionServerTools.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../common/agentHostCheckpointService.js';
 import { IAgentServerToolHost } from '../../common/agentServerTools.js';
-import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
+import { IAgentHostOTelService, NullAgentHostOTelService, type IAgentHostNativeOTelConfig, type IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { IAgentHostCustomizationEnablementService, type IAgentHostCustomizationEnablementService as ICustomizationEnablementService } from '../../node/agentHostCustomizationEnablementService.js';
@@ -102,6 +110,7 @@ import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
 import { mintedTestChatOwner, requireMintedTestChatOwner, isMintedTestDefaultChat } from '../common/mintedChatUri.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
+import { RecordingOTelService } from '../common/recordingOTelService.js';
 
 // #region Test fakes
 
@@ -173,7 +182,7 @@ function chatContext(chat: URI, overrides?: Partial<IAgentChatContext>): IAgentC
 	const owner = mintedTestChatOwner(chat);
 	const session = owner ? URI.parse(owner) : chat;
 	return {
-		sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session),
+		sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session),
 		resource: isMintedTestDefaultChat(chat) ? session : chat,
 		...overrides,
 	};
@@ -399,7 +408,7 @@ class FakeAgentHostAuthenticationService extends mock<IAgentHostAuthenticationSe
 		return this._tokens.get(request.resource);
 	}
 
-	override getAuthAccount(): undefined { return undefined; }
+	override getAuthAccountId(): undefined { return undefined; }
 	override getSessionCredentialSource(): undefined { return undefined; }
 	override getSessionCredentialPrincipal(): undefined { return undefined; }
 
@@ -428,7 +437,6 @@ class FakeCopilotApiService implements ICopilotApiService {
 	messages(): never { throw new Error('not used in ClaudeAgent tests'); }
 	countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used in ClaudeAgent tests'); }
 	responses(): Promise<Response> { throw new Error('not used in ClaudeAgent tests'); }
-	utilityChatCompletion(): Promise<never> { throw new Error('not used in ClaudeAgent tests'); }
 	resolveRestrictedTelemetryContext() { return Promise.resolve({ restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }); }
 	resolveApiEndpoint() { return Promise.resolve('https://api.githubcopilot.com'); }
 }
@@ -502,6 +510,7 @@ class FakeClaudeAgentSdkService implements IClaudeAgentSdkService {
 	 * down. Resolves immediately when undefined.
 	 */
 	queryReturnGate: Promise<void> | undefined;
+	interruptRejection: Error | undefined;
 
 	/**
 	 * Phase 16 — programmable live SDK customization snapshot, read by
@@ -527,6 +536,23 @@ class FakeClaudeAgentSdkService implements IClaudeAgentSdkService {
 	 */
 	accountInfoResult: AccountInfo = { tokenSource: 'none', apiProvider: 'firstParty' };
 	accountInfoCallCount = 0;
+
+	private readonly _onDidRecordCall = new Emitter<void>();
+
+	/** Called by {@link FakeQuery} after it counts a `supportedModels` or `accountInfo` call. */
+	fireDidRecordCall(): void {
+		this._onDidRecordCall.fire();
+	}
+
+	/**
+	 * Resolves once `condition` holds. It is checked now and again after each
+	 * counted `supportedModels` and `accountInfo` call.
+	 */
+	async waitForCalls(condition: () => boolean): Promise<void> {
+		if (!condition()) {
+			await Event.toPromise(Event.filter(this._onDidRecordCall.event, () => condition()));
+		}
+	}
 
 	/**
 	 * Optional gate awaited by {@link FakeQuery.supportedModels} before it
@@ -735,6 +761,9 @@ class FakeClaudeAgentSdkService implements IClaudeAgentSdkService {
 	 */
 	startupAdvance: ((callIndex: number) => Promise<void>) | undefined;
 
+	/** Optional async hook invoked after a query records a `setPermissionMode` call and before it is acknowledged. */
+	permissionModeAdvance: ((mode: PermissionMode) => Promise<void>) | undefined;
+
 	/**
 	 * Phase 10 — records each per-tool `tool()` call and each
 	 * `createSdkMcpServer()` call the agent makes via the
@@ -894,6 +923,9 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 
 	async interrupt(): Promise<SDKControlInterruptResponse | undefined> {
 		this.interruptCount++;
+		if (this._sdk.interruptRejection) {
+			throw this._sdk.interruptRejection;
+		}
 		return undefined;
 	}
 
@@ -901,6 +933,7 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	// test trips one of these, surface it loudly so we know to model it.
 	async setPermissionMode(mode: PermissionMode): Promise<void> {
 		this.recordedPermissionModes.push(mode);
+		await this._sdk.permissionModeAdvance?.(mode);
 	}
 	async setModel(model?: string): Promise<void> { this.recordedModels.push(model); }
 	setMcpPermissionModeOverride(): never { throw new Error('FakeQuery: setMcpPermissionModeOverride not modeled'); }
@@ -915,6 +948,7 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	}
 	supportedModels(): Promise<ModelInfo[]> {
 		this._sdk.supportedModelsCallCount++;
+		this._sdk.fireDidRecordCall();
 		if (this._sdk.supportedModelsRejection) {
 			return Promise.reject(this._sdk.supportedModelsRejection);
 		}
@@ -932,15 +966,12 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	}
 	getContextUsage(): never { throw new Error('FakeQuery: getContextUsage not modeled'); }
 	usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(): never { throw new Error('FakeQuery: usage_EXPERIMENTAL not modeled'); }
-	/** Phase 11 — programmable tool-name snapshot returned by `reloadPlugins()`. */
-	reloadPluginsResults: readonly string[][] = [];
+	/** Counts `reloadPlugins()` calls so tests can pin that a plugin change restarts the Query instead of reloading in place. */
 	reloadPluginsCallCount = 0;
 	reloadPlugins(): never {
 		this.reloadPluginsCallCount++;
-		const idx = Math.min(this.reloadPluginsCallCount - 1, this.reloadPluginsResults.length - 1);
-		const names = this.reloadPluginsResults[idx] ?? [];
 		return Promise.resolve({
-			commands: names.map(name => ({ name, description: '', argumentHint: '' })),
+			commands: [],
 			agents: [],
 			plugins: [],
 			mcpServers: [],
@@ -949,6 +980,7 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	}
 	accountInfo(): Promise<AccountInfo> {
 		this._sdk.accountInfoCallCount++;
+		this._sdk.fireDidRecordCall();
 		return Promise.resolve(this._sdk.accountInfoResult);
 	}
 	rewindFiles(): never { throw new Error('FakeQuery: rewindFiles not modeled'); }
@@ -1077,33 +1109,6 @@ const ALL_MODELS: readonly CCAModel[] = [
 
 // #region Test harness
 
-/**
- * Records `emitSessionTitleChanged` invocations so the OTel title-span wiring
- * test can assert what the agent forwarded to the host telemetry pipeline. All
- * other {@link IAgentHostOTelService} members are inert no-ops.
- */
-class RecordingOTelService implements IAgentHostOTelService {
-	readonly _serviceBrand: undefined;
-	readonly enabled = false;
-	readonly diagnosticsEnabled = false;
-	emitTurnTiming(): void { }
-	emitFirstResponse(): void { }
-	emitUserInteraction(): void { }
-	readonly titleChanges: Array<{ conversationId: string; sessionUri: string; title: string }> = [];
-	async getSdkTelemetryConfig(): Promise<undefined> { return undefined; }
-	async getNativeSdkTelemetryConfig(): Promise<undefined> { return undefined; }
-	getSessionTraceContext(): undefined { return undefined; }
-	setSessionComparisonMetadata(): void { }
-	releaseSessionTraceContext(): void { }
-	withTraceContext<T>(_context: undefined, fn: () => T): T { return fn(); }
-	getCurrentTraceContext(): undefined { return undefined; }
-	getSpansDbPath(): undefined { return undefined; }
-	emitSessionTitleChanged(conversationId: string, sessionUri: string, title: string): void {
-		this.titleChanges.push({ conversationId, sessionUri, title });
-	}
-	async flush(): Promise<void> { }
-}
-
 interface ITestContext {
 	readonly agent: ClaudeAgent;
 	readonly proxy: FakeClaudeProxyService;
@@ -1140,7 +1145,7 @@ class CapturingLogService extends NullLogService {
 
 function createTestContext(
 	disposables: Pick<DisposableStore, 'add'>,
-	overrides?: { logService?: ILogService; database?: TestSessionDatabase; sessionDataService?: ISessionDataService; rootConfig?: Record<string, unknown>; userHome?: URI; gitHubEndpointService?: IAgentHostGitHubEndpointService; copilotApiService?: ICopilotApiService; claudeProxyService?: IClaudeProxyService; checkpointService?: IAgentHostCheckpointService; nativeAccount?: AccountInfo; startupPerformance?: IAgentHostStartupPerformance },
+	overrides?: { logService?: ILogService; database?: TestSessionDatabase; sessionDataService?: ISessionDataService; userHome?: URI; gitHubEndpointService?: IAgentHostGitHubEndpointService; copilotApiService?: ICopilotApiService; claudeProxyService?: IClaudeProxyService; checkpointService?: IAgentHostCheckpointService; nativeAccount?: AccountInfo; startupPerformance?: IAgentHostStartupPerformance; otelService?: IAgentHostOTelService },
 ): ITestContext {
 	const proxy = new FakeClaudeProxyService();
 	const api = new FakeCopilotApiService();
@@ -1164,8 +1169,7 @@ function createTestContext(
 
 	// In-memory file service the session's customization scan / agent-name
 	// resolution runs against; exposed so tests can seed `.claude/**` files.
-	const fileService = disposables.add(new FileService(new NullLogService()));
-	disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+	const fileService = createInMemoryFileService(disposables, Schemas.file);
 
 	const otelService = new RecordingOTelService();
 	const sdkDownloader = new RecordingAgentSdkDownloader();
@@ -1187,17 +1191,12 @@ function createTestContext(
 		[IAgentHostChatOwnershipService, createTestChatOwnershipService(stateManager)],
 		[IAgentHostCustomizationEnablementService, reducerBackedEnablementService(stateManager)],
 		[IAgentHostSessionTitleSignal, disposables.add(new AgentHostSessionTitleSignal(stateManager))],
-		[IAgentHostOTelService, otelService],
+		[IAgentHostOTelService, overrides?.otelService ?? otelService],
 		[IProductService, FakeProductService],
 		[IAgentHostGitHubEndpointService, overrides?.gitHubEndpointService ?? createTestGitHubEndpointService()],
 		[IAgentHostAuthenticationService, authenticationService],
 	);
 	const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
-	// Seed root config (e.g. `allowSignedOutWhenUsable`) BEFORE the agent
-	// resolves its transport mode in the constructor.
-	if (overrides?.rootConfig) {
-		configService.updateRootConfig(overrides.rootConfig);
-	}
 	const agent = disposables.add(instantiationService.createInstance(ClaudeAgent));
 	connectAuthentication(agent, authenticationService);
 	// Mirrors exactly what Agent Host stamps on every addressed chat
@@ -1242,6 +1241,16 @@ function tick(): Promise<void> {
 }
 
 /**
+ * Waits until the model refresh that the constructor queues has published. Its
+ * `accountInfo` call shows that it has started; it is then either the agent's
+ * in-flight refresh or has already published.
+ */
+async function bootstrapModelRefresh(agent: ClaudeAgent, sdk: FakeClaudeAgentSdkService): Promise<void> {
+	await sdk.waitForCalls(() => sdk.accountInfoCallCount > 0);
+	await agent['_modelRefreshInFlight'];
+}
+
+/**
  * The SDK account report of a user signed in on their own credentials — the
  * `claude login` / keychain case no filesystem check could ever see. Pass as
  * `nativeAccount` to make an agent publish native models.
@@ -1271,8 +1280,7 @@ function forkSourceMessages(sourceId: string): SessionMessage[] {
  * Spread into each test {@link ServiceCollection}.
  */
 function claudeFileEnvServices(disposables: Pick<DisposableStore, 'add'>): [typeof IFileService | typeof INativeEnvironmentService, IFileService | INativeEnvironmentService][] {
-	const fileService = disposables.add(new FileService(new NullLogService()));
-	disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+	const fileService = createInMemoryFileService(disposables, Schemas.file);
 	return [
 		[IFileService, fileService],
 		[INativeEnvironmentService, { userHome: URI.file('/mock-home') } as INativeEnvironmentService],
@@ -1317,6 +1325,7 @@ function reducerBackedEnablementService(stateManager: AgentHostStateManager): IC
 		_serviceBrand: undefined,
 		onDidChange: reducerBackedEnablementChangeEvent(stateManager),
 		initializeSession: async () => { },
+		adoptMcpServerOwnership: () => { },
 		getWorkingDirectoryState: () => ({ kind: 'workspaceless' }),
 		resolve,
 		applyClientGlobalEnablement: resolve,
@@ -1534,8 +1543,8 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
-	test('signed-in probe flips inferred-native to proxy (allowSignedOutWhenUsable)', async () => {
-		// The fix for the startup catch-22: with the exp flag on and the SDK
+	test('signed-in probe flips inferred-native to proxy', async () => {
+		// The fix for the startup catch-22: with the SDK
 		// reporting a Claude account, a signed-OUT user resolves to native — which
 		// still advertises the Copilot resource as not-required so the host can
 		// probe. If the host then silently forwards a GitHub token (the user was
@@ -1543,7 +1552,6 @@ suite('ClaudeAgent', () => {
 		// (rule 2: signed in ⇒ proxy) and flips the transport to proxy, starting
 		// the proxy.
 		const { agent, proxy } = createTestContext(disposables, {
-			rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true },
 			nativeAccount: NATIVE_ACCOUNT,
 		});
 		// Signed out at startup ⇒ native, Copilot advertised as not-required.
@@ -1672,18 +1680,13 @@ suite('ClaudeAgent', () => {
 
 	test('first sign-in keeps the native catalog published while the proxy catalog enumerates', async () => {
 		// The window gate reads an agent with no models as `Unusable`, so a *first*
-		// sign-in must never blank the bootstrap native catalog: it has no
-		// superseded account to drop, and blanking would close the
-		// `allowSignedOutWhenUsable` gate mid-startup and force the sign-in dialog
-		// on a user who is already signing in.
+		// First sign-in has no superseded account and must preserve usable native models.
 		const { agent, api, sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '', supportedEffortLevels: ['high'] },
 		];
 		// The constructor's bootstrap refresh publishes native-only (no token yet).
-		for (let i = 0; i < 100 && agent.models.get().length === 0; i++) {
-			await tick();
-		}
+		await waitForState(agent.models, models => models.length > 0);
 		const bootstrap = agent.models.get().map(model => model.name);
 
 		// Hold the CAPI enumeration open so the post-sign-in refresh is still in
@@ -1718,12 +1721,8 @@ suite('ClaudeAgent', () => {
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '', supportedEffortLevels: ['high'] },
 		];
-		// The constructor kicks off an initial native refresh; `_fetchNativeModels`
-		// awaits a real `mkdtemp` before enumerating, so poll until it lands.
-		for (let i = 0; i < 100 && sdk.supportedModelsCallCount === 0; i++) {
-			await tick();
-		}
-		await tick();
+		// The constructor kicks off an initial native refresh; wait for it to publish.
+		await bootstrapModelRefresh(agent, sdk);
 		assert.deepStrictEqual({
 			models: agent.models.get().map(m => ({ id: m.id, name: m.name })),
 			proxyStarts: proxy.startCalls.length,
@@ -1748,10 +1747,7 @@ suite('ClaudeAgent', () => {
 			{ value: 'default', resolvedModel: 'claude-sonnet-4-5-20250929', displayName: 'Default (recommended)', description: '' },
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
-		for (let i = 0; i < 100 && sdk.supportedModelsCallCount === 0; i++) {
-			await tick();
-		}
-		await tick();
+		await bootstrapModelRefresh(agent, sdk);
 		assert.deepStrictEqual(agent.models.get().map(m => ({ id: m.id, name: m.name })), [
 			{ id: toClaudeModelSelectionId(CLAUDE_PROVIDER_ANTHROPIC, 'claude-sonnet-4-5-20250929'), name: 'Claude Sonnet 4.5' },
 		]);
@@ -1768,10 +1764,7 @@ suite('ClaudeAgent', () => {
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
-		for (let i = 0; i < 100 && sdk.accountInfoCallCount === 0; i++) {
-			await tick();
-		}
-		await tick();
+		await bootstrapModelRefresh(agent, sdk);
 		assert.deepStrictEqual({
 			models: agent.models.get(),
 			accountInfoCalls: sdk.accountInfoCallCount,
@@ -1784,15 +1777,12 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('native model enumeration closes the throwaway query (no leaked subprocess)', async () => {
-		const { sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
+		const { agent, sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
 		// The constructor kicks off the initial native enumeration; wait for it.
-		for (let i = 0; i < 100 && sdk.supportedModelsCallCount === 0; i++) {
-			await tick();
-		}
-		await tick();
+		await bootstrapModelRefresh(agent, sdk);
 		assert.deepStrictEqual({
 			queries: sdk.enumerationQueries.length,
 			closed: sdk.enumerationQueries[0]?.closeCount,
@@ -1809,7 +1799,6 @@ suite('ClaudeAgent', () => {
 		// to run against — even though the model-less default
 		// (`_defaultTransportMode`) was native right up to this call.
 		const { agent, proxy } = createTestContext(disposables, {
-			rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true },
 			nativeAccount: NATIVE_ACCOUNT,
 		});
 		const accepted = await agent.authenticate('https://api.github.com', 'tok');
@@ -1825,7 +1814,6 @@ suite('ClaudeAgent', () => {
 		// send, where `_ensureAuthenticated` throws `AHP_AUTH_REQUIRED`. Signing in
 		// is the surviving runtime flip lever (native default → proxy default).
 		const { agent } = createTestContext(disposables, {
-			rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true },
 			nativeAccount: NATIVE_ACCOUNT,
 		});
 		await agent.authenticate('https://api.github.com', 'tok');
@@ -2525,6 +2513,33 @@ suite('ClaudeAgent', () => {
 		);
 	});
 
+	test('initial SDK startup requires a working directory', async () => {
+		const { sdk, instantiationService } = createTestContext(disposables);
+		const owner = fixedChatOwnerRef(AgentSession.uri('claude', 'no-working-directory'));
+		const session = disposables.add(ClaudeAgentSession.createProvisional(
+			'no-working-directory',
+			URI.parse(buildDefaultChatUri(owner.get())),
+			owner,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			new PendingRequestRegistry<CallToolResult>(),
+			'default',
+			instantiationService,
+		));
+		await assert.rejects(session.materialize({
+			transport: { kind: 'native' },
+			canUseTool: async () => ({ behavior: 'deny', message: 'unused' }),
+			onElicitation: async () => ({ action: 'cancel' }),
+			isResume: false,
+			resource: owner.get(),
+			owner,
+		}), /workingDirectory is required/);
+		assert.strictEqual(sdk.startupCallCount, 0);
+	});
+
 	test('resume keeps the existing overlay model (materialize does not clobber on isResume)', async () => {
 		// On the resume path `session.materialize(ctx)` must NOT write the
 		// session overlay: the overlay is the SOURCE of model /
@@ -2642,7 +2657,7 @@ suite('ClaudeAgent', () => {
 
 		const events: IAgentMaterializeChatEvent[] = [];
 		disposables.add(agent.onDidMaterializeChat(e => events.push(e)));
-		await agent.materializeChat(defaultChatUri(sourceUri), { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(sourceUri), resource: sourceUri }, JSON.stringify({ sdkSessionId: sourceId }));
+		await agent.materializeChat(defaultChatUri(sourceUri), { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(sourceUri), resource: sourceUri }, JSON.stringify({ sdkSessionId: sourceId }));
 
 		// The fork binds the exact target chat directly, so the new AH session
 		// id stays independent of the forked SDK conversation id.
@@ -3130,6 +3145,259 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
+	for (const operation of ['abort', 'dispose'] as const) {
+		test(`${operation} during first SDK startup releases the late runtime without publishing a chat`, async () => {
+			const { agent, sdk } = createTestContext(disposables);
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+			const workspace = URI.file('/work');
+			const created = await createSession(agent, { workingDirectories: [workspace] });
+			const chat = defaultChatUri(created.session);
+			const entered = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			sdk.startupAdvance = async () => {
+				entered.complete();
+				await release.p;
+			};
+			const materialized: IAgentMaterializeChatEvent[] = [];
+			const signals: AgentSignal[] = [];
+			disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+			disposables.add(agent.onDidChatProgress(signal => signals.push(signal)));
+			const cancelled = assert.rejects(
+				agent.chats.sendMessage(chat, 'cancelled startup', [workspace], undefined, 'turn-cancelled', undefined, undefined, chatContext(chat)),
+				isCancellationError,
+			);
+			await entered.p;
+			try {
+				if (operation === 'abort') {
+					await agent.chats.abort(chat, chatContext(chat));
+				} else {
+					agent.dispose();
+				}
+			} finally {
+				release.complete();
+			}
+			await cancelled;
+
+			assert.deepStrictEqual({
+				aborted: sdk.capturedStartupOptions[0].abortController?.signal.aborted,
+				runtimes: sdk.warmQueries.map(warm => ({ disposed: warm.asyncDisposeCount, queries: warm.queryCallCount })),
+				materialized: materialized.length,
+				actions: signals.filter(signal => signal.kind === 'action'),
+			}, { aborted: true, runtimes: [{ disposed: 1, queries: 0 }], materialized: 0, actions: [] });
+		});
+	}
+
+	for (const coldResume of [false, true]) {
+		test(`${coldResume ? 'cold resume' : 'first launch'} retries a failed SDK startup on the same chat and completes its own response`, async () => {
+			const { agent, sdk } = createTestContext(disposables);
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+			const workspace = URI.file('/work');
+			const created = await createSession(agent, { workingDirectories: [workspace] });
+			const chat = defaultChatUri(created.session);
+			const sessionId = created.sdkSessionId;
+			if (coldResume) {
+				sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+				await agent.chats.sendMessage(chat, 'seed', [workspace], undefined, 'turn-seed', undefined, undefined, chatContext(chat));
+				sdk.sessionList = [{ sessionId, cwd: workspace.fsPath, summary: '', lastModified: 1 }];
+				await releaseDefaultChat(agent, created.session);
+			}
+			const launchesBeforeFailure = sdk.startupCallCount;
+			const materialized: IAgentMaterializeChatEvent[] = [];
+			const signals: AgentSignal[] = [];
+			disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+			disposables.add(agent.onDidChatProgress(signal => signals.push(signal)));
+			const failure = new Error('SDK startup failed');
+			sdk.startupRejection = failure;
+			await assert.rejects(
+				agent.chats.sendMessage(chat, 'failed launch', [workspace], undefined, 'turn-failed', undefined, undefined, chatContext(chat)),
+				error => error === failure,
+			);
+			sdk.nextQueryMessages = [
+				makeSystemInitMessage(sessionId),
+				...makeTextResponseMessages(sessionId, 'retry response'),
+			];
+			await agent.chats.sendMessage(chat, 'retry', [workspace], undefined, 'turn-retry', undefined, undefined, chatContext(chat));
+
+			assert.deepStrictEqual({
+				launches: sdk.capturedStartupOptions.slice(launchesBeforeFailure).map(options => ({
+					sessionId: options.sessionId, resume: options.resume, cwd: options.cwd,
+				})),
+				materialized: materialized.map(event => event.chat.toString()),
+				responses: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatDelta
+					? [{ turnId: signal.action.turnId, content: signal.action.content }] : []),
+				completed: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+			}, {
+				launches: [
+					{ sessionId: coldResume ? undefined : sessionId, resume: coldResume ? sessionId : undefined, cwd: workspace.fsPath },
+					{ sessionId: coldResume ? undefined : sessionId, resume: coldResume ? sessionId : undefined, cwd: workspace.fsPath },
+				],
+				materialized: [chat.toString()],
+				responses: [{ turnId: 'turn-retry', content: 'retry response' }],
+				completed: ['turn-retry'],
+			});
+		});
+	}
+
+	for (const coldResume of [false, true]) {
+		test(`${coldResume ? 'cold resume' : 'first launch'} overlay persistence failure cleans up without publication and retries`, async () => {
+			const failure = new Error('overlay persistence failed');
+			let failOverlayWrite = false;
+			const database = new class extends TestSessionDatabase {
+				override async setMetadata(key: string, value: string): Promise<void> {
+					if (failOverlayWrite && key === 'claude.customizationDirectory') {
+						throw failure;
+					}
+					await super.setMetadata(key, value);
+				}
+			}();
+			const { agent, sdk } = createTestContext(disposables, { database });
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+			const workspace = URI.file('/work');
+			const created = await createSession(agent, { workingDirectories: [workspace] });
+			const chat = defaultChatUri(created.session);
+			const sessionId = created.sdkSessionId;
+			if (coldResume) {
+				sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+				await agent.chats.sendMessage(chat, 'seed', [workspace], undefined, 'turn-seed', undefined, undefined, chatContext(chat));
+				sdk.sessionList = [{ sessionId, cwd: workspace.fsPath, summary: '', lastModified: 1 }];
+				await releaseDefaultChat(agent, created.session);
+			}
+			const launchesBeforeFailure = sdk.startupCallCount;
+			const materialized: IAgentMaterializeChatEvent[] = [];
+			disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+			failOverlayWrite = true;
+			await assert.rejects(
+				agent.chats.sendMessage(chat, 'failed launch', [workspace], undefined, 'turn-failed', undefined, undefined, chatContext(chat)),
+				error => error === failure,
+			);
+			const afterFailure = {
+				liveChats: listLiveChats(agent),
+				materialized: materialized.length,
+				disposed: sdk.warmQueries[launchesBeforeFailure].asyncDisposeCount,
+			};
+			failOverlayWrite = false;
+			sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+			await agent.chats.sendMessage(chat, 'retry', [workspace], undefined, 'turn-retry', undefined, undefined, chatContext(chat));
+
+			assert.deepStrictEqual({
+				afterFailure,
+				launches: sdk.capturedStartupOptions.slice(launchesBeforeFailure).map(options => ({
+					sessionId: options.sessionId, resume: options.resume,
+				})),
+				liveChats: listLiveChats(agent),
+				materialized: materialized.map(event => event.chat.toString()),
+			}, {
+				afterFailure: { liveChats: [], materialized: 0, disposed: 1 },
+				launches: [
+					{ sessionId: coldResume ? undefined : sessionId, resume: coldResume ? sessionId : undefined },
+					{ sessionId: coldResume ? undefined : sessionId, resume: coldResume ? sessionId : undefined },
+				],
+				liveChats: [chat.toString()],
+				materialized: [chat.toString()],
+			});
+		});
+	}
+
+	test('cold resume auth failure currently retries as a fresh launch with a baseline checkpoint (F3)', async () => {
+		const checkpointService = new RecordingCheckpointService();
+		const { agent, sdk } = createTestContext(disposables, { checkpointService });
+		const workspace = URI.file('/work');
+		const sessionId = 'cold-auth-retry';
+		const session = AgentSession.uri('claude', sessionId);
+		const chat = defaultChatUri(session);
+		sdk.sessionList = [{ sessionId, cwd: workspace.fsPath, summary: '', lastModified: 1 }];
+		await bindDefaultChat(agent, session);
+		const materialized: IAgentMaterializeChatEvent[] = [];
+		disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'signed out', [workspace], undefined, 'turn-failed', undefined, undefined, chatContext(chat)),
+			error => error instanceof ProtocolError && error.code === AHP_AUTH_REQUIRED,
+		);
+		const afterFailure = {
+			startups: sdk.startupCallCount,
+			liveChats: listLiveChats(agent),
+			materialized: materialized.length,
+			baselines: checkpointService.baselineCalls.length,
+		};
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'retry', [workspace], undefined, 'turn-retry', undefined, undefined, chatContext(chat));
+
+		// Documents current behavior; Phase 3 follow-up F3 will fix the fresh-path retry.
+		assert.deepStrictEqual({
+			afterFailure,
+			launches: sdk.capturedStartupOptions.map(options => ({ sessionId: options.sessionId, resume: options.resume })),
+			baselines: checkpointService.baselineCalls,
+			materialized: materialized.map(event => event.chat.toString()),
+		}, {
+			afterFailure: { startups: 0, liveChats: [chat.toString()], materialized: 0, baselines: 0 },
+			launches: [{ sessionId, resume: undefined }],
+			baselines: [{ session: session.toString(), workingDirectories: [workspace.toString()] }],
+			materialized: [chat.toString()],
+		});
+	});
+
+	test('cancelling during SDK rebuild releases the late runtime and allows an independent retry', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/work');
+		const created = await createSession(agent, { workingDirectories: [workspace] });
+		const chat = defaultChatUri(created.session);
+		const sessionId = created.sdkSessionId;
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'seed', [workspace], undefined, 'turn-seed', undefined, undefined, chatContext(chat));
+
+		const entered = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		sdk.startupAdvance = async call => {
+			if (call === 2) {
+				entered.complete();
+				await release.p;
+			}
+		};
+		getOrCreateActiveClient(agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const signals: AgentSignal[] = [];
+		disposables.add(agent.onDidChatProgress(signal => signals.push(signal)));
+		const cancelled = assert.rejects(
+			agent.chats.sendMessage(chat, 'cancelled rebuild', [workspace], undefined, 'turn-cancelled', undefined, undefined, chatContext(chat)),
+			isCancellationError,
+		);
+		await entered.p;
+		try {
+			await agent.chats.abort(chat, chatContext(chat));
+		} finally {
+			release.complete();
+		}
+		await cancelled;
+		const lateRuntime = sdk.warmQueries[1];
+		const afterCancellation = {
+			aborted: sdk.capturedStartupOptions[1].abortController?.signal.aborted,
+			disposed: lateRuntime.asyncDisposeCount,
+			queries: lateRuntime.queryCallCount,
+			actions: signals.filter(signal => signal.kind === 'action'),
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			...makeTextResponseMessages(sessionId, 'replacement response'),
+		];
+		await agent.chats.sendMessage(chat, 'replacement', [workspace], undefined, 'turn-replacement', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({
+			afterCancellation,
+			launches: sdk.startupCallCount,
+			resume: sdk.capturedStartupOptions[2]?.resume,
+			responses: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatDelta
+				? [{ turnId: signal.action.turnId, content: signal.action.content }] : []),
+			completed: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+		}, {
+			afterCancellation: { aborted: true, disposed: 1, queries: 0, actions: [] },
+			launches: 3,
+			resume: sessionId,
+			responses: [{ turnId: 'turn-replacement', content: 'replacement response' }],
+			completed: ['turn-replacement'],
+		});
+	});
+
 	test('multi-root session passes additionalDirectories to the SDK and emits the full resolved set', async () => {
 		const { agent, sdk } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
@@ -3193,6 +3461,48 @@ suite('ClaudeAgent', () => {
 			sameSession: true,
 			sessionAborted: false,
 		});
+	});
+
+	test('launch leaves an unchanged workspace watcher in place until the first rebuild', async () => {
+		const { agent, sdk, fileService } = createTestContext(disposables);
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/work');
+		const customizationRoot = URI.joinPath(workspace, '.claude');
+		const created = await createSession(agent, { workingDirectories: [workspace] });
+		const chat = defaultChatUri(created.session);
+		const watchesAtStartup: number[] = [];
+		sdk.startupAdvance = async () => {
+			watchesAtStartup.push(watch.getCalls().filter(call => call.args[0].toString() === customizationRoot.toString()).length);
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'first', [workspace], undefined, 'turn-1');
+
+		getOrCreateActiveClient(agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'rebuild', [workspace], undefined, 'turn-2');
+
+		assert.deepStrictEqual(watchesAtStartup, [1, 2]);
+	});
+
+	test('changing the primary working directory rejects the send without changing launch roots', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const primary = URI.file('/repo-a');
+		const secondary = URI.file('/repo-b');
+		const created = await createSession(agent, { workingDirectories: [primary, secondary] });
+		const chat = defaultChatUri(created.session);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'first', [primary, secondary], undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'changed primary', [secondary, primary], undefined, 'turn-2', undefined, undefined, chatContext(chat)),
+			/Cannot change Claude session primary working directory/,
+		);
+		assert.deepStrictEqual({
+			startups: sdk.startupCallCount,
+			roots: agent.getSessionForTesting(created.session)?.workingDirectories?.map(directory => directory.toString()),
+		}, { startups: 1, roots: [primary.toString(), secondary.toString()] });
 	});
 
 	test('identical consecutive send snapshots do not rebuild the Claude query', async () => {
@@ -3817,6 +4127,34 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
+	test('a root config change unrelated to the GitHub MCP server keeps the materialized Query', async () => {
+		// Other providers publish transient root values at any time. Rebuilding for them would drop a model hot-swapped onto the live Query.
+		const { agent, sdk, configService } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		const advance = new DeferredPromise<void>();
+		sdk.queryAdvance = async (idx: number) => {
+			if (idx === 2) {
+				await advance.p;
+			}
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(created.sdkSessionId),
+			makeResultSuccess(created.sdkSessionId),
+			makeResultSuccess(created.sdkSessionId),
+		];
+		await agent.chats.sendMessage(chat, 'turn-1', undefined, undefined, 'turn-id-1', undefined, undefined, chatContext(chat));
+
+		configService.publishRootTransientValues({ [agentModelCatalogStatusKey('copilotcli')]: 'ready' });
+		const second = agent.chats.sendMessage(chat, 'turn-2', undefined, undefined, 'turn-id-2', undefined, undefined, chatContext(chat));
+		await tick();
+		advance.complete();
+		await second;
+
+		assert.deepStrictEqual({ startupCallCount: sdk.startupCallCount, warmQueryCount: sdk.warmQueries.length }, { startupCallCount: 1, warmQueryCount: 1 });
+	});
+
 	test('text content_block emits ChatResponsePart(Markdown) before ChatDelta', async () => {
 		// Phase 6 §5.1 Test 6 + §3.6. The protocol reducer at
 		// `actions.ts:233 (ChatDelta)` requires the targeted
@@ -4434,11 +4772,11 @@ suite('ClaudeAgent', () => {
 		//  - `onDidMaterializeChat` never fires
 		//  - the WarmQuery is asyncDisposed (no orphan subprocess)
 		const persistGate = new DeferredPromise<void>();
-		let persistEntered = false;
+		const persistEntered = new DeferredPromise<void>();
 		const blockingDb = new TestSessionDatabase();
 		const originalSetMetadata = blockingDb.setMetadata.bind(blockingDb);
 		blockingDb.setMetadata = async (key, value) => {
-			persistEntered = true;
+			persistEntered.complete();
 			await persistGate.p;
 			await originalSetMetadata(key, value);
 		};
@@ -4494,9 +4832,7 @@ suite('ClaudeAgent', () => {
 		// Wait until the persist step has actually been entered. This is
 		// the deterministic gate — without it we'd be racing the materialize
 		// progress against our dispose call.
-		while (!persistEntered) {
-			await new Promise<void>(resolve => setImmediate(resolve));
-		}
+		await persistEntered.p;
 
 		// Now tear down while persist is parked. The dispose-sequencer is
 		// independent of the send-sequencer, so this runs immediately:
@@ -4521,6 +4857,52 @@ suite('ClaudeAgent', () => {
 			materializeNeverFired: true,
 			warmQueryDisposed: true,
 		});
+	});
+
+	test('cold resume teardown racing overlay persistence currently still publishes materialization (F1)', async () => {
+		const entered = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const database = new class extends TestSessionDatabase {
+			override async setMetadata(key: string, value: string): Promise<void> {
+				if (key === 'claude.customizationDirectory') {
+					entered.complete();
+					await release.p;
+				}
+				await super.setMetadata(key, value);
+			}
+		}();
+		const { agent, sdk } = createTestContext(disposables, { database });
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/work');
+		const sessionId = 'cold-persist-teardown';
+		const session = AgentSession.uri('claude', sessionId);
+		const chat = defaultChatUri(session);
+		sdk.sessionList = [{ sessionId, cwd: workspace.fsPath, summary: '', lastModified: 1 }];
+		await bindDefaultChat(agent, session);
+		const materialized: IAgentMaterializeChatEvent[] = [];
+		disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+		const send = agent.chats.sendMessage(chat, 'cold send', [workspace], undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		const sendSettled = send.then(() => false, () => false);
+		try {
+			// If the send settles before reaching the gate, fail with its own outcome instead of timing out.
+			if (!await Promise.race([entered.p.then(() => true), sendSettled])) {
+				await send;
+				assert.fail('cold send resolved without reaching overlay persistence');
+			}
+			await agent.shutdown();
+		} finally {
+			release.complete();
+		}
+		await assert.rejects(send, isCancellationError);
+
+		// Documents current behavior; Phase 3 follow-up F1 will suppress this late publication.
+		assert.deepStrictEqual({
+			resume: sdk.capturedStartupOptions[0].resume,
+			aborted: sdk.capturedStartupOptions[0].abortController?.signal.aborted,
+			disposed: sdk.warmQueries[0].asyncDisposeCount,
+			liveChats: listLiveChats(agent),
+			materialized: materialized.map(event => event.chat.toString()),
+		}, { resume: sessionId, aborted: true, disposed: 1, liveChats: [], materialized: [chat.toString()] });
 	});
 
 	test('disposing a provisional session never calls SDK startup and removes the record', async () => {
@@ -4661,9 +5043,9 @@ suite('ClaudeAgent', () => {
 		// downgraded to default mode mid-chat.
 		//
 		// The fix: only forward `setPermissionMode` when the live config
-		// actually carries a value, leaving the session's seeded
-		// bijective state (set via `seedBijectiveState` at resume time)
-		// authoritative otherwise.
+		// actually carries a value, leaving the pipeline's seeded config
+		// (set via `seedCurrentConfig` at materialize time) authoritative
+		// otherwise.
 		//
 		// Setup: stage the per-session DB with `claude.permissionMode='plan'`,
 		// then run two turns. Turn 1 picks up the mode via
@@ -4757,6 +5139,209 @@ suite('ClaudeAgent', () => {
 		await turn;
 
 		assert.deepStrictEqual(recordedMidTurn, ['bypassPermissions', 'default']);
+	});
+
+	test('managed auto-approval restriction runs a saved bypassPermissions mode as default, including live policy changes', async () => {
+		const { agent, configService, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+
+		const created = await createSession(agent, {
+			workingDirectories: [URI.file('/work')],
+			config: { permissionMode: 'bypassPermissions' },
+		});
+		const chat = defaultChatUri(created.session);
+
+		// Park the turn mid-flight (materialized, query live) until released.
+		const reached = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		sdk.queryAdvance = async (idx: number) => {
+			if (idx === 1) {
+				reached.complete();
+				await release.p;
+			}
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		const turn = agent.chats.sendMessage(chat, 'run the automation', undefined, undefined, 't1', undefined, undefined, chatContext(chat));
+		await reached.p;
+
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+		await tick();
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await tick();
+		const live = [...(sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes ?? [])];
+
+		release.complete();
+		await turn;
+
+		assert.deepStrictEqual({
+			startup: sdk.capturedStartupOptions.map(options => options.permissionMode),
+			live,
+		}, {
+			startup: ['default'],
+			live: ['bypassPermissions', 'default'],
+		});
+	});
+
+	async function startParkedTurn(ctx: ITestContext, config: Record<string, unknown>) {
+		await ctx.agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/work')], config });
+		ctx.stateManager.createSession({
+			resource: created.session.toString(),
+			provider: ctx.agent.id,
+			title: '',
+			status: SessionStatus.Idle,
+			createdAt: new Date().toISOString(),
+			modifiedAt: new Date().toISOString(),
+			defaultChat: buildDefaultChatUri(created.session.toString()),
+		});
+		ctx.stateManager.setSessionConfig(created.session.toString(), { schema: { type: 'object', properties: {} }, values: config });
+		const reached = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		ctx.sdk.queryAdvance = async (idx: number) => {
+			if (idx === 1) {
+				reached.complete();
+				await release.p;
+			}
+		};
+		ctx.sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		const chat = defaultChatUri(created.session);
+		const turn = ctx.agent.chats.sendMessage(chat, 'edit a file', undefined, undefined, 't1', undefined, undefined, chatContext(chat));
+		await reached.p;
+		return { created, release, turn };
+	}
+
+	test('a policy downgrade requested while an elevated permission mode is in flight is still applied', async () => {
+		const ctx = createTestContext(disposables);
+		const { created, release, turn } = await startParkedTurn(ctx, { permissionMode: 'default' });
+
+		// Hold the elevated write unacknowledged while the restriction arrives.
+		const bypassSent = new DeferredPromise<void>();
+		const acknowledgeBypass = new DeferredPromise<void>();
+		ctx.sdk.permissionModeAdvance = async mode => {
+			if (mode === 'bypassPermissions') {
+				bypassSent.complete();
+				await acknowledgeBypass.p;
+			}
+		};
+		ctx.stateManager.dispatchClientAction(created.session.toString(), {
+			type: ActionType.SessionConfigChanged,
+			config: { permissionMode: 'bypassPermissions' },
+		}, { clientId: 'picker', clientSeq: 1 });
+		await bypassSent.p;
+		ctx.configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		acknowledgeBypass.complete();
+		await tick();
+		const recorded = [...(ctx.sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes ?? [])];
+
+		release.complete();
+		await turn;
+
+		assert.deepStrictEqual(recorded, ['bypassPermissions', 'default']);
+	});
+
+	test('a rejected policy downgrade interrupts the running Claude query', async () => {
+		const ctx = createTestContext(disposables);
+		const { release, turn } = await startParkedTurn(ctx, { permissionMode: 'bypassPermissions' });
+		ctx.sdk.permissionModeAdvance = async mode => {
+			if (mode === 'default') {
+				throw new Error('rejected');
+			}
+		};
+
+		ctx.configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await tick();
+		const query = ctx.sdk.warmQueries.at(-1)?.produced;
+		const observed = { recorded: [...(query?.recordedPermissionModes ?? [])], interrupts: query?.interruptCount };
+
+		release.complete();
+		await turn.catch(() => { });
+
+		assert.deepStrictEqual(observed, { recorded: ['default'], interrupts: 1 });
+	});
+
+	test('a policy restriction that arrives during Claude startup survives a rebuild before the first turn', async () => {
+		const { agent, configService, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, {
+			workingDirectories: [URI.file('/work')],
+			config: { permissionMode: 'bypassPermissions' },
+		});
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'first', inputSchema: { type: 'object' } }];
+		const startupReached = new DeferredPromise<void>();
+		const startupGate = new DeferredPromise<void>();
+		sdk.startupAdvance = async (i: number) => {
+			if (i === 1) {
+				startupReached.complete();
+				await startupGate.p;
+			}
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+
+		const send = agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		await startupReached.p;
+		// The restriction arrives while the SDK starts. Changed client tools make the first turn rebuild the SDK.
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'second', inputSchema: { type: 'object' } }];
+		startupGate.complete();
+		await send;
+
+		assert.deepStrictEqual({
+			startup: sdk.capturedStartupOptions.map(options => options.permissionMode),
+			live: sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes,
+		}, {
+			startup: ['bypassPermissions', 'default'],
+			live: ['default'],
+		});
+	});
+
+	test('an initially restricted launch notices policy removal while preparing SDK options', async () => {
+		const telemetryRequested = new DeferredPromise<void>();
+		const telemetry = new DeferredPromise<IAgentHostNativeOTelConfig | undefined>();
+		const { configService, sdk, instantiationService } = createTestContext(disposables, {
+			otelService: {
+				...NullAgentHostOTelService,
+				getNativeSdkTelemetryConfig: () => {
+					telemetryRequested.complete();
+					return telemetry.p;
+				},
+			},
+		});
+		const owner = fixedChatOwnerRef(AgentSession.uri('claude', 'policy-during-startup'));
+		const session = disposables.add(ClaudeAgentSession.createProvisional(
+			'policy-during-startup',
+			URI.parse(buildDefaultChatUri(owner.get())),
+			owner,
+			URI.file('/work'),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			new PendingRequestRegistry<CallToolResult>(),
+			'bypassPermissions',
+			instantiationService,
+		));
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		const materialized = session.materialize({
+			transport: { kind: 'native' },
+			canUseTool: async () => ({ behavior: 'deny', message: 'unused' }),
+			onElicitation: async () => ({ action: 'cancel' }),
+			isResume: false,
+			resource: owner.get(),
+			owner,
+		});
+		await telemetryRequested.p;
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+		telemetry.complete(undefined);
+		await materialized;
+		sdk.supportedAgentsResult = [];
+		sdk.mcpServerStatusResult = [];
+		await session.getSessionCustomizations();
+		assert.deepStrictEqual({
+			startup: sdk.capturedStartupOptions.map(options => options.permissionMode),
+			live: sdk.warmQueries[0]?.produced?.recordedPermissionModes,
+		}, { startup: ['default'], live: ['bypassPermissions'] });
 	});
 
 	test('shutdown drains a mix of provisional and materialized sessions', async () => {
@@ -5120,6 +5705,28 @@ suite('ClaudeAgent', () => {
 			summary: 'Hello world',
 			sdkCalls: 1,
 		});
+	});
+
+	test('tearing down a recovered chat cleans up even when interruption fails', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = URI.parse(buildChatUri(created.session.toString(), 'chat-interrupt-failure'));
+		const backing = await agent.chats.createChat(chat, created.session, { ...resolvedChatOptions() });
+		const sessionId = AgentSession.id(backing!.backingSession!);
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'hi', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		await agent.chats.abort(chat, chatContext(chat));
+		await agent.chats.sendMessage(chat, 'replacement', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat));
+		const failure = new Error('interrupt failed');
+		sdk.interruptRejection = failure;
+
+		await assert.rejects(agent.chats.disposeChat(chat, chatContext(chat)), failure);
+		assert.deepStrictEqual({
+			liveChats: listLiveChats(agent),
+			additionalChats: listAdditionalChats(agent, created.session),
+		}, { liveChats: [defaultChatUri(created.session).toString()], additionalChats: [] });
+		await agent.chats.disposeChat(chat, chatContext(chat));
 	});
 
 	test('chats.getMessages returns an empty transcript for a chat with no backing', async () => {
@@ -5818,11 +6425,11 @@ suite('ClaudeAgent', () => {
 		// `super.dispose()` so the post-customization-write abort gate
 		// catches the race and asyncDisposes the WarmQuery.
 		const persistGate = new DeferredPromise<void>();
-		let persistEntered = false;
+		const persistEntered = new DeferredPromise<void>();
 		const blockingDb = new TestSessionDatabase();
 		const originalSetMetadata = blockingDb.setMetadata.bind(blockingDb);
 		blockingDb.setMetadata = async (key, value) => {
-			persistEntered = true;
+			persistEntered.complete();
 			await persistGate.p;
 			await originalSetMetadata(key, value);
 		};
@@ -5871,9 +6478,7 @@ suite('ClaudeAgent', () => {
 		const settle: { rejected?: unknown } = {};
 		const sendDone = send.then(() => { settle.rejected = false; }, err => { settle.rejected = err; });
 
-		while (!persistEntered) {
-			await new Promise<void>(resolve => setImmediate(resolve));
-		}
+		await persistEntered.p;
 
 		// Now dispose the WHOLE AGENT while persist is parked. This is
 		// the path the reviewer flagged: provisional AbortController
@@ -5930,6 +6535,47 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
+	for (const change of ['client plugins', 'MCP enablement'] as const) {
+		test(`${change} changes during tool wiring stay pending for the next launch`, async () => {
+			const logService = new CapturingLogService();
+			const { agent, sdk, stateManager } = createTestContext(disposables, { logService });
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+			const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+			const chat = defaultChatUri(created.session);
+			const context = chatContext(chat);
+			let notifyDuringToolWiring: (() => void) | undefined;
+			agent.setServerToolHost(new class extends mock<IAgentServerToolHost>() {
+				override readonly definitions = [];
+				override readonly toolNames = [];
+				override getDefinitionsForSession() {
+					const notify = notifyDuringToolWiring;
+					notifyDuringToolWiring = undefined;
+					notify?.();
+					return [];
+				}
+				override advertise(): void { }
+			}());
+			sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+			await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, context);
+			const session = agent.getSessionForTesting(created.session)!;
+			notifyDuringToolWiring = change === 'client plugins'
+				? () => session.clientCustomizationsDiff.markDirty()
+				: () => stateManager.dispatchServerAction(created.session.toString(), {
+					type: ActionType.SessionCustomizationsChanged,
+					customizations: [],
+				});
+			getOrCreateActiveClient(agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+			sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+			await agent.chats.sendMessage(chat, 'rebuild', undefined, undefined, 'turn-2', undefined, undefined, context);
+			sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+			await agent.chats.sendMessage(chat, 'next', undefined, undefined, 'turn-3', undefined, undefined, context);
+			assert.deepStrictEqual(logService.infos.filter(line => line.includes('rebinding before turn')), [
+				`[Claude] session ${created.sdkSessionId}: rebinding before turn turn-2 for changed client tools`,
+				`[Claude] session ${created.sdkSessionId}: rebinding before turn turn-3 for changed ${change === 'client plugins' ? 'client customizations' : 'MCP enablement'}`,
+			]);
+		});
+	}
+
 	test('setClientTools after materialize triggers yield-restart on next sendMessage with the new tool set', async () => {
 		const { agent, sdk } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
@@ -5958,10 +6604,14 @@ suite('ClaudeAgent', () => {
 			startupCount: sdk.startupCallCount,
 			firstMcp: !!sdk.capturedStartupOptions[0].mcpServers,
 			secondMcpToolNames: lastBuild?.toolNames,
+			rebuildResume: sdk.capturedStartupOptions[1]?.resume,
+			rebuildSessionId: sdk.capturedStartupOptions[1]?.sessionId,
 		}, {
 			startupCount: 2,
 			firstMcp: true,
 			secondMcpToolNames: ['echo'],
+			rebuildResume: sessionId,
+			rebuildSessionId: undefined,
 		});
 	});
 
@@ -6052,6 +6702,105 @@ suite('ClaudeAgent', () => {
 		assert.strictEqual(sdk.capturedStartupOptions.at(-1)?.resumeSessionAt, 'anchor-uuid');
 	});
 
+	test('cancellation after rebuild startup currently loses the staged truncation anchor (F2)', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		const sessionId = created.sdkSessionId;
+		let cancelNextAdvertisement = false;
+		const aborted = new DeferredPromise<void>();
+		agent.setServerToolHost(new class extends mock<IAgentServerToolHost>() {
+			override readonly definitions = [];
+			override readonly toolNames = [];
+			override getDefinitionsForSession() { return []; }
+			override advertise(): void {
+				if (cancelNextAdvertisement) {
+					cancelNextAdvertisement = false;
+					// Advertisement follows successful startup and acknowledgement, before pipeline acceptance.
+					aborted.settleWith(agent.chats.abort(chat, chatContext(chat)));
+				}
+			}
+		}());
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		const session = agent.getSessionForTesting(created.session)!;
+		await session.truncateToTurn('turn-1', 'anchor-uuid', created.session);
+		cancelNextAdvertisement = true;
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'cancelled rebuild', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat)),
+			isCancellationError,
+		);
+		await aborted.p;
+		const discarded = {
+			aborted: sdk.capturedStartupOptions[1].abortController?.signal.aborted,
+			disposed: sdk.warmQueries[1].asyncDisposeCount,
+			queries: sdk.warmQueries[1].queryCallCount,
+		};
+		await agent.chats.sendMessage(chat, 'retry', undefined, undefined, 'turn-3', undefined, undefined, chatContext(chat));
+
+		// Documents current behavior; Phase 3 follow-up F2 will retain the discarded anchor.
+		assert.deepStrictEqual({
+			discarded,
+			launches: sdk.capturedStartupOptions.map(options => ({ resume: options.resume, resumeSessionAt: options.resumeSessionAt })),
+		}, {
+			discarded: { aborted: true, disposed: 1, queries: 0 },
+			launches: [
+				{ resume: undefined, resumeSessionAt: undefined },
+				{ resume: sessionId, resumeSessionAt: 'anchor-uuid' },
+				{ resume: sessionId, resumeSessionAt: undefined },
+			],
+		});
+	});
+
+	test('rebuild reuses the first launch telemetry and trace context instead of refreshing them', async () => {
+		let telemetry: IAgentHostNativeOTelConfig = {
+			traces: { endpoint: 'http://localhost:4318/first', protocol: 'http/json' },
+			captureContent: false,
+			resourceAttributes: {},
+		};
+		let traceContext: IAgentHostTraceContext = {
+			traceId: '1'.repeat(32), spanId: '2'.repeat(16),
+			traceparent: `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`, tracestate: 'launch=first',
+		};
+		let telemetryReads = 0;
+		let traceContextReads = 0;
+		const { agent, sdk } = createTestContext(disposables, {
+			otelService: {
+				...NullAgentHostOTelService,
+				getNativeSdkTelemetryConfig: async () => { telemetryReads++; return telemetry; },
+				getSessionTraceContext: () => { traceContextReads++; return traceContext; },
+			},
+		});
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		telemetry = { ...telemetry, traces: { endpoint: 'http://localhost:4318/second', protocol: 'http/json' }, captureContent: true };
+		traceContext = { traceId: '3'.repeat(32), spanId: '4'.repeat(16), traceparent: `00-${'3'.repeat(32)}-${'4'.repeat(16)}-01`, tracestate: 'launch=second' };
+		getOrCreateActiveClient(agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		await agent.chats.sendMessage(chat, 'rebuild', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({
+			telemetryReads,
+			traceContextReads,
+			launches: sdk.capturedStartupOptions.map(options => ({
+				endpoint: options.env?.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+				captureContent: options.env?.OTEL_LOG_USER_PROMPTS,
+				traceparent: options.env?.TRACEPARENT,
+				tracestate: options.env?.TRACESTATE,
+			})),
+		}, {
+			telemetryReads: 1,
+			traceContextReads: 1,
+			launches: [0, 1].map(() => ({
+				endpoint: 'http://localhost:4318/first', captureContent: '0',
+				traceparent: `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`, tracestate: 'launch=first',
+			})),
+		});
+	});
+
 	test('truncateToTurn / pruneAllTurns reach the session database', async () => {
 		const database = new TestSessionDatabase();
 		const { agent, sdk } = createTestContext(disposables, { database });
@@ -6119,6 +6868,145 @@ suite('ClaudeAgent', () => {
 		const session = agent.getSessionForTesting(created.session)!;
 		const settled = session.completeClientToolCall('tu_unknown', { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] });
 		assert.strictEqual(settled, false, 'no parked handler in this test path; unknown id is silent');
+	});
+
+	test('a client tool completion that arrives before the MCP handler registers still reaches the handler', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const sessionId = created.sdkSessionId;
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
+		let handlerResult: CallToolResult | undefined;
+		let bufferedSdkToolResult: boolean | undefined;
+		let duplicateAccepted: boolean | undefined;
+		sdk.queryAdvance = async idx => {
+			if (idx !== 6) {
+				return;
+			}
+			// The workbench runs a client tool as soon as `content_block_stop`
+			// marks it ready, which can be before the SDK invokes the MCP handler.
+			agent.onClientToolCallComplete(chat, 'tu_client', result, chatContext(chat));
+			agent.onClientToolCallComplete(chat, 'tu_read', result, chatContext(chat));
+			const session = agent.getSessionForTesting(created.session)!;
+			bufferedSdkToolResult = session.pendingClientToolCalls.hasBufferedResult('tu_read');
+			handlerResult = await sdk.toolHandlers.get('echo')!({}, { _meta: { 'claudecode/toolUseId': 'tu_client' } });
+			// A duplicate delivery before the SDK's `tool_result` must not be buffered again.
+			duplicateAccepted = session.completeClientToolCall('tu_client', result);
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			makeStreamEvent(sessionId, makeMessageStart()),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(0, 'tu_client', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(0)),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(1, 'tu_read', 'Read')),
+			makeStreamEvent(sessionId, makeContentBlockStop(1)),
+			makeStreamEvent(sessionId, makeMessageStop()),
+			makeResultSuccess(sessionId),
+		];
+
+		await agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({ handlerResult, bufferedSdkToolResult, duplicateAccepted }, {
+			handlerResult: { content: [{ type: 'text', text: 'hello' }] },
+			bufferedSdkToolResult: false,
+			duplicateAccepted: false,
+		});
+	});
+
+	test('a client tool result answers its permission request whether it arrives before or after canUseTool', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const sessionId = created.sdkSessionId;
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
+		const confirmations: string[] = [];
+		const lateConfirmation = new DeferredPromise<void>();
+		disposables.add(agent.onDidChatProgress(e => {
+			if (e.kind === 'pending_confirmation') {
+				confirmations.push(e.state.toolCallId);
+				lateConfirmation.complete();
+			}
+		}));
+		const behaviors: Record<string, string | undefined> = {};
+		sdk.queryAdvance = async idx => {
+			if (idx !== 6) {
+				return;
+			}
+			const canUseTool = sdk.capturedStartupOptions[0]!.canUseTool!;
+			const options = (toolUseID: string) => ({ signal: new AbortController().signal, toolUseID, requestId: toolUseID });
+			// The workbench ran the tool before the SDK asked for permission.
+			agent.onClientToolCallComplete(chat, 'tu_early', result, chatContext(chat));
+			behaviors.early = (await canUseTool('mcp__client__echo', {}, options('tu_early')))?.behavior;
+			// The SDK parked on permission after the workbench's confirmation was dropped.
+			const late = canUseTool('mcp__client__echo', {}, options('tu_late'));
+			await lateConfirmation.p;
+			agent.onClientToolCallComplete(chat, 'tu_late', result, chatContext(chat));
+			behaviors.late = (await late)?.behavior;
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			makeStreamEvent(sessionId, makeMessageStart()),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(0, 'tu_early', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(0)),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(1, 'tu_late', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(1)),
+			makeStreamEvent(sessionId, makeMessageStop()),
+			makeResultSuccess(sessionId),
+		];
+
+		await agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({ behaviors, confirmations }, {
+			behaviors: { early: 'allow', late: 'allow' },
+			confirmations: ['tu_late'],
+		});
+	});
+
+	test('aborting a turn drops an unconsumed early client tool result and rejects late ones', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const sessionId = created.sdkSessionId;
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
+		const observed: { bufferedBeforeAbort?: boolean; bufferedAfterAbort?: boolean; lateAccepted?: boolean } = {};
+		sdk.queryAdvance = async idx => {
+			if (idx !== 6) {
+				return;
+			}
+			const session = agent.getSessionForTesting(created.session)!;
+			session.completeClientToolCall('tu_client', result);
+			observed.bufferedBeforeAbort = session.pendingClientToolCalls.hasBufferedResult('tu_client');
+			await agent.chats.abort(chat, chatContext(chat));
+			observed.bufferedAfterAbort = session.pendingClientToolCalls.hasBufferedResult('tu_client');
+			observed.lateAccepted = session.completeClientToolCall('tu_late', result);
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			makeStreamEvent(sessionId, makeMessageStart()),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(0, 'tu_client', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(0)),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(1, 'tu_late', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(1)),
+			makeStreamEvent(sessionId, makeMessageStop()),
+			makeResultSuccess(sessionId),
+		];
+
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat)),
+			isCancellationError,
+		);
+
+		assert.deepStrictEqual(observed, {
+			bufferedBeforeAbort: true,
+			bufferedAfterAbort: false,
+			lateAccepted: false,
+		});
 	});
 
 	test('onClientToolCallComplete walks subagent URIs to the root session', () => {
@@ -6200,10 +7088,14 @@ suite('ClaudeAgent', () => {
 			startupCount: sdk.startupCallCount,
 			firstSnapshot: sdk.createSdkMcpServerCalls[0]?.toolNames,
 			lastSnapshot: sdk.createSdkMcpServerCalls.at(-1)?.toolNames,
+			rebuildResume: sdk.capturedStartupOptions[1]?.resume,
+			rebuildSessionId: sdk.capturedStartupOptions[1]?.sessionId,
 		}, {
 			startupCount: 2,
 			firstSnapshot: ['first'],
 			lastSnapshot: ['second'],
+			rebuildResume: undefined,
+			rebuildSessionId: sessionId,
 		});
 	});
 
@@ -6244,9 +7136,13 @@ suite('ClaudeAgent', () => {
 		assert.deepStrictEqual({
 			startupCount: sdk.startupCallCount,
 			lastSnapshot: sdk.createSdkMcpServerCalls.at(-1)?.toolNames,
+			rebuildResume: sdk.capturedStartupOptions[1]?.resume,
+			rebuildSessionId: sdk.capturedStartupOptions[1]?.sessionId,
 		}, {
 			startupCount: 2,
 			lastSnapshot: ['resumed'],
+			rebuildResume: sessionId,
+			rebuildSessionId: undefined,
 		});
 	});
 
@@ -6290,6 +7186,27 @@ suite('ClaudeAgent', () => {
 			startupCount: 3,
 			lastSnapshot: ['echo'],
 		});
+	});
+
+	test('rebuild startup failure restores both consumed diffs and aborts only the replacement controller', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		const context = chatContext(chat);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, context);
+		const session = agent.getSessionForTesting(created.session)!;
+
+		getOrCreateActiveClient(agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		sdk.startupRejection = new Error('replacement failed');
+		await assert.rejects(agent.chats.sendMessage(chat, 'rebuild', undefined, undefined, 'turn-2', undefined, undefined, context), /replacement failed/);
+		assert.deepStrictEqual({
+			toolsDirty: session.toolDiff.hasDifference,
+			customizationsDirty: session.clientCustomizationsDiff.hasDifference,
+			firstAborted: sdk.capturedStartupOptions[0]?.abortController?.signal.aborted,
+			rebuildAborted: sdk.capturedStartupOptions[1]?.abortController?.signal.aborted,
+		}, { toolsDirty: true, customizationsDirty: true, firstAborted: false, rebuildAborted: true });
 	});
 
 	// #endregion
@@ -6377,11 +7294,9 @@ suite('ClaudeAgent — agent SDK setup channel', () => {
 
 	test('a download that lands stays `downloading` until the catalog does, so the banner never flashes "no account"', async () => {
 		const ctx = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
-		// Let the constructor's own refresh reach enumeration before the gate below
-		// goes up, so the only blocked enumeration is the download's.
-		for (let i = 0; i < 100 && ctx.sdk.supportedModelsCallCount === 0; i++) {
-			await tick();
-		}
+		// Let the constructor's own refresh publish before the gate below goes up,
+		// so the only blocked enumeration is the download's.
+		await bootstrapModelRefresh(ctx.agent, ctx.sdk);
 		ctx.sdk.canLoadWithoutDownloadResult = false;
 		await ctx.agent.refreshModels();
 		await settle();
@@ -6396,15 +7311,11 @@ suite('ClaudeAgent — agent SDK setup channel', () => {
 		const enumerationsBefore = ctx.sdk.supportedModelsCallCount;
 
 		dispatchDownload(ctx);
-		for (let i = 0; i < 100 && ctx.sdk.supportedModelsCallCount === enumerationsBefore; i++) {
-			await tick();
-		}
+		await ctx.sdk.waitForCalls(() => ctx.sdk.supportedModelsCallCount > enumerationsBefore);
 		const enumerating = { download: readSetup(ctx)?.download, models: ctx.agent.models.get().length };
 
 		releaseEnumeration();
-		for (let i = 0; i < 100 && ctx.agent.models.get().length === 0; i++) {
-			await tick();
-		}
+		await waitForState(ctx.agent.models, models => models.length > 0);
 		await settle();
 
 		assert.deepStrictEqual({ enumerating, after: readSetup(ctx)?.download, models: ctx.agent.models.get().length }, {
@@ -6745,7 +7656,6 @@ suite('ClaudeAgent — per-session provider', () => {
 		// Copilot mid-conversation would silently drag a running native
 		// (BYO-Anthropic) session onto the proxy on its next rebind.
 		const ctx = createTestContext(disposables, {
-			rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true },
 			nativeAccount: NATIVE_ACCOUNT,
 		});
 		// The host default only becomes native once the SDK has been *asked* about
@@ -6828,40 +7738,21 @@ suite('ClaudeAgent — per-session provider', () => {
 		});
 	});
 
-	test('the Copilot resource is unconditionally optional, whatever the opt-in or the SDK account report says', async () => {
-		// The load-bearing assertion of the whole feature. `required: false` is what
-		// stops `resolveAgentAuthRequirement` answering `GitHub` for this session
-		// type; when *every* type answers `GitHub`, `resolveSignedOutWindowGate`
-		// puts a non-dismissible sign-in wall over the entire Agents window.
-		//
-		// The full 2x2 is asserted because the behavior it replaces was a 2x2 with
-		// three `true`s in it: neither the opt-in nor the account report may bring
-		// the requirement back. Even with no Claude account the type reads as
-		// `Unusable` rather than `GitHub`, which is what opens the window. The flag
-		// is absent by design — it gates this one level up, in
-		// `resolveSignedOutWindowGate`.
-		const advertisedRequirement = async (inputs: { optIn: boolean; account: boolean }) => {
+	test('the Copilot resource is optional regardless of the SDK account report', async () => {
+		const advertisedRequirement = async (account: boolean) => {
 			const { agent } = createTestContext(disposables, {
-				...(inputs.optIn ? { rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true } } : {}),
-				...(inputs.account ? { nativeAccount: NATIVE_ACCOUNT } : {}),
+				...(account ? { nativeAccount: NATIVE_ACCOUNT } : {}),
 			});
-			// Let the account probe land. The old answer keyed on exactly this fact,
-			// so without the wait both halves of the matrix would be asserting the
-			// same pre-probe state and the test would pass vacuously.
 			await agent.refreshModels();
 			return agent.getProtectedResources().find(r => r.resource === 'https://api.github.com')?.required;
 		};
 
 		assert.deepStrictEqual({
-			optInOnWithAccount: await advertisedRequirement({ optIn: true, account: true }),
-			optInOffWithAccount: await advertisedRequirement({ optIn: false, account: true }),
-			optInOnNoAccount: await advertisedRequirement({ optIn: true, account: false }),
-			optInOffNoAccount: await advertisedRequirement({ optIn: false, account: false }),
+			withAccount: await advertisedRequirement(true),
+			withoutAccount: await advertisedRequirement(false),
 		}, {
-			optInOnWithAccount: false,
-			optInOffWithAccount: false,
-			optInOnNoAccount: false,
-			optInOffNoAccount: false,
+			withAccount: false,
+			withoutAccount: false,
 		});
 	});
 
@@ -6869,7 +7760,6 @@ suite('ClaudeAgent — per-session provider', () => {
 		// `authenticateProtectedResources` matches on `resource` and ignores
 		// `required`, so dropping it would break sign-in forwarding.
 		const optional = createTestContext(disposables, {
-			rootConfig: { [AgentHostConfigKey.AllowSignedOutWhenUsable]: true },
 			nativeAccount: NATIVE_ACCOUNT,
 		}).agent.getProtectedResources();
 		assert.deepStrictEqual(optional.map(r => ({ resource: r.resource, required: r.required })), [
@@ -6962,10 +7852,7 @@ suite('ClaudeAgent — per-session provider', () => {
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
 		// The constructor kicks off the initial merged enumeration; wait for it.
-		for (let i = 0; i < 100 && sdk.supportedModelsCallCount === 0; i++) {
-			await tick();
-		}
-		await tick();
+		await bootstrapModelRefresh(agent, sdk);
 
 		// Signed out → the proxy half contributes nothing; only the native
 		// models appear, provider-qualified.
@@ -7056,6 +7943,7 @@ suite('ClaudeAgentSession (Phase 7 §3.2)', () => {
 		const workingDirectoryPendingChange = disposables.add(new Emitter<string>());
 		const fakeConfigService: IAgentConfigurationService = {
 			onDidRootConfigChange: Event.None,
+			getRootValue: () => undefined,
 			onDidSessionConfigChange: Event.None,
 			onDidChatConfigChange: Event.None,
 			getSessionConfigValues: () => undefined,
@@ -7114,7 +8002,7 @@ suite('ClaudeAgentSession (Phase 7 §3.2)', () => {
 				toolInput: '{}',
 				confirmationTitle: 'Read file?',
 			},
-			permissionKind: 'read',
+			permissionKind: AgentPermissionKind.Read,
 		});
 		session.dispose();
 
@@ -7138,11 +8026,14 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 		}];
 		readonly toolNames = this.definitions.map(definition => definition.name);
 		confirmationRequiredForSession = false;
+		skippedResult: string | undefined;
 
 		advertise(): void { }
 		getDefinitionsForSession(): readonly ToolDefinition[] { return this.definitions; }
 		canRequireConfirmation(): boolean { return true; }
 		requiresConfirmation(): boolean { return this.confirmationRequiredForSession; }
+		getConfirmationDisplay(): undefined { return undefined; }
+		getSkippedResult(): string | undefined { return this.skippedResult; }
 		executeTool(): string { return 'ok'; }
 	}
 
@@ -7281,8 +8172,74 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 				invocationMessage: 'Change this chat\'s workspace to a new worktree of /workspace/app? Other chats keep their workspaces.',
 				toolInput: undefined,
 				confirmationTitle: 'Change Workspace to app?',
-				permissionKind: 'mcp',
+				permissionKind: AgentPermissionKind.Mcp,
 			},
+		});
+	});
+
+	const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+		{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+		{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+		{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+	];
+	for (const { name, context, skipped } of skipCases) {
+		test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+			const host = new FakeServerToolHost();
+			host.confirmationRequiredForSession = true;
+			host.skippedResult = 'Nothing was moved. Continue the task in place.';
+			const { ctx, canUseTool } = await materialize(undefined, host);
+
+			const input = { workspaceFolder: '/workspace/app', isolation: true };
+			const resultPromise = canUseTool('mcp__host__set_workspace', input, makeOptions('tu_skip'));
+			await tick();
+			ctx.agent.respondToPermissionRequest('tu_skip', false, context);
+			const result = await resultPromise;
+			const handler = ctx.sdk.toolHandlers.get('set_workspace');
+			const toolResult = result?.behavior === 'allow' ? await handler?.(input, { _meta: { 'claudecode/toolUseId': 'tu_skip' } }) : undefined;
+
+			assert.deepStrictEqual({ result, toolResult }, skipped ? {
+				result: { behavior: 'allow', updatedInput: input },
+				toolResult: { content: [{ type: 'text', text: 'Nothing was moved. Continue the task in place.' }] },
+			} : {
+				result: { behavior: 'deny', message: 'User declined' },
+				toolResult: undefined,
+			});
+		});
+	}
+
+	test('move_session is kept out of the auto-approve allow-list and asks through canUseTool', async () => {
+		// The production confirmation policy over the real move_session definition, next to a tool that never confirms.
+		const host = new class implements IAgentServerToolHost {
+			readonly definitions: readonly ToolDefinition[] = [
+				{ name: SessionServerToolName.ListSessions, description: 'List sessions', inputSchema: { type: 'object', properties: {} } },
+				{ name: moveSessionToolDefinition.name, description: moveSessionToolDefinition.description, inputSchema: moveSessionToolDefinition.inputSchema },
+			];
+			readonly toolNames = this.definitions.map(definition => definition.name);
+			advertise(): void { }
+			getDefinitionsForSession(): readonly ToolDefinition[] { return this.definitions; }
+			canRequireConfirmation(toolName: string): boolean { return sessionToolRequiresConfirmation(toolName); }
+			requiresConfirmation(_chat: string, toolName: string): boolean { return sessionToolRequiresConfirmation(toolName); }
+			getConfirmationDisplay(): undefined { return undefined; }
+			executeTool(): string { return 'ok'; }
+		}();
+		const { ctx, canUseTool } = await materialize(undefined, host);
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(signal => signals.push(signal)));
+
+		const input = { session: 'agent-host-session://claude/s1?chat=peer', into: 'agent-host-session://claude/s2' };
+		const resultPromise = canUseTool(serverToolAllowList([SessionServerToolName.MoveSession])[0], input, makeOptions('tu_move_session'));
+		await tick();
+		ctx.agent.respondToPermissionRequest('tu_move_session', true);
+		const confirmation = signals.find(signal => signal.kind === 'pending_confirmation');
+
+		assert.deepStrictEqual({
+			allowedTools: ctx.sdk.capturedStartupOptions[0]?.allowedTools,
+			result: await resultPromise,
+			confirmationTitle: confirmation?.kind === 'pending_confirmation' ? confirmation.state.confirmationTitle : undefined,
+		}, {
+			allowedTools: serverToolAllowList([SessionServerToolName.ListSessions]),
+			result: { behavior: 'allow', updatedInput: input },
+			confirmationTitle: 'Move Nested Session?',
 		});
 	});
 
@@ -7328,9 +8285,86 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 				confirmationTitle: 'Read file?',
 				_meta: { toolKind: 'read' },
 			},
-			permissionKind: 'read',
+			permissionKind: AgentPermissionKind.Read,
 			permissionPath: '/tmp/foo.txt',
 		});
+	});
+
+	test('MCP permission signals recover original server names only for a unique live match', async () => {
+		const { ctx, canUseTool } = await materialize();
+		const identities: { mcpServerName: string | undefined; mcpToolName: string | undefined }[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(signal => {
+			if (signal.kind === 'pending_confirmation') {
+				identities.push({ mcpServerName: signal.mcpServerName, mcpToolName: signal.mcpToolName });
+				ctx.agent.respondToPermissionRequest(signal.state.toolCallId, true);
+			}
+		}));
+		const serverNames = [['corp.hub'], ['corp.hub', 'corp_hub'], ['other'], undefined];
+		const results = [];
+		for (const [index, names] of serverNames.entries()) {
+			ctx.sdk.mcpServerStatusResult = names?.map(name => ({ name, status: 'connected' }));
+			results.push((await canUseTool('mcp__corp_hub__get__me', {}, makeOptions(`tu_mcp_${index}`)))?.behavior);
+		}
+		assert.deepStrictEqual({ identities, results }, {
+			identities: [
+				{ mcpServerName: 'corp.hub', mcpToolName: 'get__me' },
+				{ mcpServerName: undefined, mcpToolName: undefined },
+				{ mcpServerName: undefined, mcpToolName: undefined },
+				{ mcpServerName: undefined, mcpToolName: undefined },
+			],
+			results: ['allow', 'allow', 'allow', 'allow'],
+		});
+	});
+
+	test('SDK abort during MCP identity lookup denies without emitting a stale confirmation', async () => {
+		const { ctx, canUseTool } = await materialize();
+		ctx.sdk.mcpServerStatusResult = [{ name: 'corp', status: 'connected' }];
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(signal => signals.push(signal)));
+		const controller = new AbortController();
+		const pending = canUseTool('mcp__corp__get_me', {}, { ...makeOptions('tu_mcp_aborted'), signal: controller.signal });
+		controller.abort();
+		const result = await pending;
+		await tick();
+		assert.deepStrictEqual({ result, confirmations: signals.filter(signal => signal.kind === 'pending_confirmation') }, {
+			result: { behavior: 'deny', message: 'User declined' }, confirmations: [],
+		});
+	});
+
+	test('WebFetch permission signals carry a URL, not a filesystem path', async () => {
+		const { ctx, canUseTool } = await materialize();
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(signal => signals.push(signal)));
+		const input = { url: 'https://api.example.com/path', prompt: 'Summarize' };
+		const pending = canUseTool('WebFetch', input, makeOptions('tu_webfetch'));
+		await tick();
+		const signal = signals.find(signal => signal.kind === 'pending_confirmation');
+		ctx.agent.respondToPermissionRequest('tu_webfetch', true);
+		assert.deepStrictEqual({
+			result: await pending,
+			kind: signal?.kind === 'pending_confirmation' ? signal.permissionKind : undefined,
+			url: signal?.kind === 'pending_confirmation' ? signal.permissionUrl : undefined,
+			path: signal?.kind === 'pending_confirmation' ? signal.permissionPath : undefined,
+		}, { result: { behavior: 'allow', updatedInput: input }, kind: AgentPermissionKind.Url, url: input.url, path: undefined });
+	});
+
+	test('Bash permission signals carry the shell language and command', async () => {
+		const { ctx, canUseTool } = await materialize();
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(signal => signals.push(signal)));
+		const input = { command: 'my-command --flag && other --test' };
+		const pending = canUseTool('Bash', input, makeOptions('tu_bash'));
+		await tick();
+		const signal = signals.find(signal => signal.kind === 'pending_confirmation');
+		ctx.agent.respondToPermissionRequest('tu_bash', true);
+		assert.deepStrictEqual({
+			result: await pending,
+			kind: signal?.kind === 'pending_confirmation' ? signal.permissionKind : undefined,
+			shellLanguage: signal?.kind === 'pending_confirmation' ? signal.shellLanguage : undefined,
+			shellCommand: signal?.kind === 'pending_confirmation' ? signal.shellCommand : undefined,
+			url: signal?.kind === 'pending_confirmation' ? signal.permissionUrl : undefined,
+			path: signal?.kind === 'pending_confirmation' ? signal.permissionPath : undefined,
+		}, { result: { behavior: 'allow', updatedInput: input }, kind: AgentPermissionKind.Shell, shellLanguage: 'bash', shellCommand: input.command, url: undefined, path: undefined });
 	});
 
 	test('Test 8 — synchronous auto-respond inside pending_confirmation listener resolves canUseTool', async () => {
@@ -7647,7 +8681,7 @@ suite('ClaudeAgent (Phase 7 §3.5 — INTERACTIVE_CLAUDE_TOOLS)', () => {
 						{ id: 'deny', label: 'Deny', kind: 'deny' },
 					],
 				},
-				permissionKind: 'custom-tool',
+				permissionKind: AgentPermissionKind.CustomTool,
 			},
 			result: { behavior: 'allow', updatedInput: { plan: '1. Read foo\n2. Edit foo' } },
 			recordedModes: [],
@@ -7725,7 +8759,7 @@ suite('ClaudeAgent (Phase 7 §3.5 — INTERACTIVE_CLAUDE_TOOLS)', () => {
 		};
 
 		const peer = URI.parse(buildChatUri(session, 'peer'));
-		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: peer };
+		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: peer };
 		const peerResult = await ctx.agent.chats.createChat(peer, peerContext, { ...resolvedChatOptions() });
 		const peerSdkId = AgentSession.id(peerResult!.backingSession!);
 
@@ -8284,41 +9318,49 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 	});
 
 
-	test('abortSession on a materialized session cancels the in-flight turn and leaves the session reusable', async () => {
-		const ctx = createTestContext(disposables);
-		await ctx.agent.authenticate('https://api.github.com', 'tok');
-		await tick();
-		const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/workspace')], model: { id: 'claude-opus-4.6' } });
-		const sid = created.sdkSessionId;
+	for (const initialized of [false, true]) {
+		test(`abortSession ${initialized ? 'after' : 'before'} SDK initialization cancels the turn and leaves the session reusable`, async () => {
+			const ctx = createTestContext(disposables);
+			await ctx.agent.authenticate('https://api.github.com', 'tok');
+			const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/workspace')], model: { id: 'claude-opus-4.6' } });
+			const sid = created.sdkSessionId;
 
-		// Block the FakeQuery at index 0 so the first turn never completes.
-		const stall = new DeferredPromise<void>();
-		ctx.sdk.queryAdvance = async (i) => { if (i === 0) { await stall.p; } };
-		ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
+			const reached = new DeferredPromise<void>();
+			const stall = new DeferredPromise<void>();
+			ctx.sdk.queryAdvance = async i => {
+				if (i === (initialized ? 1 : 0)) {
+					reached.complete();
+					await stall.p;
+				}
+			};
+			ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
 
-		const inFlight = ctx.agent.chats.sendMessage(defaultChatUri(created.session), 'hi', undefined, undefined, 'turn-1', undefined, undefined, chatContext(defaultChatUri(created.session)));
-		await tick();
+			const inFlight = ctx.agent.chats.sendMessage(defaultChatUri(created.session), 'hi', undefined, undefined, 'turn-1', undefined, undefined, chatContext(defaultChatUri(created.session)));
+			await reached.p;
 
-		await ctx.agent.chats.abort(defaultChatUri(created.session), chatContext(defaultChatUri(created.session)));
-		await assert.rejects(inFlight, (err: unknown) => isCancellationError(err));
+			await ctx.agent.chats.abort(defaultChatUri(created.session), chatContext(defaultChatUri(created.session)));
+			await assert.rejects(inFlight, (err: unknown) => isCancellationError(err));
 
-		// Unblock the (now-aborted) iterator so it terminates cleanly.
-		ctx.sdk.queryAdvance = undefined;
-		stall.complete();
-		await tick();
+			ctx.sdk.queryAdvance = undefined;
+			stall.complete();
+			await tick();
 
-		// Next sendMessage rebuilds via resume mode.
-		const startupBefore = ctx.sdk.startupCallCount;
-		ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
-		await ctx.agent.chats.sendMessage(defaultChatUri(created.session), 'next', undefined, undefined, 'turn-2', undefined, undefined, chatContext(defaultChatUri(created.session)));
+			const startupBefore = ctx.sdk.startupCallCount;
+			ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
+			await ctx.agent.chats.sendMessage(defaultChatUri(created.session), 'next', undefined, undefined, 'turn-2', undefined, undefined, chatContext(defaultChatUri(created.session)));
 
-		assert.strictEqual(ctx.sdk.startupCallCount, startupBefore + 1, 'rebind called startup again');
-		const resumeOpts = ctx.sdk.capturedStartupOptions[ctx.sdk.startupCallCount - 1];
-		assert.deepStrictEqual({
-			resume: resumeOpts.resume,
-			sessionId: resumeOpts.sessionId,
-		}, { resume: sid, sessionId: undefined });
-	});
+			const options = ctx.sdk.capturedStartupOptions.at(-1);
+			assert.deepStrictEqual({
+				startups: ctx.sdk.startupCallCount - startupBefore,
+				resume: options?.resume,
+				sessionId: options?.sessionId,
+			}, {
+				startups: 1,
+				resume: initialized ? sid : undefined,
+				sessionId: initialized ? undefined : sid,
+			});
+		});
+	}
 
 	test('abortSession denies any parked permission requests so the SDK canUseTool callback unwinds with deny instead of leaving stale UI behind', async () => {
 		const ctx = createTestContext(disposables);
@@ -8587,7 +9629,7 @@ suite('ClaudeAgent (Phase 13 — transcript reconstruction)', () => {
 		stateManager.addChat(ownerSession.toString(), subagentUri, creationTimeChatStorageResource(ownerSession.toString(), subagentUri, buildDefaultChatUri(ownerSession.toString())), {
 			origin: { kind: ChatOriginKind.Tool, chat: parentUri.toString(), toolCallId },
 		});
-		await agent.materializeChat(parentUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(ownerSession), resource: parentUri }, JSON.stringify({ sdkSessionId: parentSessionId }));
+		await agent.materializeChat(parentUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(ownerSession), resource: parentUri }, JSON.stringify({ sdkSessionId: parentSessionId }));
 		sdk.sessionMessagesById.set(parentSessionId, [
 			makeUserSessionMessage('parent-user', 'delegate'),
 			{
@@ -8612,7 +9654,7 @@ suite('ClaudeAgent (Phase 13 — transcript reconstruction)', () => {
 		]);
 
 		const turns = await agent.chats.getMessages(URI.parse(subagentUri), {
-			sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(ownerSession),
+			sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(ownerSession),
 			resource: URI.parse(subagentUri),
 			origin: { kind: ChatOriginKind.Tool, chat: parentUri.toString(), toolCallId },
 		});
@@ -8783,8 +9825,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			};
 		};
 
-		const fileService = disposables.add(new FileService(new NullLogService()));
-		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
 
 		const otelService = new RecordingOTelService();
 		const sdkDownloader = new RecordingAgentSdkDownloader();
@@ -8811,6 +9852,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 				onDidChange: reducerBackedEnablementChangeEvent(stateManager),
 				initializeSession: async () => { },
 				getWorkingDirectoryState: () => ({ kind: 'workspaceless' }),
+				adoptMcpServerOwnership: () => { },
 				resolve: resolveReducerEnablement,
 				applyClientGlobalEnablement: (session, target, clientEnablement) => {
 					const existing = resolveReducerEnablement(session, target);
@@ -8895,6 +9937,81 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		});
 
 		assert.deepStrictEqual(pm.syncCalls, []);
+	});
+
+	test('active-client customization assignments notify once per assignment, including an empty snapshot', async () => {
+		const pm = new FakeAgentPluginManager();
+		const { agent } = buildCtxWith(pm);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const handle = getOrCreateActiveClient(agent, defaultChatUri(created.session), 'client-1');
+		const customizations = [makeClientCustomization('https://bundle', 'Bundle')];
+		handle.customizations = customizations;
+		await tick();
+		handle.customizations = [];
+		await tick();
+		assert.deepStrictEqual({ calls: pm.syncCalls, current: handle.customizations }, {
+			calls: [
+				{ clientId: 'client-1', customizations },
+				{ clientId: 'client-1', customizations: [] },
+			],
+			current: [],
+		});
+	});
+
+	test('active-client removal evicts registrations and detaches retained handles', async () => {
+		const pm = new FakeAgentPluginManager();
+		const { agent, sdk } = buildCtxWith(pm);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		const session = agent.getSessionForTesting(created.session)!;
+		const snapshots = [];
+		for (const name of ['first', 'second', 'third']) {
+			const handle = getOrCreateActiveClient(agent, chat, 'client-1');
+			const reused = handle === getOrCreateActiveClient(agent, chat, 'client-1');
+			handle.tools = [{ name, inputSchema: { type: 'object' } }];
+			const before = session.getClientTools('client-1').map(tool => tool.name);
+			agent.removeActiveClient(chat, chatContext(chat), 'client-1');
+			handle.tools = [{ name: 'stale', inputSchema: { type: 'object' } }];
+			handle.customizations = [makeClientCustomization('https://stale', 'Stale')];
+			await tick();
+			snapshots.push({ reused, before, after: session.getClientTools('client-1'), registrations: agent['_activeClientHandles'].size });
+		}
+		assert.deepStrictEqual({ snapshots, syncCalls: pm.syncCalls }, {
+			snapshots: [
+				{ reused: true, before: ['first'], after: [], registrations: 0 },
+				{ reused: true, before: ['second'], after: [], registrations: 0 },
+				{ reused: true, before: ['third'], after: [], registrations: 0 },
+			],
+			syncCalls: [],
+		});
+	});
+
+	test('shutdown and dispose detach active-client subscriptions', async () => {
+		const snapshots = [];
+		for (const terminal of ['shutdown', 'dispose'] as const) {
+			const pm = new FakeAgentPluginManager();
+			const { agent } = buildCtxWith(pm);
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+			const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+			const handle = getOrCreateActiveClient(agent, defaultChatUri(created.session), 'client-1');
+			if (terminal === 'shutdown') {
+				await agent.shutdown();
+			} else {
+				agent.dispose();
+			}
+			handle.tools = [{ name: 'stale', inputSchema: { type: 'object' } }];
+			handle.customizations = [makeClientCustomization('https://stale', 'Stale')];
+			await tick();
+			snapshots.push({ terminal, registrations: agent['_activeClientHandles'].size, syncCalls: pm.syncCalls });
+		}
+		assert.deepStrictEqual(snapshots, [
+			{ terminal: 'shutdown', registrations: 0, syncCalls: [] },
+			{ terminal: 'dispose', registrations: 0, syncCalls: [] },
+		]);
 	});
 
 	test('GitHub MCP is enabled by default and respects customization disablement', async () => {
@@ -10004,6 +11121,77 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		}
 	});
 
+	test('createChat and a later send recreate a missing recorded scratch folder', async () => {
+		const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/claude-nested-qc-home-`));
+		const { agent, sdk } = createTestContext(disposables, { userHome });
+		const nestedFolder = URI.joinPath(userHome, '.copilot', 'chats', 'nested-chat-folder');
+		try {
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+
+			const created = await createSession(agent, {});
+			const additionalChat = URI.parse(buildChatUri(created.session.toString(), 'chat-1'));
+			const context = chatContext(additionalChat, { workspaceless: true });
+			const additional = await agent.chats.createChat(additionalChat, context, { workingDirectories: [nestedFolder] });
+			const createdFolderExists = await fs.access(nestedFolder.fsPath).then(() => true, () => false);
+
+			await fs.rm(nestedFolder.fsPath, { recursive: true, force: true });
+			const additionalId = AgentSession.id(additional!.backingSession!);
+			sdk.nextQueryMessages = [makeSystemInitMessage(additionalId), makeResultSuccess(additionalId)];
+			await agent.chats.sendMessage(additionalChat, 'hi', undefined, undefined, 'turn-1', undefined, undefined, context);
+			const recreatedOnSend = await fs.access(nestedFolder.fsPath).then(() => true, () => false);
+
+			// Deleted while the chat is live, the folder is recreated by the next send.
+			await fs.rm(nestedFolder.fsPath, { recursive: true, force: true });
+			sdk.nextQueryMessages = [makeSystemInitMessage(additionalId), makeResultSuccess(additionalId)];
+			await agent.chats.sendMessage(additionalChat, 'again', undefined, undefined, 'turn-2', undefined, undefined, context);
+			const recreatedOnLiveSend = await fs.access(nestedFolder.fsPath).then(() => true, () => false);
+
+			assert.deepStrictEqual({
+				createdFolderExists,
+				recreatedOnSend,
+				recreatedOnLiveSend,
+				project: additional?.project,
+				startupCwd: sdk.capturedStartupOptions.at(-1)?.cwd,
+			}, {
+				createdFolderExists: true,
+				recreatedOnSend: true,
+				recreatedOnLiveSend: true,
+				project: undefined,
+				startupCwd: nestedFolder.fsPath,
+			});
+		} finally {
+			await fs.rm(userHome.fsPath, { recursive: true, force: true });
+		}
+	});
+
+	test('a workspace-less chat moved under a foldered session keeps its folder and resumes with it', async () => {
+		const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/claude-moved-qc-home-`));
+		const { agent, sdk } = createTestContext(disposables, { userHome });
+		const nestedFolder = URI.joinPath(userHome, '.copilot', 'chats', 'moved-chat-folder');
+		try {
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+
+			const created = await createSession(agent, {});
+			const chat = URI.parse(buildChatUri(created.session.toString(), 'chat-1'));
+			const additional = await agent.chats.createChat(chat, chatContext(chat, { workspaceless: true }), { workingDirectories: [nestedFolder] });
+			await fs.rm(nestedFolder.fsPath, { recursive: true, force: true });
+
+			// After the move its owner is a foldered session, so the context is no longer workspace-less.
+			const target = AgentSession.uri('claude', generateUuid());
+			const movedContext: IAgentChatContext = { sessionSettings: undefined, launchWorkingDirectories: [URI.file('/repo')], workspaceless: false, owner: fixedChatOwnerRef(target), resource: chat };
+			const chatId = AgentSession.id(additional!.backingSession!);
+			sdk.nextQueryMessages = [makeSystemInitMessage(chatId), makeResultSuccess(chatId)];
+			await agent.chats.sendMessage(chat, 'hi', undefined, undefined, 'turn-1', undefined, undefined, movedContext);
+
+			assert.deepStrictEqual({
+				startupCwd: sdk.capturedStartupOptions.at(-1)?.cwd,
+				folderExists: await fs.access(nestedFolder.fsPath).then(() => true, () => false),
+			}, { startupCwd: nestedFolder.fsPath, folderExists: true });
+		} finally {
+			await fs.rm(userHome.fsPath, { recursive: true, force: true });
+		}
+	});
+
 	test('createChat / disposeChat on the default chat URI are no-ops', async () => {
 		const { agent } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
@@ -10041,7 +11229,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const session = AgentSession.uri('claude', 'ah-session');
 		const chat = defaultChatUri(session);
-		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session };
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session };
 
 		const created = await createProviderSession(agent, chat, context, { session, workingDirectories: [URI.file('/work')] });
 		const sdkSessionId = AgentSession.id(created.chat!.backingSession!);
@@ -10075,7 +11263,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		const targetSession = AgentSession.uri('claude', 'ah-target');
 		const targetChat = defaultChatUri(targetSession);
-		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
+		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
 
 		const created = await createProviderSession(agent, targetChat, targetContext, {
 			session: targetSession,
@@ -10114,7 +11302,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		// session id ('ah-source') is independent of the SDK id Claude assigned.
 		const sourceSession = AgentSession.uri('claude', 'ah-source');
 		const sourceChat = defaultChatUri(sourceSession);
-		const sourceContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(sourceSession), resource: sourceSession };
+		const sourceContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(sourceSession), resource: sourceSession };
 		const sourceCreated = await createProviderSession(agent, sourceChat, sourceContext, { session: sourceSession, workingDirectories: [URI.file('/work')] });
 		const sourceSdkId = AgentSession.id(sourceCreated.chat!.backingSession!);
 		assert.notStrictEqual(sourceSdkId, 'ah-source');
@@ -10129,7 +11317,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		const targetSession = AgentSession.uri('claude', 'ah-target-2');
 		const targetChat = defaultChatUri(targetSession);
-		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
+		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
 		const created = await createProviderSession(agent, targetChat, targetContext, {
 			session: targetSession,
 		}, { fork: { source: sourceChat, turnId: 'u1' } });
@@ -10163,7 +11351,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		const targetSession = AgentSession.uri('claude', 'ah-target-overlay');
 		const targetChat = defaultChatUri(targetSession);
-		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
+		const targetContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(targetSession), resource: targetSession };
 		const created = await createProviderSession(agent, targetChat, targetContext, {
 			session: targetSession,
 		}, { fork: { source: defaultChatUri(sourceUri), turnId: 'u1' } });
@@ -10184,7 +11372,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		const session = AgentSession.uri('claude', 'ah-import');
 		const chat = defaultChatUri(session);
-		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session };
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session };
 
 		const created = await createProviderSession(agent, chat, context, {
 			session,
@@ -10219,27 +11407,27 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const session = AgentSession.uri('claude', 'ah-session');
 		const defaultChat = defaultChatUri(session);
-		const created = await createProviderSession(agent, defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session }, { session, workingDirectories: [URI.file('/work')] });
+		const created = await createProviderSession(agent, defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session }, { session, workingDirectories: [URI.file('/work')] });
 		const peer = URI.parse(buildChatUri(session, 'peer'));
-		const peerResult = await agent.chats.createChat(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: peer }, { ...resolvedChatOptions() });
-		const defaultHandle = agent.getOrCreateActiveClient(defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session }, { clientId: 'client' });
-		const peerHandle = agent.getOrCreateActiveClient(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: peer }, { clientId: 'client' });
+		const peerResult = await agent.chats.createChat(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: peer }, { ...resolvedChatOptions() });
+		const defaultHandle = agent.getOrCreateActiveClient(defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session }, { clientId: 'client' });
+		const peerHandle = agent.getOrCreateActiveClient(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: peer }, { clientId: 'client' });
 		defaultHandle.tools = [{ name: 'client_tool', description: 'tool', inputSchema: { type: 'object' } }];
 		peerHandle.tools = [{ name: 'client_tool', description: 'tool', inputSchema: { type: 'object' } }];
 		const defaultSdkId = AgentSession.id(created.chat!.backingSession!);
 		const peerSdkId = AgentSession.id(peerResult!.backingSession!);
 		sdk.nextQueryMessages = [makeSystemInitMessage(defaultSdkId), makeResultSuccess(defaultSdkId)];
-		await agent.chats.sendMessage(defaultChat, 'default', undefined, undefined, 'turn-default', undefined, undefined, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session });
+		await agent.chats.sendMessage(defaultChat, 'default', undefined, undefined, 'turn-default', undefined, undefined, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session });
 		sdk.nextQueryMessages = [makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId)];
-		await agent.chats.sendMessage(peer, 'peer', undefined, undefined, 'turn-peer', undefined, undefined, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: peer });
+		await agent.chats.sendMessage(peer, 'peer', undefined, undefined, 'turn-peer', undefined, undefined, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: peer });
 
 		const defaultSession = agent.getSessionForTesting(created.chat!.backingSession!)!;
 		const peerSession = agent.getSessionForTesting(peerResult!.backingSession!)!;
 		const before = [defaultSession, peerSession].map(chat => chat.getClientTools('client').map(tool => tool.name));
-		agent.removeActiveClient(defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: session }, 'client');
+		agent.removeActiveClient(defaultChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: session }, 'client');
 		await tick();
 		const afterDefaultOnly = [defaultSession, peerSession].map(chat => chat.getClientTools('client').map(tool => tool.name));
-		agent.removeActiveClient(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: peer }, 'client');
+		agent.removeActiveClient(peer, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: peer }, 'client');
 		await tick();
 		const afterBoth = [defaultSession, peerSession].map(chat => chat.getClientTools('client').map(tool => tool.name));
 
@@ -11286,8 +12474,8 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		sdk.sessionMessagesById.set(sessionId, forkSourceMessages(sessionId));
 
 		const chatUri = defaultChatUri(sessionUri);
-		const result = await agent.recoverLegacyChat!(chatUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri });
-		await agent.materializeChat!(chatUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri }, result.providerData);
+		const result = await agent.recoverLegacyChat!(chatUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri });
+		await agent.materializeChat!(chatUri, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri }, result.providerData);
 
 		// The recovered backing resolves and sends like any other exact chat
 		// (a plain resume of the existing SDK transcript) with no prior
@@ -11318,7 +12506,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		const sessionId = AgentSession.id(sessionUri);
 		sdk.sessionList = [{ sessionId, summary: 'legacy', lastModified: 1, cwd: URI.file('/work').fsPath }];
 		const chatUri = defaultChatUri(sessionUri);
-		const context: IAgentChatContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri };
+		const context: IAgentChatContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(sessionUri), resource: sessionUri };
 
 		// Simulates the orchestrator invoking materialize more than once for
 		// the same legacy entry (e.g. a reconnect racing restore) before ever
@@ -11350,7 +12538,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		const session = AgentSession.uri('claude', 'peer-without-backing');
 		const chat = URI.parse(buildChatUri(session, 'peer'));
 
-		const result = await agent.materializeChat!(chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session), resource: chat }, undefined);
+		const result = await agent.materializeChat!(chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: chat }, undefined);
 
 		assert.deepStrictEqual({
 			result,
@@ -11366,7 +12554,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		const owner = AgentSession.uri('claude', 'owner-conversation');
 		const peer = URI.parse(buildChatUri(owner, 'peer-without-backing'));
 		sdk.sessionList = [{ sessionId: 'owner-conversation', summary: 'owner', lastModified: 1, cwd: '/work' }];
-		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(owner), resource: peer };
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(owner), resource: peer };
 
 		assert.deepStrictEqual({
 			metadata: await agent.getChatMetadata(peer, context, undefined, { activation: 'restore' }),
@@ -11380,7 +12568,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		const owner = AgentSession.uri('claude', 'owned-elsewhere');
 		const chat = URI.parse(buildDefaultChatUri(storage));
 
-		await agent.materializeChat!(chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(owner), resource: storage }, undefined);
+		await agent.materializeChat!(chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(owner), resource: storage }, undefined);
 
 		assert.deepStrictEqual(JSON.stringify((agent as unknown as { _chatBackings: Map<string, unknown> })._chatBackings.get(chat.toString())), JSON.stringify({ sdkSessionId: 'stored-here' }));
 	});
@@ -11405,6 +12593,7 @@ suite('ClaudeAgent — host seams', () => {
 			getDefinitionsForSession: () => [{ name: toolName, inputSchema: { type: 'object', properties: {} } }],
 			canRequireConfirmation: () => false,
 			requiresConfirmation: () => false,
+			getConfirmationDisplay: () => undefined,
 			executeTool: chatUri => {
 				executedChatUri = chatUri;
 				return 'done';
@@ -11413,7 +12602,7 @@ suite('ClaudeAgent — host seams', () => {
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
 		const peerChat = URI.parse(buildChatUri(created.session.toString(), 'peer-server-tool'));
-		const peerCreated = await agent.chats.createChat(peerChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(created.session), resource: peerChat }, { ...resolvedChatOptions() });
+		const peerCreated = await agent.chats.createChat(peerChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(created.session), resource: peerChat }, { ...resolvedChatOptions() });
 		const peerSdkId = AgentSession.id(peerCreated!.backingSession!);
 		sdk.nextQueryMessages = [makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId)];
 
@@ -11444,12 +12633,13 @@ suite('ClaudeAgent — host seams', () => {
 			},
 			canRequireConfirmation: () => false,
 			requiresConfirmation: () => false,
+			getConfirmationDisplay: () => undefined,
 			executeTool: () => 'done',
 		});
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
 		const peerChat = URI.parse(buildChatUri(created.session.toString(), 'peer-owner-tools'));
-		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(created.session), resource: peerChat };
+		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(created.session), resource: peerChat };
 		const peerCreated = await agent.chats.createChat(peerChat, peerContext, { ...resolvedChatOptions() });
 		const peerSdkId = AgentSession.id(peerCreated!.backingSession!);
 		sdk.nextQueryMessages = [makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId)];
@@ -11482,13 +12672,14 @@ suite('ClaudeAgent — host seams', () => {
 			},
 			canRequireConfirmation: () => false,
 			requiresConfirmation: () => false,
+			getConfirmationDisplay: () => undefined,
 			executeTool: () => 'done',
 		});
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
 		owner.set(created.session);
 		const peerChat = URI.parse(buildChatUri(created.session.toString(), 'peer-launch-owner'));
-		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, owner, resource: peerChat };
+		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner, resource: peerChat };
 		const peerCreated = await agent.chats.createChat(peerChat, peerContext, { ...resolvedChatOptions() });
 		const peerSdkId = AgentSession.id(peerCreated!.backingSession!);
 
@@ -11538,7 +12729,7 @@ suite('ClaudeAgent — host seams', () => {
 		});
 
 		const turns = await agent.chats.getMessages(subagentChat, {
-			sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(session),
+			sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session),
 			resource: subagentChat,
 		});
 
@@ -11569,13 +12760,13 @@ suite('ClaudeAgent — host seams', () => {
 		// own); only the host-supplied `Tool` origin names the conversation
 		// that owns the parked call.
 		agent.onClientToolCallComplete(subagentChat, 'tu_1', { success: true, pastTenseMessage: 'ran' }, {
-			sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(created.session),
+			sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(created.session),
 			resource: subagentChat,
 			origin: { kind: ChatOriginKind.Tool, chat: spawningChat.toString(), toolCallId: 'tool-call-1' },
 		});
 		// Without an origin there is nothing to route to — silent no-op.
 		agent.onClientToolCallComplete(subagentChat, 'tu_2', { success: true, pastTenseMessage: 'ran' }, {
-			sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(created.session),
+			sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(created.session),
 			resource: subagentChat,
 		});
 
@@ -11596,7 +12787,7 @@ suite('ClaudeAgent — host seams', () => {
 		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
 		await agent.chats.sendMessage(defaultChat, 'default', undefined, undefined, 'turn-default', undefined, undefined, chatContext(defaultChat));
 
-		const peerCreated = await agent.chats.createChat(peerChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, owner: fixedChatOwnerRef(created.session), resource: peerChat }, { ...resolvedChatOptions() });
+		const peerCreated = await agent.chats.createChat(peerChat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(created.session), resource: peerChat }, { ...resolvedChatOptions() });
 		const peerBackingSession = peerCreated!.backingSession!;
 		const peerSdkId = AgentSession.id(peerBackingSession);
 

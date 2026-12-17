@@ -11,14 +11,15 @@ import { equals } from '../../../../../../base/common/objects.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { basename, dirname, extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { hash, hashAsync } from '../../../../../../base/common/hash.js';
-import { IFileService, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
+import { hash, hashAsync, StringSHA1 } from '../../../../../../base/common/hash.js';
+import { FileSystemProviderCapabilities, IFileService, IFileStat, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
 import { toClientPluginMcpDefaultCwdsMeta, toClientPluginStandaloneMeta, type ClientPluginMcpDefaultCwds } from '../../../../../../platform/agentHost/common/meta/clientPluginCustomizationMeta.js';
 import { withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { customizationId, type ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CustomizationEnablementKind, CustomizationType, type CustomizationEnablement, type URI as ProtocolURI } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
@@ -31,17 +32,17 @@ const FILE_OPERATION_CONCURRENCY = 10;
 const SKILL_DIRECTORY_IGNORE = new IgnoreFile('.git\nnode_modules\n', '/', undefined, true);
 const bundleSequencer = new SequencerByKey<string>();
 
-const MANIFEST_CONTENT = JSON.stringify({
+const MANIFEST = {
 	name: SYNCED_CUSTOMIZATION_DISPLAY_NAME,
 	description: 'Customization data synced from VS Code',
-}, null, '\t');
+};
 
 const STANDALONE_DISPLAY_NAME = 'VS Code Standalone Customizations';
 
-const STANDALONE_MANIFEST_CONTENT = JSON.stringify({
+const STANDALONE_MANIFEST = {
 	name: STANDALONE_DISPLAY_NAME,
 	description: 'Standalone customizations synced from VS Code',
-}, null, '\t');
+};
 
 /**
  * Maps a {@link PromptsType} to the default plugin directory where that
@@ -95,8 +96,9 @@ class DrainingFileOperationLimiter implements IDisposable {
 	}
 }
 
-async function collectDirectoryFiles(fileService: IFileService, logService: ILogService, root: URI, directory: URI, queueFileOperation: QueueFileOperation): Promise<IFileStatWithPartialMetadata[]> {
+async function collectDirectoryFiles(fileService: IFileService, logService: ILogService, root: URI, directory: URI, queueFileOperation: QueueFileOperation, parentIgnore?: IgnoreFile): Promise<IFileStatWithPartialMetadata[]> {
 	const stat = await queueFileOperation(() => fileService.resolve(directory));
+	const ignore = await readSkillDirectoryIgnore(fileService, logService, root, directory, stat.children, queueFileOperation, parentIgnore);
 	const children = (await Promise.all((stat.children ?? []).map(async child => {
 		try {
 			return await queueFileOperation(() => fileService.stat(child.resource));
@@ -113,20 +115,52 @@ async function collectDirectoryFiles(fileService: IFileService, logService: ILog
 		if (relativePath === undefined) {
 			throw new Error(`Unable to resolve skill resource path: ${child.resource.toString()}`);
 		}
-		if (child.isSymbolicLink || !SKILL_DIRECTORY_IGNORE.isPathIncludedInTraversal(`/${relativePath}`, child.isDirectory)) {
+		// Checked separately so a skill's negated ignore rules cannot re-include these.
+		const path = `/${relativePath}`;
+		if (child.isSymbolicLink || !SKILL_DIRECTORY_IGNORE.isPathIncludedInTraversal(path, child.isDirectory) || (ignore && !ignore.isPathIncludedInTraversal(path, child.isDirectory))) {
 			return [];
 		}
 		if (child.isDirectory) {
-			return collectDirectoryFiles(fileService, logService, root, child.resource, queueFileOperation);
+			return collectDirectoryFiles(fileService, logService, root, child.resource, queueFileOperation, ignore);
 		}
 		return child.isFile ? [child] : [];
 	}));
 	return files.flat();
 }
 
+/**
+ * Layers a `.gitignore` found in {@link directory} on top of {@link parent},
+ * so data a skill keeps next to its instructions (caches, build output) is
+ * not synced to agent hosts. Rules match case-insensitively only when the
+ * source file system is case-insensitive.
+ */
+async function readSkillDirectoryIgnore(fileService: IFileService, logService: ILogService, root: URI, directory: URI, children: readonly IFileStat[] | undefined, queueFileOperation: QueueFileOperation, parent: IgnoreFile | undefined): Promise<IgnoreFile | undefined> {
+	const ignoreCase = !fileService.hasCapability(directory, FileSystemProviderCapabilities.PathCaseSensitive);
+	const gitignore = children?.find(child => (ignoreCase ? child.name.toLowerCase() : child.name) === '.gitignore' && child.isFile && !child.isSymbolicLink);
+	if (!gitignore) {
+		return parent;
+	}
+	const relativeDirectory = extUri.relativePath(root, directory);
+	if (relativeDirectory === undefined) {
+		return parent;
+	}
+	try {
+		const content = await queueFileOperation(() => fileService.readFile(gitignore.resource));
+		return new IgnoreFile(content.value.toString(), `/${relativeDirectory}`, parent, ignoreCase);
+	} catch (error) {
+		if (isCancellationError(error)) {
+			throw error;
+		}
+		logService.trace('[SyncedCustomizationBundler] Failed to read skill .gitignore', gitignore.resource.toString(), error);
+		return parent;
+	}
+}
+
 export interface ISyncableFile {
 	readonly uri: URI;
 	readonly type: PromptsType;
+	/** Inline content for client-authored rules that have no source file. */
+	readonly content?: string;
 	/**
 	 * Where this file originally came from (extension, plugin, built-in, ...).
 	 * Optional because it is only used to populate the provenance reverse map;
@@ -135,6 +169,8 @@ export interface ISyncableFile {
 	readonly source?: AICustomizationSource;
 	/** Identifier of the contributing extension, when {@link source} is `extension`. */
 	readonly extensionId?: string;
+	/** Display name of the contributing extension, when {@link source} is `extension`. */
+	readonly extensionLabel?: string;
 	/** Root URI of the contributing plugin, when {@link source} is `plugin`. */
 	readonly pluginUri?: URI;
 }
@@ -147,12 +183,14 @@ export interface ISyncableFile {
  * recover it by mapping a synced (destination) URI back to this record.
  */
 export interface ISyncedCustomizationOrigin {
-	/** The original local file URI before it was copied into the synthetic bundle. */
+	/** The source file URI, or the bundled URI for client-authored content without a source file. */
 	readonly uri: URI;
 	/** Where the file originally came from (extension, plugin, built-in, ...). */
 	readonly source: AICustomizationSource;
 	/** Identifier of the contributing extension, when {@link source} is `extension`. */
 	readonly extensionId?: string;
+	/** Display name of the contributing extension, when {@link source} is `extension`. */
+	readonly extensionLabel?: string;
 	/** Root URI of the contributing plugin, when {@link source} is `plugin`. */
 	readonly pluginUri?: URI;
 }
@@ -170,6 +208,8 @@ export interface ISyncableMcpServer {
 }
 
 export interface ISyncedCustomizationBundlerOptions {
+	/** Separates colliding agent filenames without changing paths for uniquely named agents. */
+	readonly preserveAgentFileCollisions?: boolean;
 	/**
 	 * Bundles standalone customizations: user and workspace skills and agents,
 	 * and the MCP servers that VS Code forwards. The bundle is marked so that a
@@ -198,7 +238,7 @@ interface IBundleResult {
  * .mcp.json        ← MCP servers configured in VS Code
  * rules/          ← instruction files
  * commands/       ← prompt files
- * agents/         ← agent files
+ * agents/         ← agent files, optionally namespaced when filenames collide
  * skills/         ← skill directories
  * ```
  *
@@ -214,6 +254,7 @@ export class SyncedCustomizationBundler extends Disposable {
 	private readonly _fileOperationLimiter = this._register(new DrainingFileOperationLimiter());
 	private readonly _authority: string;
 	private readonly _standalone: boolean;
+	private readonly _preserveAgentFileCollisions: boolean;
 	private _lastNonce: string | undefined;
 	private _lastRef: IBundleResult | undefined;
 	private _isDisposed = false;
@@ -230,6 +271,7 @@ export class SyncedCustomizationBundler extends Disposable {
 		super();
 		this._authority = authority;
 		this._standalone = options?.standalone === true;
+		this._preserveAgentFileCollisions = options?.preserveAgentFileCollisions === true;
 		agentHostFileSystemService.ensureSyncedCustomizationProvider();
 	}
 
@@ -281,15 +323,26 @@ export class SyncedCustomizationBundler extends Disposable {
 			return undefined;
 		}
 
-		const entries: { sourceUri: URI; destUri: URI; hashKey: string }[] = [];
+		const agentFileCounts = new Map<string, number>();
+		if (this._preserveAgentFileCollisions) {
+			for (const file of syncable) {
+				if (file.type === PromptsType.agent) {
+					const name = basename(file.uri).toLowerCase();
+					agentFileCounts.set(name, (agentFileCounts.get(name) ?? 0) + 1);
+				}
+			}
+		}
+		const entries: { sourceUri: URI; destUri: URI; hashKey: string; content?: string; executable?: boolean }[] = [];
+		const agentPaths: string[] = [];
 		const originByDest = new ResourceMap<ISyncedCustomizationOrigin>();
-		const addEntry = (file: ISyncableFile, sourceUri: URI, destUri: URI, hashKey: string): void => {
-			entries.push({ sourceUri, destUri, hashKey });
+		const addEntry = (file: ISyncableFile, sourceUri: URI, destUri: URI, hashKey: string, executable?: boolean): void => {
+			entries.push({ sourceUri, destUri, hashKey, content: file.content, executable });
 			if (file.source !== undefined) {
 				originByDest.set(destUri, {
-					uri: sourceUri,
+					uri: file.content === undefined ? sourceUri : destUri,
 					source: file.source,
 					extensionId: file.extensionId,
+					extensionLabel: file.extensionLabel,
 					pluginUri: file.pluginUri,
 				});
 			}
@@ -305,8 +358,9 @@ export class SyncedCustomizationBundler extends Disposable {
 			if (file.type === PromptsType.skill && fileName.toLowerCase() === 'skill.md') {
 				const skillRoot = dirname(file.uri);
 				const skillDirName = basename(skillRoot);
-				addEntry(file, file.uri, URI.joinPath(this._rootUri, dir, skillDirName, fileName), `${dir}/${skillDirName}/${fileName}`);
-				for (const source of await collectDirectoryFiles(this._fileService, this._logService, skillRoot, skillRoot, operation => this._queueFileOperation(operation))) {
+				const sources = await collectDirectoryFiles(this._fileService, this._logService, skillRoot, skillRoot, operation => this._queueFileOperation(operation));
+				addEntry(file, file.uri, URI.joinPath(this._rootUri, dir, skillDirName, fileName), `${dir}/${skillDirName}/${fileName}`, sources.find(source => extUri.isEqual(source.resource, file.uri))?.executable);
+				for (const source of sources) {
 					if (extUri.isEqual(source.resource, file.uri)) {
 						continue;
 					}
@@ -319,8 +373,15 @@ export class SyncedCustomizationBundler extends Disposable {
 						source.resource,
 						URI.joinPath(this._rootUri, dir, skillDirName, relativePath),
 						`${dir}/${skillDirName}/${relativePath}`,
+						source.executable,
 					);
 				}
+			} else if (file.type === PromptsType.agent && (agentFileCounts.get(fileName.toLowerCase()) ?? 0) > 1) {
+				const sourceHash = new StringSHA1();
+				sourceHash.update(file.uri.toString());
+				const path = `${dir}/${sourceHash.digest()}/${fileName}`;
+				agentPaths.push(`./${path}`);
+				addEntry(file, file.uri, URI.joinPath(this._rootUri, path), path);
 			} else {
 				addEntry(file, file.uri, URI.joinPath(this._rootUri, dir, fileName), `${dir}/${fileName}`);
 			}
@@ -351,11 +412,13 @@ export class SyncedCustomizationBundler extends Disposable {
 		const fileContents = await Promise.all(entries.map(async entry => ({
 			destUri: entry.destUri,
 			hashKey: entry.hashKey,
-			content: (await this._queueFileOperation(() => this._fileService.readFile(entry.sourceUri))).value,
+			content: entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._queueFileOperation(() => this._fileService.readFile(entry.sourceUri))).value,
 		})));
 		this._throwIfDisposed();
 
 		const contentHashParts = await Promise.all(fileContents.map(async entry => `${entry.hashKey}:${await hashAsync(entry.content)}`));
+		const executableFiles = JSON.stringify(entries.filter(entry => entry.executable).map(entry => entry.hashKey).sort());
+		contentHashParts.push(`${SYNCED_CUSTOMIZATION_EXECUTABLES}:${executableFiles}`);
 		if (mcpContent !== undefined) {
 			contentHashParts.push(`.mcp.json:${mcpContent}`);
 		}
@@ -384,7 +447,11 @@ export class SyncedCustomizationBundler extends Disposable {
 		// Write the manifest
 		this._throwIfDisposed();
 		const manifestUri = URI.joinPath(this._rootUri, '.plugin', 'plugin.json');
-		await this._fileService.writeFile(manifestUri, VSBuffer.fromString(this._standalone ? STANDALONE_MANIFEST_CONTENT : MANIFEST_CONTENT));
+		await this._fileService.writeFile(manifestUri, VSBuffer.fromString(JSON.stringify({
+			...(this._standalone ? STANDALONE_MANIFEST : MANIFEST),
+			...(agentPaths.length > 0 ? { agents: agentPaths.sort() } : {}),
+		}, null, '\t')));
+		await this._fileService.writeFile(URI.joinPath(this._rootUri, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(executableFiles));
 
 		// Write each source file into the correct plugin directory.
 		for (const entry of fileContents) {

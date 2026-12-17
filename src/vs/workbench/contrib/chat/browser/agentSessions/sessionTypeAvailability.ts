@@ -8,6 +8,7 @@ import { localize } from '../../../../../nls.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IChatSessionsService, SessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
+import { MODEL_GATEWAY_VENDOR } from '../../common/modelGateway.js';
 
 const copilotHarnessPolicyUrl = 'https://aka.ms/vscode-copilot-harness-policy';
 
@@ -34,30 +35,17 @@ export enum SessionTypeAvailability {
  * discovery is intentionally demand-driven, so an advertised setup path must be
  * allowed to cross that activation boundary before it has published any models.
  */
-export function getSessionTypePickerAvailability(type: string, availability: SessionTypeAvailability, allowSignedOutWhenUsable: boolean, canInitializeOnSelection: boolean): SessionTypeAvailability {
+export function getSessionTypePickerAvailability(type: string, availability: SessionTypeAvailability, canInitializeOnSelection: boolean): SessionTypeAvailability {
 	if (availability === SessionTypeAvailability.DisabledByPolicy) {
 		return availability;
 	}
 	if (canInitializeOnSelection) {
 		return SessionTypeAvailability.Available;
 	}
-	if (!allowSignedOutWhenUsable) {
-		return availability;
-	}
 	if (type === SessionType.AgentHostCopilot && availability === SessionTypeAvailability.SignInRequired) {
 		return SessionTypeAvailability.Available;
 	}
 	return availability;
-}
-
-/**
- * Whether selecting an Agent SDK harness may initialize its models. A resolved
- * GitHub account or a provider-owned authentication/discovery path can enter an
- * advertised setup flow; otherwise the signed-out experiment must permit it.
- */
-export function canInitializeSessionTypeOnSelection(entitlement: ChatEntitlement, allowSignedOutWhenUsable: boolean, hasAgentSdkSetup: boolean, canInitializeWithoutGitHub = false): boolean {
-	const hasResolvedGitHubAccount = entitlement !== ChatEntitlement.Unknown && entitlement !== ChatEntitlement.Unresolved;
-	return hasAgentSdkSetup && (canInitializeWithoutGitHub || allowSignedOutWhenUsable || hasResolvedGitHubAccount);
 }
 
 /**
@@ -93,7 +81,6 @@ export function getSessionTypeAvailability(
 	chatEntitlementService: IChatEntitlementService,
 	languageModelsService: ILanguageModelsService,
 	type: string,
-	allowSignedOutWhenUsable = false,
 ): SessionTypeAvailability {
 	// Contribution loads asynchronously; while missing (e.g. during a reload) we
 	// can't judge the type, so stay selectable to avoid locking it prematurely.
@@ -102,7 +89,7 @@ export function getSessionTypeAvailability(
 	}
 	const entitlement = chatEntitlementService.entitlement;
 	const hasTargetedModels = hasAnyModelTargetingSessionType(languageModelsService, type);
-	const hasVisibleByokModels = allowSignedOutWhenUsable && chatEntitlementService.clientByokEnabled && hasVisibleByokModelsTargetingSessionType(languageModelsService, type);
+	const hasVisibleByokModels = chatEntitlementService.clientByokEnabled && hasVisibleByokModelsTargetingSessionType(languageModelsService, type);
 	// A visible Agent Host BYOK model can run without a Copilot account.
 	if (entitlement === ChatEntitlement.Unknown && !chatEntitlementService.anonymous && chatSessionsService.requiresCopilotSignInForSessionType(type) && !hasVisibleByokModels) {
 		return SessionTypeAvailability.SignInRequired;
@@ -140,6 +127,9 @@ export function hasAnyModelTargetingSessionType(languageModelsService: ILanguage
 export function hasVisibleByokModelsTargetingSessionType(languageModelsService: ILanguageModelsService, type: string): boolean {
 	return languageModelsService.getLanguageModelIds().some(id => {
 		const metadata = languageModelsService.lookupLanguageModel(id);
+		if (metadata?.targetChatSessionType === type && metadata.isBYOK && metadata.modelGroup?.id === MODEL_GATEWAY_VENDOR) {
+			return !languageModelsService.isModelHidden(id);
+		}
 		const byokIdentifier = metadata?.byokModelIdentifier;
 		const byokSource = byokIdentifier ? languageModelsService.lookupLanguageModel(byokIdentifier) : undefined;
 		return metadata?.targetChatSessionType === type
@@ -170,7 +160,7 @@ export function getSessionTypeUnavailableDescription(availability: SessionTypeAv
 		case SessionTypeAvailability.NoModels:
 			return new MarkdownString(localize('chat.sessionType.noModels', "No models available"));
 		case SessionTypeAvailability.DisabledByPolicy:
-			return new MarkdownString('$(briefcase) ', { supportThemeIcons: true }).appendMarkdown(localize('chat.sessionType.disabledByPolicyLink', "Disabled by policy · [Learn why]({0})", copilotHarnessPolicyUrl));
+			return new MarkdownString('$(briefcase) ', { supportThemeIcons: true }).appendMarkdown(localize('chat.sessionType.disabledByPolicyLink', "Disabled by your organization · [Learn why]({0})", copilotHarnessPolicyUrl));
 		default:
 			return undefined;
 	}
@@ -196,7 +186,7 @@ export function getSessionTypeUnavailableHover(availability: SessionTypeAvailabi
 		case SessionTypeAvailability.NoModels:
 			return new MarkdownString(localize('chat.sessionType.noModelsHover', "No models are available for this agent."));
 		case SessionTypeAvailability.DisabledByPolicy:
-			return new MarkdownString(localize('chat.sessionType.disabledByPolicyHover', "Your organization's managed settings require the Copilot harness. [Learn why Local is disabled]({0}).", copilotHarnessPolicyUrl));
+			return new MarkdownString(localize('chat.sessionType.disabledByPolicyHover', "Your organization requires the Copilot harness. [Learn why Local is disabled]({0}).", copilotHarnessPolicyUrl));
 		default:
 			return undefined;
 	}
@@ -215,7 +205,7 @@ export function getSessionTypeUnavailableLabel(availability: SessionTypeAvailabi
 		case SessionTypeAvailability.NoModels:
 			return localize('chat.sessionType.noModels', "No models available");
 		case SessionTypeAvailability.DisabledByPolicy:
-			return localize('chat.sessionType.disabledByPolicy', "Disabled by enterprise policy");
+			return localize('chat.sessionType.disabledByPolicy', "Disabled by your organization");
 		default:
 			return undefined;
 	}

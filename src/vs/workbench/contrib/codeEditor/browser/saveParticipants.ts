@@ -8,7 +8,7 @@ import { HierarchicalKind } from '../../../../base/common/hierarchicalKind.js';
 import { createCommandUri } from '../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import * as strings from '../../../../base/common/strings.js';
-import { IActiveCodeEditor, isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { IActiveCodeEditor, isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { trimTrailingWhitespace } from '../../../../editor/common/commands/trimTrailingWhitespaceCommand.js';
 import { EditOperation } from '../../../../editor/common/core/editOperation.js';
@@ -27,20 +27,23 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IProgress, IProgressStep, Progress } from '../../../../platform/progress/common/progress.js';
-import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchContributionsExtensions } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileEditorModel, ITextFileSaveParticipant, ITextFileSaveParticipantContext, ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { getModifiedRanges } from '../../format/browser/formatModified.js';
+import { CustomEditorInput } from '../../customEditor/browser/customEditorInput.js';
+import { SideBySideEditor } from '../../../browser/parts/editor/sideBySideEditor.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 
 export class TrimWhitespaceParticipant implements ITextFileSaveParticipant {
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@ICodeEditorService private readonly codeEditorService: ICodeEditorService
+		@ICodeEditorService private readonly codeEditorService: ICodeEditorService,
+		@IEditorService private readonly editorService: IEditorService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		// Nothing
 	}
@@ -59,7 +62,15 @@ export class TrimWhitespaceParticipant implements ITextFileSaveParticipant {
 
 	private doTrimTrailingWhitespace(model: ITextModel, isAutoSaved: boolean, trimInRegexesAndStrings: boolean): void {
 		let prevSelection: Selection[] = [];
-		let cursors: Position[] = [];
+		const cursors: Position[] = [];
+
+		if (isAutoSaved) {
+			const nonCodeEditorCursors = findNonCodeEditorCursors(model, this.editorService, this.uriIdentityService);
+			if (!nonCodeEditorCursors) {
+				return;
+			}
+			cursors.push(...nonCodeEditorCursors);
+		}
 
 		const editor = findEditor(model, this.codeEditorService);
 		if (editor) {
@@ -67,7 +78,7 @@ export class TrimWhitespaceParticipant implements ITextFileSaveParticipant {
 			// Collect active cursors in `cursors` only if `isAutoSaved` to avoid having the cursors jump
 			prevSelection = editor.getSelections();
 			if (isAutoSaved) {
-				cursors = prevSelection.map(s => s.getPosition());
+				cursors.push(...prevSelection.map(s => s.getPosition()));
 				const snippetsRange = SnippetController2.get(editor)?.getSessionEnclosingRange();
 				if (snippetsRange) {
 					for (let lineNumber = snippetsRange.startLineNumber; lineNumber <= snippetsRange.endLineNumber; lineNumber++) {
@@ -102,6 +113,28 @@ function findEditor(model: ITextModel, codeEditorService: ICodeEditorService): I
 	}
 
 	return candidate;
+}
+
+/**
+ * Cursors of the visible editors that show the model but are not code editors, such as custom text editors.
+ * Returns `undefined` if one of them does not report its cursor, so auto save cannot know which lines the user is typing on.
+ */
+function findNonCodeEditorCursors(model: ITextModel, editorService: IEditorService, uriIdentityService: IUriIdentityService): Position[] | undefined {
+	const cursors: Position[] = [];
+	const panes = editorService.visibleEditorPanes.flatMap(pane => pane instanceof SideBySideEditor ? [pane.getPrimaryEditorPane(), pane.getSecondaryEditorPane()] : [pane]);
+	for (const pane of panes) {
+		const control = pane?.getControl();
+		if (!pane?.input || !uriIdentityService.extUri.isEqual(pane.input.resource, model.uri) || isCodeEditor(control) || isDiffEditor(control)) {
+			continue;
+		}
+		const navigation = pane.input instanceof CustomEditorInput ? pane.input.navigation : undefined;
+		const selection = navigation?.model === model ? navigation.selection : undefined;
+		if (!selection) {
+			return undefined;
+		}
+		cursors.push(new Position(selection.positionLineNumber, selection.positionColumn));
+	}
+	return cursors;
 }
 
 export class FinalNewLineParticipant implements ITextFileSaveParticipant {
@@ -146,7 +179,9 @@ export class TrimFinalNewLinesParticipant implements ITextFileSaveParticipant {
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@ICodeEditorService private readonly codeEditorService: ICodeEditorService
+		@ICodeEditorService private readonly codeEditorService: ICodeEditorService,
+		@IEditorService private readonly editorService: IEditorService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		// Nothing
 	}
@@ -186,6 +221,15 @@ export class TrimFinalNewLinesParticipant implements ITextFileSaveParticipant {
 
 		let prevSelection: Selection[] = [];
 		let cannotTouchLineNumber = 0;
+		if (isAutoSaved) {
+			const nonCodeEditorCursors = findNonCodeEditorCursors(model, this.editorService, this.uriIdentityService);
+			if (!nonCodeEditorCursors) {
+				return;
+			}
+			for (const cursor of nonCodeEditorCursors) {
+				cannotTouchLineNumber = Math.max(cannotTouchLineNumber, cursor.lineNumber);
+			}
+		}
 		const editor = findEditor(model, this.codeEditorService);
 		if (editor) {
 			prevSelection = editor.getSelections();
@@ -270,7 +314,7 @@ class FormatOnSaveParticipant implements ITextFileSaveParticipant {
 	}
 }
 
-class CodeActionOnSaveParticipant extends Disposable implements ITextFileSaveParticipant {
+export class CodeActionOnSaveParticipant extends Disposable implements ITextFileSaveParticipant {
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -313,8 +357,7 @@ class CodeActionOnSaveParticipant extends Disposable implements ITextFileSavePar
 				codeActionKindList.push(new HierarchicalKind(item));
 			}
 
-			// run code actions based on what is found from setting === 'always', no exclusions.
-			await this.applyOnSaveActions(model, codeActionKindList, [], Progress.None, cancellationTokenSource.token);
+			await this.applyOnSaveActions(model, codeActionKindList, this.getExcludedActions(setting), Progress.None, cancellationTokenSource.token);
 		}
 	}
 
@@ -364,17 +407,19 @@ class CodeActionOnSaveParticipant extends Disposable implements ITextFileSavePar
 		if (!codeActionsOnSave.length) {
 			return undefined;
 		}
-		const excludedActions = Array.isArray(setting)
-			? []
-			: Object.keys(setting)
-				.filter(x => setting[x] === 'never' || false)
-				.map(x => new HierarchicalKind(x));
+		const excludedActions = Array.isArray(setting) ? [] : this.getExcludedActions(setting);
 
 		progress.report({ message: localize('codeaction', "Quick Fixes") });
 
 		const filteredSaveList = Array.isArray(setting) ? codeActionsOnSave : codeActionsOnSave.filter(x => setting[x.value] === 'always' || ((setting[x.value] === 'explicit' || setting[x.value] === true) && context.reason === SaveReason.EXPLICIT));
 
 		await this.applyOnSaveActions(textEditorModel, filteredSaveList, excludedActions, progress, token);
+	}
+
+	private getExcludedActions(setting: { [kind: string]: string | boolean }): HierarchicalKind[] {
+		return Object.keys(setting)
+			.filter(kind => setting[kind] === 'never' || setting[kind] === false)
+			.map(kind => new HierarchicalKind(kind));
 	}
 
 	private createCodeActionsOnSave(settingItems: readonly string[]): HierarchicalKind[] {
@@ -443,6 +488,8 @@ class CodeActionOnSaveParticipant extends Disposable implements ITextFileSavePar
 
 export class SaveParticipantsContribution extends Disposable implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.codeEditorSaveParticipants';
+
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ITextFileService private readonly textFileService: ITextFileService
@@ -461,5 +508,4 @@ export class SaveParticipantsContribution extends Disposable implements IWorkben
 	}
 }
 
-const workbenchContributionsRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchContributionsExtensions.Workbench);
-workbenchContributionsRegistry.registerWorkbenchContribution(SaveParticipantsContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(SaveParticipantsContribution.ID, SaveParticipantsContribution, WorkbenchPhase.AfterRestored);

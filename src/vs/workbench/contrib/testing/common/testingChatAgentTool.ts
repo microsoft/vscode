@@ -20,6 +20,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
+import { formatTestResultFailureEntries, ITestResultFailureEntry, ITestResultFailureMessageEntry, ITestResultStackFrameEntry } from '../../chat/common/attachments/chatVariableEntries.js';
 import {
 	CountTokensCallback,
 	ILanguageModelToolsService,
@@ -39,7 +40,7 @@ import { isFailedState } from './testingStates.js';
 import { ITestResult, LiveTestResult } from './testResult.js';
 import { ITestResultService } from './testResultService.js';
 import { ITestService, testsInFile, waitForTestToBeIdle } from './testService.js';
-import { DetailType, IncrementalTestCollectionItem, TestItemExpandState, TestMessageType, TestResultState, TestRunProfileBitset } from './testTypes.js';
+import { DetailType, IncrementalTestCollectionItem, TestItemExpandState, TestMessageType, TestResultItem, TestResultState, TestRunProfileBitset } from './testTypes.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { ITestProfileService } from './testProfileService.js';
 
@@ -135,6 +136,7 @@ export class RunTestTool implements IToolImpl {
 		},
 		userDescription: localize('runTestTool.userDescription', 'Run unit tests (optionally with coverage)'),
 		source: ToolDataSource.Internal,
+		canRequestPreApproval: true,
 		tags: [
 			'vscode_editing_with_tests',
 			'enable_other_tool_copilot_readFile',
@@ -160,6 +162,18 @@ export class RunTestTool implements IToolImpl {
 			return this._cancelledResult();
 		}
 		const params: IRunTestToolParams = invocation.parameters;
+		const outsideWorkspaceFiles = this._findOutsideWorkspaceFiles(params.files);
+		if (outsideWorkspaceFiles.length > 0) {
+			const message = localize(
+				'runTestTool.outsideWorkspace',
+				"The requested files are outside the open VS Code workspace (for example, in a worktree): {0}. Run the project's test command in your shell instead.",
+				outsideWorkspaceFiles.join(', '),
+			);
+			return {
+				content: [{ kind: 'text', value: message }],
+				toolResultError: message,
+			};
+		}
 		const mode = (params.mode === TestRunMode.Coverage ? TestRunMode.Coverage : TestRunMode.Run);
 		let group = (mode === TestRunMode.Coverage ? TestRunProfileBitset.Coverage : TestRunProfileBitset.Run);
 		const coverageFiles = (mode === TestRunMode.Coverage ? (params.coverageFiles && params.coverageFiles.length ? params.coverageFiles : undefined) : undefined);
@@ -261,6 +275,35 @@ export class RunTestTool implements IToolImpl {
 	private _cancelledResult(): IToolResult {
 		const message = localize('runTestTool.invoke.cancelled', "Test run was cancelled. The request has not been validated.");
 		return { content: [{ kind: 'text', value: message }], toolResultMessage: message };
+	}
+
+	private _resolveFileUri(filePath: string, firstWorkspaceFolder: URI | undefined): URI | undefined {
+		const uri = isAbsolute(filePath)
+			? firstWorkspaceFolder?.scheme === Schemas.vscodeRemote
+				? URI.from({ scheme: firstWorkspaceFolder.scheme, authority: firstWorkspaceFolder.authority, path: URI.file(filePath).path })
+				: URI.file(filePath)
+			: firstWorkspaceFolder ? URI.joinPath(firstWorkspaceFolder, filePath) : undefined;
+		return uri ? this._uriIdentityService.asCanonicalUri(uri) : undefined;
+	}
+
+	private _findOutsideWorkspaceFiles(filePaths: readonly string[] | undefined): string[] {
+		if (!filePaths?.length) {
+			return [];
+		}
+		const folders = this._workspaceContextService.getWorkspace().folders;
+		const firstWorkspaceFolder = folders.at(0)?.uri;
+		const outside: string[] = [];
+		for (const filePath of filePaths) {
+			const canonical = this._resolveFileUri(filePath, firstWorkspaceFolder);
+			if (!canonical) {
+				continue;
+			}
+			const inWorkspace = folders.some(folder => this._uriIdentityService.extUri.isEqualOrParent(canonical, this._uriIdentityService.asCanonicalUri(folder.uri)));
+			if (!inWorkspace) {
+				outside.push(filePath);
+			}
+		}
+		return outside;
 	}
 
 	private _getUnvalidatedGuidance(): string {
@@ -436,17 +479,10 @@ export class RunTestTool implements IToolImpl {
 		store.add(disposableTimeout(() => discoveryToken.cancel(), 5_000));
 		progress.report({ message: localize('runTestTool.invoke.filesProgress', 'Discovering tests...') });
 		const firstWorkspaceFolder = this._workspaceContextService.getWorkspace().folders.at(0)?.uri;
-		const files: IDiscoveredTestFile[] = (params.files ?? []).map(path => {
-			const uri = isAbsolute(path)
-				? firstWorkspaceFolder?.scheme === Schemas.vscodeRemote
-					? URI.from({ scheme: firstWorkspaceFolder.scheme, authority: firstWorkspaceFolder.authority, path: URI.file(path).path })
-					: URI.file(path)
-				: firstWorkspaceFolder ? URI.joinPath(firstWorkspaceFolder, path) : undefined;
-			return {
-				path, uri: uri ? this._uriIdentityService.asCanonicalUri(uri) : undefined,
-				existence: TestFileExistence.CheckError, tests: [], filtered: [], discovery: TestDiscoveryState.Unknown, errors: [], discoveryRoots: new Set(),
-			};
-		});
+		const files: IDiscoveredTestFile[] = (params.files ?? []).map(path => ({
+			path, uri: this._resolveFileUri(path, firstWorkspaceFolder),
+			existence: TestFileExistence.CheckError, tests: [], filtered: [], discovery: TestDiscoveryState.Unknown, errors: [], discoveryRoots: new Set(),
+		}));
 		const errors: string[] = [];
 		const rootExpansions = new Map<string, Promise<void>>();
 		const rootErrors = new Map<string, string>();
@@ -841,57 +877,73 @@ export function mergeLineRanges(ranges: [number, number][]): string {
 	return merged.map(([s, e]) => s === e ? `${s}` : `${s}-${e}`).join(', ');
 }
 
-/** Formats failure details from a test result into an XML-like string. */
-export async function getFailureDetails(result: ITestResult): Promise<string> {
-	let str = '';
-	let hadMessages = false;
-	for (const failure of result.tests) {
+/** Extracts structured failure entries from test result items. */
+export function extractTestFailureEntries(tests: Iterable<TestResultItem>): ITestResultFailureEntry[] {
+	const failures: ITestResultFailureEntry[] = [];
+	for (const failure of tests) {
 		if (!isFailedState(failure.ownComputedState)) {
 			continue;
 		}
 
 		const [, ...testPath] = TestId.split(failure.item.extId);
-		const testName = testPath.pop();
-		str += `<testFailure name=${JSON.stringify(testName)} path=${JSON.stringify(testPath.join(' > '))}>\n`;
+		const testName = testPath.pop() ?? failure.item.label;
+		const messages: ITestResultFailureMessageEntry[] = [];
 		for (const task of failure.tasks) {
 			for (const message of task.messages.filter(m => m.type === TestMessageType.Error)) {
-				hadMessages = true;
-
-				if (message.expected !== undefined && message.actual !== undefined) {
-					str += `<expectedOutput>\n${message.expected}\n</expectedOutput>\n`;
-					str += `<actualOutput>\n${message.actual}\n</actualOutput>\n`;
-				} else {
-					const messageText = typeof message.message === 'string' ? message.message : message.message.value;
-					str += `<message>\n${messageText}\n</message>\n`;
-				}
-
-				if (message.stackTrace && message.stackTrace.length > 0) {
-					for (const frame of message.stackTrace.slice(0, 10)) {
-						if (frame.uri && frame.position) {
-							str += `<stackFrame path="${frame.uri.fsPath}" line="${frame.position.lineNumber}" col="${frame.position.column}" />\n`;
-						} else if (frame.uri) {
-							str += `<stackFrame path="${frame.uri.fsPath}">${frame.label}</stackFrame>\n`;
-						} else {
-							str += `<stackFrame>${frame.label}</stackFrame>\n`;
-						}
-					}
-				}
-
-				if (message.location) {
-					str += `<location path="${message.location.uri.fsPath}" line="${message.location.range.startLineNumber}" col="${message.location.range.startColumn}" />\n`;
-				}
+				const stackTrace: ITestResultStackFrameEntry[] | undefined = message.stackTrace && message.stackTrace.length > 0
+					? message.stackTrace.slice(0, 10).map(frame => ({
+						label: frame.label,
+						...(frame.uri ? { uri: frame.uri } : {}),
+						...(frame.position ? { line: frame.position.lineNumber, column: frame.position.column } : {}),
+					}))
+					: undefined;
+				messages.push({
+					...(message.expected !== undefined && message.actual !== undefined
+						? { expected: message.expected, actual: message.actual }
+						: { message: typeof message.message === 'string' ? message.message : message.message.value }),
+					...(stackTrace ? { stackTrace } : {}),
+					...(message.location ? {
+						locationUri: message.location.uri,
+						locationLine: message.location.range.startLineNumber,
+						locationColumn: message.location.range.startColumn,
+					} : {}),
+				});
 			}
 		}
 
-		str += `</testFailure>\n`;
+		failures.push({
+			testName,
+			testPath: testPath.join(' > '),
+			...(failure.item.uri ? { uri: failure.item.uri } : {}),
+			...(failure.item.range ? { line: failure.item.range.startLineNumber, column: failure.item.range.startColumn } : {}),
+			messages,
+		});
 	}
+	return failures;
+}
 
-	if (!hadMessages) {
-		const output = result.tasks.map(t => t.output.getRange(0, t.output.length).toString().trim()).join('\n');
-		if (output) {
-			str += `<output>\n${output}\n</output>\n`;
+/** Formats failure details from test result items into an XML-like string. */
+export function formatTestFailureDetails(tests: Iterable<TestResultItem>, fallbackOutput?: string | (() => string), formatUri?: (uri: URI) => string): string {
+	const failures = extractTestFailureEntries(tests);
+	const hadMessages = failures.some(f => f.messages.length > 0);
+	let str = formatTestResultFailureEntries(failures, formatUri);
+
+	if (!hadMessages && fallbackOutput) {
+		const raw = typeof fallbackOutput === 'function' ? fallbackOutput() : fallbackOutput;
+		const trimmed = raw.trim();
+		if (trimmed) {
+			str += `<output>\n${trimmed}\n</output>\n`;
 		}
 	}
 
 	return str;
+}
+
+/** Formats failure details from a test result into an XML-like string. */
+export async function getFailureDetails(result: ITestResult): Promise<string> {
+	return formatTestFailureDetails(
+		result.tests,
+		() => result.tasks.map(t => t.output.getRange(0, t.output.length).toString().trim()).join('\n'),
+		uri => uri.fsPath,
+	);
 }
