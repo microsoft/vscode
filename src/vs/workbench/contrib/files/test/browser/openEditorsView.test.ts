@@ -70,8 +70,10 @@ suite('Files - OpenEditorsView', () => {
 
 	function createView(groups: TestEditorGroupView[], configurationService: TestConfigurationService, editorGroupsService = new TestEditorGroupsService(groups)) {
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, store);
-		instantiationService.stubInstance(CloseEditorAction, store.add(instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL)));
-		instantiationService.stubInstance(UnpinEditorAction, store.add(instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL)));
+		const closeEditorAction = store.add(instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL));
+		const unpinEditorAction = store.add(instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL));
+		instantiationService.stubInstance(CloseEditorAction, closeEditorAction);
+		instantiationService.stubInstance(UnpinEditorAction, unpinEditorAction);
 		instantiationService.stubInstance(SaveAllInGroupAction, store.add(instantiationService.createInstance(SaveAllInGroupAction, SaveAllInGroupAction.ID, SaveAllInGroupAction.LABEL)));
 		instantiationService.stubInstance(CloseGroupAction, store.add(instantiationService.createInstance(CloseGroupAction, CloseGroupAction.ID, CloseGroupAction.LABEL)));
 		instantiationService.stub(IEditorGroupsService, editorGroupsService);
@@ -99,7 +101,7 @@ suite('Files - OpenEditorsView', () => {
 		const view = store.add(instantiationService.createInstance(OpenEditorsView, { id: OpenEditorsView.ID, title: 'Open Editors' }));
 		view.render();
 		container.appendChild(view.element);
-		return { view, decorations };
+		return { view, decorations, closeEditorAction, unpinEditorAction };
 	}
 
 	for (const visibility of ['visible', 'visible with delayed refresh', 'visible with pending refresh', 'hidden', 'hidden with queued notification', 'hidden with pending refresh'] as const) {
@@ -251,6 +253,55 @@ suite('Files - OpenEditorsView', () => {
 
 			await clock.runAllAsync();
 			assert.deepStrictEqual(rows(), [{ name: 'second.txt', italic: true, decorated: true }]);
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('closed rows run no editor actions and recycled closed rows drop dirty and pinned styling', async () => {
+		const configurationService = new TestConfigurationService({
+			files: {},
+			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
+		});
+		const modelChanged = store.add(new Emitter<IGroupModelChangeEvent>());
+		const dirty = store.add(new TestDirtyEditorInput(URI.file('/dirty.txt'), 'testEditor'));
+		const file = store.add(new TestEditorInput(URI.file('/surviving.txt'), 'testEditor'));
+		const group = new class extends TestEditorGroupView {
+			override readonly onDidModelChange = modelChanged.event;
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+			override isSticky(editor: EditorInput): boolean {
+				return editor === dirty && this.editors.includes(editor);
+			}
+		}(1);
+		group.editors = [dirty, file];
+		group.count = 2;
+		group.activeEditor = file;
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			const { view, closeEditorAction, unpinEditorAction } = createView([group], configurationService);
+			view.setVisible(true);
+			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
+			list.layout(200, 400);
+			await clock.runAllAsync();
+			const firstRow = () => view.element.querySelector<HTMLElement>('.monaco-list-row')!;
+			const styling = () => ({ dirty: firstRow().classList.contains('dirty'), sticky: firstRow().classList.contains('sticky') });
+			assert.deepStrictEqual(styling(), { dirty: true, sticky: true });
+			const runs = [sinon.spy(closeEditorAction, 'run'), sinon.spy(unpinEditorAction, 'run')];
+
+			view.setStructuralRefreshDelay(250);
+			group.editors = [file];
+			group.count = 1;
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: dirty });
+			firstRow().querySelector<HTMLElement>('.action-label')!.click();
+			// A row recycled during the delay is rebuilt from the closed editor.
+			list.splice(0, 1, [list.element(0)]);
+			assert.deepStrictEqual(styling(), { dirty: false, sticky: false });
+			firstRow().querySelector<HTMLElement>('.action-label')!.click();
+			await clock.tickAsync(100);
+			assert.deepStrictEqual(runs.map(run => run.callCount), [0, 0]);
+			await clock.runAllAsync();
 		} finally {
 			clock.restore();
 		}
