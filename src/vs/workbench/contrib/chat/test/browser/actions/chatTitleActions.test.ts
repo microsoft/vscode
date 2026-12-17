@@ -16,11 +16,12 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { IDialogService, IConfirmation, IConfirmationResult } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ServiceIdentifier } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatWidgetService, IChatWidget, IChatAccessibilityService } from '../../../browser/chat.js';
 import { IChatEditingSession, IModifiedFileEntry } from '../../../common/editing/chatEditingService.js';
 import { type IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
-import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatResponseViewModel, IChatScheduledRequestViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../../common/constants.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { registerChatTitleActions } from '../../../browser/actions/chatTitleActions.js';
@@ -85,15 +86,18 @@ suite('RetryChatAction', () => {
 		};
 	}
 
-	function setupRetry(response?: IChatResponseViewModel, busy = false) {
+	function setupRetry(response?: IChatResponseViewModel, busy = false, editingSession?: IChatEditingSession) {
 		const domNode = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
 		store.add(toDisposable(() => domNode.remove()));
 		domNode.focus();
-		const widget = upcastPartial<IChatWidget>({ ...createMockWidget(ChatModeKind.Ask, undefined, response), domNode });
+		const widget = upcastPartial<IChatWidget>({ ...createMockWidget(editingSession ? ChatModeKind.Edit : ChatModeKind.Ask, editingSession, response), domNode });
 		const requests = [createMockRequest('first'), createMockRequest('last')];
 		const resent: string[] = [];
+		instantiationService.set(IHostService, upcastPartial<IHostService>({ hasFocus: true }));
 		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
-			override readonly lastFocusedWidget = widget;
+			override getAllWidgets() {
+				return [widget];
+			}
 			override getWidgetBySessionResource(resource: URI) {
 				return isEqual(resource, response?.sessionResource) ? widget : undefined;
 			}
@@ -113,8 +117,27 @@ suite('RetryChatAction', () => {
 		instantiationService.set(IDialogService, upcastPartial<IDialogService>({}));
 		instantiationService.set(IChatAccessibilityService, upcastPartial<IChatAccessibilityService>({ acceptRequest: () => { } }));
 		const command = CommandsRegistry.getCommand('workbench.action.chat.retry')!;
-		return { domNode, resent, retry: (...args: unknown[]) => command.handler(instantiationService, ...args) };
+		return { domNode, widget, requests, resent, retry: (...args: unknown[]) => command.handler(instantiationService, ...args) };
 	}
+
+	const session = URI.parse('test://session');
+
+	test('ignores trailing scheduled rows and fully rolled-back requests', async () => {
+		const response = createMockResponseVM(session, 'first');
+		const { retry, resent, requests, widget } = setupRetry(response);
+		requests[1] = { ...requests[1], shouldBeRemovedOnSend: { requestId: 'last' } };
+		widget.viewModel!.getItems = () => [response, upcastPartial<IChatScheduledRequestViewModel>({})];
+		await retry();
+		assert.deepStrictEqual(resent, ['first']);
+	});
+
+	test('does not resend when a newer request arrives during snapshot restore', async () => {
+		const editingSession = createMockEditingSession([]);
+		const { retry, resent, requests } = setupRetry(createMockResponseVM(session, 'last'), false, editingSession);
+		editingSession.restoreSnapshot = async () => { requests.push(createMockRequest('new')); };
+		await retry();
+		assert.deepStrictEqual([requests.at(-1)?.id, resent], ['new', []]);
+	});
 
 	test('without arguments retries the last complete response in the focused chat', async () => {
 		const { retry, resent } = setupRetry(createMockResponseVM(URI.parse('test://session'), 'last'));
@@ -132,12 +155,14 @@ suite('RetryChatAction', () => {
 	test('does not fall back to another session or a previously focused chat', async () => {
 		const { retry, resent, domNode } = setupRetry(createMockResponseVM(URI.parse('test://session'), 'last'));
 		await retry({ sessionResource: URI.parse('test://other') });
+		instantiationService.set(IHostService, upcastPartial<IHostService>({ hasFocus: false }));
+		await retry();
+		instantiationService.set(IHostService, upcastPartial<IHostService>({ hasFocus: true }));
 		domNode.blur();
 		await retry();
 		assert.deepStrictEqual(resent, []);
 	});
 
-	const session = URI.parse('test://session');
 	for (const [state, response, busy] of [
 		['empty', undefined, false],
 		['streaming', createMockResponseVM(session, 'last', false), false],
@@ -227,10 +252,10 @@ suite('RetryChatAction', () => {
 		const mockRequest = createMockRequest(requestId);
 		const mockResponse = createMockResponseVM(sessionResource, requestId);
 
-		// Create an entry that was modified by this request to trigger confirmation
+		const laterRequest = createMockRequest('later');
 		const modifiedEntry: IModifiedFileEntry = {
 			modifiedURI: URI.parse('test://file.ts'),
-			lastModifyingRequestId: requestId,
+			lastModifyingRequestId: laterRequest.id,
 		} as IModifiedFileEntry;
 
 		const editingSession = createMockEditingSession([modifiedEntry]);
@@ -239,7 +264,7 @@ suite('RetryChatAction', () => {
 		// Mock chat model
 		const mockChatModel: Partial<IChatModel> = {
 			requestInProgress: observableValue('requestInProgress', false),
-			getRequests: () => [mockRequest as IChatRequestModel],
+			getRequests: () => [mockRequest, laterRequest],
 		};
 
 		// Create MockChatWidgetService with widget lookup override

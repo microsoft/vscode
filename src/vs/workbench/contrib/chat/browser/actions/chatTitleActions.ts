@@ -16,6 +16,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { ResourceNotebookCellEdit } from '../../../bulkEdit/browser/bulkCellEdits.js';
 import { MENU_INLINE_CHAT_WIDGET_SECONDARY } from '../../../inlineChat/common/inlineChat.js';
 import { INotebookEditor } from '../../../notebook/browser/notebookBrowser.js';
@@ -203,12 +204,14 @@ export function registerChatTitleActions(): DisposableStore {
 			const dialogService = accessor.get(IDialogService);
 
 			let item = args[0];
-			const focusedWidget = args.length === 0 ? chatWidgetService.lastFocusedWidget : undefined;
+			const focusedWidget = args.length === 0 && accessor.get(IHostService).hasFocus
+				? chatWidgetService.getAllWidgets().find(widget => isAncestorOfActiveElement(widget.domNode))
+				: undefined;
 			if (focusedWidget) {
-				if (focusedWidget.isLockedToCodingAgent || focusedWidget.isReadOnly || !isAncestorOfActiveElement(focusedWidget.domNode)) {
+				if (focusedWidget.isLockedToCodingAgent || focusedWidget.isReadOnly) {
 					return;
 				}
-				item = focusedWidget.viewModel?.getItems().at(-1);
+				item = focusedWidget.viewModel?.getItems().findLast(isResponseVM);
 			} else if (!isResponseVM(item) && isChatEditingActionContext(item)) {
 				item = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
 			}
@@ -224,7 +227,7 @@ export function registerChatTitleActions(): DisposableStore {
 			if (!chatModel || chatModel.requestInProgress.get()) {
 				return;
 			}
-			const chatRequests = chatModel.getRequests();
+			const chatRequests = chatModel.getRequests().filter(request => !request.shouldBeRemovedOnSend || request.shouldBeRemovedOnSend.afterUndoStop);
 			const itemIndex = chatRequests.findIndex(request => request.id === item.requestId);
 			if (itemIndex < 0 || (focusedWidget && itemIndex !== chatRequests.length - 1)) {
 				return;
@@ -236,15 +239,17 @@ export function registerChatTitleActions(): DisposableStore {
 					return;
 				}
 
-				// Prompt if the last request modified the working set and the user hasn't already disabled the dialog
-				const entriesModifiedInLastRequest = currentEditingSession.entries.get().filter((entry) => entry.lastModifyingRequestId === item.requestId);
-				const shouldPrompt = entriesModifiedInLastRequest.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRetry') === true;
+				const lastRequest = chatModel.getRequests().at(-1);
+				const canRetry = () => !chatModel.requestInProgress.get() && chatModel.getRequests().at(-1) === lastRequest && isEqual(widget.viewModel?.sessionResource, item.sessionResource);
+				const affectedRequests = new Set(chatRequests.slice(itemIndex).map(request => request.id));
+				const affectedEntries = currentEditingSession.entries.get().filter(entry => affectedRequests.has(entry.lastModifyingRequestId));
+				const shouldPrompt = affectedEntries.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRetry') === true;
 				const confirmation = shouldPrompt
 					? await dialogService.confirm({
-						title: localize('chat.retryLast.confirmation.title2', "Do you want to retry your last request?"),
-						message: entriesModifiedInLastRequest.length === 1
-							? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(entriesModifiedInLastRequest[0].modifiedURI))
-							: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", entriesModifiedInLastRequest.length),
+						title: localize('chat.retry.confirmation.title', "Do you want to retry this request?"),
+						message: affectedEntries.length === 1
+							? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(affectedEntries[0].modifiedURI))
+							: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", affectedEntries.length),
 						primaryButton: localize('chat.retry.confirmation.primaryButton', "Yes"),
 						checkbox: { label: localize('chat.retry.confirmation.checkbox', "Don't ask again"), checked: false },
 						type: 'info'
@@ -259,10 +264,12 @@ export function registerChatTitleActions(): DisposableStore {
 					await configurationService.updateValue('chat.editing.confirmEditRequestRetry', false);
 				}
 
-				// Reset the snapshot to the first stop (undefined undo index)
-				const snapshotRequest = chatRequests[itemIndex];
-				if (snapshotRequest) {
-					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
+				if (!canRetry()) {
+					return;
+				}
+				await currentEditingSession.restoreSnapshot(item.requestId, undefined);
+				if (!canRetry()) {
+					return;
 				}
 			}
 			const request = chatModel.getRequests().find(candidate => candidate.id === item.requestId);
