@@ -16415,6 +16415,57 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('accepts canonical Assisted eligibility without a legacy prompt recommendation', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'read', path: '/workspace/file.ts', toolCallId: 'canonical-assisted', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual({ result, signals }, {
+				result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+				signals: [],
+			});
+		});
+
+		for (const scenario of ['internal-read', 'mcp-recommendation', 'assisted-recommendation', 'manual-mode'] as const) {
+			test(`canonical approval restrictions cannot be overridden by ${scenario}`, async () => {
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: scenario === 'manual-mode' ? 'default' : 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const toolCallId = `canonical-human-${scenario}`;
+				const request: TestPermissionRequest = scenario === 'mcp-recommendation'
+					? { kind: 'mcp', toolCallId, serverName: 'computer-use', toolName: 'list_apps', toolTitle: 'List apps', readOnly: true, permissionRecommendation: 'approve' }
+					: { kind: 'read', path: join('/mock-tmp', 'copilot-tool-output-1730000000000-abc123.txt'), intention: 'Read tool output', toolCallId };
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: scenario === 'manual-mode',
+					...(scenario === 'internal-read' ? {} : { requiresHumanApproval: scenario !== 'manual-mode' }),
+					...(scenario === 'assisted-recommendation' ? {
+						promptRequest: { kind: 'read', path: '/workspace/file.ts', intention: 'Read a file', toolCallId, assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' } },
+					} : {}),
+				});
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === toolCallId);
+				assert.deepStrictEqual({
+					approvalRequirement: signal.kind === 'pending_confirmation' ? signal.approvalRequirement : undefined,
+					responded: session.respondToPermissionRequest(toolCallId, false),
+					result: await pending,
+				}, {
+					approvalRequirement: AgentApprovalRequirement.Managed,
+					responded: true,
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+				});
+			});
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
