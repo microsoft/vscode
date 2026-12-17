@@ -406,7 +406,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 		}
 		content.push(localize('sessionsChat.toggleSidePanel', "Toggle the side panel (the editor area together with the auxiliary bar) open or closed{0}.", '<keybinding:workbench.action.agentToggleSidePanel>'));
 		if (!isPhoneLayout(accessor.get(IWorkbenchLayoutService)) && configurationService.getValue(SESSIONS_LAYOUT_EDGE_TABS_SETTING) === true) {
-			content.push(localize('sessionsChat.swapChatAndSidePanelWidths', "While the side panel shows editor content, swap the widths of the chat and the side panel{0}.", '<keybinding:workbench.action.agentSessions.swapChatAndSidePanelWidths>'));
+			content.push(localize('sessionsChat.swapChatAndSidePanelWidths', "Move the side panel between its narrow and wide widths{0}.", '<keybinding:workbench.action.agentSessions.swapChatAndSidePanelWidths>'));
 		}
 
 		return new AccessibleContentProvider(
