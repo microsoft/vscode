@@ -27,6 +27,7 @@ import { ExtensionIdentifier } from '../../../../../../platform/extensions/commo
 import { FileSystemProviderCapabilities, IFileDeleteOptions } from '../../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -96,6 +97,8 @@ suite('ModelRoutersWidget', () => {
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider(Schemas.file, store.add(provider)));
 		const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, store);
+		// A file's label differs by platform; its path does not.
+		instantiationService.stub(ILabelService, 'getUriLabel', (resource: URI) => resource.path);
 		const onDidListModels = store.add(new Emitter<string>());
 		const laterModels = new Map<string, ILanguageModelChatMetadata>();
 		const unlisted = new Set<string>();
@@ -344,7 +347,7 @@ suite('ModelRoutersWidget', () => {
 					// A route without a name is named after its model.
 					['Haiku', 'Quick questions.'],
 				],
-				facts: ['Route switching', 'Off', 'A chat keeps the route and model picked for its first message.', 'File', '~/home/.agents/model-routers/daily-driver.model-router.yaml'],
+				facts: ['Route switching', 'Off', 'A chat keeps the route and model picked for its first message.', 'File', '/home/.agents/model-routers/daily-driver.model-router.yaml'],
 			},
 			broken: {
 				title: 'broken',
@@ -352,7 +355,7 @@ suite('ModelRoutersWidget', () => {
 				warning: ['broken.model-router.yaml has errors: Add `version: 1`.'],
 				description: ['Broken on purpose.'],
 				routes: [],
-				facts: ['File', '~/home/.agents/model-routers/broken.model-router.yaml'],
+				facts: ['File', '/home/.agents/model-routers/broken.model-router.yaml'],
 			},
 			team: {
 				title: 'Team',
