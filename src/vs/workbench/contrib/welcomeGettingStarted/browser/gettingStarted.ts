@@ -64,7 +64,7 @@ import './gettingStartedColors.js';
 import { GettingStartedDetailsRenderer } from './gettingStartedDetailsRenderer.js';
 import { gettingStartedCheckedCodicon, gettingStartedUncheckedCodicon } from './gettingStartedIcons.js';
 import { renderUnwrappedCard } from '../../unwrapped/browser/unwrappedCard.js';
-import { affectsUnwrappedEnabled } from '../../unwrapped/common/unwrappedConfiguration.js';
+import { affectsUnwrappedEnabled, unwrappedImmersiveSetting } from '../../unwrapped/common/unwrappedConfiguration.js';
 import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 import { IResolvedWalkthrough, IResolvedWalkthroughStep, IWalkthroughsService, hiddenEntriesConfigurationKey, parseDescription } from './gettingStartedService.js';
 import { RestoreWalkthroughsConfigurationValue, restoreWalkthroughsConfigurationKey } from './startupPage.js';
@@ -960,7 +960,7 @@ export class GettingStartedPage extends EditorPane {
 		const gettingStartedList = this.buildGettingStartedWalkthroughsList();
 		const leftColumn = $('.categories-column.categories-column-left', {}, startList.getDomElement());
 		const rightColumn = $('.categories-column.categories-column-right');
-		this.categoriesSlideDisposables.add(renderUnwrappedCard(rightColumn, this.commandService, this.configurationService, () => this.container.focus()));
+		this.categoriesSlideDisposables.add(renderUnwrappedCard(rightColumn, this.commandService, this.configurationService, this.instantiationService, () => this.container.focus()));
 
 		const footerChildren: HTMLElement[] = [];
 		const agentsWindowGraphic = this.categoriesSlideDisposables.add(this.instantiationService.createInstance(AgentsWindowGraphic));
@@ -1037,7 +1037,7 @@ export class GettingStartedPage extends EditorPane {
 		reset(this.categoriesSlide, categoriesContainer);
 		this.categoriesPageScrollbar?.scanDomNode();
 		this.categoriesSlideDisposables.add(this.configurationService.onDidChangeConfiguration(event => {
-			if (affectsUnwrappedEnabled(event)) {
+			if (affectsUnwrappedEnabled(event) || event.affectsConfiguration(unwrappedImmersiveSetting)) {
 				this.categoriesPageScrollbar?.scanDomNode();
 				layoutAgentsWindowGraphic();
 			}

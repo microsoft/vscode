@@ -1,0 +1,805 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Reflections on one card, square, with its page buttons beside it. The card holds the brand, the controls and the note from the team. */
+.unwrapped-immersive {
+	position: relative;
+	overflow: hidden;
+	background: color-mix(in srgb, var(--vscode-editor-background) 62%, black);
+	color: var(--vscode-foreground);
+	user-select: none;
+	-webkit-user-select: none;
+	outline: none;
+	cursor: default;
+}
+
+.vs .unwrapped-immersive {
+	background: color-mix(in srgb, var(--vscode-editor-background) 91%, black);
+}
+
+.hc-black .unwrapped-immersive,
+.hc-light .unwrapped-immersive {
+	background: var(--vscode-editor-background);
+}
+
+.unwrapped-immersive .unwrapped-pond-stage {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size160);
+	height: 100%;
+}
+
+.unwrapped-immersive .unwrapped-pond-frame {
+	position: relative;
+	flex: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-card {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	overflow: hidden;
+	isolation: isolate;
+	box-shadow: var(--vscode-shadow-lg);
+	touch-action: none;
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+}
+
+/* The edge of the card, drawn over everything so the picture and the words share one coordinate space. */
+.unwrapped-immersive .unwrapped-pond-card::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	pointer-events: none;
+}
+
+.hc-black .unwrapped-immersive .unwrapped-pond-card::after,
+.hc-light .unwrapped-immersive .unwrapped-pond-card::after {
+	border-color: var(--vscode-contrastBorder);
+}
+
+.hc-black .unwrapped-immersive .unwrapped-pond-card,
+.hc-light .unwrapped-immersive .unwrapped-pond-card {
+	box-shadow: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-art {
+	position: absolute;
+	inset: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-canvas {
+	display: block;
+}
+
+.unwrapped-immersive.playing .unwrapped-pond-card {
+	cursor: grabbing;
+}
+
+/* The brand and the controls, quiet along the top of the card. */
+.unwrapped-immersive .unwrapped-pond-hud {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 2;
+	padding: 10px 12px 0 22px;
+}
+
+.unwrapped-immersive .unwrapped-pond-segments {
+	display: flex;
+	gap: 3px;
+	height: 2px;
+	margin: 0 10px 6px 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-segments > span {
+	flex: 1;
+	background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+}
+
+.unwrapped-immersive .unwrapped-pond-segments > span.done {
+	background: color-mix(in srgb, var(--vscode-foreground) 70%, transparent);
+}
+
+.unwrapped-immersive .unwrapped-pond-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 28px;
+}
+
+.unwrapped-immersive .unwrapped-pond-brand {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	white-space: nowrap;
+	font-size: 12px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-pond-brand img {
+	width: 16px;
+	height: 16px;
+}
+
+/* The page's words, top left over the sky. */
+.unwrapped-immersive .unwrapped-pond-pages,
+.unwrapped-immersive .unwrapped-pond-page {
+	position: absolute;
+	inset: 0;
+}
+
+/* By default the words read from the top left, and anything extra follows them. */
+.unwrapped-immersive .unwrapped-pond-words {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	top: 60px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.unwrapped-immersive .unwrapped-pond-text,
+.unwrapped-immersive .unwrapped-pond-extra {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+}
+
+.unwrapped-immersive .unwrapped-pond-extra:empty {
+	display: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-eyebrow {
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-title {
+	margin: 0;
+	font-size: 19px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.2;
+	outline: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-title.display {
+	margin-bottom: 4px;
+	font-size: 30px;
+	line-height: 1.08;
+	letter-spacing: -0.01em;
+}
+
+/* Focus moves to each page's title so screen readers announce it. The ring goes around the card instead. */
+.monaco-workbench .unwrapped-immersive[tabindex]:focus,
+.monaco-workbench .unwrapped-immersive .unwrapped-pond-title:focus {
+	outline: none;
+}
+
+.monaco-workbench .unwrapped-immersive:has(.unwrapped-pond-title:focus-visible) .unwrapped-pond-card::after,
+.monaco-workbench .unwrapped-immersive:focus-visible .unwrapped-pond-card::after {
+	border-color: var(--vscode-focusBorder);
+}
+
+.unwrapped-immersive .unwrapped-pond-value {
+	margin: 2px 0 0;
+	font-size: 56px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-immersive .unwrapped-pond-caption {
+	margin: 0;
+	max-width: 32ch;
+	font-size: 13px;
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-hint,
+.unwrapped-immersive .unwrapped-pond-note {
+	margin: 4px 0 0;
+	max-width: 36ch;
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* What the colors in the picture mean. */
+.unwrapped-immersive .unwrapped-pond-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	margin: 6px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+}
+
+.unwrapped-immersive .unwrapped-pond-legend li,
+.unwrapped-immersive .unwrapped-pond-steps li {
+	display: flex;
+	align-items: baseline;
+	gap: 7px;
+}
+
+.unwrapped-immersive .unwrapped-pond-swatch {
+	flex: none;
+	width: 7px;
+	height: 7px;
+}
+
+.unwrapped-immersive .unwrapped-pond-stats {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px 18px;
+	width: 100%;
+	margin: 12px 0 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-stats.row {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.unwrapped-immersive .unwrapped-pond-stats dt {
+	font-size: 18px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.2;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-immersive .unwrapped-pond-stats dd {
+	margin: 0;
+	font-size: 11px;
+	line-height: 1.3;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-steps {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin: 12px 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-steps .unwrapped-pond-swatch {
+	transform: translateY(-1px);
+}
+
+.unwrapped-immersive .unwrapped-pond-link {
+	font-size: 13px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	color: var(--vscode-textLink-foreground);
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-pond-link:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.unwrapped-immersive .unwrapped-pond-link:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.unwrapped-immersive .unwrapped-pond-steps p {
+	margin: 2px 0 0;
+	font-size: 12px;
+	line-height: 1.35;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-action {
+	margin-top: 10px;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-pond-action:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.unwrapped-immersive .unwrapped-pond-action:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* Where the page is set, quietly beside the brand. */
+.unwrapped-immersive .unwrapped-pond-place {
+	font-weight: var(--vscode-fontWeight-regular);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-place:not(:empty)::before {
+	content: '\00b7';
+	margin-right: 7px;
+}
+
+/* The cover's hint steps aside while a round plays. */
+.unwrapped-immersive.in-round .unwrapped-pond-hint {
+	visibility: hidden;
+}
+
+/* The hint sits by the stone at the water's edge. */
+.unwrapped-immersive .unwrapped-pond-page > .unwrapped-pond-hint {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: 16px;
+	margin: 0;
+	max-width: none;
+	text-align: center;
+}
+
+/* Notes from the team, on a page of their own. */
+.unwrapped-immersive .unwrapped-pond-notes {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin: 10px 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-notes li {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+}
+
+.unwrapped-immersive .unwrapped-pond-notes figure {
+	margin: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-notes blockquote {
+	margin: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-notes blockquote p {
+	margin: 0 0 3px;
+	font-size: 12px;
+	line-height: 1.4;
+}
+
+.unwrapped-immersive .unwrapped-pond-notes figcaption {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 6px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-notes figcaption strong {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	color: var(--vscode-foreground);
+}
+
+/* Waterline: the words stand on the water and the lake reflects them. Anything extra floats at the bottom. */
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-words {
+	position: static;
+}
+
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-text {
+	position: absolute;
+	left: 22px;
+	width: 200px;
+	bottom: calc(var(--pond-horizon-bottom) + 1px);
+}
+
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-extra {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: 20px;
+}
+
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-caption {
+	order: 5;
+}
+
+.unwrapped-immersive[data-layout="waterline"] :is(.unwrapped-pond-value, .unwrapped-pond-title.display) {
+	order: 10;
+	margin-bottom: 0;
+}
+
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-title.display {
+	max-width: 6.6em;
+}
+
+.unwrapped-immersive[data-layout="waterline"] .unwrapped-pond-value {
+	white-space: nowrap;
+}
+
+/* Postcard: the picture fills the page and the words are its caption, on the water. */
+.unwrapped-immersive[data-layout="postcard"] .unwrapped-pond-words {
+	top: auto;
+	bottom: 20px;
+	gap: 2px;
+}
+
+.unwrapped-immersive[data-layout="postcard"] .unwrapped-pond-value {
+	font-size: 48px;
+}
+
+.unwrapped-immersive[data-layout="postcard"] .unwrapped-pond-page > .unwrapped-pond-hint {
+	bottom: auto;
+	top: calc(var(--pond-horizon) + 16px);
+}
+
+/* Composed: each page puts its words where its picture leaves room, or inside it. */
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-words {
+	position: static;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="year"] .unwrapped-pond-text {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: calc(var(--pond-horizon-bottom) + 1px);
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"]) .unwrapped-pond-value {
+	order: 10;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-extra {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: 20px;
+}
+
+/* The busiest hour stands at the center of the day, and the busiest year's pull requests where the streams meet. */
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="rhythm"], [data-page="github"]) .unwrapped-pond-value {
+	--pond-inset: 1;
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: calc(var(--pond-horizon) - 60px - 58px);
+	margin: 0;
+	text-align: center;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="longest"] .unwrapped-pond-text {
+	position: absolute;
+	left: 22px;
+	width: 176px;
+	bottom: calc(var(--pond-horizon-bottom) + 1px);
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="longest"] .unwrapped-pond-value {
+	font-size: 42px;
+}
+
+/* The koi circle the names of the languages they are drawn in. */
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend {
+	--pond-inset: 1;
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: calc(var(--pond-horizon) * 0.6 + 264px - 60px - 30px);
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	margin: 0;
+	font-size: 14px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend li:not(:first-child) {
+	font-size: 12px;
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend li {
+	align-items: center;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="verdict"]) .unwrapped-pond-text {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: calc(var(--pond-horizon-bottom) + 1px);
+	align-items: center;
+	text-align: center;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="verdict"] .unwrapped-pond-caption {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: calc(100% + 44px);
+	max-width: none;
+	text-align: center;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="verdict"] .unwrapped-pond-eyebrow {
+	order: -1;
+}
+
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="finale"] .unwrapped-pond-text {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	top: 60px;
+}
+
+/* The note from the team sits on the water at the bottom of the card. */
+.unwrapped-immersive .unwrapped-pond-quote {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	bottom: 18px;
+	z-index: 1;
+	margin: 0;
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+}
+
+.unwrapped-immersive .unwrapped-pond-avatar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	overflow: hidden;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+	font-size: 10px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-pond-avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.unwrapped-immersive .unwrapped-pond-quote-body {
+	min-width: 0;
+	font-size: 12px;
+	line-height: 1.4;
+}
+
+.unwrapped-immersive .unwrapped-pond-quote blockquote {
+	margin: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-quote blockquote p {
+	margin: 0 0 3px;
+}
+
+.unwrapped-immersive .unwrapped-pond-quote figcaption {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 6px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-quote figcaption strong {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	color: var(--vscode-foreground);
+}
+
+/* What the pointer is over, such as one month of the year. */
+.unwrapped-immersive .unwrapped-pond-readout {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 3;
+	padding: 2px 6px;
+	white-space: nowrap;
+	font-size: 11px;
+	color: var(--vscode-editorHoverWidget-foreground);
+	background: var(--vscode-editorHoverWidget-background);
+	border: 1px solid var(--vscode-editorHoverWidget-border);
+	border-radius: var(--vscode-cornerRadius-small);
+	pointer-events: none;
+	visibility: hidden;
+}
+
+.unwrapped-immersive .unwrapped-pond-readout.visible {
+	visibility: visible;
+}
+
+/* How a round went, rising off the water where it ended. A halo in the card's color keeps it readable over the game. */
+.unwrapped-immersive .unwrapped-pond-toast {
+	position: absolute;
+	z-index: 3;
+	max-width: calc(100% - 44px);
+	font-size: 13px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.35;
+	text-align: center;
+	text-wrap: balance;
+	text-shadow: 0 0 3px var(--pond-bg), 0 0 6px var(--pond-bg);
+	pointer-events: none;
+	opacity: 0;
+}
+
+/* Which game the page has, and how to play it while you do, quietly on the water. */
+.unwrapped-immersive .unwrapped-pond-game-line {
+	position: absolute;
+	left: 22px;
+	right: 22px;
+	z-index: 2;
+	font-size: 12px;
+	line-height: 1.35;
+	text-align: center;
+	text-wrap: balance;
+	color: var(--vscode-descriptionForeground);
+	text-shadow: 0 0 3px var(--pond-bg), 0 0 6px var(--pond-bg);
+	pointer-events: none;
+	opacity: 0;
+}
+
+.unwrapped-immersive .unwrapped-pond-game-line.visible {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-pond-game-line {
+	transition: opacity 300ms ease-out;
+}
+
+.unwrapped-immersive .unwrapped-pond-toast.shown {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-pond-toast {
+	transition: opacity 200ms ease-out;
+}
+
+.monaco-enable-motion .unwrapped-immersive .unwrapped-pond-toast.shown {
+	animation: unwrapped-pond-toast 1800ms ease-out forwards;
+}
+
+@keyframes unwrapped-pond-toast {
+	0% { opacity: 0; transform: translateY(8px); }
+	12% { opacity: 1; transform: translateY(0); }
+	70% { opacity: 1; transform: translateY(-6px); }
+	100% { opacity: 0; transform: translateY(-14px); }
+}
+
+/* Previous and next, real buttons beside the card. */
+.unwrapped-immersive .unwrapped-pond-nav {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 48px;
+	padding: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	color: var(--vscode-foreground);
+	opacity: 0.7;
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-pond-nav:not(:disabled):hover,
+.unwrapped-immersive .unwrapped-pond-nav:focus-visible {
+	opacity: 1;
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-immersive .unwrapped-pond-nav:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.unwrapped-immersive .unwrapped-pond-nav:disabled {
+	visibility: hidden;
+}
+
+.unwrapped-immersive .unwrapped-pond-nav[hidden] {
+	display: flex;
+	visibility: hidden;
+}
+
+/* How the recap is calculated, on a sheet over the card. */
+.unwrapped-immersive .unwrapped-pond-about {
+	position: absolute;
+	top: 48px;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 4;
+	overflow-y: auto;
+	padding: 14px 22px 22px;
+	box-sizing: border-box;
+	background: inherit;
+	border-top: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	font-size: 12px;
+	line-height: 1.5;
+	user-select: text;
+	-webkit-user-select: text;
+	outline: none;
+}
+
+.unwrapped-immersive .unwrapped-pond-card:has(.unwrapped-pond-about:not([hidden])) .unwrapped-pond-about {
+	background: var(--vscode-editor-background);
+}
+
+.unwrapped-immersive .unwrapped-pond-about h2 {
+	margin: 0 32px 10px 0;
+	font-size: 14px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-pond-about h3 {
+	margin: 14px 0 6px;
+	font-size: 12px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-pond-about ul {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size200);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-about dt {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-immersive .unwrapped-pond-about dd {
+	margin: 0 0 10px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-immersive .unwrapped-pond-about-close {
+	position: absolute;
+	top: 10px;
+	right: 12px;
+	display: flex;
+	padding: var(--vscode-spacing-size40);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.unwrapped-immersive .unwrapped-pond-about-close:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-immersive .unwrapped-pond-about-close:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.unwrapped-immersive .unwrapped-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}

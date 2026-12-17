@@ -11,8 +11,11 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
 import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/browser/widget/chatPetWidgetService.js';
@@ -24,6 +27,7 @@ import { UnwrappedView } from '../../browser/unwrappedView.js';
 import { renderUnwrappedStoryImage } from '../../browser/unwrappedStoryImage.js';
 import { unwrappedFinaleStats } from '../../browser/unwrappedStory.js';
 import { aggregateUnwrapped } from '../../common/unwrapped.js';
+import { UnwrappedLayout, unwrappedImmersiveSetting, unwrappedLayoutSetting } from '../../common/unwrappedConfiguration.js';
 import { createUnwrappedFixtureHistory, unwrappedFixtureAsOf, unwrappedFixtureYear } from './unwrappedFixtureData.js';
 
 interface IRenderOptions {
@@ -36,6 +40,12 @@ interface IRenderOptions {
 	readonly height?: number;
 	/** Plays with motion, following the explorer's animation toggle. Page fixtures stay on their reduced-motion stills. */
 	readonly motion?: boolean;
+	/** Turns on the immersive experiment. */
+	readonly immersive?: boolean;
+	/** The immersive layout to show. */
+	readonly layout?: UnwrappedLayout;
+	/** Opens {@link page} live, with its game playable, instead of as a still. Use with {@link motion}. */
+	readonly live?: boolean;
 }
 
 const emptyHistory = (): IUnwrappedHistory => ({
@@ -61,6 +71,9 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 					override isMotionReduced() { return container.classList.contains('disable-animations') || container.classList.contains('monaco-reduce-motion'); }
 				});
 			}
+			if (options.immersive) {
+				reg.defineInstance(IConfigurationService, new TestConfigurationService({ [unwrappedImmersiveSetting]: true, [unwrappedLayoutSetting]: options.layout ?? 'composed' }));
+			}
 			reg.defineInstance(IUnwrappedHistoryService, {
 				_serviceBrand: undefined,
 				read: () => options.loading ? new Promise<IUnwrappedHistory>(() => { }) : Promise.resolve(history),
@@ -74,6 +87,9 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 				_serviceBrand: undefined,
 				register: () => ({ active: constObservable(false), dispose: () => { } }),
 				getFocusedJumpGame: () => undefined,
+			});
+			reg.defineInstance(IContextMenuService, new class extends mock<IContextMenuService>() {
+				override showContextMenu() { }
 			});
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() { });
 			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
@@ -89,14 +105,14 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 	view.render(container);
 	view.layout(width, height);
 	if (options.loading) {
-		await waitForFixtureDomCondition(container, () => container.querySelector('.unwrapped-card')?.getAttribute('data-page') === 'loading', disposableStore);
+		await waitForFixtureDomCondition(container, () => container.querySelector('.unwrapped-card, .unwrapped-immersive')?.getAttribute('data-page') === 'loading', disposableStore);
 		return;
 	}
 	await waitForFixtureDomCondition(container, () => {
-		const page = container.querySelector('.unwrapped-card')?.getAttribute('data-page');
+		const page = container.querySelector('.unwrapped-card, .unwrapped-immersive')?.getAttribute('data-page');
 		return !!page && page !== 'loading';
 	}, disposableStore);
-	if (options.page && !view.showPage(options.page)) {
+	if (options.page && !view.showPage(options.page, !options.live)) {
 		throw new Error(`Expected story page ${options.page} is missing`);
 	}
 }
@@ -133,6 +149,9 @@ async function renderShareImage(context: ComponentFixtureContext): Promise<void>
 
 const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
 const page = (id: string, extra: Partial<IRenderOptions> = {}) => defineComponentFixture({ render: context => renderUnwrapped(context, { page: id, ...extra }) });
+const reflections = (id: string, extra: Partial<IRenderOptions> = {}) => page(id, { immersive: true, ...extra });
+/** A page with its game playable: press Space or the water to play, or Right Arrow to watch the computer play. */
+const game = (id: string) => defineComponentFixture({ labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { page: id, immersive: true, motion: true, live: true }) });
 
 export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Story: defineComponentFixture({ ...highContrast, labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true }) }),
@@ -158,4 +177,92 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),
 	Small: page('year', { width: 420, height: 560 }),
 	ShareImage: defineComponentFixture({ render: renderShareImage }),
+	Reflections: defineComponentFixture({ labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true, immersive: true }) }),
+	ComposedCover: reflections('opening', { layout: 'composed' }),
+	ComposedYear: reflections('year', { layout: 'composed' }),
+	ComposedTokens: reflections('tokens', { layout: 'composed' }),
+	ComposedRhythm: reflections('rhythm', { layout: 'composed' }),
+	ComposedLongest: reflections('longest', { layout: 'composed' }),
+	ComposedModels: reflections('models', { layout: 'composed' }),
+	ComposedLanguages: reflections('languages', { layout: 'composed' }),
+	ComposedCommits: reflections('commits', { layout: 'composed' }),
+	ComposedGitHub: reflections('github', { layout: 'composed' }),
+	ComposedVerdict: reflections('verdict', { layout: 'composed' }),
+	ComposedNext: reflections('next', { layout: 'composed' }),
+	ComposedTeam: reflections('team', { layout: 'composed' }),
+	ComposedFinale: reflections('finale', { layout: 'composed' }),
+	WaterlineCover: reflections('opening', { layout: 'waterline' }),
+	WaterlineYear: reflections('year', { layout: 'waterline' }),
+	WaterlineTokens: reflections('tokens', { layout: 'waterline' }),
+	WaterlineRhythm: reflections('rhythm', { layout: 'waterline' }),
+	WaterlineLongest: reflections('longest', { layout: 'waterline' }),
+	WaterlineModels: reflections('models', { layout: 'waterline' }),
+	WaterlineLanguages: reflections('languages', { layout: 'waterline' }),
+	WaterlineCommits: reflections('commits', { layout: 'waterline' }),
+	WaterlineGitHub: reflections('github', { layout: 'waterline' }),
+	WaterlineVerdict: reflections('verdict', { layout: 'waterline' }),
+	WaterlineNext: reflections('next', { layout: 'waterline' }),
+	WaterlineTeam: reflections('team', { layout: 'waterline' }),
+	WaterlineFinale: reflections('finale', { layout: 'waterline' }),
+	PostcardCover: reflections('opening', { layout: 'postcard' }),
+	PostcardYear: reflections('year', { layout: 'postcard' }),
+	PostcardTokens: reflections('tokens', { layout: 'postcard' }),
+	PostcardRhythm: reflections('rhythm', { layout: 'postcard' }),
+	PostcardLongest: reflections('longest', { layout: 'postcard' }),
+	PostcardModels: reflections('models', { layout: 'postcard' }),
+	PostcardLanguages: reflections('languages', { layout: 'postcard' }),
+	PostcardCommits: reflections('commits', { layout: 'postcard' }),
+	PostcardGitHub: reflections('github', { layout: 'postcard' }),
+	PostcardVerdict: reflections('verdict', { layout: 'postcard' }),
+	PostcardNext: reflections('next', { layout: 'postcard' }),
+	PostcardTeam: reflections('team', { layout: 'postcard' }),
+	PostcardFinale: reflections('finale', { layout: 'postcard' }),
+	TodayCover: reflections('opening', { layout: 'today' }),
+	TodayYear: reflections('year', { layout: 'today' }),
+	TodayTokens: reflections('tokens', { layout: 'today' }),
+	TodayRhythm: reflections('rhythm', { layout: 'today' }),
+	TodayLongest: reflections('longest', { layout: 'today' }),
+	TodayModels: reflections('models', { layout: 'today' }),
+	TodayLanguages: reflections('languages', { layout: 'today' }),
+	TodayCommits: reflections('commits', { layout: 'today' }),
+	TodayGitHub: reflections('github', { layout: 'today' }),
+	TodayVerdict: reflections('verdict', { layout: 'today' }),
+	TodayNext: reflections('next', { layout: 'today' }),
+	TodayFinale: reflections('finale', { layout: 'today' }),
+	ComposedEditorOnlyYear: reflections('year', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
+	ComposedEditorOnlyRhythm: reflections('editorRhythm', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
+	ComposedTryChat: reflections('tryChat', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
+	GameSkip: game('opening'),
+	GameLilyPads: game('year'),
+	GameRipples: game('tokens'),
+	GameFishing: game('longest'),
+	GameKoi: game('languages'),
+	GameFerry: game('github'),
+	LightCover: reflections('opening', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightYear: reflections('year', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightTokens: reflections('tokens', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightRhythm: reflections('rhythm', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightLongest: reflections('longest', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightModels: reflections('models', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightLanguages: reflections('languages', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightCommits: reflections('commits', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightVerdict: reflections('verdict', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightNext: reflections('next', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightTeam: reflections('team', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	LightFinale: reflections('finale', { history: createUnwrappedFixtureHistory({ usage: 'low' }) }),
+	HeavyCover: reflections('opening', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyYear: reflections('year', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyTokens: reflections('tokens', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyRhythm: reflections('rhythm', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyLongest: reflections('longest', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyModels: reflections('models', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyLanguages: reflections('languages', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyCommits: reflections('commits', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyGitHub: reflections('github', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyVerdict: reflections('verdict', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyNext: reflections('next', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyTeam: reflections('team', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	HeavyFinale: reflections('finale', { history: createUnwrappedFixtureHistory({ usage: 'high' }) }),
+	ReflectionsSmall: reflections('year', { width: 420, height: 560 }),
+	ReflectionsLoading: defineComponentFixture({ render: context => renderUnwrapped(context, { loading: true, immersive: true }) }),
 });
