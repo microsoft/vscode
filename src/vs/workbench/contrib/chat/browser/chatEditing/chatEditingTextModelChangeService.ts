@@ -8,15 +8,14 @@ import { assert } from '../../../../../base/common/assert.js';
 import { DeferredPromise, RunOnceScheduler, timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { themeColorFromId } from '../../../../../base/common/themables.js';
 import { assertType } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { EditOperation, ISingleEditOperation } from '../../../../../editor/common/core/editOperation.js';
 import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
-import { IRange, Range } from '../../../../../editor/common/core/range.js';
-import { LineRange } from '../../../../../editor/common/core/ranges/lineRange.js';
+import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiff, nullDocumentDiff } from '../../../../../editor/common/diff/documentDiffProvider.js';
 import { DetailedLineRangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
 import { TextEdit, VersionedExtensionId } from '../../../../../editor/common/languages.js';
@@ -86,10 +85,15 @@ export class ChatEditingTextModelChangeService extends Disposable {
 	private _diffOperationIds: number = 0;
 
 	private readonly _diffInfo = observableValue<IDocumentDiff>(this, nullDocumentDiff);
-	public get diffInfo() {
-		return this._diffInfo.map(value => {
+	private readonly _diffOriginalVersionId = observableValue<number | undefined>(this, undefined);
+	private readonly _diffModifiedVersionId = observableValue<number | undefined>(this, undefined);
+	public get diffInfo(): IObservable<IDocumentDiff2> {
+		return derived(r => {
+			const value = this._diffInfo.read(r);
+			const modifiedVersionId = this._diffModifiedVersionId.read(r);
 			return {
 				...value,
+				modifiedVersionId,
 				originalModel: this.originalModel,
 				modifiedModel: this.modifiedModel,
 				keep: changes => this._keepHunk(changes),
@@ -103,6 +107,9 @@ export class ChatEditingTextModelChangeService extends Disposable {
 
 	private readonly _didAcceptOrRejectAllHunks = this._register(new Emitter<ModifiedFileEntryState.Accepted | ModifiedFileEntryState.Rejected>());
 	public readonly onDidAcceptOrRejectAllHunks = this._didAcceptOrRejectAllHunks.event;
+
+	private readonly _onWillKeep = this._register(new Emitter<void>());
+	readonly onWillKeep = this._onWillKeep.event;
 
 	private readonly _didAcceptOrRejectLines = this._register(new Emitter<acceptedOrRejectedLines>());
 	public readonly onDidAcceptOrRejectLines = this._didAcceptOrRejectLines.event;
@@ -319,6 +326,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 	 * Keeps the current modified document as the final contents.
 	 */
 	public keep() {
+		this._onWillKeep.fire();
 		this.notifyHunkAction('accepted', { linesAdded: this.linesAdded, linesRemoved: this.linesRemoved, lineCount: this.lineChangeCount, hasRemainingEdits: false });
 		this.originalModel.setValue(this.modifiedModel.createSnapshot());
 		this._reset();
@@ -337,7 +345,11 @@ export class ChatEditingTextModelChangeService extends Disposable {
 
 	private _reset() {
 		this._originalToModifiedEdit = StringEdit.empty;
-		this._diffInfo.set(nullDocumentDiff, undefined);
+		transaction(tx => {
+			this._diffInfo.set(nullDocumentDiff, tx);
+			this._diffOriginalVersionId.set(undefined, tx);
+			this._diffModifiedVersionId.set(undefined, tx);
+		});
 		this._didUserEditModelFired = false;
 	}
 
@@ -410,9 +422,14 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		}
 	}
 
+	private _isDiffCurrent(change: DetailedLineRangeMapping): boolean {
+		return this._diffInfo.get().changes.includes(change)
+			&& this._diffOriginalVersionId.get() === this.originalModel.getVersionId()
+			&& this._diffModifiedVersionId.get() === this.modifiedModel.getVersionId();
+	}
+
 	private async _keepHunk(change: DetailedLineRangeMapping): Promise<boolean> {
-		if (!this._diffInfo.get().changes.includes(change)) {
-			// diffInfo should have model version ids and check them (instead of the caller doing that)
+		if (!this._isDiffCurrent(change)) {
 			return false;
 		}
 		const edits: ISingleEditOperation[] = [];
@@ -420,6 +437,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 			const newText = this.modifiedModel.getValueInRange(edit.modifiedRange);
 			edits.push(EditOperation.replace(edit.originalRange, newText));
 		}
+		this._onWillKeep.fire();
 		this.originalModel.pushEditOperations(null, edits, _ => null);
 		await this._updateDiffInfoSeq('accepted');
 		if (this._diffInfo.get().identical) {
@@ -430,7 +448,7 @@ export class ChatEditingTextModelChangeService extends Disposable {
 	}
 
 	private async _undoHunk(change: DetailedLineRangeMapping): Promise<boolean> {
-		if (!this._diffInfo.get().changes.includes(change)) {
+		if (!this._isDiffCurrent(change)) {
 			return false;
 		}
 		const edits: ISingleEditOperation[] = [];
@@ -479,11 +497,6 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		}
 	}
 
-	public hasHunkAt(range: IRange) {
-		// return true if the range overlaps a diff range
-		return this._diffInfo.get().changes.some(c => c.modified.intersectsStrict(LineRange.fromRangeInclusive(range)));
-	}
-
 	private async _updateDiffInfo(): Promise<IDocumentDiff | undefined> {
 
 		if (this.originalModel.isDisposed() || this.modifiedModel.isDisposed() || this._store.isDisposed) {
@@ -491,7 +504,11 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		}
 
 		if (this.state.get() !== ModifiedFileEntryState.Modified) {
-			this._diffInfo.set(nullDocumentDiff, undefined);
+			transaction(tx => {
+				this._diffInfo.set(nullDocumentDiff, tx);
+				this._diffOriginalVersionId.set(undefined, tx);
+				this._diffModifiedVersionId.set(undefined, tx);
+			});
 			this._originalToModifiedEdit = StringEdit.empty;
 			return nullDocumentDiff;
 		}
@@ -517,7 +534,11 @@ export class ChatEditingTextModelChangeService extends Disposable {
 		// only update the diff if the documents didn't change in the meantime
 		if (this.modifiedModel.getVersionId() === docVersionNow && this.originalModel.getVersionId() === snapshotVersionNow) {
 			const diff2 = diff ?? nullDocumentDiff;
-			this._diffInfo.set(diff2, undefined);
+			transaction(tx => {
+				this._diffInfo.set(diff2, tx);
+				this._diffOriginalVersionId.set(snapshotVersionNow, tx);
+				this._diffModifiedVersionId.set(docVersionNow, tx);
+			});
 			this._originalToModifiedEdit = offsetEditFromLineRangeMapping(this.originalModel, this.modifiedModel, diff2.changes);
 			return diff2;
 		}

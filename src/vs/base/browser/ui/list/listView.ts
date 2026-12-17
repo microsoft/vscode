@@ -379,6 +379,7 @@ export class ListView<T> implements IListView<T> {
 			this.scrollableElement.setScrollDimensions({ width: this.renderWidth, scrollWidth: this.renderWidth });
 			this.rowsContainer.style.width = '';
 			this.domNode.style.removeProperty('--list-scroll-right-offset');
+			this.domNode.style.removeProperty('--list-scroll-left-offset');
 		}
 	}
 
@@ -1023,6 +1024,7 @@ export class ListView<T> implements IListView<T> {
 			this.rowsContainer.style.width = `${Math.max(scrollWidth, this.renderWidth)}px`;
 			const rightOffset = Math.max(0, scrollWidth - (renderLeft ?? 0) - this.renderWidth);
 			this.domNode.style.setProperty('--list-scroll-right-offset', `${Math.max(rightOffset - 12, 0)}px`);
+			this.domNode.style.setProperty('--list-scroll-left-offset', `${renderLeft ?? 0}px`);
 		}
 
 		this.lastRenderTop = renderTop;
@@ -1310,6 +1312,12 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	private onPotentialSelectionStart(e: MouseEvent) {
+		if (e.button !== 0) {
+			// Non-primary buttons (e.g. right-click for a context menu) don't change the selection,
+			// so keep rendering the selected rows so actions like Copy can still read them (#268456)
+			return;
+		}
+
 		const doc = getDocument(this.domNode);
 		this.currentSelectionMovementDisposable.clear();
 
@@ -1803,7 +1811,7 @@ export class ListView<T> implements IListView<T> {
 			return delegateHeightDiff;
 		}
 
-		if (!this.shouldProbeDynamicHeight(item)) {
+		if (!this.shouldProbeDynamicHeight(item) || !this.canMeasureRows()) {
 			return 0;
 		}
 
@@ -1835,9 +1843,9 @@ export class ListView<T> implements IListView<T> {
 			throw new BugIndicatingError('Missing renderer for templateId: ' + item.templateId);
 		}
 
-		renderer.renderElement(item.element, index, row.templateData);
+		renderer.renderElement(item.element, index, row.templateData, { height: item.size });
 		item.size = row.domNode.offsetHeight;
-		renderer.disposeElement?.(item.element, index, row.templateData);
+		renderer.disposeElement?.(item.element, index, row.templateData, { height: item.size });
 
 		item.lastDynamicHeightWidth = this.renderWidth;
 		this.publishDynamicHeight(item);
@@ -1850,6 +1858,7 @@ export class ListView<T> implements IListView<T> {
 	private probeDynamicHeights(range: IRange, retainedMeasurements: Map<number, IDynamicHeightMeasurement<T>>): number[] {
 		const diffs = new Array<number>(range.end - range.start).fill(0);
 		const measurements: IDynamicHeightMeasurement<T>[] = [];
+		let canMeasureRows: boolean | undefined;
 
 		// Re-check `this.items.length` each iteration so a reentrant splice that shrinks the model mid-loop cannot read out of bounds.
 		for (let index = range.start; index < range.end && index < this.items.length; index++) {
@@ -1860,7 +1869,7 @@ export class ListView<T> implements IListView<T> {
 				continue;
 			}
 
-			if (!this.shouldProbeDynamicHeight(item) || retainedMeasurements.has(index)) {
+			if (!this.shouldProbeDynamicHeight(item) || retainedMeasurements.has(index) || !(canMeasureRows ??= this.canMeasureRows())) {
 				continue;
 			}
 
@@ -1935,6 +1944,10 @@ export class ListView<T> implements IListView<T> {
 		item.lastDynamicHeightWidth = this.renderWidth;
 		this.publishDynamicHeight(item);
 		return newSize - size;
+	}
+
+	private canMeasureRows(): boolean {
+		return this.domNode.isConnected && this.domNode.getClientRects().length > 0;
 	}
 
 	private shouldProbeDynamicHeight(item: IItem<T>): boolean {

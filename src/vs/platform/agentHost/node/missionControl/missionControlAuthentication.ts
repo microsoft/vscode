@@ -11,10 +11,12 @@ import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
 import { sealAgentHostCredential } from '../../common/agentHostCredentialSealing.js';
 import type { AuthenticateParams } from '../../common/agent.js';
+import type { IRelayAuthenticatedParams } from '../../common/state/sessionTransport.js';
 import type { IHostEncryptionKey } from '../../common/cloudSandboxAgentHost.js';
-import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, isModelSourceAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { CategorizedConnectionError } from '../../common/connectionTelemetry.js';
 
-type KeyUse = 'auth-token' | 'mcp-auth-token';
+type KeyUse = 'auth-token' | 'mcp-auth-token' | 'model-source-token';
 type KeyAlgorithm = 'x25519-sealedbox' | 'hpke-x25519-hkdf-sha256-aes256gcm';
 
 interface ISealingKey {
@@ -60,7 +62,7 @@ export class MissionControlSealing extends Disposable {
 		}
 		this._sodium = sodium;
 		this._hpke = hpke;
-		const uses: readonly KeyUse[] = ['auth-token', 'mcp-auth-token'];
+		const uses: readonly KeyUse[] = ['auth-token', 'mcp-auth-token', 'model-source-token'];
 		const algorithms: readonly KeyAlgorithm[] = ['x25519-sealedbox', 'hpke-x25519-hkdf-sha256-aes256gcm'];
 		this._keys = (keys ?? uses.flatMap(use => algorithms.map(algorithm => ({
 			use, algorithm, privateKey: sodium.crypto_box_keypair().privateKey,
@@ -93,7 +95,7 @@ export class MissionControlSealing extends Disposable {
 		return { 'copilot.encryptionKeys': this.advertisedKeys.map(key => ({ keyId: key.key_id, use: key.use, algorithm: key.algorithm, publicKey: key.public_key })) };
 	}
 
-	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown> }> {
+	async open(token: string, use: KeyUse, resource: string): Promise<{ token: string; connection?: Record<string, unknown>; registration?: string }> {
 		if (this._store.isDisposed) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Mission Control sealing is closed');
 		}
@@ -139,10 +141,15 @@ export class MissionControlSealing extends Disposable {
 			if (!isObject(inner) || inner.cty !== 'text' || typeof inner.value !== 'string' || !inner.value
 				|| !isObject(inner.ctx) || inner.ctx.purpose !== use
 				|| (inner.ctx.resource !== undefined && inner.ctx.resource !== resource)
-				|| (inner.ctx.connection !== undefined && !isObject(inner.ctx.connection))) {
+				|| (inner.ctx.connection !== undefined && !isObject(inner.ctx.connection))
+				|| (inner.ctx.registration !== undefined && typeof inner.ctx.registration !== 'string')
+				|| (use === 'model-source-token' && (inner.ctx.resource === undefined || inner.ctx.registration === undefined))) {
 				throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid sealed authentication context');
 			}
-			return { token: inner.value, connection: inner.ctx.connection };
+			return {
+				token: inner.value, connection: inner.ctx.connection,
+				...(typeof inner.ctx.registration === 'string' ? { registration: inner.ctx.registration } : {}),
+			};
 		} catch (error) {
 			if (error instanceof ProtocolError) {
 				throw error;
@@ -177,6 +184,14 @@ function parseMissionControlExpiration(expiration: string): number {
 	return expiresAt;
 }
 
+/** Keeps the HTTP status for local diagnostics; JSON-RPC responses serialize only code, message, and data. */
+class GitHubIdentityError extends ProtocolError {
+	constructor(code: number, message: string, readonly status: number, cause?: Error) {
+		super(code, message);
+		this.cause = cause;
+	}
+}
+
 export async function resolveMissionControlIdentity(fetcher: typeof fetch, apiOrigin: string, credential: string): Promise<{ owner: string; expiresAt?: number }> {
 	if (!/^[\x21-\x7e]+$/.test(credential)) {
 		throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid GitHub credential encoding');
@@ -187,16 +202,17 @@ export async function resolveMissionControlIdentity(fetcher: typeof fetch, apiOr
 		signal: AbortSignal.timeout(15_000),
 	});
 	if (!response.ok) {
-		const denied = response.status === 401 || (response.status === 403
-			&& !response.headers.has('Retry-After') && response.headers.get('X-RateLimit-Remaining') !== '0');
-		throw new ProtocolError(denied ? JsonRpcErrorCodes.InvalidParams : JsonRpcErrorCodes.InternalError, `GitHub identity validation failed (${response.status})`);
+		const rateLimited = response.status === 403 && (response.headers.has('Retry-After') || response.headers.get('X-RateLimit-Remaining') === '0');
+		const denied = response.status === 401 || (response.status === 403 && !rateLimited);
+		throw new GitHubIdentityError(denied ? JsonRpcErrorCodes.InvalidParams : JsonRpcErrorCodes.InternalError, `GitHub identity validation failed (${response.status})`, response.status,
+			rateLimited ? new CategorizedConnectionError('AgentHostThrottled', 'GitHub rate limit exceeded') : undefined);
 	}
 	let user: unknown;
 	try {
 		user = await response.json();
 	} catch (error) {
 		if (error instanceof SyntaxError) {
-			throw new Error('GitHub identity validation returned invalid JSON');
+			throw new CategorizedConnectionError('AgentHostInvalidResponse', 'GitHub identity validation returned invalid JSON', { cause: error });
 		}
 		throw error;
 	}
@@ -225,7 +241,7 @@ export class MissionControlAuthentication extends Disposable {
 	private _expiresAt: number | undefined;
 	private _authorizationGeneration = 0;
 	private _identityAttempt = 0;
-	private _identityValidation: Promise<AuthenticateParams> | undefined;
+	private _identityValidation: Promise<IRelayAuthenticatedParams> | undefined;
 
 	constructor(
 		private readonly _sealing: MissionControlSealing,
@@ -301,12 +317,12 @@ export class MissionControlAuthentication extends Disposable {
 
 	get handshakeMeta(): Record<string, unknown> {
 		return {
-			'copilot.encryptionRequired': ['auth-token', 'mcp-auth-token'],
+			'copilot.encryptionRequired': ['auth-token', 'mcp-auth-token', 'model-source-token'],
 			'copilot.authChallenge': { challenge: this._challenge, responseMaxAgeSeconds: 300, required: this._requireBinding },
 		};
 	}
 
-	async authenticate(params: AuthenticateParams): Promise<AuthenticateParams> {
+	async authenticate(params: AuthenticateParams): Promise<IRelayAuthenticatedParams> {
 		if (this._closed || !this._isCurrentIdentityAuthority()) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Relay authentication is closed');
 		}
@@ -340,13 +356,15 @@ export class MissionControlAuthentication extends Disposable {
 		}
 	}
 
-	private async _authenticate(params: AuthenticateParams, identity: boolean, generation: number, attempt: number, checkAuthorization?: () => void): Promise<AuthenticateParams> {
-		const opened = await this._sealing.open(params.token ?? '', identity ? 'auth-token' : 'mcp-auth-token', params.resource);
+	private async _authenticate(params: AuthenticateParams, identity: boolean, generation: number, attempt: number, checkAuthorization?: () => void): Promise<IRelayAuthenticatedParams> {
+		const modelSource = isModelSourceAuthenticateTarget(params.target);
+		const opened = await this._sealing.open(params.token ?? '', identity ? 'auth-token' : modelSource ? 'model-source-token' : 'mcp-auth-token', params.resource);
 		if (this._closed || generation !== this._generation || !this._isCurrentIdentityAuthority()) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Relay authentication belongs to an expired handshake');
 		}
 		const binding = opened.connection;
-		if (!binding && this._requireBinding) {
+		// A model source key is never accepted unbound, whatever the transition mode.
+		if (!binding && (this._requireBinding || modelSource)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'A connection-bound sealed token is required');
 		}
 		if (binding) {
@@ -389,7 +407,8 @@ export class MissionControlAuthentication extends Disposable {
 			this._checkExpiration();
 		}
 		if (!identity) {
-			return { ...params, token: opened.token };
+			// The caller checks the registration against the source it holds.
+			return { ...params, token: opened.token, ...(modelSource ? { modelSourceRegistration: opened.registration } : {}) };
 		}
 		const { expiresIn: _expiresIn, ...validatedParams } = params;
 		return {

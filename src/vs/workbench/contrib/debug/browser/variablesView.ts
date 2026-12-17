@@ -16,11 +16,12 @@ import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { FuzzyScore, createMatches } from '../../../../base/common/filters.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { getContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -29,6 +30,7 @@ import { IContextMenuService, IContextViewService } from '../../../../platform/c
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -42,8 +44,8 @@ import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/edit
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
-import { CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, DebugVisualizationType, IDebugService, IDebugViewWithVariables, IExpression, IScope, IStackFrame, IViewModel, VARIABLES_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
-import { getContextForVariable } from '../common/debugContext.js';
+import { CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VALUE_FORMAT_HEX, CONTEXT_VALUE_FORMATTING_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, DebugVisualizationType, IDebugService, IDebugViewWithVariables, IExpression, IScope, IStackFrame, IViewModel, VARIABLES_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
+import { canSetVariableValue, getContextForVariable } from '../common/debugContext.js';
 import { ErrorScope, Expression, Scope, StackFrame, Variable, VisualizedExpression, getUriForDebugMemory } from '../common/debugModel.js';
 import { DebugVisualizer, IDebugVisualizerService } from '../common/debugVisualizers.js';
 import { AbstractExpressionDataSource, AbstractExpressionsRenderer, expressionAndScopeLabelProvider, IExpressionTemplateData, IInputBoxOptions, renderViewTree } from './baseDebugView.js';
@@ -59,6 +61,10 @@ interface IVariablesContext {
 	sessionId: string | undefined;
 	container: DebugProtocol.Variable | DebugProtocol.Scope | DebugProtocol.EvaluateArguments;
 	variable: DebugProtocol.Variable;
+}
+
+export function getScopesToAutoExpand(scopes: readonly IScope[]): IScope[] {
+	return scopes.slice(0, 3).filter(scope => !scope.expensive);
 }
 
 export class VariablesView extends ViewPane implements IDebugViewWithVariables {
@@ -106,15 +112,15 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const viewState = this.savedViewState.get(stackFrame.getId());
 			await this.tree.setInput(stackFrame, viewState);
 
-			// Automatically expand the first non-expensive scope
-			const scopes = await stackFrame.getScopes();
-			const toExpand = scopes.find(s => !s.expensive);
-
-			// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
-			// If that happened, don't try to reveal anything, it will be straightened out on the next update
-			if (toExpand && this.tree.hasNode(toExpand)) {
-				this.autoExpandedScopes.add(toExpand.getId());
-				await this.tree.expand(toExpand);
+			// Automatically expand up to the first three scopes, unless they're expensive
+			const scopes = getScopesToAutoExpand(await stackFrame.getScopes());
+			for (const scope of scopes) {
+				// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
+				// If that happened, don't try to reveal anything, it will be straightened out on the next update
+				if (!scope.expensive && this.tree.hasNode(scope)) {
+					this.autoExpandedScopes.add(scope.getId());
+					await this.tree.expand(scope);
+				}
 			}
 		}, 400));
 	}
@@ -156,9 +162,17 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const timeout = sf.explicit ? 0 : undefined;
 			this.updateTreeScheduler.schedule(timeout);
 		}));
-		this._register(this.debugService.getViewModel().onWillUpdateViews(() => {
+		this._register(this.debugService.getViewModel().onWillUpdateViews(invalidateAllScopes => {
 			const stackFrame = this.debugService.getViewModel().focusedStackFrame;
-			if (stackFrame && forgetScopes) {
+			if (invalidateAllScopes) {
+				for (const session of this.debugService.getModel().getSessions(true)) {
+					for (const thread of session.getAllThreads()) {
+						for (const frame of thread.getCallStack()) {
+							frame.forgetScopes();
+						}
+					}
+				}
+			} else if (stackFrame && forgetScopes) {
 				stackFrame.forgetScopes();
 			}
 			forgetScopes = true;
@@ -215,8 +229,15 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 	}
 
 	private onMouseDblClick(e: ITreeMouseEvent<IExpression | IScope>): void {
-		if (this.canSetExpressionValue(e.element)) {
-			this.debugService.getViewModel().setSelectedExpression(e.element, false);
+		this.setValue(e.element);
+	}
+
+	/**
+	 * Starts editing the value of the given element, or of the focused element, if the debugger allows it.
+	 */
+	setValue(element: IExpression | IScope | null = this.tree.getFocus()[0]): void {
+		if (this.canSetExpressionValue(element)) {
+			this.debugService.getViewModel().setSelectedExpression(element, false);
 		}
 	}
 
@@ -230,11 +251,7 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			return !!e.treeItem.canEdit;
 		}
 
-		if (!session.capabilities?.supportsSetVariable && !session.capabilities?.supportsSetExpression) {
-			return false;
-		}
-
-		return e instanceof Variable && !e.presentationHint?.attributes?.includes('readOnly') && !e.presentationHint?.lazy;
+		return canSetVariableValue(e);
 	}
 
 	private async onContextMenu(e: ITreeContextMenuEvent<IExpression | IScope>): Promise<void> {
@@ -668,11 +685,24 @@ class VariablesAccessibilityProvider implements IListAccessibilityProvider<IExpr
 }
 
 export const SET_VARIABLE_ID = 'debug.setVariable';
-CommandsRegistry.registerCommand({
-	id: SET_VARIABLE_ID,
-	handler: (accessor: ServicesAccessor) => {
-		const debugService = accessor.get(IDebugService);
-		debugService.getViewModel().setSelectedExpression(variableInternalContext, false);
+registerAction2(class extends ViewAction<VariablesView> {
+	constructor() {
+		super({
+			id: SET_VARIABLE_ID,
+			viewId: VARIABLES_VIEW_ID,
+			title: localize('setValue', "Set Value"),
+			f1: false,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib + 5,
+				when: CONTEXT_VARIABLES_FOCUSED,
+				primary: KeyCode.F2,
+				mac: { primary: KeyCode.Enter }
+			}
+		});
+	}
+
+	override runInView(_accessor: ServicesAccessor, view: VariablesView, context?: unknown): void {
+		view.setValue(context ? variableInternalContext : undefined);
 	}
 });
 
@@ -847,5 +877,25 @@ registerAction2(class extends ViewAction<VariablesView> {
 
 	runInView(_accessor: ServicesAccessor, view: VariablesView) {
 		view.collapseAll();
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'debug.toggleHexValueFormat',
+			title: localize('toggleHexValueFormat', "Show Values as Hexadecimal"),
+			toggled: CONTEXT_VALUE_FORMAT_HEX,
+			menu: {
+				id: MenuId.ViewTitleContext,
+				group: '3_configure',
+				order: 10,
+				when: ContextKeyExpr.and(ContextKeyExpr.equals('view', VARIABLES_VIEW_ID), CONTEXT_VALUE_FORMATTING_SUPPORTED)
+			}
+		});
+	}
+
+	run(accessor: ServicesAccessor) {
+		accessor.get(IDebugService).getViewModel().toggleHexValueFormat();
 	}
 });

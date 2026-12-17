@@ -5,19 +5,21 @@
 
 import assert from 'assert';
 import { $, addDisposableListener, append } from '../../../base/browser/dom.js';
-import { Direction, ISerializedGrid, IView } from '../../../base/browser/ui/grid/grid.js';
+import { Direction, ISerializedGrid, IView, Sizing } from '../../../base/browser/ui/grid/grid.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { Event } from '../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { GRID_GAP_SASH_CLASS } from '../../browser/parts/gridGap.js';
-import { ISessionGridEntry, ISessionGridView, SessionGridLayout } from '../../browser/parts/sessionGridLayout.js';
-import { getSessionDropDirection } from '../../browser/parts/sessionDropTarget.js';
-import { ISessionGridState, isSessionGridState, projectSessionGrid } from '../../services/sessions/browser/sessionGridState.js';
+import { GRID_GAP_SASH_CLASS } from '../../../workbench/browser/parts/partGrid/partGridGap.js';
+import { ISessionGridEntry, ISessionGridView, SessionGridLayout } from '../../../workbench/browser/parts/sessions/sessionGridLayout.js';
+import { getSessionDropDirection, getSessionDropZone } from '../../../workbench/contrib/sessions/browser/parts/sessionDropTarget.js';
+import { ISessionGridState, isSessionGridState, projectSessionGrid } from '../../../workbench/browser/parts/sessions/sessionGridState.js';
 import '../../../workbench/browser/media/style.css';
 import '../../browser/media/workbench.css';
-import '../../browser/parts/media/chatCompositeBar.css';
-import '../../browser/parts/media/sessionsPart.css';
+import '../../../workbench/contrib/sessions/browser/parts/media/chatCompositeBar.css';
+import '../../../workbench/browser/parts/sessions/media/sessionsPart.css';
+import '../../../workbench/contrib/sessions/browser/parts/media/sessionsGridContent.css';
+import '../../../workbench/browser/media/part.css';
 
 suite('Sessions - Grid Layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -142,6 +144,62 @@ suite('Sessions - Grid Layout', () => {
 		});
 	});
 
+	for (const gap of [1, 4, 7, 8, 16]) {
+		test(`centers thin split-chat sashes and meets adjoining ${gap}px gap midpoints`, () => {
+			const { grid, a, b, c } = harness();
+			const root = document.createElement('div');
+			root.className = 'monaco-workbench agent-sessions-workbench';
+			root.style.cssText = '--vscode-sash-size: 4px; --vscode-sash-hover-size: 4px; width: 1200px; height: 600px; position: relative;';
+			const part = root.appendChild(document.createElement('div'));
+			part.className = 'part sessionspart';
+			part.style.cssText = 'width: 1200px; height: 600px;';
+			part.appendChild(grid.element);
+			document.body.appendChild(root);
+			store.add(toDisposable(() => root.remove()));
+			grid.reconcile([a, b, c], 'a');
+			grid.layout(1200, 600, 0, 0, false, gap);
+			const bounds = (view: View) => {
+				const leaf = view.element.parentElement!;
+				const rect = leaf.getBoundingClientRect();
+				const css = mainWindow.getComputedStyle(leaf);
+				return {
+					left: rect.left + Number.parseFloat(css.borderLeftWidth),
+					right: rect.right - Number.parseFloat(css.borderRightWidth),
+					top: rect.top + Number.parseFloat(css.borderTopWidth),
+					bottom: rect.bottom - Number.parseFloat(css.borderBottomWidth),
+				};
+			};
+			const aBounds = bounds(a.view);
+			const bBounds = bounds(b.view);
+			const cBounds = bounds(c.view);
+			const gapped = Array.from(grid.element.querySelectorAll<HTMLElement>(`.monaco-sash.${GRID_GAP_SASH_CLASS}`))
+				.map(sash => {
+					const vertical = sash.classList.contains('vertical');
+					const rect = sash.getBoundingClientRect();
+					const hover = mainWindow.getComputedStyle(sash, '::before');
+					const size = vertical ? rect.width : rect.height;
+					const center = (vertical ? rect.left : rect.top) + size / 2;
+					const expectedCenter = vertical ? (aBounds.right + bBounds.left) / 2 : (bBounds.bottom + cBounds.top) / 2;
+					return {
+						size,
+						hoverSize: Number.parseFloat(vertical ? hover.width : hover.height),
+						centerOffset: center - expectedCenter,
+						meetsCrossing: vertical || Math.abs(rect.left - (aBounds.right + bBounds.left) / 2) < 0.01,
+					};
+				});
+			grid.layout(1200, 600, 0, 0, false, 0);
+			assert.deepStrictEqual({
+				gapped,
+				cleared: Array.from(grid.element.querySelectorAll<HTMLElement>('.monaco-sash')).every(sash => !sash.classList.contains(GRID_GAP_SASH_CLASS)
+					&& sash.style.getPropertyValue('--agents-grid-gap-offset') === ''
+					&& !sash.classList.contains('workbench-sash-start-at-gap') && !sash.classList.contains('workbench-sash-end-at-gap')),
+			}, {
+				gapped: Array.from({ length: 2 }, () => ({ size: 4, hoverSize: 4, centerOffset: 0, meetsCrossing: true })),
+				cleared: true,
+			});
+		});
+	}
+
 	test('hides the gripper when a constrained session sash is disabled', () => {
 		const { grid, a, b } = harness();
 		const workbench = mainWindow.document.createElement('div');
@@ -204,9 +262,9 @@ suite('Sessions - Grid Layout', () => {
 			pointerEvents: mainWindow.getComputedStyle(sash).pointerEvents
 		}));
 		const visible = snapshot();
-		workbench.classList.add('sash-grippers-hidden');
+		workbench.setAttribute('data-sash-grippers-hidden', '');
 		const hidden = snapshot();
-		workbench.classList.remove('sash-grippers-hidden');
+		workbench.removeAttribute('data-sash-grippers-hidden');
 		const restored = snapshot();
 		const transitions = () => sashes.map(sash => {
 			const style = mainWindow.getComputedStyle(sash, '::after');
@@ -214,9 +272,9 @@ suite('Sessions - Grid Layout', () => {
 		});
 		workbench.classList.add('monaco-enable-motion');
 		const motionEnabled = transitions();
-		workbench.classList.add('sash-grippers-hidden');
+		workbench.setAttribute('data-sash-grippers-hidden', '');
 		const fadeOut = transitions();
-		workbench.classList.remove('sash-grippers-hidden');
+		workbench.removeAttribute('data-sash-grippers-hidden');
 		const fadeIn = transitions();
 		workbench.classList.replace('monaco-enable-motion', 'monaco-reduce-motion');
 		assert.deepStrictEqual({ visible, hidden, restored, motionEnabled, fadeOut, fadeIn, reducedMotion: transitions() }, {
@@ -412,7 +470,7 @@ suite('Sessions - Grid Layout', () => {
 		root.className = 'monaco-workbench agent-sessions-workbench mac modern-ui-tabs modern-ui-connected-editor-tabs nopanel noeditorpane nosidebar';
 		root.style.cssText = '--vscode-cornerRadius-large: 8px; --vscode-agents-layout-floatingPanelGap: 4px; --vscode-strokeThickness: 1px; --window-corner-radius: 16px; --modern-ui-connected-tab-border: #445566;';
 		const card = document.createElement('div');
-		card.className = 'part sessionspart agents-part-card';
+		card.className = 'part sessionspart sessions-chat-surface agents-part-card agents-card-surface';
 		root.appendChild(card);
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
@@ -574,6 +632,87 @@ suite('Sessions - Grid Layout', () => {
 		grid.reconcile([{ id: c.id, view: c.view }, a, b], 'a');
 		grid.arrange();
 		assert.deepStrictEqual({ order: grid.order, focused: document.activeElement === outside }, { order: ['c', 'a', 'b'], focused: true });
+	});
+
+	test('even sizes keep the arrangement, live content and focus, and leave maximization', () => {
+		const { grid, a, b, c } = harness();
+		grid.reconcile([a, b, c], 'c');
+		grid.resize('c', 800, 200);
+		c.view.element.value = 'unsent input';
+		c.view.element.focus();
+		grid.toggleMaximized('c');
+		grid.evenSizes();
+		assert.deepStrictEqual({
+			geometry: sizes(grid), maximized: grid.maximized,
+			focused: document.activeElement === c.view.element, input: c.view.element.value,
+		}, {
+			geometry: [{ id: 'a', width: 600, height: 600 }, { id: 'b', width: 600, height: 300 }, { id: 'c', width: 600, height: 300 }],
+			maximized: undefined, focused: true, input: 'unsent input',
+		});
+	});
+
+	test('distributed sizing evens the row or column a pane opens in, moves within or into, or leaves', () => {
+		const { grid, a, b } = harness();
+		grid.resize('a', 300, 600);
+		const c = { id: 'c', view: new View() };
+		grid.reconcile([a, b, c], 'c', Sizing.Distribute);
+		const opened = sizes(grid);
+		grid.resize('a', 300, 600);
+		grid.reconcile([a, b, { ...c, placement: { reference: a.id, direction: Direction.Left } }], 'c', Sizing.Distribute);
+		const reordered = sizes(grid);
+		grid.reconcile([a, b, { ...c, placement: { reference: b.id, direction: Direction.Down } }], 'c', Sizing.Distribute);
+		const moved = sizes(grid);
+		grid.reconcile([a, b], 'b', Sizing.Distribute);
+		assert.deepStrictEqual({ opened, reordered, moved, closed: sizes(grid) }, {
+			opened: [{ id: 'a', width: 400, height: 600 }, { id: 'b', width: 400, height: 600 }, { id: 'c', width: 400, height: 600 }],
+			reordered: [{ id: 'c', width: 400, height: 600 }, { id: 'a', width: 400, height: 600 }, { id: 'b', width: 400, height: 600 }],
+			moved: [{ id: 'a', width: 600, height: 600 }, { id: 'b', width: 600, height: 300 }, { id: 'c', width: 600, height: 300 }],
+			closed: [{ id: 'a', width: 600, height: 600 }, { id: 'b', width: 600, height: 600 }],
+		});
+	});
+
+	test('swapping two panes keeps the size of each place, and moves no other pane, a detached one included', () => {
+		const { grid, a, b } = harness();
+		const child = { id: 'child', view: new View(), placement: { reference: b.id, direction: Direction.Left } };
+		grid.reconcile([a, b, child], 'b');
+		grid.resize('a', 300, 600);
+		b.view.element.value = 'unsent input';
+		b.view.element.focus();
+		const before = sizes(grid);
+		const removals = new MutationObserver(() => { });
+		removals.observe(grid.element, { childList: true, subtree: true });
+		const moved = () => removals.takeRecords().flatMap(record => [...record.removedNodes]).map(node => [a, b, child].find(entry => entry.view.element === node)?.id ?? 'other');
+		grid.swap('a', 'b', true);
+		// The panes then give the swapped slots in their new order, the detached pane still after them.
+		grid.reconcile([b, a, child], 'b');
+		const slots = { geometry: sizes(grid), moved: moved(), laidOut: [a, b].map(entry => entry.view.size.width) };
+		// A detached pane keeps its place in the order of the panes.
+		grid.swap('child', 'b', false);
+		grid.reconcile([b, a, child], 'b');
+		const detached = { geometry: sizes(grid), moved: moved() };
+		removals.disconnect();
+		assert.deepStrictEqual({
+			before, slots, detached,
+			focused: document.activeElement === b.view.element, input: b.view.element.value,
+		}, {
+			before: [{ id: 'a', width: 300, height: 600 }, { id: 'child', width: 400, height: 600 }, { id: 'b', width: 500, height: 600 }],
+			slots: { geometry: [{ id: 'b', width: 300, height: 600 }, { id: 'child', width: 400, height: 600 }, { id: 'a', width: 500, height: 600 }], moved: ['b', 'a'], laidOut: [500, 300] },
+			detached: { geometry: [{ id: 'child', width: 300, height: 600 }, { id: 'b', width: 400, height: 600 }, { id: 'a', width: 500, height: 600 }], moved: ['b', 'child'] },
+			focused: true, input: 'unsent input',
+		});
+	});
+
+	test('swapping a pane of a row with a pane of a column gives each the width and height of its new place', () => {
+		const { grid, a, b, c } = harness();
+		grid.reconcile([a, b, c], 'a');
+		const before = sizes(grid);
+		grid.swap('a', 'c', true);
+		grid.reconcile([c, b, a], 'a');
+		assert.deepStrictEqual({ before, after: sizes(grid), below: grid.neighbor('b', Direction.Down), left: grid.neighbor('b', Direction.Left) }, {
+			before: [{ id: 'a', width: 400, height: 600 }, { id: 'b', width: 800, height: 300 }, { id: 'c', width: 800, height: 300 }],
+			after: [{ id: 'c', width: 400, height: 600 }, { id: 'b', width: 800, height: 300 }, { id: 'a', width: 800, height: 300 }],
+			below: 'a', left: 'c',
+		});
 	});
 
 	test('a new leaf can reference another leaf later in the same update', () => {
@@ -790,6 +929,22 @@ suite('Sessions - Grid Layout', () => {
 		assert.deepStrictEqual({ maximized: grid.maximized, visible: [a, b].map(entry => entry.view.visible) }, { maximized: 'b', visible: [false, true] });
 	});
 
+	test('a pane saved maximized restores unmaximized without another pane, and maximized once that pane is back', () => {
+		const { grid, a, b } = harness();
+		grid.toggleMaximized('a');
+		const state = grid.serialize()!;
+		const restored = () => ({ maximized: grid.maximized, published: grid.maximizedPane.get(), visible: [a, b].map(entry => entry.view.visible) });
+		grid.reconcile([a], 'a');
+		grid.restore(state);
+		const alone = restored();
+		grid.reconcile([a, b], 'a');
+		grid.restore(state);
+		assert.deepStrictEqual({ alone, back: restored() }, {
+			alone: { maximized: undefined, published: undefined, visible: [true, false] },
+			back: { maximized: 'a', published: 'a', visible: [true, false] },
+		});
+	});
+
 	test('state validation rejects malformed geometry before constructing a grid', () => {
 		const { grid } = harness();
 		const state: ISessionGridState = { version: 1, grid: grid.serialize()!, sessions: [{ id: 'a', resource: 'test:a', sticky: true }, { id: 'b', sticky: false }], active: 'a' };
@@ -808,5 +963,11 @@ suite('Sessions - Grid Layout', () => {
 		assert.deepStrictEqual([
 			[10, 200], [990, 200], [500, 10], [500, 390], [100, 40], [500, 200],
 		].map(([x, y]) => getSessionDropDirection(x, y, 1000, 400)), ['left', 'right', 'up', 'down', 'left', 'left']);
+	});
+
+	test('drop zone opens in the view in its middle, and beside it within a quarter of an edge', () => {
+		assert.deepStrictEqual([
+			[10, 200], [990, 200], [500, 10], [500, 390], [240, 200], [260, 200], [500, 200],
+		].map(([x, y]) => getSessionDropZone(x, y, 1000, 400)), ['left', 'right', 'up', 'down', 'left', 'center', 'center']);
 	});
 });
