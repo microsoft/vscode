@@ -494,7 +494,7 @@ const DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX = 'vscode.dynamicAuthProvider/';
 const REFRESH_REQUEST_TIMEOUT = 30 * 1000;
 
 /**
- * How long a window waits after a refresh that failed before it starts another one.
+ * How long a window waits after the refresh of a token failed before it refreshes that token again.
  */
 const REFRESH_RETRY_DELAY = 30 * 1000;
 
@@ -530,10 +530,11 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	private readonly _lock: ExtensionLock;
 
 	/**
-	 * When a refresh last failed without the server rejecting it, in milliseconds since the epoch.
-	 * The server may be unreachable, so this window starts no refresh for {@link REFRESH_RETRY_DELAY}.
+	 * The access tokens whose refresh failed within the last {@link REFRESH_RETRY_DELAY}, without the
+	 * server rejecting it. This window does not refresh them again yet. A failure can be about one
+	 * session only, so the other sessions of this provider are still refreshed.
 	 */
-	private _lastFailedRefresh = Number.NEGATIVE_INFINITY;
+	private readonly _recentlyFailedRefreshes = new Set<string>();
 
 	protected readonly _createFlows: Array<{
 		label: string;
@@ -657,17 +658,14 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 	/**
 	 * @returns The sessions with the given scopes whose token has expired or is about to, each with
-	 * that token. None while this window waits after a refresh that failed.
+	 * that token. Not the ones whose refresh failed a moment ago.
 	 */
 	private _getSessionsToRefresh(sortedScopes: readonly string[]): { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] {
 		const now = Date.now();
-		if (Math.abs(now - this._lastFailedRefresh) < REFRESH_RETRY_DELAY) {
-			return [];
-		}
 		const expiring: { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] = [];
 		for (const session of this._getSessionsWithScopes(sortedScopes)) {
 			const token = this._tokenStore.getToken(session);
-			if (token && isTokenExpiring(token, now)) {
+			if (token && isTokenExpiring(token, now) && !this._recentlyFailedRefreshes.has(token.access_token)) {
 				expiring.push({ session, token });
 			}
 		}
@@ -725,7 +723,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 					removedTokens.push(token);
 				} else {
 					// The refresh token may still work
-					this._lastFailedRefresh = Date.now();
+					const accessToken = token.access_token;
+					this._recentlyFailedRefreshes.add(accessToken);
+					disposableTimeout(() => this._recentlyFailedRefreshes.delete(accessToken), REFRESH_RETRY_DELAY, this._disposable);
 				}
 			}
 		}

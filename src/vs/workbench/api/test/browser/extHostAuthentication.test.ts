@@ -744,6 +744,31 @@ suite('DynamicAuthProvider', () => {
 			});
 		}));
 
+		test('a refresh that fails for one session does not delay the refresh of another session', async () => {
+			const application = createApplication([expiredToken, { ...expiredToken, access_token: accessToken(10), scope: 'write', refresh_token: 'refresh-write' }]);
+			const refreshTokensUsed: string[] = [];
+			// The server fails for one of the two sessions, every time
+			const fetcher: typeof fetch = async (_input, init) => {
+				const refreshToken = String(new URLSearchParams(String(init?.body)).get('refresh_token'));
+				refreshTokensUsed.push(refreshToken);
+				return refreshToken === 'refresh-0'
+					? new Response(JSON.stringify({ error: 'server_error' }), { status: 500 })
+					: new Response(JSON.stringify({ access_token: accessToken(11), token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-write-1' }));
+			};
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher });
+
+			const read = await window.getSessions(['read'], silent);
+			const write = await window.getSessions(['write'], silent);
+			await window.getSessions(['read'], silent);
+
+			assert.deepStrictEqual({ read: read.length, write: write.map(session => session.accessToken), refreshTokensUsed }, {
+				read: 0,
+				write: [accessToken(11)],
+				// The session whose refresh failed is not refreshed again right away
+				refreshTokensUsed: ['refresh-0', 'refresh-write'],
+			});
+		});
+
 		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
 			const application = createApplication([
 				expiredToken,
