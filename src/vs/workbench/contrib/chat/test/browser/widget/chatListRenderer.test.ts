@@ -3401,6 +3401,27 @@ suite('ChatListRenderer', () => {
 		});
 	});
 
+	test('request hover distinguishes editing the original from revealing a sticky request', () => {
+		const { disposables, instantiationService, configurationService, viewModel, renderer, template, node, container } = createPersistentProgressRenderer({ rendererOptions: { editable: true } });
+		configurationService.setUserConfiguration('chat.editRequests', 'inline');
+		const hover = sinon.spy(instantiationService.get(IHoverService), 'setupManagedHover');
+		disposables.add(toDisposable(() => hover.restore()));
+		const request = viewModel.getItems().find(isRequestVM)!;
+		const render = () => {
+			renderer.renderElement({ ...node, element: request }, 0, template);
+			const bubble = template.value.querySelector('.clickable');
+			assert.ok(bubble);
+			return hover.getCalls().find(call => call.args[1] === bubble)?.args[2];
+		};
+
+		const original = render();
+		container.classList.add('monaco-tree-sticky-row');
+		const sticky = render();
+		viewModel.setEditing(request);
+		const editing = render();
+		assert.deepStrictEqual({ original, sticky, editing }, { original: 'Click to Edit', sticky: 'Go to Prompt', editing: undefined });
+	});
+
 	suite('request summaries', () => {
 		test('keeps the timestamp when only the summary has content', () => {
 			const { viewModel, renderer, template, node } = createPersistentProgressRenderer({
