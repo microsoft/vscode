@@ -1652,6 +1652,8 @@ export class TimelinePaneCommands extends Disposable {
 
 		const excluded = new Set(JSON.parse(this.storageService.get('timeline.excludeSources', StorageScope.PROFILE, '[]')));
 		for (const source of this.timelineService.getSources()) {
+			// Include the JSON array delimiter so an escaped quote in another id can't start a match.
+			const sourcePattern = new RegExp(`(?:\\[|,)\\s*${escapeRegExpCharacters(JSON.stringify(source.id))}`);
 			this.sourceDisposables.add(registerAction2(class extends Action2 {
 				constructor() {
 					super({
@@ -1661,7 +1663,7 @@ export class TimelinePaneCommands extends Disposable {
 							id: MenuId.TimelineFilterSubMenu,
 							group: 'navigation',
 						},
-						toggled: ContextKeyExpr.regex(`timelineExcludeSources`, new RegExp(`\\b${escapeRegExpCharacters(source.id)}\\b`)).negate()
+						toggled: ContextKeyExpr.regex(TimelineExcludeSources.key, sourcePattern).negate()
 					});
 				}
 				run(accessor: ServicesAccessor, ...args: unknown[]) {

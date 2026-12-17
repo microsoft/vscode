@@ -10,14 +10,17 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
-import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IProgressService, Progress } from '../../../../../platform/progress/common/progress.js';
-import { TimelineActionRunner, TimelineKeyboardNavigationLabelProvider, TimelinePane, TimelinePaneCommands, TimelineTreeRenderer } from '../../browser/timelinePane.js';
+import { TimelineActionRunner, TimelineExcludeSources, TimelineKeyboardNavigationLabelProvider, TimelinePane, TimelinePaneCommands, TimelineTreeRenderer } from '../../browser/timelinePane.js';
 import { Event } from '../../../../../base/common/event.js';
-import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { NullCommandService } from '../../../../../platform/commands/test/common/nullCommandService.js';
 import { ITimelineService, Timeline, TimelineEditable, TimelineItem, TimelineRequest, TimelineTriggerKind } from '../../common/timeline.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
@@ -323,6 +326,27 @@ suite('TimelinePane', () => {
 			multiple: ['rerender B|1', 'rerender B|2'],
 			extended: ['rerender B|1', 'rerender B|2', 'rerender B|3'],
 			single2: ['rerender B|1', 'rerender B|2', 'rerender B|3'],
+		});
+	});
+
+	test('the filter menu unchecks only exact source ids', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		const menuService = store.add(new MenuService(NullCommandService, new MockKeybindingService(), storageService));
+		const sources = ['timelineDemo', 'timelineDemo.failure', 'failure', 'other"timelineDemo'].map(id => ({ id, label: id }));
+		store.add(new TimelinePaneCommands(
+			upcastPartial<TimelinePane>({ id: 'timeline' }),
+			upcastPartial<ITimelineService>({ onDidChangeProviders: Event.None, getSources: () => sources }),
+			storageService, contextKeyService, menuService,
+		));
+
+		TimelineExcludeSources.bindTo(contextKeyService).set(JSON.stringify(['timelineDemo.failure', 'other"timelineDemo']));
+		const actions = menuService.getMenuActions(MenuId.TimelineFilterSubMenu, contextKeyService).flatMap(([, actions]) => actions);
+		assert.deepStrictEqual(Object.fromEntries(actions.map(action => [action.label, action.checked])), {
+			timelineDemo: true,
+			'timelineDemo.failure': false,
+			failure: true,
+			'other"timelineDemo': false,
 		});
 	});
 
