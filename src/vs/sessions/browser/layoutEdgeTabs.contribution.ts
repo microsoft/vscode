@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/layoutEdgeTabs.css';
+import { getZoomFactor } from '../../base/browser/browser.js';
 import { $, addDisposableListener, append, DisposableResizeObserver, EventType, getWindow, isHTMLElement, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
 import { ActionsOrientation } from '../../base/browser/ui/actionbar/actionbar.js';
 import { createInstantHoverDelegate } from '../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -246,6 +247,8 @@ export class LayoutEdgeTabs extends Disposable {
 	private tabToReveal: HTMLElement | undefined;
 	/** The last position of the pointer in the window, in client coordinates, or undefined while it is elsewhere. */
 	private pointer: { readonly x: number; readonly y: number } | undefined;
+	/** The screen position of the window's client origin, as the last pointer event in the window gave it. */
+	private screenOrigin: { readonly x: number; readonly y: number } | undefined;
 	private renderedTabs: string | undefined;
 
 	constructor(
@@ -326,17 +329,29 @@ export class LayoutEdgeTabs extends Disposable {
 
 		// The pointer shows a tab near it, so the window's pointer reaches the tabs before any handler can consume it.
 		const targetWindow = getWindow(container);
-		this._register(addDisposableListener(targetWindow, EventType.POINTER_MOVE, (e: PointerEvent) => this.trackPointer({ x: e.clientX, y: e.clientY }, { pressed: e.pointerType === 'mouse' && e.buttons !== 0 }), true));
+		const clientPosition = (e: PointerEvent) => {
+			const zoom = getZoomFactor(targetWindow);
+			this.screenOrigin = { x: e.screenX - e.clientX * zoom, y: e.screenY - e.clientY * zoom };
+			return { x: e.clientX, y: e.clientY };
+		};
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_MOVE, (e: PointerEvent) => this.trackPointer(clientPosition(e), { pressed: e.pointerType === 'mouse' && e.buttons !== 0 }), true));
 		// Touch and pens cannot hover, so pressing near a boundary shows its tab right away.
-		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer({ x: e.clientX, y: e.clientY }, e.pointerType === 'mouse' ? { pressed: true } : { immediately: true }), true));
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer(clientPosition(e), e.pointerType === 'mouse' ? { pressed: true } : { immediately: true }), true));
 		// The window gets no pointer moves while the pointer is outside it, over a native view such as the integrated
-		// browser, or over a frame such as a webview, so a tab shown before would stay.
+		// browser, or over a frame such as a webview, so a tab shown before would stay. Webviews report the pointer's
+		// screen position instead, so that the area around a tab works over a webview beside it too.
 		this._register(addDisposableListener(targetWindow, 'pointerout', (e: PointerEvent) => {
 			const to = e.relatedTarget;
 			if (!to || (isHTMLElement(to) && (to.tagName === 'IFRAME' || to.tagName === 'WEBVIEW'))) {
 				this.trackPointer(undefined, {});
 			}
 		}, true));
+		this._register(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, screenY }) => {
+			if (this.screenOrigin) {
+				const zoom = getZoomFactor(targetWindow);
+				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, {});
+			}
+		}));
 
 		this.layout();
 	}

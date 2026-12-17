@@ -148,7 +148,7 @@ suite('Sessions - Layout edge tabs', () => {
 		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
 		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() { });
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		const layoutEdgeTabsService = new LayoutEdgeTabsService();
+		const layoutEdgeTabsService = disposables.add(new LayoutEdgeTabsService());
 		instantiationService.stub(ILayoutEdgeTabsService, layoutEdgeTabsService);
 		const tabs = disposables.add(instantiationService.createInstance(LayoutEdgeTabs, container, TestResizeObserver));
 		const [leftTab, rightTab] = container.querySelectorAll<HTMLElement>('.sessions-layout-edge-tab');
@@ -254,10 +254,11 @@ suite('Sessions - Layout edge tabs', () => {
 	});
 
 	test('shows a tab only while the pointer rests on the sash of its boundary or near the tab, until it moves elsewhere', async () => {
-		const { container, tabs, parts, leftTab, rightTab } = createTabs();
+		const { container, tabs, parts, layoutEdgeTabsService, leftTab, rightTab } = createTabs();
 		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
 		const movePointer = (x: number, y: number, buttons = 0) => {
-			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, buttons, pointerType: 'mouse', bubbles: true }));
+			// The window's client area starts at 100px, 50px on the screen.
+			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, screenX: x + 100, screenY: y + 50, buttons, pointerType: 'mouse', bubbles: true }));
 			return shown();
 		};
 		const pointerOut = (relatedTarget: EventTarget | null) => {
@@ -290,6 +291,15 @@ suite('Sessions - Layout edge tabs', () => {
 			})(),
 			outOfTheWindow: `${movePointer(850, 300)}, then ${pointerOut(null)}`,
 			intoAWebview: `${movePointer(850, 300)}, then ${pointerOut(webview)}`,
+			// The tab now spans 843px to 857px across.
+			overTheWebviewNearTheTab: (() => {
+				layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: 865 + 100, screenY: 340 + 50 });
+				return shown();
+			})(),
+			overTheWebviewAwayFromTheTab: (() => {
+				layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: 960 + 100, screenY: 100 + 50 });
+				return shown();
+			})(),
 		};
 
 		assert.deepStrictEqual(steps, {
@@ -307,6 +317,8 @@ suite('Sessions - Layout edge tabs', () => {
 			boundaryMovedAwayFromThePointer: 'none',
 			outOfTheWindow: 'right, then none',
 			intoAWebview: 'right, then none',
+			overTheWebviewNearTheTab: 'right',
+			overTheWebviewAwayFromTheTab: 'none',
 		});
 	});
 

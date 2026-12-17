@@ -3,14 +3,24 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../base/common/event.js';
+import { Disposable, IDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../base/common/observable.js';
 import { InstantiationType, registerSingleton } from '../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../platform/instantiation/common/instantiation.js';
 
 export const ILayoutEdgeTabsService = createDecorator<ILayoutEdgeTabsService>('sessionsLayoutEdgeTabsService');
 
-/** Keeps the layout edge tabs on the boundaries of the chat clear of the controls at the edges of the chat. */
+/** A position of the pointer in screen coordinates, as content that runs in a frame of its own reports it. */
+export interface IScreenPosition {
+	readonly screenX: number;
+	readonly screenY: number;
+}
+
+/**
+ * Lets the components of the window help the layout edge tabs on the boundaries of the chat: keep clear of the controls
+ * at the edges of the chat, and follow the pointer over content that reports no pointer events to the window.
+ */
 export interface ILayoutEdgeTabsService {
 	readonly _serviceBrand: undefined;
 
@@ -23,13 +33,22 @@ export interface ILayoutEdgeTabsService {
 	 * positions it.
 	 */
 	keepClearOf(element: HTMLElement): IDisposable;
+
+	/** Fires as the pointer moves over content in the main window that reports no pointer events to it, such as a webview. */
+	readonly onDidMovePointerOverEmbeddedContent: Event<IScreenPosition>;
+
+	/** Reports that the pointer moved over content in the main window that reports no pointer events to it. */
+	movePointerOverEmbeddedContent(position: IScreenPosition): void;
 }
 
-export class LayoutEdgeTabsService implements ILayoutEdgeTabsService {
+export class LayoutEdgeTabsService extends Disposable implements ILayoutEdgeTabsService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _keptClear = observableValue<ReadonlySet<HTMLElement>>(this, new Set());
 	readonly keptClear: IObservable<ReadonlySet<HTMLElement>> = this._keptClear;
+
+	private readonly _onDidMovePointerOverEmbeddedContent = this._register(new Emitter<IScreenPosition>());
+	readonly onDidMovePointerOverEmbeddedContent: Event<IScreenPosition> = this._onDidMovePointerOverEmbeddedContent.event;
 
 	keepClearOf(element: HTMLElement): IDisposable {
 		this._keptClear.set(new Set([...this._keptClear.get(), element]), undefined);
@@ -38,6 +57,10 @@ export class LayoutEdgeTabsService implements ILayoutEdgeTabsService {
 			keptClear.delete(element);
 			this._keptClear.set(keptClear, undefined);
 		});
+	}
+
+	movePointerOverEmbeddedContent(position: IScreenPosition): void {
+		this._onDidMovePointerOverEmbeddedContent.fire(position);
 	}
 }
 
