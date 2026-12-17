@@ -8,7 +8,7 @@ import { Emitter, Event, PauseableEmitter } from '../../../../../base/common/eve
 import { hash } from '../../../../../base/common/hash.js';
 import { Disposable, dispose, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { filter } from '../../../../../base/common/objects.js';
+import { equals, filter } from '../../../../../base/common/objects.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey, isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -571,12 +571,14 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 	}
 
 	private static _computeOutputEdit(index: number, a: ICellOutput[], b: IOutputDto[]): ICellEditOperation[] {
-		if (a.length !== b.length) {
+		const sameLength = a.length === b.length;
+		if (!sameLength || b.some((output, i) => !equals(output.metadata, a[i].metadata))) {
+			// OutputItems cannot carry metadata. Keep the live IDs for subsequent execution updates.
 			return [
 				{
 					editType: CellEditType.Output,
 					index: index,
-					outputs: b,
+					outputs: sameLength ? b.map((output, i) => ({ ...output, outputId: a[i].outputId })) : b,
 					append: false
 				}
 			];
@@ -1212,7 +1214,8 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 			return;
 		}
 
-		if (outputs.length <= 1) {
+		// The content diff ignores metadata. Outputs already aligned by ID can be updated in place.
+		if (outputs.length <= 1 || (outputs.length === cell.outputs.length && outputs.every((output, i) => output.outputId === cell.outputs[i].outputId))) {
 			this._spliceNotebookCellOutputs(cell, { start: 0, deleteCount: cell.outputs.length, newOutputs: outputs.map(op => new NotebookCellOutputTextModel(op)) }, false, computeUndoRedo);
 			return;
 		}

@@ -105,7 +105,15 @@ suite('NotebookFileWorkingCopyModel', function () {
 		const logger = disposables.add(new NotebookLifecycleLog());
 		instantiationService.stub(INotebookLoggingService, logger);
 		const options = { transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false };
-		const cells = ['before', 'running', 'after'].map(source => ({ source, language: 'python', cellKind: CellKind.Code, mime: undefined, outputs: [] }));
+		const display = (outputId: string, width: number): IOutputDto => ({
+			outputId,
+			outputs: [{ mime: Mimes.text, data: VSBuffer.fromString('result') }],
+			metadata: { outputType: 'display_data', metadata: { width } }
+		});
+		const cells = ['before', 'running', 'after'].map(source => ({
+			source, language: 'python', cellKind: CellKind.Code, mime: undefined,
+			outputs: source === 'running' ? [display('reload', 200)] : []
+		}));
 		const execution = new class extends mock<INotebookCellExecution>() {
 			override cellHandle = 1;
 			override state = NotebookCellExecutionState.Executing;
@@ -115,7 +123,7 @@ suite('NotebookFileWorkingCopyModel', function () {
 			override getCellExecutionsByHandleForNotebook() { return new Map([[execution.cellHandle, execution]]); }
 		});
 		const notebook = disposables.add(instantiationService.createInstance(NotebookTextModel, 'notebook', URI.file('/test.ipynb'),
-			cells.map(cell => ({ ...cell, internalMetadata: { runStartTime: 123 } })), {}, options));
+			cells.map(cell => ({ ...cell, outputs: cell.outputs.length ? [display('live', 100)] : [], internalMetadata: { runStartTime: 123 } })), {}, options));
 		const running = notebook.cells[1];
 		const serializer = new class extends mock<INotebookSerializer>() {
 			override options = options;
@@ -125,8 +133,10 @@ suite('NotebookFileWorkingCopyModel', function () {
 		await model.update(bufferToStream(VSBuffer.fromString('')), CancellationToken.None);
 		assert.deepStrictEqual({
 			runningIndex: notebook.cells.indexOf(running),
-			timing: notebook.cells.map(cell => cell.internalMetadata.runStartTime)
-		}, { runningIndex: 1, timing: [undefined, 123, undefined] });
+			timing: notebook.cells.map(cell => cell.internalMetadata.runStartTime),
+			outputId: running.outputs[0].outputId,
+			metadata: running.outputs[0].metadata
+		}, { runningIndex: 1, timing: [undefined, 123, undefined], outputId: 'live', metadata: cells[1].outputs[0].metadata });
 
 		cells[1].source = 'changed externally';
 		await model.update(bufferToStream(VSBuffer.fromString('')), CancellationToken.None);

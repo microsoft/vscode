@@ -1416,6 +1416,21 @@ suite('NotebookTextModel', () => {
 		});
 	});
 
+	test('reload applies metadata-only changes to one of multiple outputs', async function () {
+		const outputs = ['first', 'second'].map(outputId => ({
+			outputId, outputs: [{ mime: Mimes.text, data: valueBytesFromString(outputId) }], metadata: { scrollable: false }
+		}));
+		await withTestNotebook([['print()', 'python', CellKind.Code, outputs, {}]], editor => {
+			const model = editor.textModel;
+			const cell = model.cells[0];
+			model.reset([{
+				source: cell.getValue(), language: cell.language, cellKind: cell.cellKind, mime: cell.mime,
+				outputs: [outputs[0], { ...outputs[1], metadata: { scrollable: true } }]
+			}], {}, model.transientOptions);
+			assert.deepStrictEqual(cell.outputs.map(output => output.metadata), [{ scrollable: false }, { scrollable: true }]);
+		});
+	});
+
 	test('computeEdits output items changed', async function () {
 		await withTestNotebook([
 			['var a = 1;', 'javascript', CellKind.Code, [{
