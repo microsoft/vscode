@@ -18,7 +18,6 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { disposableWindowInterval } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -400,8 +399,7 @@ class ManageAuthorizedExtensionURIsAction extends Action2 {
 			title: localize2('manage', 'Manage Authorized Extension URIs...'),
 			category: localize2('extensions', 'Extensions'),
 			menu: {
-				id: MenuId.CommandPalette,
-				when: IsWebContext.toNegated()
+				id: MenuId.CommandPalette
 			}
 		});
 	}
