@@ -553,6 +553,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			// Secondary side bar side. The grid is created from this setting; once it exists, lay the parts out again.
 			if (e.affectsConfiguration(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION) && this.workbenchGrid) {
 				this.setSideBarPosition(this.getSideBarPosition());
+				this.updateSashEndpoints();
 			}
 
 			// Auxiliary Sidebar
