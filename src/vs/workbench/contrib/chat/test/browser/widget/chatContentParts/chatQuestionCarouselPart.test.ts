@@ -2906,7 +2906,6 @@ suite('ChatQuestionCarouselPart', () => {
 							boxes.push(`bound ${index} of ${count}`);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
-						noteWords: (words, index) => boxes.push(`noted ${index}: '${words}'`),
 						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
 					};
 				},
@@ -2939,6 +2938,15 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
 			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: ['vitest'], text: '' }]);
 			assert.strictEqual(s.claims(), 0, 'released once answered');
+		});
+
+		test('choosing the starred option takes the suggestion, in place of anything taken before, and choosing another takes nothing', () => {
+			const s = stubSuggestions({ selectedOptions: ['vitest'] });
+			createWidget(createPendingCarousel([{ ...runner(), submitOnOptionSelection: false }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			items()[0].click();
+			const other = [...s.interactions];
+			items()[1].click();
+			assert.deepStrictEqual({ other, starred: s.interactions }, { other: ['shown'], starred: ['shown', 'accepted'] });
 		});
 
 		test('reports each answer as the labels picked and the words given, for every answer shape, and never a password', () => {
@@ -3035,14 +3043,6 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, false]);
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: [], freeformValue: 'a weekly review view' });
-		});
-
-		test('a user\'s pick of an option tells the answer surface the question saved no words, so a take of them is judged', () => {
-			const s = stubSuggestions({ freeform: 'jest' });
-			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
-			const preselected = s.boxes.filter(b => b.startsWith('noted'));
-			items()[1].click();
-			assert.deepStrictEqual({ preselected, picked: s.boxes.filter(b => b.startsWith('noted')) }, { preselected: [], picked: ['noted 0: \'\''] });
 		});
 
 		test('a user\'s pick wins over a suggested answer in their own words', () => {

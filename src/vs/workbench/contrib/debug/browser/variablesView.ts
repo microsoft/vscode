@@ -21,7 +21,7 @@ import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js'
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { getContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -44,7 +44,7 @@ import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/edit
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
-import { CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, DebugVisualizationType, IDebugService, IDebugViewWithVariables, IExpression, IScope, IStackFrame, IViewModel, VARIABLES_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
+import { CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VALUE_FORMAT_HEX, CONTEXT_VALUE_FORMATTING_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, DebugVisualizationType, IDebugService, IDebugViewWithVariables, IExpression, IScope, IStackFrame, IViewModel, VARIABLES_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
 import { canSetVariableValue, getContextForVariable } from '../common/debugContext.js';
 import { ErrorScope, Expression, Scope, StackFrame, Variable, VisualizedExpression, getUriForDebugMemory } from '../common/debugModel.js';
 import { DebugVisualizer, IDebugVisualizerService } from '../common/debugVisualizers.js';
@@ -162,9 +162,17 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const timeout = sf.explicit ? 0 : undefined;
 			this.updateTreeScheduler.schedule(timeout);
 		}));
-		this._register(this.debugService.getViewModel().onWillUpdateViews(() => {
+		this._register(this.debugService.getViewModel().onWillUpdateViews(invalidateAllScopes => {
 			const stackFrame = this.debugService.getViewModel().focusedStackFrame;
-			if (stackFrame && forgetScopes) {
+			if (invalidateAllScopes) {
+				for (const session of this.debugService.getModel().getSessions(true)) {
+					for (const thread of session.getAllThreads()) {
+						for (const frame of thread.getCallStack()) {
+							frame.forgetScopes();
+						}
+					}
+				}
+			} else if (stackFrame && forgetScopes) {
 				stackFrame.forgetScopes();
 			}
 			forgetScopes = true;
@@ -869,5 +877,25 @@ registerAction2(class extends ViewAction<VariablesView> {
 
 	runInView(_accessor: ServicesAccessor, view: VariablesView) {
 		view.collapseAll();
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'debug.toggleHexValueFormat',
+			title: localize('toggleHexValueFormat', "Show Values as Hexadecimal"),
+			toggled: CONTEXT_VALUE_FORMAT_HEX,
+			menu: {
+				id: MenuId.ViewTitleContext,
+				group: '3_configure',
+				order: 10,
+				when: ContextKeyExpr.and(ContextKeyExpr.equals('view', VARIABLES_VIEW_ID), CONTEXT_VALUE_FORMATTING_SUPPORTED)
+			}
+		});
+	}
+
+	run(accessor: ServicesAccessor) {
+		accessor.get(IDebugService).getViewModel().toggleHexValueFormat();
 	}
 });

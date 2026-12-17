@@ -681,6 +681,18 @@ function confirmedReasonToDecisionSource(reason: ConfirmedReason, cancellationTo
 	}
 }
 
+/**
+ * Takes the feedback typed with a confirmation answer. It goes only with a
+ * person's answer, and only to a host that offered to take it.
+ */
+function takeConfirmationFeedback(invocation: ChatToolInvocation, toolCall: ToolCallState, decisionSource: AgentPermissionDecisionSource | undefined): string | undefined {
+	const userFeedback = decisionSource === 'human_response' && readToolCallMeta(toolCall)['vscode.assistedApprovalFeedbackAccepted']
+		? invocation.confirmationFeedback?.trim() || undefined
+		: undefined;
+	invocation.confirmationFeedback = undefined;
+	return userFeedback;
+}
+
 function getClientToolPreApproval(toolCall: ToolCallState): ConfirmedReason | undefined {
 	if (readToolCallMeta(toolCall).autoApproveBySetting === true) {
 		return { type: ToolConfirmKind.Setting, id: SessionConfigKey.AutoApprove };
@@ -2717,10 +2729,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		const sub = this._config.connection.getSubscriptionUnmanaged(StateComponents.Session, resolvedSession);
 		if (!sub) {
+			this._logService.trace(`[AgentHost] No eager session subscription: session=${resolvedSession.toString()}, waitedForCreate=${!!inflight}`);
 			return undefined;
 		}
-		if (sub.value !== undefined) {
-			return sub.value instanceof Error ? undefined : sub.value;
+		const eagerValue = sub.value;
+		if (eagerValue !== undefined) {
+			if (eagerValue instanceof Error) {
+				this._logService.warn(`[AgentHost] Eager session subscription failed: session=${resolvedSession.toString()}, waitedForCreate=${!!inflight}`, eagerValue);
+				return undefined;
+			}
+			return eagerValue;
 		}
 
 		// Snapshot is in flight. Pin the subscription with a fresh
@@ -2755,11 +2773,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
 
 	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
-	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, known: boolean, metadata: Record<string, unknown> | undefined, fromInput: boolean | undefined): Record<string, unknown> | undefined {
 		const key = JSON.stringify([sessionResource.toString(), pendingId]);
 		let take = this._nextActionSuggestionByPendingId.get(key);
 		if (take === undefined) {
-			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPrediction?.attributionFor(sessionResource, text)) ?? null;
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPrediction?.attributionFor(sessionResource, pendingId, fromInput)) ?? null;
 			this._nextActionSuggestionByPendingId.set(key, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
@@ -2800,7 +2818,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const model = this._createModelSelection(p.sendOptions.userSelectedModelId, p.sendOptions.userSelectedModelConfiguration);
 			const previousMessage = previousMessages.get(p.request.id);
 			const isSystemInitiated = p.request.isSystemInitiated ?? p.sendOptions.isSystemInitiated;
-			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
+			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta, p.sendOptions.fromInput);
 			const roundTripMetadata = previousMessage && previousMessage.text !== p.request.message.text ? withoutAgentMessageDelegationMeta(metadata) : metadata;
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
@@ -3538,6 +3556,24 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 					if (request.toolCall.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME
 						&& readToolCallMeta(request.toolCall).toolSearchCandidates === undefined) {
+						// The host attaches the candidates only when the search runs,
+						// which is after any permission it needs (such as a managed
+						// approval), so that permission is answered without running.
+						if (request.toolCall.status === ToolCallStatus.PendingConfirmation) {
+							if (claimant) {
+								startedRequest = request;
+								unobservedTimer.clear();
+								this._requestToolSearchConfirmation(key, request, backendSession);
+							} else if (!unobservedTimer.value) {
+								const requestGeneration = generation;
+								unobservedTimer.value = disposableTimeout(() => {
+									if (requestGeneration === generation && !startedRequest) {
+										startedRequest = request;
+										this._rejectToolSearchConfirmation(request);
+									}
+								}, UNOBSERVED_CLIENT_TOOL_GRACE_MS);
+							}
+						}
 						return;
 					}
 					const execute = (context: IRenderedRequestClaim | undefined) => {
@@ -3585,6 +3621,45 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}));
 			}
 		}));
+	}
+
+	/**
+	 * Asks the user to approve a tool search the host has not run yet. Its
+	 * candidates arrive only after approval, when the host's ready action makes
+	 * the watcher run the search. The turn observer reports the answer through
+	 * the shared invocation's confirmation gate, and settles the prompt when the
+	 * call is approved or cancelled elsewhere.
+	 */
+	private _requestToolSearchConfirmation(key: string, request: ClientToolExecutionRequest, backendSession: URI): void {
+		const invocation = this._clientToolInvocations.get(key);
+		if (!invocation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		invocation.requestConfirmation(toolCallStateToPreparedInvocation(request.toolCall, backendSession, this._config.connectionAuthority, undefined, undefined, this._config.connection.resourceUris));
+		if (invocation.state.get().type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
+			this._rejectToolSearchConfirmation(request);
+			return;
+		}
+		this._signalToolConfirmation();
+	}
+
+	/**
+	 * Rejects a tool search permission that cannot be shown to the user. The
+	 * call cannot be completed instead: a managed approval stays pending until
+	 * it is answered.
+	 */
+	private _rejectToolSearchConfirmation(request: ClientToolExecutionRequest): void {
+		const toolCall = request.toolCall;
+		this._logService.warn(`[AgentHost] Rejecting tool search permission (callId=${toolCall.toolCallId}): no chat can show its confirmation`);
+		this._resolveToolCall(request.chat.toString(), request.turnId, toolCall.toolCallId, {
+			type: ActionType.ChatToolCallConfirmed,
+			turnId: request.turnId,
+			toolCallId: toolCall.toolCallId,
+			approved: false,
+			reason: ToolCallCancellationReason.Denied,
+			_meta: toAgentPermissionResponseMeta({ decisionSource: 'unattended_fallback' }),
+		});
 	}
 
 	private _isOwnedClientToolRequest(request: ObservedSessionInputRequest): request is ClientToolExecutionRequest {
@@ -4146,7 +4221,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
 		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
-			: withNextActionSuggestion(request.metadata, this._nextActionPrediction?.attributionFor(request.sessionResource, request.message));
+			: withNextActionSuggestion(request.metadata, this._nextActionPrediction?.attributionFor(request.sessionResource, request.requestId));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
@@ -4404,11 +4479,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			const decisionSource = confirmedReasonToDecisionSource(reason, cancellationToken);
-			// Feedback goes only with a person's answer, and only to a host that offered to take it.
-			const userFeedback = decisionSource === 'human_response' && readToolCallMeta(pendingCall)['vscode.assistedApprovalFeedbackAccepted']
-				? invocation.confirmationFeedback?.trim() || undefined
-				: undefined;
-			invocation.confirmationFeedback = undefined;
+			const userFeedback = takeConfirmationFeedback(invocation, pendingCall, decisionSource);
 			const responseMeta = toAgentPermissionResponseMeta({ decisionSource, sandboxPathGrantSaved, userFeedback });
 			this._logService.info(`[AgentHost] Tool confirmation: toolCallId=${toolCallId}, approved=${approved}, selectedOptionId=${selectedOption?.id}`);
 			const target = this._requireChatURI(chatURI, ActionType.ChatToolCallConfirmed);
@@ -5231,13 +5302,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * outcomes, so each is tracked separately.
 	 */
 	private _resolveToolCall(chatURI: string, turnId: string, toolCallId: string, action: ClientChatAction): void {
-		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${action.type}`;
-		if (this._resolvedToolCalls.has(key)) {
+		if (!this._markToolCallResolved(chatURI, turnId, toolCallId, action.type)) {
 			this._logService.trace(`[AgentHost] Tool call outcome was already dispatched: ${toolCallId} (${action.type})`);
 			return;
 		}
-		this._resolvedToolCalls.add(key);
 		this._dispatchAction(URI.parse(chatURI), action, chatURI);
+	}
+
+	/** Records a tool-call outcome so no observer dispatches it again. Returns `false` when it was already recorded. */
+	private _markToolCallResolved(chatURI: string, turnId: string, toolCallId: string, actionType: ClientChatAction['type']): boolean {
+		const key = `${this._toolCallKey(chatURI, turnId, toolCallId)}\0${actionType}`;
+		if (this._resolvedToolCalls.has(key)) {
+			return false;
+		}
+		this._resolvedToolCalls.add(key);
+		return true;
 	}
 
 	private _forgetResolvedToolCall(toolCallKey: string): void {
@@ -5841,6 +5920,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const selectedOptionId = state.confirmed.type === ToolConfirmKind.UserAction ? state.confirmed.selectedButton : undefined;
 				const approved = state.confirmed.type !== ToolConfirmKind.UserAction
 					|| state.confirmed.selectedButtonKind !== ConfirmationOptionKind.Deny;
+				const decisionSource = confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken);
+				const responseMeta = toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, part$.read(undefined).toolCall, decisionSource) });
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, approved
 					? {
 						type: ActionType.ChatToolCallConfirmed,
@@ -5848,7 +5929,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: true,
 						confirmed: confirmedReasonToProtocol(state.confirmed),
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					}
 					: {
@@ -5857,7 +5938,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						toolCallId,
 						approved: false,
 						reason: ToolCallCancellationReason.Denied,
-						_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource(state.confirmed, opts.cancellationToken) }),
+						_meta: responseMeta,
 						...(selectedOptionId ? { selectedOptionId } : {}),
 					});
 			} else if (state.type === IChatToolInvocation.StateKind.Cancelled) {
@@ -5865,23 +5946,32 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				// protocol call already reached a terminal state the server
 				// drove it, so suppress the dispatch.
 				confirmationDispatched = true;
-				const status = part$.read(undefined).toolCall.status;
-				if (status === ToolCallStatus.Cancelled || status === ToolCallStatus.Completed) {
+				const toolCall = part$.read(undefined).toolCall;
+				if (toolCall.status === ToolCallStatus.Cancelled || toolCall.status === ToolCallStatus.Completed) {
 					return;
 				}
+				const decisionSource = confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken);
 				this._resolveToolCall(opts.chatURI, opts.turnId, toolCallId, {
 					type: ActionType.ChatToolCallConfirmed,
 					turnId: opts.turnId,
 					toolCallId,
 					approved: false,
 					reason: ToolCallCancellationReason.Denied,
-					_meta: toAgentPermissionResponseMeta({ decisionSource: confirmedReasonToDecisionSource({ type: state.reason, source: state.source }, opts.cancellationToken) }),
+					_meta: toAgentPermissionResponseMeta({ decisionSource, userFeedback: takeConfirmationFeedback(invocation, toolCall, decisionSource) }),
 				});
 			}
 		}));
 
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
+			// A tool search this client asked to approve may be approved by another client first. Settle the
+			// prompt with that approval, without answering the permission again from any observer of the call.
+			const remoteApproval = tc.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME ? getClientToolPreApproval(tc) : undefined;
+			if (remoteApproval && invocation.state.read(undefined).type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+				confirmationDispatched = true;
+				this._markToolCallResolved(opts.chatURI, opts.turnId, toolCallId, ActionType.ChatToolCallConfirmed);
+				IChatToolInvocation.confirmWith(invocation, remoteApproval);
+			}
 			const cancellation = tc.status === ToolCallStatus.Cancelled
 				? {
 					reason: tc.reason === ToolCallCancellationReason.Skipped ? ToolConfirmKind.Skipped : ToolConfirmKind.Denied,
@@ -7336,7 +7426,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** Resolves a known backend identity or a not-yet-created session address. */
-	private _resolveSessionUri(sessionResource: URI): URI {
+	private _resolveSessionUri(sessionResource: URI, purpose?: 'create'): URI {
 		const provisionalSession = this._provisionalService.get(sessionResource);
 		if (provisionalSession) {
 			return provisionalSession;
@@ -7347,7 +7437,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return advertised;
 		}
 		if (!this._isNewSessionResource(sessionResource)) {
-			return AgentSession.uri(this._config.backendSessionScheme ?? this._config.provider, rawId);
+			const fallback = AgentSession.uri(this._config.backendSessionScheme ?? this._config.provider, rawId);
+			if (purpose === 'create') {
+				this._logService.info(`[AgentHost] createSession using provider fallback: session=${fallback.toString()}, newSession=false, provisional=false, advertised=false`);
+			}
+			return fallback;
 		}
 		return this._config.backendSessionScheme
 			? AgentSession.uri(this._config.backendSessionScheme, rawId)
@@ -7609,7 +7703,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Creates a new backend session and subscribes to its state. */
 	private async _createAndSubscribe(sessionResource: URI, model: ModelSelection | undefined, config?: Record<string, unknown>, importConversation?: IAgentHostImportConversation, onFailureStage?: (stage: AgentHostInvocationFailureStage) => void, cancellationToken: CancellationToken = CancellationToken.None): Promise<URI> {
-		const requestedSession = this._resolveSessionUri(sessionResource);
+		const requestedSession = this._resolveSessionUri(sessionResource, 'create');
 		const initialMeta = this._provisionalService.getInitialSessionMetadata(sessionResource);
 		const creation = this._resolveSessionCreation(sessionResource);
 		const meta = creation?.metadata ? { ...initialMeta, ...creation.metadata } : initialMeta;
@@ -7681,6 +7775,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		let session: URI;
 		try {
+			this._logService.info(`[AgentHost] Sending createSession after eager state lookup: session=${requestedSession.toString()}, provider=${this._config.provider}, initialized=${!!this._config.connection.initializeResult.get()}`);
 			session = await this._config.connection.createSession({
 				session: requestedSession,
 				_meta: meta,

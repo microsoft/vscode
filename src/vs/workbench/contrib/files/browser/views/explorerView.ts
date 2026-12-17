@@ -28,7 +28,9 @@ import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../services/e
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExplorerDelegate, ExplorerDataSource, FilesRenderer, ICompressedNavigationController, FilesFilter, FileSorter, FileDragAndDrop, ExplorerCompressionDelegate, isCompressedFolderName, ExplorerFindProvider } from './explorerViewer.js';
-import { IThemeService, IFileIconTheme } from '../../../../../platform/theme/common/themeService.js';
+import { IThemeService, IFileIconTheme, registerThemingParticipant } from '../../../../../platform/theme/common/themeService.js';
+import { listActiveSelectionBackground, listFocusBackground, listFocusOutline } from '../../../../../platform/theme/common/colorRegistry.js';
+import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
 import { IWorkbenchThemeService } from '../../../../services/themes/common/workbenchThemeService.js';
 import { ITreeContextMenuEvent, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { MenuId, Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -1125,6 +1127,33 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		super.dispose();
 	}
 }
+
+registerThemingParticipant((theme, collector) => {
+	const selectionBackground = theme.getColor(listActiveSelectionBackground);
+	const focusOutline = theme.getColor(listFocusOutline);
+	if (!selectionBackground || selectionBackground.isTransparent() || !focusOutline || !selectionBackground.equals(theme.getColor(listFocusBackground) ?? null)) {
+		return;
+	}
+	// Modifier-click can leave a deselected row focused. If both fills match, keep only the focus outline,
+	// provided it stays visible against every view location background the cleared row would expose.
+	const outlineIsVisible = [SIDE_BAR_BACKGROUND, PANEL_BACKGROUND].every(id => {
+		const background = theme.getColor(id);
+		return !!background?.isOpaque() && focusOutline.makeOpaque(background).getContrastRatio(background) >= 3;
+	});
+	if (outlineIsVisible) {
+		const row = '.monaco-workbench .explorer-folders-view > .monaco-list:focus .monaco-list-rows > .monaco-list-row.focused:not(.selected)';
+		collector.addRule(`${row} {
+			background-color: transparent;
+			color: inherit;
+		}`);
+		collector.addRule(`${row} .codicon {
+			color: inherit;
+		}`);
+		collector.addRule(`${row} .monaco-highlighted-label .highlight {
+			color: var(--vscode-list-highlightForeground);
+		}`);
+	}
+});
 
 export function createFileIconThemableTreeContainerScope(container: HTMLElement, themeService: IThemeService): IDisposable {
 	container.classList.add('file-icon-themable-tree');

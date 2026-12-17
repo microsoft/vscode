@@ -35,6 +35,13 @@ export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floating
 /** Whether opening the side pane of the desktop Agents window hides the Sessions list until it closes, and widens the side pane. */
 export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.sidePane.autoHideSessionsList';
 
+/** Whether the desktop Agents window shows tabs on the boundaries of the chat that show, hide and resize the Sessions list and the side pane. */
+export const SESSIONS_LAYOUT_EDGE_TABS_SETTING = 'sessions.layoutEdgeTabs.enabled';
+
+/** Where along the boundaries of the chat the layout edge tabs sit. */
+export const SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING = 'sessions.layoutEdgeTabs.position';
+export type LayoutEdgeTabsPosition = 'top' | 'middle' | 'bottom';
+
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
 

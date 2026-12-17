@@ -13993,11 +13993,12 @@ export class CopilotAgentSession extends Disposable {
 					this._attributeLocalModelTurn(turn.id);
 				}
 			}
+			const errorModel = !e.agentId ? this._requestedModel?.id : parentToolCallId ? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model : undefined;
 			this._emitAction({
 				type: ActionType.ChatError,
 				turnId: this._turnId,
 				duration: turn?.duration ?? 0,
-				part: createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), !e.agentId && turn !== undefined),
+				part: createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, errorModel), !e.agentId && turn !== undefined),
 			}, parentToolCallId);
 			if (!parentToolCallId) {
 				if (!e.agentId) {

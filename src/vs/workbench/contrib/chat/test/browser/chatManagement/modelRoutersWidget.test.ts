@@ -9,12 +9,14 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { Separator } from '../../../../../../base/common/actions.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IConfirmation, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -24,8 +26,10 @@ import { FileService } from '../../../../../../platform/files/common/fileService
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
 import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
@@ -81,7 +85,7 @@ suite('ModelRoutersWidget', () => {
 		}
 	}
 
-	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider()) {
+	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider(), remoteAuthority?: string) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('div'));
 		container.style.width = '900px';
 		container.style.height = '600px';
@@ -130,6 +134,25 @@ suite('ModelRoutersWidget', () => {
 				delegate.onHide?.(false);
 			}
 		}());
+		/** What a chat started from the page has in its input, which the user sends. */
+		const onDidStartChat = store.add(new Emitter<string>());
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(): Promise<T | undefined> { return URI.parse('chat:/new') as T; }
+		}());
+		instantiationService.stub(IChatWidgetService, new class extends mock<IChatWidgetService>() {
+			override getWidgetBySessionResource() {
+				return new class extends mock<IChatWidget>() {
+					override setInput(prompt: string) { onDidStartChat.fire(prompt); }
+					override focusInput() { }
+				}();
+			}
+		}());
+		if (remoteAuthority) {
+			instantiationService.stub(IWorkbenchEnvironmentService, new class extends mock<IWorkbenchEnvironmentService>() {
+				override readonly remoteAuthority = remoteAuthority;
+				override readonly isSessionsWindow = false;
+			}());
+		}
 		const onDidConfirm = store.add(new Emitter<IConfirmation>());
 		let confirmed = false;
 		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
@@ -149,6 +172,10 @@ suite('ModelRoutersWidget', () => {
 			return rows();
 		};
 		const button = (label: string) => [...container.querySelectorAll<HTMLElement>('.monaco-button')].find(candidate => candidate.textContent === label)!;
+		/** The ways to start a router, as a screen reader names them. */
+		const starts = () => [...container.querySelectorAll<HTMLElement>('.model-routers-start')];
+		const start = (title: string) => starts().find(candidate => candidate.getAttribute('aria-label')?.startsWith(`${title}.`))!;
+		const isShown = (selector: string) => container.querySelector<HTMLElement>(selector)!.style.display !== 'none';
 		const type = (ariaLabel: string, value: string) => {
 			const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${ariaLabel}"]`)!;
 			input.value = value;
@@ -169,53 +196,192 @@ suite('ModelRoutersWidget', () => {
 			});
 			observer.observe(container, { childList: true, subtree: true, characterData: true });
 		});
-		return { widget, container, fileService, rows, search, button, type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
+		return { widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
-	test('lists this agent\'s routers with their routes, and finds them by a spaced or dashed query', () => {
-		const { container, rows, search } = createWidget();
+	test('lists this agent\'s routers with their routes under the ways to start one, and offers no search while they are few', () => {
+		const { container, rows, starts, isShown } = createWidget();
 		assert.deepStrictEqual({
 			description: container.querySelector('.model-routers-description')!.textContent,
+			starts: starts().map(start => start.getAttribute('aria-label')),
+			hint: isShown('.model-routers-start-hint'),
+			search: isShown('.model-routers-search-container'),
 			all: rows(),
-			spaced: search('daily driver'),
-			dashed: search('daily-driver'),
-			route: search('quick questions'),
-			none: search('nothing like this'),
 		}, {
-			description: 'A model router sends each chat to the route that best matches your request. Vague or overlapping routes send chats to the wrong model, so run the /model-router skill on a new router to tighten its wording.',
+			description: 'A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.',
+			starts: [
+				'From Your Recent Chats. The agent reads your recent requests and suggests routes for the work you do.',
+				'Describe It. Say which model to use for which kind of work, in your own words.',
+				'Start Blank. Write the name and routes yourself.',
+			],
+			hint: false,
+			search: false,
 			all: [
 				'Daily Driver. Opus for features, Haiku for the rest.',
 				'feature (default). Opus \u00b7 High \u00b7 Building a feature.',
 				'Haiku. Quick questions.',
 				'broken. Broken on purpose. broken.model-router.yaml has errors: Add `version: 1`.',
 			],
-			spaced: ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'],
-			dashed: ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'],
-			route: ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'],
-			none: [],
 		});
 	});
 
-	test('the switch on a router\'s row writes route switching to its file, and a router with nothing to switch between has none to turn on', async () => {
-		const { container, fileService } = createWidget();
+	test('the first two ways to start a router fill in a chat with the model router skill for the user to send, and the third opens the form', async () => {
+		const { container, start, nextChat } = createWidget();
+		const startChat = async (title: string) => {
+			const chat = nextChat();
+			start(title).click();
+			return chat;
+		};
+		const chats = [await startChat('From Your Recent Chats'), await startChat('Describe It')];
+		start('Start Blank').click();
+		assert.deepStrictEqual({ chats, form: container.querySelector('.model-router-form-title')?.textContent }, {
+			chats: [
+				'/model-router Create a router. Look at my recent chats to see what kinds of work I do, and suggest routes for them.',
+				'/model-router Create a router: ',
+			],
+			form: 'New Model Router',
+		});
+	});
+
+	test('with no routers the ways to start one are the whole page, and a remote agent\'s routers are only started in a chat', () => {
+		const { container, starts, isShown, unlistModel } = createWidget();
+		unlistModel('daily');
+		unlistModel('broken');
+		const remote = createWidget(false, true, undefined, 'ssh-remote+box');
+		assert.deepStrictEqual({
+			routers: isShown('.model-routers-section'),
+			hint: container.querySelector('.model-routers-start-hint')!.textContent,
+			hintShown: isShown('.model-routers-start-hint'),
+			starts: starts().length,
+			remoteStarts: remote.starts().map(start => start.getAttribute('aria-label')?.split('.')[0]),
+			remoteHint: remote.container.querySelector('.model-routers-start-hint')!.textContent,
+		}, {
+			routers: false,
+			hint: 'The first two open a new chat with /model-router filled in. Nothing is sent until you press Enter.',
+			hintShown: true,
+			starts: 3,
+			remoteStarts: ['From Your Recent Chats', 'Describe It'],
+			remoteHint: 'Both open a new chat with /model-router filled in. Nothing is sent until you press Enter.',
+		});
+	});
+
+	test('from four routers up the page offers to search them, by a spaced or dashed query, and keeps a search that is typed in', () => {
+		const { search, isShown, listModels, unlistModel } = createWidget();
+		for (const name of ['Review', 'Writing']) {
+			listModels(model(`model-router:${name.toLowerCase()}`, name, { tooltip: `${name}.`, modelRouterRoutes: [] }));
+		}
+		const dailyDriver = ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'];
+		const searches = {
+			offered: isShown('.model-routers-search-container'),
+			spaced: search('daily driver'),
+			dashed: search('daily-driver'),
+			route: search('quick questions'),
+			none: search('nothing like this'),
+			noneSays: isShown('.model-routers-empty'),
+		};
+		unlistModel('model-router:review');
+		unlistModel('model-router:writing');
+		const keptWhileTyped = isShown('.model-routers-search-container');
+		search('');
+		assert.deepStrictEqual({ ...searches, keptWhileTyped, afterClearing: isShown('.model-routers-search-container') }, {
+			offered: true, spaced: dailyDriver, dashed: dailyDriver, route: dailyDriver, none: [], noneSays: true,
+			keptWhileTyped: true, afterClearing: false,
+		});
+	});
+
+	test('a router\'s row has a button that edits it with the model router skill\'s ways under its arrow, a remote agent\'s router is edited in a chat, and a route reads across', async () => {
+		const { container, fileService, nextMenu, shows } = createWidget();
+		await fileService.writeFile(URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml'), VSBuffer.fromString('version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
+		const text = (row: Element, selector: string) => row.querySelector(selector)!.textContent;
+		const moreWays = async (name: string) => {
+			const menu = nextMenu();
+			container.querySelector<HTMLElement>(`[aria-label="More Ways to Edit ${name}"]`)!.click();
+			return menu;
+		};
+		const routers = [...container.querySelectorAll('.model-router-row:not(.model-router-route-row)')].map(row => ({
+			name: text(row, '.model-router-row-label'),
+			count: text(row, '.model-router-row-count'),
+			buttons: [...row.querySelectorAll('.model-router-row-edit .monaco-button')].map(button => button.getAttribute('aria-label')),
+		}));
+		const routes = [...container.querySelectorAll('.model-router-route-row')].map(row => ['.model-router-route-name .model-router-row-label', '.model-router-route-note', '.model-router-route-when', '.model-router-route-model .model-router-row-label', '.model-router-route-settings'].map(selector => text(row, selector)));
+		const menus = [await moreWays('Daily Driver'), await moreWays('broken')];
+		container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+		await shows(() => !!container.querySelector('.model-router-form'));
+
+		const remote = createWidget(false, true, undefined, 'ssh-remote+box');
+		const remoteButtons = [...remote.container.querySelectorAll<HTMLElement>('.model-router-row-edit .monaco-button')];
+		const chat = remote.nextChat();
+		remoteButtons[0].click();
+		assert.deepStrictEqual({ routers, routes, menus, form: container.querySelector('.model-router-form-title')?.textContent, remoteButtons: remoteButtons.map(button => button.textContent), chat: await chat }, {
+			routers: [
+				{ name: 'Daily Driver', count: '2 routes', buttons: ['Edit Daily Driver...', 'More Ways to Edit Daily Driver'] },
+				{ name: 'broken', count: '', buttons: ['Edit broken...', 'More Ways to Edit broken'] },
+			],
+			routes: [
+				['feature', 'Default', 'Building a feature.', 'Opus', 'High'],
+				['Haiku', '', 'Quick questions.', '', ''],
+			],
+			menus: [['Edit with AI...'], ['Edit with AI...', 'Fix with AI']],
+			form: 'Edit Model Router',
+			// The router the agent warns about has Fix with AI under an arrow.
+			remoteButtons: ['Edit with AI...', 'Edit with AI...', ''],
+			chat: '/model-router In daily-driver.model-router.yaml, ',
+		});
+	});
+
+	test('Route Switching in the form is written to the router\'s file, a router with one route can\'t turn it on, and a row says when it is on', async () => {
+		const { container, fileService, button, shows, listModels, rows } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		await fileService.writeFile(file, VSBuffer.fromString('# Mine\nversion: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n'));
-		const switches = [...container.querySelectorAll<HTMLButtonElement>('.model-router-router-row [role="switch"]')];
-		const written = Event.toPromise(fileService.onDidRunOperation);
-		switches[0].click();
-		await written;
+		const checkbox = () => container.querySelector<HTMLElement>('.model-router-form-switching .monaco-custom-toggle')!;
+		const field = () => [checkbox().getAttribute('aria-label'), checkbox().getAttribute('aria-checked'), checkbox().getAttribute('aria-disabled'), container.querySelector(`#${checkbox().getAttribute('aria-describedby')}`)!.textContent];
+		/** Opens the router in the form, changes route switching and saves. Resolves with the field as it opened, and the file as it was saved. */
+		const change = async () => {
+			container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+			await shows(() => !!container.querySelector('.model-router-form'));
+			const opened = field();
+			checkbox().click();
+			const written = Event.toPromise(fileService.onDidRunOperation);
+			button('Save').click();
+			await written;
+			await shows(() => !container.querySelector('.model-router-form'));
+			return { opened, content: (await fileService.readFile(file)).value.toString() };
+		};
+		const turnedOn = await change();
+		const turnedOff = await change();
+
+		container.querySelector<HTMLElement>('[aria-label="Edit Daily Driver..."]')!.click();
+		await shows(() => !!container.querySelector('.model-router-form'));
+		container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')[1].click();
+		const oneRoute = field();
+		button('Cancel').click();
+
+		// The agent lists a router whose file turns route switching on.
+		listModels(model('model-router:team', 'Team', { tooltip: 'Plans on Opus.', modelRouterRoutes: [{ model: 'Opus', when: 'Planning.' }, { model: 'Haiku', when: 'The rest.' }], modelRouterSwitching: 'auto' }));
 		assert.deepStrictEqual({
-			switches: switches.map(element => [element.getAttribute('aria-label'), element.disabled]),
-			content: (await fileService.readFile(file)).value.toString(),
+			turnedOn,
+			turnedOff,
+			oneRoute,
+			row: rows().find(row => row?.startsWith('Team')),
+			counts: [...container.querySelectorAll('.model-router-row-count')].map(count => count.textContent),
 		}, {
-			switches: [['Turn Off Route Switching for Daily Driver', false], ['Turn On Route Switching for broken', true]],
-			content: '# Mine\nversion: 1\ndescription: d\nswitching: true\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			turnedOn: {
+				opened: ['Let later messages change the route and model', 'false', 'false', 'When off, a chat keeps the route and model picked for its first message. When on, a message that starts other work moves the chat to the route that fits it, so the model can change from one message to the next. A change of model resets the prompt cache, which may increase cost.'],
+				content: '# Mine\nversion: 1\ndescription: d\nswitching: true\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			},
+			turnedOff: {
+				opened: ['Let later messages change the route and model', 'true', 'false', 'When off, a chat keeps the route and model picked for its first message. When on, a message that starts other work moves the chat to the route that fits it, so the model can change from one message to the next. A change of model resets the prompt cache, which may increase cost.'],
+				content: '# Mine\nversion: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
+			},
+			oneRoute: ['Let later messages change the route and model', 'false', 'true', 'A router with one route has nothing to switch between.'],
+			row: 'Team. Route switching on. Plans on Opus.',
+			counts: ['2 routes', '', '2 routes \u00b7 Route switching on'],
 		});
 	});
 
 	test('the form writes a new router to the user\'s folder', async () => {
-		const { container, fileService, button, type } = createWidget();
-		button('Add Router').click();
+		const { container, fileService, button, type, start } = createWidget();
+		start('Start Blank').click();
 		// Routes can run on the agent's models, not on ones that route themselves.
 		const selects = () => [...container.querySelector('.model-router-form-route')!.querySelectorAll('select')];
 		const choose = (select: HTMLSelectElement, index: number) => {
@@ -280,8 +446,8 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a field says what is wrong with it once it is left, and again as routers and routes change', () => {
-		const { container, button, type, unlistModel, listModels } = createWidget();
-		button('Add Router').click();
+		const { container, type, unlistModel, listModels, start } = createWidget();
+		start('Start Blank').click();
 		const invalid = () => [...container.querySelectorAll('.model-router-form [aria-invalid="true"]')].map(field => field.getAttribute('aria-label'));
 		// Leaving a field, without depending on the window having the focus, which it need not have where the tests run.
 		const leave = (ariaLabel: string) => container.querySelector(`[aria-label="${ariaLabel}"]`)!.dispatchEvent(new FocusEvent('blur'));
@@ -306,8 +472,8 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
-		const { container, button } = createWidget();
-		button('Add Router').click();
+		const { container, start } = createWidget();
+		start('Start Blank').click();
 		const route = container.querySelector('.model-router-form-route')!;
 		const guidance = route.querySelector('[aria-label="Guidance for route 1"]')!;
 		const [modelSelect, ...settings] = route.querySelectorAll('select');
@@ -330,8 +496,8 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {
-		const { container, fileService, button, type } = createWidget();
-		button('Add Router').click();
+		const { container, fileService, button, type, start } = createWidget();
+		start('Start Blank').click();
 		const removeActions = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-actions .action-label')];
 		const whileTwoRoutes = removeActions().map(action => action.getAttribute('aria-label'));
 		removeActions()[1].click();
@@ -505,8 +671,8 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {
-		const { container, button, type, listModels } = createWidget(false, false);
-		button('Add Router').click();
+		const { container, type, listModels, start } = createWidget(false, false);
+		start('Start Blank').click();
 		const name = () => container.querySelector<HTMLInputElement>('[aria-label="Route 1 name"]')!;
 		const selects = () => [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('select')!);
 		const offered = () => [...selects()[0].querySelectorAll('option')].map(option => option.textContent);
@@ -530,9 +696,9 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a form taller than the page scrolls with the workbench\'s scrollbar, which follows the field that takes the focus', async () => {
-		const { container, widget, button } = createWidget();
+		const { container, widget, start } = createWidget();
 		widget.layout(200, 900);
-		button('Add Router').click();
+		start('Start Blank').click();
 		const page = container.querySelector<HTMLElement>('.model-routers-form-page')!;
 		const viewport = page.querySelector<HTMLElement>('.model-routers-form-viewport')!;
 		const scrolled = new Promise<void>(resolve => store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, () => resolve())));
@@ -548,10 +714,10 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a route removed while the form is scrolled down leaves the route that takes the focus in view', async () => {
-		const { container, widget, button } = createWidget();
+		const { container, widget, button, start } = createWidget();
 		// A short viewport exposes the delayed layout of newly created multiline fields.
 		widget.layout(40, 900);
-		button('Add Router').click();
+		start('Start Blank').click();
 		button('Add Route').click();
 		const viewport = container.querySelector<HTMLElement>('.model-routers-form-viewport')!;
 		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
@@ -569,11 +735,11 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a route added to the form starts on a model no route is on yet, as routes without a name need', async () => {
-		const { container, fileService, button, shows, listModels } = createWidget();
+		const { container, fileService, button, shows, listModels, start } = createWidget();
 		listModels(model('claude-sonnet', 'Sonnet'));
 		const addRoute = () => container.querySelector<HTMLElement>('.mcp-config-form-kv-add .monaco-button')!.click();
 		const chosen = () => [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('select')!.selectedOptions[0]?.textContent);
-		button('Add Router').click();
+		start('Start Blank').click();
 		addRoute();
 		const third = chosen();
 		// Once every model has a route, a new one starts on the first.
@@ -593,8 +759,8 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('Escape keeps the form open once it has changes, so what was typed is not lost', () => {
-		const { button, type, listModels, contextKeyService } = createWidget(false, false);
-		button('Add Router').click();
+		const { button, type, listModels, contextKeyService, start } = createWidget(false, false);
+		start('Start Blank').click();
 		const changed = () => contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key);
 		const opened = changed();
 		// Models given to its routes as the agent lists them are what the form opened with.
@@ -607,7 +773,7 @@ suite('ModelRoutersWidget', () => {
 		button('Cancel').click();
 		// Models listed while something typed is in the form are still what it opened with once that is undone.
 		listModels(model('claude-sonnet', 'Sonnet'));
-		button('Add Router').click();
+		start('Start Blank').click();
 		type('Router name', 'Daily Driver');
 		listModels(model('claude-sonnet-later', 'Sonnet Later'));
 		type('Router name', '');
@@ -627,6 +793,31 @@ suite('ModelRoutersWidget', () => {
 		moreActions('broken').click();
 		await last;
 		assert.deepStrictEqual(menus, ['Daily Driver', 'broken']);
+	});
+
+	test('a router menu that waits on its file does not open over the menu under an Edit button opened after it', async () => {
+		const { container, fileService, onDidShowMenu } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/broken.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\n'));
+		const menus: string[][] = [];
+		store.add(onDidShowMenu(labels => menus.push(labels)));
+		container.querySelector<HTMLElement>('[aria-label="More Actions for broken"]')!.click();
+		container.querySelector<HTMLElement>('[aria-label="More Ways to Edit Daily Driver"]')!.click();
+		// The file is read again after the menu asked for it, so the menu has had its file once this settles.
+		await fileService.readFile(file);
+		await timeout(0);
+		assert.deepStrictEqual(menus, [['Edit with AI...']]);
+	});
+
+	test('a page too short for the ways to start a router keeps room for routers, and scrolls', () => {
+		const { widget, container } = createWidget();
+		widget.layout(100, 400);
+		const list = container.querySelector<HTMLElement>('.model-routers-list')!;
+		assert.deepStrictEqual({
+			tree: container.querySelector<HTMLElement>('.model-routers-tree')!.style.height,
+			page: container.querySelector<HTMLElement>('.model-routers-list-scrollable')!.style.height,
+			scrolls: list.style.overflowY,
+		}, { tree: '186px', page: '100px', scrolls: 'auto' });
 	});
 
 	test('a router whose file does not read as a router has no Edit... on its menu, as the form can\'t show it', async () => {
@@ -704,13 +895,17 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('the search takes the focus when the last router it lists goes, as its row can\'t keep it', () => {
-		const { container, search, rows, unlistModel } = createWidget();
+	test('the search takes the focus when the last router it lists goes, as its row can\'t keep it, and the first way to start a router when there is no search', () => {
+		const { container, search, rows, starts, unlistModel } = createWidget();
 		search('daily');
 		container.querySelector<HTMLElement>('[aria-label="More Actions for Daily Driver"]')!.focus();
 		const focusedRow = container.querySelector('.model-routers-widget .monaco-list')!.contains(mainWindow.document.activeElement);
 		unlistModel('daily');
-		assert.deepStrictEqual({ focusedRow, rows: rows(), focused: mainWindow.document.activeElement === container.querySelector('.model-routers-search-container input') }, { focusedRow: true, rows: [], focused: true });
+		const searched = { rows: rows(), focused: mainWindow.document.activeElement === container.querySelector('.model-routers-search-container input') };
+		search('');
+		container.querySelector<HTMLElement>('[aria-label="More Actions for broken"]')!.focus();
+		unlistModel('broken');
+		assert.deepStrictEqual({ focusedRow, searched, withoutRouters: mainWindow.document.activeElement === starts()[0] }, { focusedRow: true, searched: { rows: [], focused: true }, withoutRouters: true });
 	});
 
 	test('a router the agent warns about opens in the form when its file reads as a router, and its only route needs no when', async () => {
@@ -726,35 +921,15 @@ suite('ModelRoutersWidget', () => {
 		assert.strictEqual((await fileService.readFile(file)).value.toString(), 'version: 1\ndescription: Haiku for everything.\nroutes:\n  - model: claude-haiku\n    guidance: Keep answers short.\n');
 	});
 
-	test('a file that route switching cannot be written to as it stands is left as it is', async () => {
-		const { container, fileService, nextError } = createWidget();
-		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = 'version: 1\nswitching: >-\n  first-turn\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n';
-		await fileService.writeFile(file, VSBuffer.fromString(content));
-		const notSwitched = nextError();
-		container.querySelector<HTMLElement>('.model-router-router-row [role="switch"]')!.click();
-		assert.deepStrictEqual({ error: await notSwitched, content: (await fileService.readFile(file)).value.toString() }, {
-			error: 'Route switching could not be changed for Daily Driver. Change `switching` in daily-driver.model-router.yaml instead.',
-			content,
-		});
-	});
-
-	test('a router whose file has unsaved changes in an editor is neither opened in the form nor switched', async () => {
+	test('a router whose file has unsaved changes in an editor is not opened in the form', async () => {
 		const { container, fileService, nextError } = createWidget(true);
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		const content = 'version: 1\ndescription: d\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n';
 		await fileService.writeFile(file, VSBuffer.fromString(content));
 		const notOpened = nextError();
 		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-		const errors = [await notOpened];
-		const notSwitched = nextError();
-		container.querySelector<HTMLElement>('.model-router-router-row [role="switch"]')!.click();
-		errors.push(await notSwitched);
-		assert.deepStrictEqual({ errors, form: !!container.querySelector('.model-router-form'), content: (await fileService.readFile(file)).value.toString() }, {
-			errors: [
-				'Daily Driver could not be opened to edit. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
-				'Route switching could not be changed for Daily Driver. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
-			],
+		assert.deepStrictEqual({ error: await notOpened, form: !!container.querySelector('.model-router-form'), content: (await fileService.readFile(file)).value.toString() }, {
+			error: 'Daily Driver could not be opened to edit. daily-driver.model-router.yaml has unsaved changes in an editor. Save or revert them first.',
 			form: false,
 			content,
 		});

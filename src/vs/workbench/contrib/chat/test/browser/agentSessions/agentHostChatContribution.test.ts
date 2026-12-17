@@ -24257,7 +24257,8 @@ suite('AgentHostChatContribution', () => {
 
 		test('a send, a queued message or a steering message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
-				nextActionPrediction: { attributionFor: (_resource, text) => text === 'Run the tests' ? { id: 'taken' } : undefined },
+				// By the chat request a send became and the pending request a queued message is, never by its words.
+				nextActionPrediction: { attributionFor: (_resource, requestId) => requestId === 'req-1' || requestId === 'taken' || requestId === 'steered' ? { id: 'taken' } : undefined },
 			});
 			const metas = () => agentHostService.dispatchedActions.flatMap(({ action }) =>
 				action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatPendingMessageSet ? [[action.type, action.message._meta?.['copilot.nextActionSuggestionId']]] : []);

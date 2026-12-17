@@ -128,7 +128,7 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 				// The host sends a queued message once the turn ends, and the runtime withdraws what it offered for the turn
 				// by then: the take is reported as the message is queued, once, and its send later doesn't report it again.
 				const take = action.kind === PendingMessageKind.Queued ? readNextActionSuggestion(action.message._meta) : undefined;
-				if (take && !take.identical) {
+				if (take) {
 					const reported = this._context.memento(QueuedTake, observed.channel, action.id);
 					if (!reported.get()) {
 						reported.set(true, undefined);
