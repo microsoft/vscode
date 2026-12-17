@@ -1493,8 +1493,8 @@ export class DebugSession implements IDebugSession {
 					}
 
 					const focusedStackFrame = this.debugService.getViewModel().focusedStackFrame;
-					if (!focusedStackFrame || isFrameDeemphasized(focusedStackFrame)) {
-						// The top stack frame can be deemphesized so try to focus again #68616
+					if (!focusedStackFrame || isFrameDeemphasized(focusedStackFrame) || !focusedStackFrame.source.available) {
+						// The top stack frame can be deemphesized or lack source so try to focus again #68616
 						focus();
 					}
 				}
