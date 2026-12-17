@@ -41,7 +41,7 @@ import { LayoutSettings } from '../../../services/layout/browser/layoutService.j
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { LayoutSettingsFileSystemProvider } from './layoutSettingsFileSystemProvider.js';
 import { ActiveNamedLayoutContext, DEFAULT_NAMED_LAYOUT_ID, HasNamedLayoutsContext, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING, NamedLayoutsEnabledContext } from './namedLayouts.js';
-import { applyNamedLayoutSettingsAtStartup, NamedLayoutSettingsStore, NamedLayoutsService, shareProfileViewsUnlessNamedLayoutActive } from './namedLayoutsService.js';
+import { applyNamedLayoutSettingsAtStartup, initializeWindowViews, NamedLayoutSettingsStore, NamedLayoutsService } from './namedLayoutsService.js';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...workbenchConfigurationNodeBase,
@@ -209,10 +209,10 @@ export class NamedLayoutsContribution extends Disposable implements IWorkbenchCo
 registerWorkbenchContribution2(NamedLayoutsContribution.ID, NamedLayoutsContribution, WorkbenchPhase.AfterRestored);
 
 /**
- * Gives up the window's own view locations and pinned view containers before the workbench renders, unless a named layout is active (see
- * {@link shareProfileViewsUnlessNamedLayoutActive}), and gives the window the settings of the active named layout. Serves the settings of
- * the named layouts as files, which the configuration service reads and the Settings editor writes. The named layouts service is created
- * only after the window restored.
+ * Gives up the window's own view locations and pinned view containers before the workbench renders, unless a named layout is active, which
+ * gives the window its own state of the views instead (see {@link initializeWindowViews}), and gives the window the settings of the active
+ * named layout. Serves the settings of the named layouts as files, which the configuration service reads and the Settings editor writes.
+ * The named layouts service is created only after the window restored.
  */
 class NamedLayoutsStartupContribution extends Disposable implements IWorkbenchContribution {
 
@@ -236,7 +236,7 @@ class NamedLayoutsStartupContribution extends Disposable implements IWorkbenchCo
 			}
 		}));
 
-		shareProfileViewsUnlessNamedLayoutActive(storageService, configurationService, viewDescriptorService, paneCompositePartService);
+		initializeWindowViews(storageService, configurationService, viewDescriptorService, paneCompositePartService);
 		applyNamedLayoutSettingsAtStartup(configurationService, storageService, logService);
 	}
 }

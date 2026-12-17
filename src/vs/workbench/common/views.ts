@@ -373,6 +373,13 @@ export interface IViewContainerModel {
 	readonly onDidRemoveVisibleViewDescriptors: Event<IViewDescriptorRef[]>;
 	readonly onDidMoveVisibleViewDescriptors: Event<{ from: IViewDescriptorRef; to: IViewDescriptorRef }>;
 
+	/**
+	 * Fires as the stored state of the views applies, such as when the window switches named layouts, so that the view container shows the
+	 * order, the collapsed state and the sizes that the visible views have. Not when they change with {@link move}, {@link setCollapsed} or
+	 * {@link setSizes}.
+	 */
+	readonly onDidChangeVisibleViewDescriptorStates: Event<void>;
+
 	isVisible(id: string): boolean;
 	setVisible(id: string, visible: boolean): void;
 
@@ -678,6 +685,40 @@ export interface IViewDescriptorService {
 	 * exists only while the view locations have its location; for other view containers, no location means their default part.
 	 */
 	isGeneratedViewContainer(id: string): boolean;
+
+	// View states
+
+	/**
+	 * Returns the state of the views of the view containers, as stored: whether the user hid each view, the order of the views, and
+	 * whether each view is collapsed and its size, by view container, also of view containers that are not registered in this window
+	 * while it has its own (see {@link setWindowViewStates}).
+	 */
+	getViewStates(): IViewStates;
+
+	/**
+	 * Gives the window its own state of the views, which it keeps for its workspace, and applies it, also the order of the views, so that
+	 * hiding, moving, collapsing or resizing a view changes neither the other windows of the profile nor the profile. A view container that
+	 * the states do not have starts with the state that the window shared. With `undefined`, the window shares the state of the profile and
+	 * of its workspace again.
+	 */
+	setWindowViewStates(viewStates: IViewStates | undefined): void;
+}
+
+/**
+ * The state of the views of view containers, by view container identifier (see {@link IViewContainerViewStates}).
+ */
+export interface IViewStates {
+	readonly [viewContainerId: string]: IViewContainerViewStates;
+}
+
+/**
+ * The state of the views of a view container, as the view container stores it: whether the user hid each view and the order of the
+ * views, which the profile stores, and whether each view is collapsed and its size, which the workspace stores, with whether the user
+ * hid the views that are per workspace, and their order.
+ */
+export interface IViewContainerViewStates {
+	readonly global: readonly { readonly id: string; readonly isHidden: boolean; readonly order?: number }[];
+	readonly workspace: { readonly [viewId: string]: { readonly collapsed: boolean; readonly isHidden: boolean; readonly size?: number; readonly order?: number } };
 }
 
 /**
