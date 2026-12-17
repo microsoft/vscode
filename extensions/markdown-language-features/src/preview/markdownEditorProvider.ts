@@ -1412,6 +1412,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			content: text,
 			readonly,
 			readonlyMessage: vscode.l10n.t("Cannot edit in read-only editor"),
+			forwardPasteAsTextKeybinding: vscode.env.uiKind === vscode.UIKind.Desktop,
 			richLinksEnabled: vscode.workspace.getConfiguration('markdown').get<boolean>('experimental.richLinks.enabled', true),
 			linkPresentationRules: vscode.window.linkPresentationRules.map(rule => ({
 				id: rule.id,

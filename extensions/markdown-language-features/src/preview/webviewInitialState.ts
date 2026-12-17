@@ -11,6 +11,7 @@ export interface MarkdownEditorInitialState extends MarkdownEditorConfiguration 
 	readonly content: string;
 	readonly readonly: boolean;
 	readonly readonlyMessage: string;
+	readonly forwardPasteAsTextKeybinding: boolean;
 	readonly richLinksEnabled: boolean;
 	readonly linkPresentationRules: readonly { id: string; source: string; flags: string; kind: string }[];
 }

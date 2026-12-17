@@ -297,6 +297,10 @@ class Editor extends Disposable {
 					await this.#rename?.start();
 					return;
 				}
+				if (commandId === 'markdown.editor.pasteAsText') {
+					await this.#imagePaste?.pasteAsText();
+					return;
+				}
 				const command = commands.find(command => command.id === commandId);
 				if (command) {
 					this.#controller?.executeCommand(command);
@@ -319,7 +323,7 @@ class Editor extends Disposable {
 			},
 		}));
 		applyTypography(initialState);
-		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.insertActionsEnabled, initialState.zoomPercent);
+		this.#createView(host, initialState);
 		// The host's edits map the selection precisely; comparing texts would move it past all text between separate changes.
 		this._register(content.onDidApplyHostEdits(({ edits, content: text }) => {
 			if (typeof text === 'string' && this.#initialText === undefined && text !== this.model.sourceText.get().value) {
@@ -523,7 +527,7 @@ class Editor extends Disposable {
 		this.#readonlyFeedbackElement?.classList.remove('visible');
 	}
 
-	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, insertActionsEnabled: boolean, zoomPercent: number): void {
+	#createView(host: HTMLElement, { content, highlightActiveBlock, insertActionsEnabled, zoomPercent, forwardPasteAsTextKeybinding }: InitialState): void {
 		const model = this.model;
 		const scriptNonce = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-script-nonce"]')?.content;
 		const iframeBootstrapUrl = new URL(location.href);
@@ -624,7 +628,7 @@ class Editor extends Disposable {
 		// the TextDocument owns the history, and a second local stack would drift
 		// from the Edit menu, dirty state and hot exit.
 		this.#controller = this._register(new EditorController(model, view, {
-			clipboardStrategy: this.#imagePaste = this._register(new ImagePasteController(model, view, this.#host, this.#versions, navigator.clipboard, insert => {
+			clipboardStrategy: this.#imagePaste = this._register(new ImagePasteController(model, view, this.#host, this.#versions, forwardPasteAsTextKeybinding, navigator.clipboard, insert => {
 				this.#pendingPaste = true;
 				try {
 					insert();
@@ -951,6 +955,7 @@ function isInitialState(value: unknown): value is InitialState {
 		&& typeof candidate.readonly === 'boolean'
 		&& typeof candidate.readonlyMessage === 'string'
 		&& typeof candidate.documentReadonly === 'boolean'
+		&& typeof candidate.forwardPasteAsTextKeybinding === 'boolean'
 		&& typeof candidate.highlightActiveBlock === 'boolean'
 		&& typeof candidate.insertActionsEnabled === 'boolean'
 		&& typeof candidate.renderWhitespace === 'boolean'

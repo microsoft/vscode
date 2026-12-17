@@ -182,6 +182,7 @@ suite('Markdown editor initial state', () => {
 			},
 			content: '</meta><script>globalThis.modified = true</script><!--\n# Heading "quoted"',
 			readonly: true,
+			forwardPasteAsTextKeybinding: true,
 			richLinksEnabled: true,
 			highlightActiveBlock: false,
 			insertActionsEnabled: false,

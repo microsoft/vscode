@@ -2,6 +2,7 @@
 	"displayName": "Markdown Language Features",
 	"description": "Provides rich language support for Markdown.",
 	"markdown.editor.rename": "Rename Symbol",
+	"markdown.editor.pasteAsText": "Paste as Text",
 	"markdown.editor.triggerSuggest": "Trigger Suggest",
 	"markdown.editor.zoomIn": "Zoom In",
 	"markdown.editor.zoomOut": "Zoom Out",
