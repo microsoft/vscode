@@ -19,7 +19,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../base/common/filters.js';
 import { HistoryNavigator } from '../../../../base/common/history.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI as uri } from '../../../../base/common/uri.js';
@@ -41,10 +41,11 @@ import { SuggestController } from '../../../../editor/contrib/suggest/browser/su
 import { localize, localize2 } from '../../../../nls.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenu, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { registerAndCreateHistoryNavigationContext } from '../../../../platform/history/browser/contextScopedHistoryWidget.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -60,6 +61,7 @@ import { asCssVariable, editorForeground, resolveColorValue } from '../../../../
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { registerNavigableContainer } from '../../../browser/actions/widgetNavigationCommands.js';
 import { FilterViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
+import { viewFilterSubmenu } from '../../../browser/parts/views/viewFilter.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -85,7 +87,9 @@ const $ = dom.$;
 const HISTORY_STORAGE_KEY = 'debug.repl.history';
 const FILTER_HISTORY_STORAGE_KEY = 'debug.repl.filterHistory';
 const FILTER_VALUE_STORAGE_KEY = 'debug.repl.filterValue';
+const FILTERS_SETTING = 'debug.console.filters';
 const DECORATION_KEY = 'replinputdecoration';
+const CONTEXT_REPL_FILTER_FOCUS = new RawContextKey<boolean>('debugConsoleFilterFocus', false);
 
 function revealLastElement(tree: WorkbenchAsyncDataTree<any, any, any>) {
 	tree.scrollTop = tree.scrollHeight - tree.renderHeight;
@@ -125,6 +129,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private completionItemProvider: IDisposable | undefined;
 	private modelChangeListener: IDisposable = Disposable.None;
 	private filter: ReplFilter;
+	private readonly filterPresetsDisposable = this._register(new DisposableStore());
 	private multiSessionRepl: IContextKey<boolean>;
 	private menu: IMenu;
 	private replDataSource: IAsyncDataSource<IDebugSession, IReplElement> | undefined;
@@ -158,14 +163,17 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				placeholder: localize({ key: 'workbench.debug.filter.placeholder', comment: ['Text in the brackets after e.g. is not localizable'] }, "Filter (e.g. text, !exclude, \\escape)"),
 				text: filterText,
 				history: JSON.parse(storageService.get(FILTER_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]')) as string[],
+				focusContextKey: CONTEXT_REPL_FILTER_FOCUS.key,
 			}
 		}, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
+		this.filterWidget.element.classList.add('debug-console-filter');
 		this.menu = menuService.createMenu(MenuId.DebugConsoleContext, contextKeyService);
 		this._register(this.menu);
 		this.history = this._register(new HistoryNavigator(new Set(JSON.parse(this.storageService.get(HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]'))), 100));
 		this.filter = new ReplFilter();
 		this.filter.filterQuery = filterText;
+		this.updateFilterMenu();
 		this.multiSessionRepl = CONTEXT_MULTI_SESSION_REPL.bindTo(contextKeyService);
 		this.replOptions = this._register(this.instantiationService.createInstance(ReplOptions, this.id, () => this.getLocationBasedColors().background));
 		this._register(this.replOptions.onDidChange(() => this.onDidStyleChange()));
@@ -250,6 +258,9 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 					acceptSuggestionOnEnter: config.console.acceptSuggestionOnEnter === 'on' ? 'on' : 'off'
 				});
 			}
+			if (e.affectsConfiguration(FILTERS_SETTING)) {
+				this.updateFilterMenu();
+			}
 		}));
 
 		this._register(this.editorService.onDidActiveEditorChange(() => {
@@ -262,7 +273,26 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				this.tree.refilter();
 				revealLastElement(this.tree);
 			}
+			this.updateFilterBadge();
 		}));
+	}
+
+	private updateFilterMenu(): void {
+		this.filterPresetsDisposable.clear();
+		const filters = this.configurationService.getValue<Record<string, string>>(FILTERS_SETTING) ?? {};
+		Object.entries(filters).forEach(([name, filter], index) => {
+			const commandId = `${REPL_VIEW_ID}.filterPreset.${index}`;
+			this.filterPresetsDisposable.add(CommandsRegistry.registerCommand(commandId, () => {
+				this.filterWidget.setFilterText(filter);
+				this.focusFilter();
+			}));
+			this.filterPresetsDisposable.add(MenuRegistry.appendMenuItem(viewFilterSubmenu, {
+				command: { id: commandId, title: name },
+				group: '1_filter',
+				order: index,
+				when: ContextKeyExpr.equals('view', REPL_VIEW_ID)
+			}));
+		});
 	}
 
 	private async onDidFocusSession(session: IDebugSession | undefined): Promise<void> {
@@ -653,9 +683,13 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				}
 			}
 			// Repl elements count changed, need to update filter stats on the badge
-			const { total, filtered } = this.getFilterStats();
-			this.filterWidget.updateBadge(total === filtered || total === 0 ? undefined : localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total));
+			this.updateFilterBadge();
 		}, Repl.REFRESH_DELAY);
+	}
+
+	private updateFilterBadge(): void {
+		const { total, filtered } = this.getFilterStats();
+		this.filterWidget.updateBadge(this.filterWidget.getFilterText() && total ? localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total) : undefined);
 	}
 
 	// --- Creation
@@ -1069,6 +1103,19 @@ registerEditorAction(AcceptReplInputAction);
 registerEditorAction(ReplCopyAllAction);
 registerAction2(FilterReplAction);
 registerAction2(FindReplAction);
+registerAction2(class extends ViewAction<Repl> {
+	constructor() {
+		super({
+			viewId: REPL_VIEW_ID,
+			id: 'repl.action.clearFilterText',
+			title: localize('repl.action.clearFilterText', "Debug Console: Clear Filter Text"),
+			keybinding: { when: CONTEXT_REPL_FILTER_FOCUS, weight: KeybindingWeight.WorkbenchContrib, primary: KeyCode.Escape }
+		});
+	}
+	runInView(_accessor: ServicesAccessor, view: Repl): void {
+		view.filterWidget.setFilterText('');
+	}
+});
 
 class SelectReplActionViewItem extends FocusSessionActionViewItem {
 

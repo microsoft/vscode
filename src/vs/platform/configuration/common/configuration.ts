@@ -27,6 +27,11 @@ export interface IConfigurationOverrides {
 	resource?: URI | null;
 }
 
+export interface IConfigurationInspectOverrides extends IConfigurationOverrides {
+	/** Defaults to true for settings editors. Set to false to respect Workspace Trust and scope filtering. */
+	includeFilteredWorkspaceSettings?: boolean;
+}
+
 export function isConfigurationUpdateOverrides(obj: unknown): obj is IConfigurationUpdateOverrides {
 	const thing = obj as IConfigurationUpdateOverrides | IConfigurationOverrides;
 	return thing
@@ -210,7 +215,7 @@ export interface IConfigurationService {
 	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void>;
 	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides, target: ConfigurationTarget, options?: IConfigurationUpdateOptions): Promise<void>;
 
-	inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<Readonly<T>>;
+	inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<Readonly<T>>;
 
 	reloadConfiguration(target?: ConfigurationTarget | IWorkspaceFolder): Promise<void>;
 

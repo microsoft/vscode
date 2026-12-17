@@ -291,7 +291,7 @@ import { ChatWidget } from './widget/chatWidget.js';
 import { ChatWidgetService } from './widget/chatWidgetService.js';
 import { IChatSuggestedRequestService, IChatInputSuggestionService, IChatSessionAttentionService } from '../common/sessionObserver/chatSessionObserver.js';
 import { ChatSuggestedRequestService } from './sessionObserver/chatSuggestedRequestService.js';
-import { ChatInputSuggestionService } from './sessionObserver/chatInputSuggestionService.js';
+import { ChatInputSuggestionService, ChatInputSuggestionTakeContrib } from './sessionObserver/chatInputSuggestionService.js';
 import { ChatSessionAttentionService } from './sessionObserver/chatSessionAttentionService.js';
 import { IChatViewHostService } from './chatViewHost.js';
 import { ChatViewHostService } from './widgetHosts/viewPane/chatViewHostService.js';
@@ -761,6 +761,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.AutopilotAdvancedEnabled]: {
 			type: 'boolean',
+			restricted: true,
 			markdownDescription: nls.localize('chat.autopilot.advanced.enabled', "Enables **Advanced Autopilot**, a single switch that turns on all advanced Autopilot behaviors that delegate more of the loop to the agent. Currently, after each Autopilot turn a small, fast model evaluates whether your original request is complete; if not, Autopilot keeps working using that evaluation as guidance for the next turn, instead of relying on the agent to signal completion itself."),
 			default: false,
 			tags: ['experimental'],
@@ -785,6 +786,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.DefaultConfiguration]: {
 			type: 'object',
+			restricted: true,
 			tags: ['chatPermissions'],
 			additionalProperties: false,
 			properties: {
@@ -864,6 +866,7 @@ configurationRegistry.registerConfiguration({
 			markdownDescription: globalAutoApproveDescription.value,
 			type: 'boolean',
 			scope: ConfigurationScope.APPLICATION_MACHINE,
+			restricted: true,
 			tags: ['experimental', 'chatPermissions'],
 			agentHost: { key: AgentHostGlobalAutoApproveEnabledConfigKey },
 			policy: {
@@ -888,6 +891,7 @@ configurationRegistry.registerConfiguration({
 			editPresentation: EditPresentationTypes.Multiline,
 			description: nls.localize('chat.permissions.assisted.instructions', "Custom instructions for the reviewer that decides which tool calls can run without asking when a Copilot session uses Assisted permissions. They take precedence over the reviewer's default guidance but cannot override permission rules, organization policy, or the sandbox, and they are not sent to the agent. Leave empty to use the default guidance."),
 			scope: ConfigurationScope.APPLICATION,
+			restricted: true,
 			tags: ['chatPermissions'],
 			agentHost: { key: AgentHostAssistedApprovalInstructionsConfigKey },
 		},
@@ -929,6 +933,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.AutoApproveEdits]: {
 			default: DEFAULT_EDIT_AUTO_APPROVE_PATTERNS,
+			restricted: true,
 			tags: ['chatPermissions'],
 			markdownDescription: nls.localize('chat.tools.autoApprove.edits', "Controls whether edits made by the agent are automatically approved. The default is to approve all edits except those made to certain files which have the potential to cause immediate unintended side-effects, such as `**/.vscode/*.json`.\n\nSet to `true` to automatically approve edits to matching files, `false` to always require explicit approval. The last pattern matching a given file will determine whether the edit is automatically approved."),
 			type: 'object',
@@ -942,6 +947,7 @@ configurationRegistry.registerConfiguration({
 			},
 		},
 		[ChatConfiguration.AutoApprovedUrls]: {
+			restricted: true,
 			tags: ['chatPermissions'],
 			default: {
 				'https://code.visualstudio.com': true,
@@ -964,6 +970,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.EligibleForAutoApproval]: {
 			default: {},
+			restricted: true,
 			tags: ['chatPermissions'],
 			markdownDescription: nls.localize('chat.tools.eligibleForAutoApproval', 'Controls which tools are eligible for automatic approval. Tools set to \'false\' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to \'true\') may result in the tool offering auto-approval options.'),
 			type: 'object',
@@ -2022,6 +2029,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ToolRiskAssessmentEnabled]: {
 			type: 'boolean',
+			restricted: true,
 			tags: ['chatPermissions'],
 			description: nls.localize('chat.tools.riskAssessment.enabled', "When enabled, tool confirmations show an LLM-generated risk level (Safe / Caution / Review carefully) and a short explanation."),
 			default: true,
@@ -2031,6 +2039,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ToolRiskAssessmentModel]: {
 			type: 'string',
+			restricted: true,
 			description: nls.localize('chat.tools.riskAssessment.model', "The language model id used to generate tool risk assessments. Should be a small, fast model."),
 			default: 'copilot-utility-small',
 			tags: ['experimental', 'advanced', 'chatPermissions'],
@@ -2056,6 +2065,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.BYOKUtilityModelDefault]: {
 			type: 'string',
+			restricted: true,
 			markdownDescription: nls.localize('chat.byokUtilityModelDefault.description', "Controls the default model used by built-in utility flows when the selected main agent model is a bring your own key (BYOK) model. This setting has no effect when the selected main agent model is provided by GitHub Copilot. A specific model configured in {0} or {1} takes precedence.", '`#chat.utilityModel#`', '`#chat.utilitySmallModel#`'),
 			enum: [BYOKUtilityModelDefault.None, BYOKUtilityModelDefault.MainAgent, BYOKUtilityModelDefault.Copilot],
 			enumItemLabels: [
@@ -2081,6 +2091,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.UtilitySmallModel]: {
 			type: 'string',
+			restricted: true,
 			description: nls.localize('chat.utilitySmallModel.description', "Override the language model used by built-in small/fast utility flows. A fast and inexpensive model is recommended. Leave empty to use the configured default behavior."),
 			default: '',
 			enum: UtilitySmallModelContribution.modelIds,
@@ -3688,5 +3699,6 @@ registerSingleton(ISessionSummaryHoverService, SessionSummaryHoverService, Insta
 registerSingleton(IChatMicrosoftSignInProbeService, ChatMicrosoftSignInProbeService, InstantiationType.Delayed);
 
 ChatWidget.CONTRIBS.push(ChatDynamicVariableModel);
+ChatWidget.CONTRIBS.push(ChatInputSuggestionTakeContrib);
 ChatWidget.CONTRIBS.push(EditorResponseSelectionSideChatContribution);
 registerAction2(AskSelectionInSideChatAction);

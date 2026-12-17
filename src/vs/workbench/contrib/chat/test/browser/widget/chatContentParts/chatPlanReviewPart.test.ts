@@ -1345,16 +1345,15 @@ suite('ChatPlanReviewPart', () => {
 		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
 			const focus: [number, boolean][] = [];
-			const submits: [readonly string[], boolean | undefined][] = [];
+			const submits: (readonly string[])[] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
 					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
 					onDidChangeAnswer: VSCodeEvent.None,
 					dispose() { },
-					submit: (selected, _text, _questions, asSuggested) => submits.push([selected, asSuggested]),
+					submit: selected => submits.push(selected),
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
-					noteWords() { },
 					focusAnswer: (index, focused) => focus.push([index, focused !== false]),
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
@@ -1380,7 +1379,7 @@ suite('ChatPlanReviewPart', () => {
 			assert.strictEqual(s.interactions.at(-1), 'accepted');
 		});
 
-		test('an approving suggestion is followed, untaken, by another action that runs the plan, and not by one that doesn\'t', async () => {
+		test('another action than the one an approving suggestion stars takes nothing of it, also one that runs the plan', async () => {
 			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
 			const chosen: { submits: unknown[]; accepted: boolean }[] = [];
 			for (const label of ['Implement with Autopilot', 'Approve Plan Only']) {
@@ -1393,22 +1392,19 @@ suite('ChatPlanReviewPart', () => {
 				chosen.push({ submits: s.submits, accepted: s.interactions.includes('accepted') });
 			}
 			assert.deepStrictEqual(chosen, [
-				{ submits: [[['Implement with Autopilot'], true]], accepted: false },
-				{ submits: [[['Approve Plan Only'], false]], accepted: false },
+				{ submits: [['Implement with Autopilot']], accepted: false },
+				{ submits: [['Approve Plan Only']], accepted: false },
 			]);
 		});
 
-		test('an action picked with feedback asks for changes, so it doesn\'t follow a suggested approval', async () => {
+		test('the starred action picked with feedback asks for changes, so it takes nothing of a suggested approval', () => {
 			const s = suggesting('approve');
 			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true, actions: [{ id: 'interactive', label: 'Implement Plan', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }] }), undefined, undefined, s.setup);
 			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
 			textarea.value = 'Split step two';
 			textarea.dispatchEvent(new Event('input'));
-			const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
-			(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
-			await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === 'Implement with Autopilot')!.run();
-			await tick();
-			assert.deepStrictEqual({ submits: s.submits, feedback: lastSubmitResult?.feedback }, { submits: [[['Implement with Autopilot'], false]], feedback: 'Split step two' });
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
+			assert.deepStrictEqual({ accepted: s.interactions.includes('accepted'), submits: s.submits, feedback: lastSubmitResult?.feedback }, { accepted: false, submits: [['Implement Plan']], feedback: 'Split step two' });
 		});
 
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
