@@ -1543,7 +1543,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (resumeAutoTier === null) {
 			await this._resetAutoTier(raw, plan.sessionId);
 		}
-		const nextActionPrediction = await this._askForNextActionPrediction(raw, plan.sessionId);
+		const nextActionPrediction = plan.githubCredentials.token || plan.accountContext ? await this._askForNextActionPrediction(raw, plan.sessionId) : undefined;
 		if (this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true) {
 			// Reconciliation restarts the session's Connector MCP servers and resolves only after their remote handshake,
 			// which takes seconds. Opening a session must not wait for it; the session orders later work after it.

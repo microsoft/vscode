@@ -21002,6 +21002,7 @@ Use the attached image as context.
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const updates: unknown[] = [];
 			const { session } = await createAgentSession(disposables, {
+				githubToken: 'test-token',
 				nextActionPrediction: hub,
 				configureMockSession: value => {
 					const update = value.rpc.options.update;
@@ -21024,6 +21025,29 @@ Use the attached image as context.
 			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: false });
 			await timeout(0);
 			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false }]);
+		});
+
+		test('a session resumed before sign-in gets Next Action Prediction options only after its GitHub credential', async () => {
+			const updates: unknown[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()),
+				configureMockSession: value => {
+					const update = value.rpc.options.update;
+					value.rpc.options.update = async params => {
+						if (params.execution) {
+							updates.push([value.gitHubCredentialUpdates.length, (params.execution as { nextActionPrediction?: unknown }).nextActionPrediction]);
+						}
+						return update(params);
+					};
+				},
+			});
+			await timeout(0);
+			const configuration = (session as unknown as { _configurationService: IAgentConfigurationService })._configurationService;
+			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true });
+			await timeout(0);
+			await session.updateGitHubCredentials('github.com', 'token');
+			await timeout(0);
+			assert.deepStrictEqual(updates, [[1, { enabled: true }]]);
 		});
 
 		test('does not flip turns for subagent user messages', async () => {

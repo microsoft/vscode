@@ -7036,6 +7036,7 @@ export class CopilotAgentSession extends Disposable {
 		});
 		if (result.success) {
 			this._launchPlan.githubCredentials.updateStaticToken(token);
+			this._syncNextActionPredictionOptions();
 		}
 		return result;
 	}
@@ -9238,7 +9239,7 @@ export class CopilotAgentSession extends Disposable {
 		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
 		const applied = this._nextActionPredictionApplied;
 		const bridge = this._nextActionPrediction;
-		if (!bridge || !wrapper || this._store.isDisposed) {
+		if (!bridge || !wrapper || this._store.isDisposed || !(this._launchPlan.githubCredentials.token || this._launchPlan.accountContext)) {
 			return;
 		}
 		const now = this._nextActionPredictionOptionsNow();
