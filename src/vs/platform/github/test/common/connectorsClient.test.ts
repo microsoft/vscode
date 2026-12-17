@@ -223,23 +223,35 @@ for (const remote of [false, true]) {
 			});
 		}
 
-		test('only classifies documented PUT conflicts without forwarding the response', async () => {
-			const failures: [number | undefined, string | undefined, string | undefined, boolean][] = [];
-			for (const body of ['Connection changed; retry the request\n', 'Consent already in progress\n', 'Connection changed; retry the request\nprivate']) {
-				const fixture = await setup({ fetch: async () => new Response(body, { status: 409 }) });
-				for (const request of [() => fixture.client.connectors.connect('mail', cancellationToken()), () => fixture.client.connectors.disconnect('mail', cancellationToken())]) {
-					await assert.rejects(request(), error => {
-						assert.ok(error instanceof GitHubRequestError);
-						failures.push([error.statusCode, error.responseMetadata?.connectorConflict, error.responseBody, error.message.includes(body.trim())]);
-						return true;
-					});
-				}
+		async function requestFailure(request: Promise<unknown>): Promise<GitHubRequestError> {
+			try {
+				await request;
+			} catch (error) {
+				assert.ok(error instanceof GitHubRequestError);
+				return error;
 			}
-			assert.deepStrictEqual(failures, [
-				[409, 'connectionChanged', undefined, false], [409, undefined, undefined, false],
-				[409, 'consentInProgress', undefined, false], [409, undefined, undefined, false],
-				[409, undefined, undefined, false], [409, undefined, undefined, false],
-			]);
+			assert.fail('Expected a GitHub request failure');
+		}
+
+		test('only classifies documented PUT conflicts without forwarding the response', async () => {
+			for (const { body, conflict } of [
+				{ body: 'Connection changed; retry the request\n', conflict: 'connectionChanged' },
+				{ body: 'Consent already in progress\n', conflict: 'consentInProgress' },
+				{ body: 'Connection changed; retry the request\nprivate', conflict: undefined },
+			]) {
+				const fixture = await setup({ fetch: async () => new Response(body, { status: 409 }) });
+				const connect = await requestFailure(fixture.client.connectors.connect('mail', cancellationToken()));
+				const disconnect = await requestFailure(fixture.client.connectors.disconnect('mail', cancellationToken()));
+				assert.deepStrictEqual([connect, disconnect].map(error => ({
+					status: error.statusCode,
+					conflict: error.responseMetadata?.connectorConflict,
+					body: error.responseBody,
+					messageIncludesBody: error.message.includes(body.trim()),
+				})), [
+					{ status: 409, conflict, body: undefined, messageIncludesBody: false },
+					{ status: 409, conflict: undefined, body: undefined, messageIncludesBody: false },
+				]);
+			}
 		});
 
 		test('limits SSO recovery to marked refusals and trusted GitHub SSO pages', async () => {
@@ -250,14 +262,9 @@ for (const remote of [false, true]) {
 						status, headers: { 'X-GitHub-SSO': header ?? '', 'X-GitHub-Request-Id': 'private' },
 					}),
 				});
-				try {
-					await fixture.client.connectors.connect('mail', cancellationToken());
-					assert.fail('Expected a refusal');
-				} catch (error) {
-					assert.ok(error instanceof GitHubRequestError);
-					assert.ok(!JSON.stringify(error).includes('private'));
-					return error.responseMetadata;
-				}
+				const error = await requestFailure(fixture.client.connectors.connect('mail', cancellationToken()));
+				assert.ok(!JSON.stringify(error).includes('private'));
+				return error.responseMetadata;
 			};
 			const withoutUrl = { ssoRequired: true };
 			const withUrl = { ssoRequired: true, ssoAuthorizationUrl: page };

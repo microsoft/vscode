@@ -1566,14 +1566,18 @@ suite('CopilotConnectorsService', () => {
 		});
 	}));
 
-	async function connectFailure(fixture: ReturnType<typeof createFixture>): Promise<CopilotConnectorsError> {
+	async function expectConnectorError(request: Promise<unknown>): Promise<CopilotConnectorsError> {
 		try {
-			await fixture.service.connect('mail', CancellationToken.None);
+			await request;
 		} catch (error) {
 			assert.ok(error instanceof CopilotConnectorsError);
 			return error;
 		}
-		assert.fail('Expected a connection failure');
+		assert.fail('Expected a connector error');
+	}
+
+	function connectFailure(fixture: ReturnType<typeof createFixture>): Promise<CopilotConnectorsError> {
+		return expectConnectorError(fixture.service.connect('mail', CancellationToken.None));
 	}
 
 	test('callers share a single connection and can independently stop waiting', async () => {
@@ -1712,13 +1716,11 @@ suite('CopilotConnectorsService', () => {
 		const page = 'https://github.com/orgs/example/sso?authorization_request=sample';
 		const fixture = createFixture([{ status: 403, body: { error: 'sso_required', sso_url: page } }]);
 		fixture.setSessions([{ ...fixture.initialSession, scopes: ['read:user'] }]);
-		await assert.rejects(fixture.service.getConnectors(CancellationToken.None), error => {
-			assert.ok(error instanceof CopilotConnectorsError && error.recovery?.kind === 'sso');
-			assert.ok(!error.message.includes('sample'));
-			const recovery = error.recovery;
-			fixture.setAccount(null);
-			return !!recovery.authorize && recovery.context.isCancellationRequested;
-		});
+		const error = await expectConnectorError(fixture.service.getConnectors(CancellationToken.None));
+		assert.ok(error.recovery?.kind === 'sso' && error.recovery.authorize);
+		assert.ok(!error.message.includes('sample'));
+		fixture.setAccount(null);
+		assert.ok(error.recovery.context.isCancellationRequested);
 	});
 
 	test('reports failed connection actions with bounded diagnostics', async () => {
