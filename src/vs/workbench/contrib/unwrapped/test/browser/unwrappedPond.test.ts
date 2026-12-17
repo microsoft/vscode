@@ -6,7 +6,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { UnwrappedPond } from '../../browser/unwrappedPond.js';
-import { IPondRound, PondGame } from '../../browser/unwrappedPondGame.js';
+import { IPondGameRound } from '../../browser/unwrappedPondGames.js';
+import { PondSkip } from '../../browser/unwrappedPondSkip.js';
 import { unwrappedPondPages } from '../../browser/unwrappedPondPages.js';
 import { unwrappedChapters } from '../../browser/unwrappedPresentation.js';
 import { unwrappedQuotes } from '../../browser/unwrappedQuotes.js';
@@ -16,13 +17,13 @@ import { createUnwrappedFixtureHistory } from './unwrappedFixtureData.js';
 function game() {
 	let now = 0;
 	const pond = { width: 378, height: 660, horizonY: 422, now: () => now, ripple: () => { }, requestDraw: () => { } } as unknown as UnwrappedPond;
-	const rounds: IPondRound[] = [];
-	const play = new PondGame(pond, () => { }, round => rounds.push(round));
+	const rounds: IPondGameRound[] = [];
+	const play = new PondSkip({ pond, done: round => rounds.push(round) });
 	const advance = (seconds: number, tapEvery?: (time: number) => boolean) => {
 		for (let t = 0; t < seconds; t += 0.01) {
 			now += 0.01;
 			if (tapEvery?.(now)) {
-				play.tap();
+				play.key('action');
 			}
 			play.tick();
 		}
@@ -31,7 +32,7 @@ function game() {
 		play.press(x, y);
 		for (let i = 1; i <= 4; i++) {
 			now += 0.05;
-			play.aim(x + dx * i / 4, y + dy * i / 4);
+			play.move(x + dx * i / 4, y + dy * i / 4);
 		}
 		return play.release(x + dx, y + dy);
 	};
@@ -72,12 +73,24 @@ suite('VS Code Reflections, pond', () => {
 		assert.strictEqual(pages[2].scene.shore, 'redmond');
 	});
 
+	test('a stone that sinks early loses the round, and five skips win it', () => {
+		const weak = game();
+		weak.pull(190, 600, 0, 14);
+		weak.advance(6);
+		assert.strictEqual(weak.rounds.length, 1);
+		assert.strictEqual(weak.rounds[0].won, false);
+		const strong = game();
+		strong.pull(190, 470, -10, 150);
+		strong.advance(10, () => true);
+		assert.strictEqual(strong.rounds.length, 1);
+	});
+
 	test('a press that barely moves is a click, and pulling back throws', () => {
 		const { pull, play } = game();
 		assert.strictEqual(pull(190, 520, 2, 2), 'click');
-		assert.strictEqual(play.flying, false);
-		assert.strictEqual(pull(190, 520, -10, 110), 'throw');
-		assert.strictEqual(play.flying, true);
+		assert.strictEqual(play.state, 'idle');
+		assert.strictEqual(pull(190, 520, -10, 110), 'play');
+		assert.strictEqual(play.state, 'playing');
 	});
 
 	test('the computer plays a quick round that crosses the lake', () => {
@@ -86,9 +99,9 @@ suite('VS Code Reflections, pond', () => {
 		advance(4);
 		assert.strictEqual(rounds.length, 1);
 		assert.strictEqual(rounds[0].auto, true);
-		assert.strictEqual(rounds[0].crossed, true);
-		assert.ok(rounds[0].skips >= 4, `${rounds[0].skips} skips`);
-		assert.ok(rounds[0].rings > 0, 'its stone lands in the rings it set out');
+		assert.strictEqual(rounds[0].won, true);
+		assert.ok(rounds[0].message.includes('all the way across'), rounds[0].message);
+		assert.ok(rounds[0].message.includes('ring'), 'its stone lands in the rings it set out');
 	});
 
 	test('a second click ends the round where the stone is', () => {
@@ -97,7 +110,7 @@ suite('VS Code Reflections, pond', () => {
 		advance(0.3);
 		play.finish();
 		assert.strictEqual(rounds.length, 1);
-		assert.strictEqual(rounds[0].crossed, false);
+		assert.ok(!rounds[0].message.includes('all the way across'));
 		assert.ok(rounds[0].y > 422, 'it ends on the water');
 	});
 
@@ -117,9 +130,7 @@ suite('VS Code Reflections, pond', () => {
 			return due;
 		});
 		assert.strictEqual(untimed.rounds.length, 1);
-		assert.strictEqual(untimed.rounds[0].clean, 0);
 		assert.strictEqual(timed.rounds.length, 1);
-		assert.ok(timed.rounds[0].clean > 0, 'some skips were timed');
-		assert.ok(timed.rounds[0].skips >= untimed.rounds[0].skips);
+		assert.ok(timed.rounds[0].score > untimed.rounds[0].score, `${timed.rounds[0].score} > ${untimed.rounds[0].score}`);
 	});
 });

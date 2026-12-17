@@ -40,7 +40,8 @@ import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
 import { IPondFrame, IPondPalette, IPondRect, PondRgb, PondTone, UnwrappedPond, pondCss, pondPalette, pondWipeSpeed } from './unwrappedPond.js';
 import { IUnwrappedPondPage, unwrappedPondMessage, unwrappedPondPages } from './unwrappedPondPages.js';
-import { IPondRound, PondGame } from './unwrappedPondGame.js';
+import { createPondGame } from './unwrappedPondGameRegistry.js';
+import { IPondGame, IPondGameRound, PondGameId, PondGameKey, pondGameFor } from './unwrappedPondGames.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters } from './unwrappedPresentation.js';
 import { IUnwrappedQuote, unwrappedQuoteAttribution, unwrappedQuotes, unwrappedQuotesForPages } from './unwrappedQuotes.js';
 
@@ -91,7 +92,13 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly frame: HTMLElement;
 	private readonly card: HTMLElement;
 	private readonly pond: UnwrappedPond;
-	private readonly game: PondGame;
+	/** The current page's game, and every game made so far. */
+	private game: IPondGame;
+	private readonly games = new Map<PondGameId, IPondGame>();
+	/** The reader's best score in each game. */
+	private readonly bests = new Map<PondGameId, number>();
+	/** The current press went to the game. */
+	private gamePress = false;
 	private readonly scan = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly pageStore = this._register(new DisposableStore());
 	private readonly aboutStore = this._register(new MutableDisposable<DisposableStore>());
@@ -126,7 +133,6 @@ export class UnwrappedImmersive extends Disposable {
 	private readonly scheduledTurn = this._register(new MutableDisposable<{ dispose(): void; run(): void }>());
 	/** Numbers counting up and titles decoding on this page, so they can settle at once, such as before a shared image. */
 	private settlers: (() => void)[] = [];
-	private best = 0;
 	private scale = 1;
 	private layoutName: UnwrappedLayout;
 	/** The current page's color keys and pictures of the team, kept to recolor them and to draw them into shared images. */
@@ -170,11 +176,7 @@ export class UnwrappedImmersive extends Disposable {
 		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
 
 		this.pond = this._register(new UnwrappedPond(DOM.append(card, DOM.$('.unwrapped-pond-art', { 'aria-hidden': 'true' })), () => this.isReduced()));
-		this.game = new PondGame(this.pond, (skips, auto) => {
-			if (!auto) {
-				this.onSkip(skips);
-			}
-		}, round => this.onRoundDone(round));
+		this.game = this.gameFor('skip');
 		this.pond.onWillDraw = () => this.game.tick();
 		this.pond.overlay = frame => this.game.paint(frame);
 		this.pond.onDidDraw = frame => this.onDidDraw(frame);
@@ -222,6 +224,25 @@ export class UnwrappedImmersive extends Disposable {
 		}));
 		this.applyTheme();
 		void this.load();
+	}
+
+	private gameFor(id: PondGameId): IPondGame {
+		let game = this.games.get(id);
+		if (!game) {
+			game = createPondGame(id, { pond: this.pond, done: round => this.onRoundDone(round) });
+			this.games.set(id, game);
+		}
+		return game;
+	}
+
+	/** Switches to a page's game, ending whatever the last one was doing. */
+	private useGame(id: PondGameId): void {
+		const next = this.gameFor(id);
+		if (next !== this.game) {
+			this.game.reset();
+			this.game.invite = false;
+			this.game = next;
+		}
 	}
 
 	private isReduced(): boolean {
@@ -372,7 +393,7 @@ export class UnwrappedImmersive extends Disposable {
 		return [
 			localize('unwrapped.pond.help.orientation', "VS Code Reflections tells the story of your year one page at a time. Each page has a picture drawn from its numbers, over water that reflects it."),
 			localize('unwrapped.lake.help.arrows', "Press Right Arrow or Enter for the next page, Left Arrow for the previous one, and Home or End for the first or last. The Previous Page and Next Page buttons at the sides do the same."),
-			localize('unwrapped.pond.help.game', "Unless reduced motion is on, every page turns with a quick game of skipping a stone across the water. To play it yourself, pull back on the water and let go, or flick up, then click or press Space as the stone touches the water to keep it skipping. Otherwise a click plays it for you, and a second click skips ahead. Clicking the left side of the card goes back."),
+			localize('unwrapped.pond.help.game', "Unless reduced motion is on, every page has a game that turns it, such as skipping a stone or steering a koi. Press Space, or press on the water, to play it yourself: the arrow keys and Space are the game's while you play, and Escape stops. Win and the page turns; lose and you can try again. Otherwise moving on plays a quick round for you, and pressing again skips ahead. Clicking the left side of the card goes back."),
 			localize('unwrapped.lake.help.view', "Read the current page, including every figure its art shows, in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.lake.help.share', "Copy Image and Save Image at the top share the page as you see it. More Actions has Refresh and how your recap is calculated."),
 		].join('\n\n');
@@ -422,8 +443,14 @@ export class UnwrappedImmersive extends Disposable {
 			return;
 		}
 		if (index === this.index + 1 && how !== 'game' && !this.isReduced()) {
-			if (this.game.flying) {
+			if (this.game.autoPlaying) {
 				this.game.finish();
+				return;
+			}
+			if (this.game.state !== 'idle') {
+				// Moving on in the middle of your own round ends it.
+				this.game.reset();
+				this.turn(index, how, from);
 				return;
 			}
 			this.game.reset();
@@ -528,7 +555,8 @@ export class UnwrappedImmersive extends Disposable {
 		}
 		this.current = { page, element, text, extra, value, hint, heading, caption };
 		this.place.textContent = page.place ?? '';
-		this.game.resting = page.id === 'opening' && this.pages.length > 0 && this.layoutName !== 'today';
+		this.useGame(this.pages.length ? pondGameFor(page.id) : 'skip');
+		this.game.invite = page.id === 'opening' && this.pages.length > 0 && this.layoutName !== 'today';
 
 		const duration = this.pond.show(page.scene, how === 'init' ? undefined : from);
 		const horizon = this.pond.horizonY;
@@ -858,7 +886,7 @@ export class UnwrappedImmersive extends Disposable {
 	private onDidDraw(frame: IPondFrame): void {
 		const pointer = this.pond.pointer;
 		const scene = this.current?.page.scene;
-		const readout = this.pressed || this.game.flying || this.game.aiming || !pointer ? undefined : scene?.describe?.(frame, pointer.x, pointer.y);
+		const readout = this.pressed || this.game.state !== 'idle' || !pointer ? undefined : scene?.describe?.(frame, pointer.x, pointer.y);
 		this.readout.classList.toggle('visible', !!readout);
 		if (readout) {
 			if (this.readout.textContent !== readout.text) {
@@ -882,11 +910,10 @@ export class UnwrappedImmersive extends Disposable {
 				return;
 			}
 			const at = point(e);
-			// While a stone is skipping, a press times the next bounce, or skips ahead when the computer is playing.
-			if (this.game.flying) {
-				if (!this.game.autoPlaying) {
-					this.game.tap();
-				} else if (at.x < unwrappedCardWidth * backZone && this.index > 0) {
+			this.gamePress = false;
+			// While the computer plays, a press skips ahead, or goes back on the left of the card.
+			if (this.game.autoPlaying) {
+				if (at.x < unwrappedCardWidth * backZone && this.index > 0) {
 					this.go(this.index - 1, 'pointer', at);
 				} else {
 					this.game.finish();
@@ -894,7 +921,9 @@ export class UnwrappedImmersive extends Disposable {
 				return;
 			}
 			card.setPointerCapture(e.pointerId);
-			if (!this.isReduced() && this.game.canAim(at.y)) {
+			// While you play, presses are the game's. Otherwise a press on the water can start a round.
+			if (this.game.state === 'playing' || (!this.isReduced() && this.game.canStart(at.x, at.y))) {
+				this.gamePress = true;
 				this.game.press(at.x, at.y);
 			} else {
 				this.pressed = at;
@@ -902,8 +931,8 @@ export class UnwrappedImmersive extends Disposable {
 		}));
 		this._register(DOM.addDisposableListener(card, 'pointermove', (e: PointerEvent) => {
 			const at = point(e);
-			if (this.game.aiming) {
-				this.game.aim(at.x, at.y);
+			if (this.gamePress || this.game.state === 'playing') {
+				this.game.move(at.x, at.y);
 			} else if (e.pointerType === 'mouse' && !this.pressed && !interactive(e.target)) {
 				this.pond.pointer = at;
 				if (this.isReduced()) {
@@ -913,11 +942,13 @@ export class UnwrappedImmersive extends Disposable {
 		}));
 		this._register(DOM.addDisposableListener(card, 'pointerup', (e: PointerEvent) => {
 			const at = point(e);
-			if (this.game.aiming) {
+			if (this.gamePress) {
+				this.gamePress = false;
+				const wasIdle = this.roundPage !== this.index;
 				const result = this.game.release(at.x, at.y);
 				if (result === 'click') {
 					this.onClick(at);
-				} else if (result === 'throw') {
+				} else if (result === 'play' && wasIdle) {
 					this.roundPage = this.index;
 					this.pendingTurn = undefined;
 					this.root.classList.add('playing');
@@ -932,7 +963,10 @@ export class UnwrappedImmersive extends Disposable {
 		}));
 		this._register(DOM.addDisposableListener(card, 'pointercancel', () => {
 			this.pressed = undefined;
-			this.game.cancel();
+			if (this.gamePress && this.game.state === 'ready') {
+				this.game.reset();
+			}
+			this.gamePress = false;
 		}));
 		this._register(DOM.addDisposableListener(card, 'pointerleave', () => {
 			this.pond.pointer = undefined;
@@ -961,30 +995,24 @@ export class UnwrappedImmersive extends Disposable {
 		this.go(this.index + 1, 'pointer', at);
 	}
 
-	private onSkip(skips: number): void {
-		if (skips > this.best) {
-			this.best = skips;
-		}
-	}
-
 	/**
-	 * A round ended where the stone went in. The reader's own rounds say how they did; then the page turns from
-	 * that point. On the last page, rounds are just for fun.
+	 * A round ended. Your own rounds say how they went; a win turns the page from where the round ended, and a loss
+	 * keeps you on the page to try again. The computer's rounds always win, and turn the page right away.
 	 */
-	private onRoundDone(round: IPondRound): void {
+	private onRoundDone(round: IPondGameRound): void {
 		this.root.classList.remove('playing');
+		const game = this.game;
 		if (!round.auto) {
-			const parts = [round.crossed
-				? localize('unwrapped.pond.crossed', "{0} skips, all the way across!", round.skips)
-				: round.skips === 0
-					? localize('unwrapped.lake.plunk', "Plunk. Flick faster to skip it.")
-					: round.skips === 1
-						? localize('unwrapped.lake.skip', "1 skip.")
-						: round.skips >= this.best && round.skips > 2
-							? localize('unwrapped.lake.best', "{0} skips. Your best yet!", round.skips)
-							: localize('unwrapped.lake.skips', "{0} skips.", round.skips)];
-			if (round.rings) {
-				parts.push(round.rings === 1 ? localize('unwrapped.pond.ring', "1 ring.") : localize('unwrapped.pond.rings', "{0} rings.", round.rings));
+			const best = this.bests.get(game.id) ?? 0;
+			const parts = [round.message];
+			if (round.score > best) {
+				this.bests.set(game.id, round.score);
+				if (best > 0) {
+					parts.push(localize('unwrapped.game.best', "New best!"));
+				}
+			}
+			if (!round.won && this.index < this.pages.length - 1) {
+				parts.push(localize('unwrapped.game.retry', "Try again, or click next to go on."));
 			}
 			const message = parts.join(' ');
 			this.showToast(message, round.x, round.y);
@@ -992,7 +1020,7 @@ export class UnwrappedImmersive extends Disposable {
 		}
 		const how = this.pendingTurn ?? 'game';
 		this.pendingTurn = undefined;
-		if (this.roundPage === this.index && this.index < this.pages.length - 1) {
+		if ((round.auto || round.won) && this.roundPage === this.index && this.index < this.pages.length - 1) {
 			const from = { x: round.x, y: round.y };
 			const next = this.index + 1;
 			const targetWindow = DOM.getWindow(this.root);
@@ -1029,9 +1057,28 @@ export class UnwrappedImmersive extends Disposable {
 			return;
 		}
 		const onControl = DOM.isHTMLElement(e.target) && !!e.target.closest('button, a, input, .monaco-action-bar');
-		if (event.keyCode === KeyCode.Space && !onControl && this.game.flying && !this.game.autoPlaying) {
+		// While you play, the arrows, Space and Enter are the game's, and Escape stops the round.
+		if (this.game.state === 'playing' && !this.game.autoPlaying && !onControl) {
+			const key: PondGameKey | undefined = event.keyCode === KeyCode.UpArrow ? 'up' : event.keyCode === KeyCode.DownArrow ? 'down' : event.keyCode === KeyCode.LeftArrow ? 'left' : event.keyCode === KeyCode.RightArrow ? 'right' : event.keyCode === KeyCode.Space || event.keyCode === KeyCode.Enter ? 'action' : undefined;
+			if (key && this.game.key(key)) {
+				DOM.EventHelper.stop(e, true);
+				return;
+			}
+			if (event.keyCode === KeyCode.Escape) {
+				DOM.EventHelper.stop(e, true);
+				this.game.reset();
+				this.roundPage = -1;
+				this.root.classList.remove('playing');
+				return;
+			}
+		}
+		// Space plays this page's game yourself.
+		if (event.keyCode === KeyCode.Space && !onControl && this.game.state === 'idle' && !this.isReduced()) {
 			DOM.EventHelper.stop(e, true);
-			this.game.tap();
+			this.roundPage = this.index;
+			this.pendingTurn = undefined;
+			this.root.classList.add('playing');
+			this.game.start();
 			return;
 		}
 		let target: number | undefined;

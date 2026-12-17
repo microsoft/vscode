@@ -3,10 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IPondFrame, PondTone, TAU, UnwrappedPond, pondClamp, pondHash } from './unwrappedPond.js';
+import { localize } from '../../../../nls.js';
+import { IPondFrame, PondTone, pondClamp, pondHash } from './unwrappedPond.js';
+import { IPondGame, IPondGameHost, PondGameKey, PondGameState, pondGameName, pondRing, pondStone } from './unwrappedPondGames.js';
 
 /** How a round of skipping went. */
-export interface IPondRound {
+export interface IPondSkipRound {
 	readonly skips: number;
 	/** Skips the player timed well, which keep the stone's speed. */
 	readonly clean: number;
@@ -75,13 +77,20 @@ const cueLead = 0.45;
 /** The computer plays faster, so clicking through stays quick. */
 const autoSpeed = 2.1;
 
+/** Skips it takes to win a round, unless the stone makes it all the way across. */
+const skipsToWin = 5;
+
 /**
- * Skip: the game between pages. Pull back on the water and let go, or flick up, to skip a stone toward the far
- * shore. Tap as it touches the water to keep it going, aim through the rings, and see how far it gets. When the
- * story moves on by itself, the computer plays a quick round instead, and the page turns from where the stone goes in.
+ * Skip: pull back on the water and let go, or flick up, to skip a stone toward the far shore. Tap as it touches the
+ * water to keep it going and aim through the rings. Five skips, or the far shore, wins the round; a stone that sinks
+ * sooner loses it. When the story moves on by itself, the computer plays a quick round instead, and the page turns
+ * from where the stone goes in.
  */
-export class PondGame {
-	private state: 'idle' | 'aiming' | 'flying' = 'idle';
+export class PondSkip implements IPondGame {
+	readonly id = 'skip';
+	readonly name = pondGameName('skip');
+	readonly howTo = localize('unwrapped.game.skip.howTo', "Pull back on the water and let go. Tap as the stone touches down to keep it skipping.");
+	private phase: 'idle' | 'aiming' | 'flying' = 'idle';
 	private auto = false;
 	private anchor: { x: number; y: number } | undefined;
 	private pointer: { x: number; y: number } | undefined;
@@ -103,31 +112,54 @@ export class PondGame {
 	private lastLand: { time: number; clean: boolean } | undefined;
 	private flash = Number.NEGATIVE_INFINITY;
 	private seed = 1;
-	/** Shows a stone waiting at the water's edge, as an invitation to play. */
-	resting = false;
+	invite = false;
 
-	constructor(
-		private readonly pond: UnwrappedPond,
-		private readonly onSkip: (skips: number, auto: boolean) => void,
-		private readonly onDone: (round: IPondRound) => void,
-	) { }
+	constructor(private readonly host: IPondGameHost) { }
+
+	private get pond() {
+		return this.host.pond;
+	}
+
+	get state(): PondGameState {
+		return this.phase === 'flying' ? 'playing' : this.phase === 'aiming' ? 'ready' : 'idle';
+	}
 
 	get flying(): boolean {
-		return this.state === 'flying';
+		return this.phase === 'flying';
 	}
 
 	get aiming(): boolean {
-		return this.state === 'aiming';
+		return this.phase === 'aiming';
 	}
 
 	/** Whether the computer is playing the current round. */
 	get autoPlaying(): boolean {
-		return this.state === 'flying' && this.auto;
+		return this.phase === 'flying' && this.auto;
 	}
 
 	/** Presses on the water start a throw. */
-	canAim(y: number): boolean {
+	canStart(_x: number, y: number): boolean {
 		return y > this.pond.horizonY + 10;
+	}
+
+	key(key: PondGameKey): boolean {
+		if (key === 'action' && this.phase === 'flying' && !this.auto) {
+			this.tap();
+			return true;
+		}
+		return false;
+	}
+
+	/** From the keyboard, a good straight throw from the near shore, then Space times the skips. */
+	start(): void {
+		if (this.phase !== 'idle') {
+			return;
+		}
+		const { width, height } = this.pond;
+		this.seed++;
+		this.rings = this.userRings();
+		this.ringsShown = this.pond.now();
+		this.launch({ x: width / 2, y: height - this.water * 0.14, power: 0.8, drift: 0 }, false);
 	}
 
 	private get water(): number {
@@ -135,8 +167,14 @@ export class PondGame {
 	}
 
 	press(x: number, y: number): void {
+		if (this.phase === 'flying') {
+			if (!this.auto) {
+				this.tap();
+			}
+			return;
+		}
 		const time = this.pond.now();
-		this.state = 'aiming';
+		this.phase = 'aiming';
 		this.anchor = { x, y };
 		this.pointer = { x, y };
 		this.samples = [{ x, y, time }];
@@ -146,8 +184,12 @@ export class PondGame {
 		this.pond.requestDraw();
 	}
 
-	aim(x: number, y: number): void {
-		if (this.state !== 'aiming') {
+	move(x: number, y: number): void {
+		this.aim(x, y);
+	}
+
+	private aim(x: number, y: number): void {
+		if (this.phase !== 'aiming') {
 			return;
 		}
 		const time = this.pond.now();
@@ -158,16 +200,16 @@ export class PondGame {
 		}
 	}
 
-	cancel(): void {
-		if (this.state === 'aiming') {
-			this.state = 'idle';
+	private cancel(): void {
+		if (this.phase === 'aiming') {
+			this.phase = 'idle';
 			this.rings = [];
 		}
 	}
 
 	/** Stops everything without turning the page, such as when the story jumps to another page. */
 	reset(): void {
-		this.state = 'idle';
+		this.phase = 'idle';
 		this.hop = undefined;
 		this.lastLand = undefined;
 		this.anchor = undefined;
@@ -176,8 +218,8 @@ export class PondGame {
 	}
 
 	/** Lets go: a press that barely moved is a click, a pull back or a flick up throws, and anything else does nothing. */
-	release(x: number, y: number): 'click' | 'throw' | 'none' {
-		if (this.state !== 'aiming' || !this.anchor) {
+	release(x: number, y: number): 'click' | 'play' | 'none' {
+		if (this.phase !== 'aiming' || !this.anchor) {
 			return 'none';
 		}
 		this.aim(x, y);
@@ -192,7 +234,7 @@ export class PondGame {
 			return 'none';
 		}
 		this.launch(shot, false);
-		return 'throw';
+		return 'play';
 	}
 
 	/** The throw the pointer is lining up: a flick up, or a pull back from where the press started. */
@@ -235,7 +277,7 @@ export class PondGame {
 
 	/** Ends the round now, from where the stone is, so a second click doesn't wait for the game. */
 	finish(): void {
-		if (this.state !== 'flying' || !this.hop) {
+		if (this.phase !== 'flying' || !this.hop) {
 			return;
 		}
 		const p = pondClamp((this.pond.now() - this.hop.start) / this.hop.duration);
@@ -245,8 +287,8 @@ export class PondGame {
 	}
 
 	/** Times a skip: a tap just before or just after the stone touches the water keeps it going. */
-	tap(): void {
-		if (this.state !== 'flying' || this.auto) {
+	private tap(): void {
+		if (this.phase !== 'flying' || this.auto) {
 			return;
 		}
 		const now = this.pond.now();
@@ -287,7 +329,7 @@ export class PondGame {
 		this.lastLand = undefined;
 		this.tapsThisHop = 0;
 		this.tapTime = Number.NEGATIVE_INFINITY;
-		this.state = 'flying';
+		this.phase = 'flying';
 		this.anchor = undefined;
 		this.hop = this.makeHop(this.depth, this.lateral, this.pond.now());
 		this.pond.requestDraw();
@@ -343,7 +385,7 @@ export class PondGame {
 	/** Moves the stone along, once per frame: it lands, skips and sinks on time. */
 	tick(): void {
 		const now = this.pond.now();
-		while (this.state === 'flying' && this.hop && now - this.hop.start >= this.hop.duration) {
+		while (this.phase === 'flying' && this.hop && now - this.hop.start >= this.hop.duration) {
 			this.land(this.hop);
 		}
 		this.splashes = this.splashes.filter(splash => now - splash.born < splash.life);
@@ -368,7 +410,6 @@ export class PondGame {
 		}
 		if (hop.crossing) {
 			this.skips++;
-			this.onSkip(this.skips, this.auto);
 			this.pond.ripple(at.x, at.y, 0.45, PondTone.warm);
 			this.end(at, true);
 			return;
@@ -387,7 +428,6 @@ export class PondGame {
 			this.clean++;
 			this.flash = time;
 		}
-		this.onSkip(this.skips, this.auto);
 		this.pond.ripple(at.x, at.y, 0.8 * Math.max(0.45, scale * 1.4), clean ? PondTone.warm : PondTone.bright);
 		this.burst(at.x, at.y, time, PondTone.bright, 4, scale);
 		this.splashes = this.splashes.filter(splash => !splash.text);
@@ -408,11 +448,32 @@ export class PondGame {
 	}
 
 	private end(at: { x: number; y: number }, crossed: boolean): void {
-		const round: IPondRound = { skips: this.skips, clean: this.clean, rings: this.ringsHit, crossed, auto: this.auto, x: at.x, y: at.y };
-		this.state = 'idle';
+		const round: IPondSkipRound = { skips: this.skips, clean: this.clean, rings: this.ringsHit, crossed, auto: this.auto, x: at.x, y: at.y };
+		this.phase = 'idle';
 		this.hop = undefined;
 		this.lastLand = undefined;
-		this.onDone(round);
+		const won = round.auto || crossed || round.skips >= skipsToWin;
+		const parts = [crossed
+			? localize('unwrapped.pond.crossed', "{0} skips, all the way across!", round.skips)
+			: round.skips === 0
+				? localize('unwrapped.game.skip.plunk', "Plunk.")
+				: round.skips === 1
+					? localize('unwrapped.lake.skip', "1 skip.")
+					: localize('unwrapped.lake.skips', "{0} skips.", round.skips)];
+		if (round.rings) {
+			parts.push(round.rings === 1 ? localize('unwrapped.pond.ring', "1 ring.") : localize('unwrapped.pond.rings', "{0} rings.", round.rings));
+		}
+		if (!won) {
+			parts.push(localize('unwrapped.game.skip.lost', "It takes {0} to win.", skipsToWin));
+		}
+		this.host.done({
+			won,
+			auto: round.auto,
+			score: round.skips + round.clean + 2 * round.rings + (crossed ? 5 : 0),
+			message: parts.join(' '),
+			x: at.x,
+			y: at.y,
+		});
 	}
 
 	/** Draws the rings, the aim, the stone, its timing ring and its splashes. */
@@ -420,14 +481,14 @@ export class PondGame {
 		const { u } = frame;
 		const now = this.pond.now();
 		this.paintRings(frame, now);
-		if (this.state === 'idle' && this.resting && !frame.reduced) {
+		if (this.phase === 'idle' && this.invite && !frame.reduced) {
 			const bob = Math.sin(now * 2.2) * 0.35 * u;
-			paintStone(frame, frame.width / 2, frame.height - 15 * u + bob, 2.6 * u);
+			pondStone(frame, frame.width / 2, frame.height - 15 * u + bob, 2.6 * u);
 		}
-		if (this.state === 'aiming') {
+		if (this.phase === 'aiming') {
 			this.paintAim(frame);
 		}
-		const hop = this.state === 'flying' ? this.hop : undefined;
+		const hop = this.phase === 'flying' ? this.hop : undefined;
 		if (hop) {
 			const p = pondClamp((now - hop.start) / hop.duration);
 			const depth = hop.fromDepth + (hop.toDepth - hop.fromDepth) * p;
@@ -436,20 +497,20 @@ export class PondGame {
 			const shadow = this.project(lateral, depth);
 			const size = Math.max(0.7, 2.8 / Math.sqrt(depth)) * u;
 			frame.dot(shadow.x, shadow.y + size * 0.2, size * 1.1, PondTone.dim, 0.6);
-			paintStone(frame, stone.x, stone.y, size);
+			pondStone(frame, stone.x, stone.y, size);
 			// The timing ring closes on the next touchdown, and flashes when a skip is clean.
 			const left = hop.start + hop.duration - now;
 			if (!hop.crossing && left < cueLead && left > -0.02) {
 				const land = this.project(hop.toX, hop.toDepth);
 				const k = pondClamp(left / cueLead);
 				const inWindow = left <= tapEarly;
-				dottedEllipse(frame, land.x, land.y, (1 + 2.4 * k) * ringRadius(u, hop.toDepth) * 0.55, inWindow ? PondTone.warm : PondTone.mid, 10, '\u00b7');
+				pondRing(frame, land.x, land.y, (1 + 2.4 * k) * ringRadius(u, hop.toDepth) * 0.55, inWindow ? PondTone.warm : PondTone.mid, 10, '\u00b7');
 			}
 		}
 		const sinceFlash = now - this.flash;
 		if (sinceFlash >= 0 && sinceFlash < 0.35 && this.lastLand) {
 			const at = this.project(this.lateral, this.depth);
-			dottedEllipse(frame, at.x, at.y, ringRadius(u, this.depth) * (0.6 + sinceFlash * 2.4), PondTone.warm, 14, '+');
+			pondRing(frame, at.x, at.y, ringRadius(u, this.depth) * (0.6 + sinceFlash * 2.4), PondTone.warm, 14, '+');
 		}
 		for (const splash of this.splashes) {
 			const age = now - splash.born;
@@ -469,7 +530,7 @@ export class PondGame {
 
 	private paintRings(frame: IPondFrame, now: number): void {
 		const { u } = frame;
-		const show = this.state !== 'idle' ? pondClamp((now - this.ringsShown) / 0.3) : 0;
+		const show = this.phase !== 'idle' ? pondClamp((now - this.ringsShown) / 0.3) : 0;
 		if (!show && !this.rings.some(ring => ring.lit && now - ring.lit < 0.6)) {
 			return;
 		}
@@ -478,11 +539,11 @@ export class PondGame {
 			const radius = ringRadius(u, ring.depth);
 			if (ring.lit) {
 				const age = now - ring.lit;
-				if (age < 0.6 || this.state !== 'idle') {
-					dottedEllipse(frame, center.x, center.y, radius * (1 + Math.min(age, 0.6) * 0.5), PondTone.warm, 16, 'o');
+				if (age < 0.6 || this.phase !== 'idle') {
+					pondRing(frame, center.x, center.y, radius * (1 + Math.min(age, 0.6) * 0.5), PondTone.warm, 16, 'o');
 				}
 			} else if (show) {
-				dottedEllipse(frame, center.x, center.y, radius, show > 0.99 ? PondTone.bright : PondTone.mid, 16, 'o');
+				pondRing(frame, center.x, center.y, radius, show > 0.99 ? PondTone.bright : PondTone.mid, 16, 'o');
 			}
 		}
 	}
@@ -496,7 +557,7 @@ export class PondGame {
 			return;
 		}
 		const shot = this.shot();
-		paintStone(frame, pointer.x, pointer.y, 2.8 * u);
+		pondStone(frame, pointer.x, pointer.y, 2.8 * u);
 		if (!shot || shot.x !== pointer.x) {
 			return;
 		}
@@ -529,29 +590,4 @@ export class PondGame {
 
 function ringRadius(u: number, depth: number): number {
 	return 7.5 * u / Math.sqrt(depth);
-}
-
-/** A stone in square pixels, with a lighter top, so it reads at any size. */
-function paintStone(frame: IPondFrame, x: number, y: number, size: number): void {
-	const p = Math.max(1, size / 3);
-	frame.dot(x, y, p * 5.6, PondTone.none, 0.9);
-	for (let row = -1; row <= 1; row++) {
-		const half = row === 0 ? 2 : 1;
-		for (let col = -half; col <= half; col++) {
-			frame.dot(x + col * p, y + row * p * 0.8, p * 1.05, row < 0 ? PondTone.bright : PondTone.mid);
-		}
-	}
-}
-
-/** An ellipse of glyphs lying flat on the water. */
-function dottedEllipse(frame: IPondFrame, x: number, y: number, radius: number, tone: number, count: number, glyph: string): void {
-	const size = Math.max(4, Math.min(12, radius * 0.5));
-	for (let i = 0; i < count; i++) {
-		const angle = i / count * TAU;
-		const px = x + Math.cos(angle) * radius;
-		const py = y + Math.sin(angle) * radius * 0.34;
-		if (py > frame.horizon + 1) {
-			frame.glyph(glyph, px, py, size, tone);
-		}
-	}
 }

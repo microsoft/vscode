@@ -44,6 +44,8 @@ interface IRenderOptions {
 	readonly immersive?: boolean;
 	/** The immersive layout to show. */
 	readonly layout?: UnwrappedLayout;
+	/** Opens {@link page} live, with its game playable, instead of as a still. Use with {@link motion}. */
+	readonly live?: boolean;
 }
 
 const emptyHistory = (): IUnwrappedHistory => ({
@@ -110,7 +112,7 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 		const page = container.querySelector('.unwrapped-card, .unwrapped-immersive')?.getAttribute('data-page');
 		return !!page && page !== 'loading';
 	}, disposableStore);
-	if (options.page && !view.showPage(options.page)) {
+	if (options.page && !view.showPage(options.page, !options.live)) {
 		throw new Error(`Expected story page ${options.page} is missing`);
 	}
 }
@@ -148,6 +150,8 @@ async function renderShareImage(context: ComponentFixtureContext): Promise<void>
 const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
 const page = (id: string, extra: Partial<IRenderOptions> = {}) => defineComponentFixture({ render: context => renderUnwrapped(context, { page: id, ...extra }) });
 const reflections = (id: string, extra: Partial<IRenderOptions> = {}) => page(id, { immersive: true, ...extra });
+/** A page with its game playable: press Space or the water to play, or Right Arrow to watch the computer play. */
+const game = (id: string) => defineComponentFixture({ labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { page: id, immersive: true, motion: true, live: true }) });
 
 export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Story: defineComponentFixture({ ...highContrast, labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true }) }),
@@ -228,6 +232,12 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	ComposedEditorOnlyYear: reflections('year', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
 	ComposedEditorOnlyRhythm: reflections('editorRhythm', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
 	ComposedTryChat: reflections('tryChat', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
+	GameSkip: game('opening'),
+	GameLilyPads: game('year'),
+	GameRipples: game('tokens'),
+	GameFishing: game('longest'),
+	GameKoi: game('languages'),
+	GameFerry: game('github'),
 	ReflectionsSmall: reflections('year', { width: 420, height: 560 }),
 	ReflectionsLoading: defineComponentFixture({ render: context => renderUnwrapped(context, { loading: true, immersive: true }) }),
 });
