@@ -141,7 +141,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
-import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, createChatCurrentTurnChangesObservable, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
@@ -3438,23 +3438,13 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	/** Live while a window shows this session, as are the turn changes it reads; otherwise the changesets' own files apply. */
 	private _createChatCurrentTurnChangesObservable(chatUriObs: IObservable<URI | undefined>): IObservable<IAgentHostCurrentTurnChanges | undefined> {
-		const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
+		return createChatCurrentTurnChangesObservable(
 			this._options,
 			this.isActiveSessionObs,
-			StateComponents.Chat,
 			chatUriObs,
+			chatUri => this._sessionOutput.getLastTurnChanges(chatUri),
+			this,
 		);
-		return derived(reader => {
-			const chatUri = chatUriObs.read(reader);
-			const chatState = chatStateObs.read(reader).read(reader);
-			if (!chatUri || !chatState || chatState instanceof Error || !chatState.activeTurn) {
-				return undefined;
-			}
-			return {
-				id: chatState.activeTurn.id,
-				changes: this._sessionOutput.getLastTurnChanges(chatUri).read(reader).filter(change => !change.isOutsideWorkspace),
-			};
-		});
 	}
 
 	/** Background shells come from the chat channel, which is only subscribed while the session is active. */
