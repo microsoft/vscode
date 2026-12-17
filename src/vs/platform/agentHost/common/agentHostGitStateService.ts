@@ -42,6 +42,14 @@ export interface IRecordedPullRequestAssociationResult {
 	readonly unmatched: readonly string[];
 }
 
+/** A pull request whose head branch a draft's Checkout operation checked out in the draft's folder. */
+export interface IDraftPullRequestCheckout {
+	readonly pullRequestUrl: string;
+	readonly branchName: string;
+	/** The fetched branch the pull request targets (`refs/remotes/<remote>/<branch>`), which Branch Changes compare against. */
+	readonly baseBranch?: string;
+}
+
 /** Options for {@link IAgentHostGitStateService.refreshSessionGitState}. */
 export interface IRefreshSessionGitStateOptions {
 	/**
@@ -124,12 +132,23 @@ export interface IAgentHostGitStateService {
 	readonly removePendingRecordedPullRequest?: (session: string, chat: string, url: string) => Promise<void>;
 
 	/**
+	 * Remembers the pull request whose head branch the Checkout operation of the draft `sessionKey` checked out in its
+	 * folder, or forgets it for `undefined`, until the draft's first send takes it ({@link takeDraftPullRequestCheckout}).
+	 * A pull request picked that way predates the session, so it is not found as the session's own otherwise.
+	 */
+	readonly setDraftPullRequestCheckout?: (sessionKey: string, checkout: IDraftPullRequestCheckout | undefined) => void;
+	/** Takes, and forgets, what {@link setDraftPullRequestCheckout} remembered for `sessionKey`. */
+	readonly takeDraftPullRequestCheckout?: (sessionKey: string) => IDraftPullRequestCheckout | undefined;
+
+	/**
 	 * Merges into the GitHub state of the folder a session, chat channel or
 	 * folder changeset owner URI resolves to.
 	 * @param sessionKey The session, chat channel or folder changeset owner URI whose folder's GitHub state to set.
 	 * @param state The GitHub state to set.
+	 * @param options.requirePersisted Rejects unless the state was written to the session's persisted state, which
+	 * otherwise only logs a failed write.
 	 */
-	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void>;
+	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void>;
 
 	/** Records a successful direct merge and its resulting target-branch HEAD. */
 	recordSessionMerge(sessionKey: string, commit: string): Promise<void>;

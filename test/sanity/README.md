@@ -95,7 +95,7 @@ The `run-docker.sh` script accepts the following options:
 |Option|Description|
 |--------|-------------|
 |`--container <name>`|Supported image name (required, e.g., "ubuntu-24", "debian-13", "alpine")|
-|`--arch <arch>`|Target architecture: amd64, arm64, or arm (default: amd64)|
+|`--arch <arch>`|Target architecture: amd64 or arm64 (default: amd64)|
 
 All other arguments are passed through to the sanity test runner.
 
@@ -271,13 +271,11 @@ For the following platforms only downloads are validated (and not install/runtim
 
 - Alpine 3.22
 - CentOS Stream 9
-- Debian 12 (also arm32) and Debian 13
+- Debian 12 and Debian 13
 - Fedora 42 and 43
 - openSUSE Leap 16.0
 - Red Hat UBI 9
-- Ubuntu 22.04 and 24.04 (also arm32)
-
-Debian 13 ARM32 is excluded because its time64 libraries do not satisfy the ARMHF DEB's legacy package dependencies. Debian 12 and Ubuntu 22.04 retain ARMHF desktop and package coverage pending removal of 32-bit ARM support.
+- Ubuntu 22.04 and 24.04
 
 ### Pipeline Files
 

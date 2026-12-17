@@ -47,6 +47,8 @@ export interface ICustomEndpointModelSettings {
 	readonly maxThinkingBudget?: unknown;
 	/** The model's `reasoningEffortFormat`: how the extension sends the reasoning effort. */
 	readonly reasoningEffortFormat?: unknown;
+	/** The model's `supportsReasoningEffort`: the efforts it declares, without which the extension sends none. */
+	readonly supportsReasoningEffort?: unknown;
 }
 
 /** Why a Custom Endpoint model cannot be called by the runtime and keeps using the bridge. */
@@ -55,7 +57,7 @@ export type CustomEndpointBridgeReason =
 	| 'apiType'
 	/** Streaming is turned off, and the runtime always streams. */
 	| 'streaming'
-	/** The model sets `modelOptions` (such as `temperature`), which the runtime cannot apply. */
+	/** The model sets `modelOptions.temperature` or `modelOptions.top_p`, which the runtime cannot apply. */
 	| 'modelOptions'
 	/** The headers carry an auth header the runtime can't send itself, or a header that may carry a credential. */
 	| 'requestHeaders'
@@ -71,11 +73,12 @@ export type CustomEndpointBridgeReason =
 	| 'thinkingBudget'
 	/** The extension applies the model's other thinking settings to a Messages model, which the runtime decides from the model ID. */
 	| 'thinking'
-	/** The reasoning effort is sent in another format than the runtime uses for the API. */
+	/** The model declares reasoning efforts, and the extension sends them in another format than the runtime uses for the API. */
 	| 'reasoningEffortFormat';
 
 export type CustomEndpointRuntimeEndpointResolution =
-	| { readonly endpoint: IByokEndpoint; readonly bridgeReason?: undefined }
+	/** `adaptiveThinking`: a Messages model that the extension asks for adaptive thinking, which the runtime then sends. */
+	| { readonly endpoint: IByokEndpoint; readonly adaptiveThinking?: true; readonly bridgeReason?: undefined }
 	| { readonly endpoint?: undefined; readonly bridgeReason: CustomEndpointBridgeReason };
 
 type CustomEndpointAuth = 'bearer' | 'azureApiKey' | 'anthropicApiKey' | 'anthropicBearer';
@@ -108,6 +111,7 @@ export function findCustomEndpointModelSettings(group: { readonly [key: string]:
 		minThinkingBudget: model.minThinkingBudget,
 		maxThinkingBudget: model.maxThinkingBudget,
 		reasoningEffortFormat: model.reasoningEffortFormat,
+		supportsReasoningEffort: model.supportsReasoningEffort,
 	};
 }
 
@@ -124,19 +128,23 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 	if (route.streaming === false) {
 		return { bridgeReason: 'streaming' };
 	}
-	if (route.modelOptions !== undefined && !(isRecord(route.modelOptions) && Object.keys(route.modelOptions).length === 0)) {
+	// The extension applies only these of the model's options to its requests.
+	if (route.modelOptions !== undefined && (!isRecord(route.modelOptions) || route.modelOptions.temperature !== undefined || route.modelOptions.top_p !== undefined)) {
 		return { bridgeReason: 'modelOptions' };
 	}
 	const url = resolveCustomEndpointUrl(route.url, route.apiType);
 	const apiType = route.apiType ?? inferCustomEndpointApiType(url);
-	if (route.reasoningEffortFormat !== undefined && route.reasoningEffortFormat !== apiType) {
+	// The extension only sends an effort the model declares, so the format matters only then.
+	if (route.reasoningEffortFormat !== undefined && route.reasoningEffortFormat !== apiType && declaresReasoningEfforts(route.supportsReasoningEffort)) {
 		return { bridgeReason: 'reasoningEffortFormat' };
 	}
-	// The runtime always asks Responses models for encrypted reasoning, and decides Messages thinking from the model ID.
+	// The runtime always asks Responses models for encrypted reasoning, and decides Messages thinking from the model ID,
+	// except that it sends adaptive thinking to a model that thinks adaptively.
 	if (apiType === 'responses' && route.thinking !== true) {
 		return { bridgeReason: 'responsesReasoning' };
 	}
-	if (apiType === 'messages' && (route.thinking === true || route.adaptiveThinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
+	const adaptiveThinking = apiType === 'messages' && route.adaptiveThinking === true;
+	if (apiType === 'messages' && !adaptiveThinking && (route.thinking === true || route.minThinkingBudget !== undefined || route.maxThinkingBudget !== undefined)) {
 		// The extension asks for adaptive thinking, else for a thinking budget when the model has both budgets.
 		return { bridgeReason: !route.adaptiveThinking && !!route.minThinkingBudget && !!route.maxThinkingBudget ? 'thinkingBudget' : 'thinking' };
 	}
@@ -169,7 +177,7 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
 		: parsed.search
 			? { bridgeReason: 'query' }
 			: { endpoint: auth === 'bearer' ? { type: 'openai', wireApi, baseUrl } : { type: 'anthropic', baseUrl, ...(auth === 'anthropicBearer' ? { auth: 'bearer' } : {}) } };
-	return withRequestHeaders(resolution, headers.extra);
+	return withRequestHeaders(adaptiveThinking && resolution.endpoint ? { endpoint: resolution.endpoint, adaptiveThinking: true } : resolution, headers.extra);
 }
 
 /**
@@ -177,7 +185,7 @@ export function resolveCustomEndpointRuntimeEndpoint(route: ICustomEndpointModel
  * endpoint, from {@link readExtraRequestHeaders}.
  */
 export function withRequestHeaders(resolution: CustomEndpointRuntimeEndpointResolution, headers: Readonly<Record<string, string>>): CustomEndpointRuntimeEndpointResolution {
-	return resolution.endpoint && Object.keys(headers).length ? { endpoint: { ...resolution.endpoint, headers } } : resolution;
+	return resolution.endpoint && Object.keys(headers).length ? { ...resolution, endpoint: { ...resolution.endpoint, headers } } : resolution;
 }
 
 /**
@@ -285,6 +293,11 @@ function withoutAzureProjectPrefix(path: string): string {
 /** Whether `path` contains `segments` as whole path segments. */
 function hasPathSegments(path: string, segments: string): boolean {
 	return path.split(segments).slice(1).some(rest => rest === '' || rest.startsWith('/'));
+}
+
+/** Whether a model's `supportsReasoningEffort` declares efforts, as the extension reads it. */
+function declaresReasoningEfforts(value: unknown): boolean {
+	return value !== undefined && !(Array.isArray(value) && value.length === 0);
 }
 
 function isRecord(value: unknown): value is { readonly [key: string]: unknown } {

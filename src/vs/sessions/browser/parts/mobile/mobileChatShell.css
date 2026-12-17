@@ -842,6 +842,8 @@
 	/* Reset desktop offsets — the desktop widget tries to align with the tree-element rows above it; on phone it lives in its own row. */
 	width: 100%;
 	gap: 4px;
+	/* The close button's touch target is taller than the input, so center both on the row. */
+	align-items: center;
 }
 
 .agent-sessions-workbench.phone-layout

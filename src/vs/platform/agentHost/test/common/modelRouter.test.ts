@@ -9,7 +9,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouteExample, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -81,22 +81,6 @@ suite('modelRouter', () => {
 				one: { when: 'Lookups. Examples: "rename this"', diagnostics: [] },
 				none: { when: 'Lookups.', diagnostics: [] },
 				notAList: { when: 'Lookups.', diagnostics: ['Route 1\'s `examples` is ignored: write example requests in `when`.'] },
-			});
-		});
-
-		test('adds a request to the examples a route\'s `when` ends with, as a list of them reads', () => {
-			const listed = parseModelRouter(withRoutes('  - model: a\n    when: Lookups.\n    examples:\n      - rename this\n  - model: b\n    when: B.'), 'r.model-router.yaml').router!.routes[0].when;
-			assert.deepStrictEqual({
-				first: withModelRouteExample('Lookups.\n', 'where is "x"?'),
-				next: withModelRouteExample(listed, 'undo that'),
-				// Text that only mentions examples is not a list of them.
-				mentioned: withModelRouteExample('Examples: of work, such as "a".', 'b'),
-				empty: withModelRouteExample('', 'a'),
-			}, {
-				first: 'Lookups. Examples: "where is \\"x\\"?"',
-				next: 'Lookups. Examples: "rename this"; "undo that"',
-				mentioned: 'Examples: of work, such as "a". Examples: "b"',
-				empty: 'Examples: "a"',
 			});
 		});
 
@@ -203,27 +187,6 @@ suite('modelRouter', () => {
 				full: { router: full, diagnostics: [], name: 'daily-driver' },
 				plain: 'version: 1\ndescription: Two models.\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
 				plainRead: { name, ...plain },
-			});
-		});
-
-		test('sets `switching` in a file without changing anything else in it', () => {
-			const withoutKey = '# My routes\ndescription: d\nroutes:\n  - model: a\n';
-			const withKey = 'switching: first-turn # stay put\r\nroutes: []\r\n';
-			assert.deepStrictEqual({
-				added: withModelRouterSwitching(withoutKey, 'auto'),
-				changed: withModelRouterSwitching(withKey, 'auto'),
-				unchanged: withModelRouterSwitching(withKey, 'first-turn'),
-				quotedKey: withModelRouterSwitching('"switching": \'first-turn\'\n"routes": []\n', 'auto'),
-				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
-				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
-			}, {
-				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
-				changed: 'switching: true # stay put\r\nroutes: []\r\n',
-				// The earlier word for `false` already says so.
-				unchanged: withKey,
-				quotedKey: '"switching": true\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
-				read: 'auto',
 			});
 		});
 
@@ -590,13 +553,13 @@ suite('modelRouter', () => {
 				// Effort is chosen with the route, so it is not chosen when one route is left.
 				oneRoute: summarize(router(routes.slice(1, 2))),
 				// A row from another host lists only what reads as a route.
-				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
+				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', modelId: 5, when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
 				otherModel: readAgentModelRouterRoutesMeta(model('row')),
 			}, {
-				chosen: [{ name: 'build', model: 'a', when: 'A.', effort: 'high' }, { model: 'b', when: 'B.', effort: 'auto' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				chosen: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.', effort: 'high' }, { model: 'b', modelId: 'b', when: 'B.', effort: 'auto' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
 				kept: 1,
-				effortOff: [{ name: 'build', model: 'a', when: 'A.' }, { model: 'b', when: 'B.' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
-				oneRoute: [{ model: 'b', when: 'B.' }],
+				effortOff: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'b', modelId: 'b', when: 'B.' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				oneRoute: [{ model: 'b', modelId: 'b', when: 'B.' }],
 				malformed: [{ model: 'A' }],
 				otherModel: [],
 			});

@@ -12,10 +12,14 @@ import { IDevContainerEnvironmentReference, IDevContainerEnvironmentSource } fro
 export const DEV_CONTAINER_AGENT_HOST_CHANNEL = 'devContainerAgentHost';
 export const VSCODE_REMOTE_CONTAINERS_SESSION_ENV = 'VSCODE_REMOTE_CONTAINERS_SESSION';
 
-/** Container engine that runs a Dev Container: Docker, or WSL containers (`wslc.exe`) on Windows. */
-export type DevContainerEngine = 'docker' | 'wslc';
+/**
+ * Container engine that runs a Dev Container: Docker, WSL containers (`wslc.exe`) on Windows, or Apple's containerization
+ * (Apple's `container` CLI) on macOS, which runs through the Docker CLI wrapper in `node/containerWrapper`.
+ */
+export type DevContainerEngine = 'docker' | 'wslc' | 'appleContainer';
 
-export const devContainerEngines: readonly DevContainerEngine[] = ['docker', 'wslc'];
+/** The engines in the order in which they are preferred, e.g. when several have a source's container. */
+export const devContainerEngines: readonly DevContainerEngine[] = ['docker', 'wslc', 'appleContainer'];
 
 export function isDevContainerEngine(value: unknown): value is DevContainerEngine {
 	return devContainerEngines.includes(value as DevContainerEngine);
@@ -61,7 +65,8 @@ export interface IDevContainerHostFolderContainer {
 	/** Whether a container of the folder is running, rather than created, paused, or stopped. */
 	readonly running: boolean;
 	/**
-	 * The engine of the folder's running container, or else of its other container, Docker's when both engines have one.
+	 * The engine of the folder's running container, or else of its other container, the first of {@link devContainerEngines}
+	 * when several engines have one.
 	 * Docker when omitted, as by older hosts, which list only Docker's containers.
 	 */
 	readonly engine?: DevContainerEngine;
@@ -158,7 +163,7 @@ const devContainerConnectFailureCauses = [
 	'registry', 'platform', 'gpu', 'port', 'nameConflict', 'runtime', 'noContainer', 'build', 'compose', 'noResult',
 	// The container was stopped or deleted, or a connection that must not start it found it not running.
 	'stopped', 'removed', 'notRunning',
-	// Docker or WSLc could not be found, a process could not be spawned, or another system call failed.
+	// The container engine's CLI could not be found, a process could not be spawned, or another system call failed.
 	'engineUnavailable', 'spawn', 'system',
 	// A command in the container failed, or the shell running them exited.
 	'containerCommand', 'shellExited',
@@ -251,6 +256,19 @@ export function isDevContainerEngineErrorCode(value: string): boolean {
 	return value === 'unknown' || value === 'timeout' || value.length <= 200 && devContainerEngineErrorCodeRegExp.test(value);
 }
 
+/**
+ * Which step of installing the VS Code CLI in the container failed: preparing its directory, downloading it in the
+ * container, downloading it outside the container or copying it in when that failed, extracting it, or running it.
+ */
+const devContainerCliInstallSteps = ['prepare', 'download', 'localDownload', 'upload', 'extract', 'verify'] as const;
+
+/** Which step of installing the VS Code CLI failed, a fixed identifier, for telemetry. */
+export type DevContainerCliInstallStep = typeof devContainerCliInstallSteps[number];
+
+export function isDevContainerCliInstallStep(value: unknown): value is DevContainerCliInstallStep {
+	return devContainerCliInstallSteps.includes(value as DevContainerCliInstallStep);
+}
+
 /** A connection attempt failed, for telemetry. Not reported for cancelled attempts. */
 export interface IDevContainerAgentHostConnectFailure {
 	readonly connectionId: string;
@@ -265,6 +283,8 @@ export interface IDevContainerAgentHostConnectFailure {
 	 * `timeout` if it did not answer.
 	 */
 	readonly engineErrorCode?: string;
+	/** Which step failed if the cause is `cliInstall`; optional for older hosts. */
+	readonly cliInstallStep?: DevContainerCliInstallStep;
 }
 
 export const IDevContainerAgentHostMainService = createDecorator<IDevContainerAgentHostMainService>('devContainerAgentHostMainService');

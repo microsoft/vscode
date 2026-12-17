@@ -6,6 +6,7 @@
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
+import { InlineCompletionsController } from '../../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { themeColorFromId } from '../../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { isUUID } from '../../../../../../../base/common/uuid.js';
@@ -169,6 +170,13 @@ class InputEditorDecorations extends Disposable {
 				this.triggerInputEditorDecorationsUpdate();
 			}
 		}));
+		const inlineCompletions = InlineCompletionsController.get(editor);
+		if (inlineCompletions) {
+			store.add(autorun(reader => {
+				inlineCompletions.model.read(reader)?.state.read(reader);
+				this.updateInputPlaceholderDecoration();
+			}));
+		}
 		store.add(editor.onMouseDown(e => {
 			this.mouseDownReference = undefined;
 
@@ -275,6 +283,10 @@ class InputEditorDecorations extends Disposable {
 		}
 
 		if (!inputValue) {
+			// Ghost text in the empty input takes the placeholder's place on screen, not for screen readers. The class goes on the
+			// editor's container: the editor sets its own element's classes afresh as it gains or loses focus.
+			const ghostText = !!InlineCompletionsController.get(this.widget.inputEditor)?.model.get()?.state.get();
+			this.widget.inputEditor.getContainerDomNode().classList.toggle('chat-input-ghost-text', ghostText);
 			// If the editor's placeholder option is set (e.g. dictation shows
 			// "Listening…"), PlaceholderTextContribution renders it already; skip
 			// the decoration placeholder so the two don't render on top of each
@@ -308,7 +320,7 @@ class InputEditorDecorations extends Disposable {
 				}
 			];
 			this.updateAriaPlaceholder(displayPlaceholder || undefined);
-			this.widget.inputEditor.setDecorationsByType(decorationDescription, placeholderDecorationType, decoration);
+			this.widget.inputEditor.setDecorationsByType(decorationDescription, placeholderDecorationType, ghostText ? [] : decoration);
 			return;
 		}
 

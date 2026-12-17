@@ -29,30 +29,7 @@ import { AgentHostDevDeviceIdEnvKey, AgentHostMachineIdEnvKey, AgentHostSqmIdEnv
 import { AgentHostRestrictedTelemetrySender, IAgentHostGitHubTelemetryContext, IAgentHostRestrictedTelemetry, IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostInternalTelemetrySender } from './agentHostMicrosoftTelemetry.js';
 import type { IAgentTelemetryContext } from '../common/agent.js';
-
-/** The common property by which ExP attributes an event to experiment arms. */
-const ASSIGNMENT_CONTEXT_PROPERTY = 'abexp.assignmentcontext';
-
-/**
- * Carries the initiating client's assignment context on event data. It is a symbol rather than an
- * event property because {@link ASSIGNMENT_CONTEXT_PROPERTY} is declared as a common property, which
- * an event must not declare again. Spreads copy it, while property enumeration, JSON and telemetry
- * cleaning skip it, so event data reused for other telemetry does not leak it.
- */
-const initiatorAssignmentContextKey = Symbol('initiatorAssignmentContext');
-
-/**
- * Event data that attributes an event to the assignment context of the client that initiated it,
- * instead of the host's. Spread it into the event data.
- */
-export function toInitiatorAssignmentContextTelemetry(assignmentContext: string | undefined): object {
-	return assignmentContext !== undefined ? { [initiatorAssignmentContextKey]: assignmentContext } : {};
-}
-
-function readInitiatorAssignmentContext(data: unknown): string | undefined {
-	const value = typeof data === 'object' && data !== null ? (data as { readonly [initiatorAssignmentContextKey]?: unknown })[initiatorAssignmentContextKey] : undefined;
-	return typeof value === 'string' ? value : undefined;
-}
+import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, readAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
 
 export interface IAgentHostTelemetryServiceOptions {
 	readonly environmentService: INativeEnvironmentService;
@@ -69,6 +46,8 @@ export interface IAgentHostTelemetryServiceOptions {
 
 export interface IAgentHostTelemetryService extends ITelemetryService, IAgentHostRestrictedTelemetry {
 	readonly onDidChangeTelemetryLevel: Event<TelemetryLevel>;
+	readonly onDidChangeExperimentProperty: Event<{ readonly name: string; readonly value: string }>;
+	getExperimentProperty(name: string): string | undefined;
 	updateTelemetryLevel(telemetryLevel: TelemetryLevel): void;
 	/** Register an account reader with provider-owned lifetime, never process-wide account properties. */
 	registerCopilotTelemetryProvider(provider: string, getContext: () => IAgentTelemetryContext): IDisposable;
@@ -91,6 +70,8 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	private _telemetryLevel: TelemetryLevel;
 	private readonly _onDidChangeTelemetryLevel = this._register(new Emitter<TelemetryLevel>());
 	readonly onDidChangeTelemetryLevel: Event<TelemetryLevel> = this._onDidChangeTelemetryLevel.event;
+	private readonly _onDidChangeExperimentProperty = this._register(new Emitter<{ readonly name: string; readonly value: string }>());
+	readonly onDidChangeExperimentProperty: Event<{ readonly name: string; readonly value: string }> = this._onDidChangeExperimentProperty.event;
 
 	/**
 	 * Whether `/copilot_internal/user` enables enhanced/restricted telemetry. Defaults to `false`
@@ -195,7 +176,7 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	 * initiated gets that client's assignment context instead of the host's.
 	 */
 	private _withExperimentProperties<D>(data: D): D {
-		const initiatorAssignmentContext = readInitiatorAssignmentContext(data);
+		const initiatorAssignmentContext = readAssignmentContextTelemetry(data);
 		if (this._experimentProperties.size === 0 && initiatorAssignmentContext === undefined) {
 			return data;
 		}
@@ -205,7 +186,7 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 			result[name] = new TelemetryTrustedValue(value);
 		}
 		if (initiatorAssignmentContext !== undefined) {
-			result[ASSIGNMENT_CONTEXT_PROPERTY] = new TelemetryTrustedValue(initiatorAssignmentContext);
+			result[ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY] = new TelemetryTrustedValue(initiatorAssignmentContext);
 		}
 		return result as D;
 	}
@@ -280,8 +261,16 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		this._restricted?.setInternalTelemetryContext(context);
 	}
 
+	getExperimentProperty(name: string): string | undefined {
+		return this._experimentProperties.get(name);
+	}
+
 	setExperimentProperty(name: string, value: string): void {
+		if (this._experimentProperties.get(name) === value) {
+			return;
+		}
 		this._experimentProperties.set(name, value);
+		this._onDidChangeExperimentProperty.fire({ name, value });
 	}
 
 	setCommonProperty(name: string, value: string | boolean | undefined): void {
@@ -395,7 +384,10 @@ export function updateAgentHostTelemetryLevelFromConfig(telemetryService: ITelem
 }
 
 export function isAgentHostTelemetryService(telemetryService: ITelemetryService): telemetryService is IAgentHostTelemetryService {
-	return typeof (telemetryService as IAgentHostTelemetryService).updateTelemetryLevel === 'function';
+	const candidate = telemetryService as Partial<IAgentHostTelemetryService>;
+	return typeof candidate.updateTelemetryLevel === 'function'
+		&& typeof candidate.getExperimentProperty === 'function'
+		&& typeof candidate.onDidChangeExperimentProperty === 'function';
 }
 
 async function resolveCopilotExtensionVersion(environmentService: INativeEnvironmentService, fileService: IFileService, logService: ILogService): Promise<string | undefined> {
