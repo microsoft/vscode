@@ -10,6 +10,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable, autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
+import { IAgentHostEnablementService } from '../../common/agentHostEnablementService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -86,6 +87,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		sendOTelPolicy?: (policy: IAgentHostOTelSettings, ready: boolean) => void,
 		protocolOverrides?: Partial<AgentHostProtocolClient>,
 		workspace = new Workspace('test', [], false, null, () => false),
+		enabled = constObservable(true),
 	) {
 		const onDidAction = disposables.add(new Emitter<ActionEnvelope>());
 		const onDidNotification = disposables.add(new Emitter<INotification>());
@@ -130,6 +132,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAgentHostEnablementService, { enabled });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, new TestNotificationService());
@@ -173,6 +176,20 @@ suite('LocalAgentHostServiceClient events', () => {
 		const beforeStart = service.clientConnectionKind;
 		service.startAgentHost();
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
+	});
+
+	test('blocks startup and plugin inventory requests while the agent host is disabled', async () => {
+		const enabled = observableValue('agent host enabled', false);
+		const { service, connectCount } = createService(undefined, undefined, undefined, undefined, undefined, enabled);
+
+		service.startAgentHost();
+		await assert.rejects(service.listPluginInstallations('copilotcli'), /local agent host is disabled/);
+		await assert.rejects(service.restartAgentHost(), /local agent host is disabled/);
+		const connectsWhileDisabled = connectCount();
+
+		enabled.set(true, undefined);
+		service.startAgentHost();
+		assert.deepStrictEqual([connectsWhileDisabled, connectCount()], [0, 1]);
 	});
 
 	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
@@ -775,6 +792,7 @@ suite('registerAgentHostClientChannels', () => {
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, notifications);
+		instantiationService.stub(IAgentHostEnablementService, { enabled: constObservable(true) });
 		instantiationService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { }());
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, startupTelemetry);
