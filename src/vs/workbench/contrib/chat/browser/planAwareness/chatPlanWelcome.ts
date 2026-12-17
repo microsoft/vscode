@@ -44,6 +44,10 @@ const HARNESS_SESSION_TYPES: { readonly [name: string]: AgentSessionTarget } = {
 
 let welcomeCount = 0;
 
+function getUsageLabel(emphasis: string): string {
+	return localize('planAwareness.welcome.usage', "{0}. Show Copilot Usage", emphasis);
+}
+
 /** The display names of organizations by host and login, which GitHub told an earlier window. */
 const ORGANIZATION_NAMES_STORAGE_KEY = 'chat.planAwareness.organizationNames';
 /** A longer display name does not fit a fact, so the login stands for the organization instead. */
@@ -145,8 +149,8 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 
 		let choices: HTMLElement[] = [];
 		store.add(autorun(reader => {
-			// Rendering again, for example once the organization's name is known, removes the control
-			// that has focus, so the same control gets it back
+			// Rendering again, for example when a treatment changes, removes the control that has focus,
+			// so the same control gets it back
 			const focused = dom.isAncestorOfActiveElement(container) ? choices.findIndex(choice => choice === dom.getActiveElement()) : -1;
 			dom.clearNode(container);
 			const summary = plan.read(reader);
@@ -169,26 +173,40 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 		const telemetryService = this.planAwarenessService.developerMode.read(reader).has(PlanNudgeId.ChatWelcome) ? undefined : this.telemetryService;
 		const present = (organizationName: string | undefined) => getChatWelcomePresentation(summary, language, treatments, defaultTitle, organizationName, telemetryService);
 		let presentation = present(undefined);
-		if (presentation.namesOrganization && summary.organization) {
-			// Says `your organization` until the name is known, so the view never waits for it
-			const organizationName = this.getOrganizationName(summary.organization).read(reader);
-			if (organizationName) {
-				presentation = present(organizationName);
-			}
+		const organizationName = presentation.namesOrganization && summary.organization ? this.getOrganizationName(summary.organization) : undefined;
+		const knownName = organizationName?.get();
+		if (knownName) {
+			presentation = present(knownName);
 		}
 
 		const titleId = `chat-plan-welcome-title-${++welcomeCount}`;
 		const element = dom.append(container, $('.chat-plan-welcome', { role: 'region', 'aria-labelledby': titleId }));
 		dom.append(element, $('.chat-plan-welcome-icon', { 'aria-hidden': 'true' })).classList.add(...ThemeIcon.asClassNameArray(Codicon.copilot));
-		dom.append(element, $('.chat-plan-welcome-title', { id: titleId }, presentation.title));
+		const title = dom.append(element, $('.chat-plan-welcome-title', { id: titleId }, presentation.title));
 
 		const list = dom.append(element, $('ul.chat-plan-welcome-facts'));
 		const choices: HTMLElement[] = [];
+		const facts: ((fact: IPlanFact) => void)[] = [];
 		for (const fact of presentation.facts) {
 			const item = dom.append(list, $('li'));
 			// One line of text tall, so the check mark centers on the first line of a fact that wraps
 			dom.append(dom.append(item, $('span.chat-plan-welcome-check', { 'aria-hidden': 'true' })), $('span')).classList.add(...ThemeIcon.asClassNameArray(Codicon.check));
-			choices.push(...this.appendFact(dom.append(item, $('span')), fact, widget, reader.store));
+			const rendered = this.appendFact(dom.append(item, $('span')), fact, widget, reader.store);
+			choices.push(...rendered.buttons);
+			facts.push(rendered.update);
+		}
+
+		if (organizationName && !knownName) {
+			// Says `your organization` until the name is known, so the view never waits for it. The name only changes
+			// text, which is updated in place, so focus and the Copilot dashboard that a control anchors stay.
+			reader.store.add(autorun(nameReader => {
+				const name = organizationName.read(nameReader);
+				if (name) {
+					const named = present(name);
+					title.textContent = named.title;
+					named.facts.forEach((fact, index) => facts[index]?.(fact));
+				}
+			}));
 		}
 
 		if (!this.shownRecorded) {
@@ -260,11 +278,13 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 	}
 
 	/**
-	 * @returns The controls that the fact offers, in order.
+	 * @returns The controls that the fact offers, in order, and a function that updates the fact's text in place to
+	 * that of the same fact with other words, for example once the organization's name is known.
 	 */
-	private appendFact(container: HTMLElement, fact: IPlanFact, widget: IChatWidget, store: DisposableStore): HTMLElement[] {
+	private appendFact(container: HTMLElement, fact: IPlanFact, widget: IChatWidget, store: DisposableStore): { readonly buttons: HTMLElement[]; readonly update: (fact: IPlanFact) => void } {
 		const buttons: HTMLElement[] = [];
-		dom.append(container, document.createTextNode(fact.before));
+		const before = dom.append(container, document.createTextNode(fact.before));
+		let usage: HTMLElement | undefined;
 		const emphasis = dom.append(container, $('strong'));
 		const choices = fact.choices;
 		if (!choices) {
@@ -272,10 +292,11 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 				// The fact about credits and usage, which the Copilot dashboard tells more about
 				const button = dom.append(emphasis, $('button.chat-plan-welcome-choice', {
 					type: 'button',
-					'aria-label': localize('planAwareness.welcome.usage', "{0}. Show Copilot Usage", fact.emphasis),
+					'aria-label': getUsageLabel(fact.emphasis),
 				}, fact.emphasis));
 				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.showCopilotDashboard(button)));
 				buttons.push(button);
+				usage = button;
 			}
 		} else {
 			// Each name opens its picker, and the separators between them stay text
@@ -295,8 +316,18 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 				buttons.push(button);
 			}
 		}
-		dom.append(container, document.createTextNode(fact.after));
-		return buttons;
+		const after = dom.append(container, document.createTextNode(fact.after));
+		return {
+			buttons,
+			update: updated => {
+				before.textContent = updated.before;
+				after.textContent = updated.after;
+				if (usage && updated.emphasis) {
+					usage.textContent = updated.emphasis;
+					usage.setAttribute('aria-label', getUsageLabel(updated.emphasis));
+				}
+			},
+		};
 	}
 
 	/**
