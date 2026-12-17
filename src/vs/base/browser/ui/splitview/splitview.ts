@@ -1166,6 +1166,7 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 
 	/**
 	 * Move a sash, resizing only its two adjacent views within their size constraints.
+	 * A hidden adjacent view keeps the sash in place.
 	 */
 	resizeSash(index: number, delta: number): void {
 		if (index < 0 || index >= this.viewItems.length - 1 || !Number.isFinite(delta)) {

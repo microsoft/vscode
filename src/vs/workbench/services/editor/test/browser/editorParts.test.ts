@@ -421,6 +421,24 @@ suite('Editor Parts', () => {
 		]);
 	});
 
+	test('resizing a group towards a direction resizes it within its own part', async () => {
+		const { instantiationService, parts } = await createServices();
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => container.remove() });
+		const auxiliary = disposables.add(instantiationService.createInstance(AuxiliaryEditorPartImpl, mainWindow.vscodeWindowId, parts, undefined, 'Auxiliary'));
+		disposables.add(parts.registerPart(auxiliary));
+		auxiliary.create(container);
+		auxiliary.layout(800, 600, 0, 0);
+		parts.testMainPart.layout(800, 600, 0, 0);
+
+		const groups = [auxiliary, parts.testMainPart].flatMap(part => [part.activeGroup, part.addGroup(part.activeGroup, GroupDirection.RIGHT)]);
+		const widths = () => groups.map(group => parts.getSize(group).width);
+		const initial = widths();
+
+		parts.resizeGroup(groups[1].id, GroupDirection.LEFT, 60);
+		assert.deepStrictEqual(widths(), [initial[0] - 60, initial[1] + 60, initial[2], initial[3]]);
+	});
+
 	test('applying a working set with preserved focus moves the focus of an editor to the new active editor and leaves other focus alone', async () => {
 		const { parts } = await createServices();
 		const mainPart = parts.testMainPart;

@@ -201,6 +201,21 @@ suite('Grid', function () {
 		assert.deepStrictEqual(views.map(view => view.size), [[225, 600], [375, 250], [300, 600], [375, 350]]);
 	});
 
+	test('directional resize keeps the shared sash of a 2x2 grid linked', () => {
+		const views = [0, 1, 2, 3].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+		const grid = store.add(new Grid(views[0]));
+		container.appendChild(grid.element);
+		grid.layout(800, 600);
+		grid.addView(views[1], 400, views[0], Direction.Right);
+		grid.addView(views[2], 300, views[0], Direction.Down);
+		grid.addView(views[3], 300, views[1], Direction.Down);
+
+		grid.resizeViewInDirection(views[0], Direction.Down, 50);
+		assert.deepStrictEqual(views.map(view => view.size), [[400, 350], [400, 350], [400, 250], [400, 250]]);
+		grid.resizeViewInDirection(views[3], Direction.Up, -20);
+		assert.deepStrictEqual(views.map(view => view.size), [[400, 370], [400, 370], [400, 230], [400, 230]]);
+	});
+
 	test('simple layout', function () {
 		const view1 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
 		const grid = store.add(new Grid(view1));

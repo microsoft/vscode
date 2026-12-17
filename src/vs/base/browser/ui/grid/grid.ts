@@ -552,9 +552,8 @@ export class Grid<T extends IView = IView> extends Disposable {
 	 * A negative amount shrinks that edge. Outer boundaries are left unchanged.
 	 */
 	resizeViewInDirection(view: T, direction: Direction, amount: number): void {
-		const orientation = direction === Direction.Left || direction === Direction.Right ? Orientation.HORIZONTAL : Orientation.VERTICAL;
 		const before = direction === Direction.Left || direction === Direction.Up;
-		this.gridview.resizeViewInDirection(this.getViewLocation(view), orientation, before, amount);
+		this.gridview.resizeViewInDirection(this.getViewLocation(view), getDirectionOrientation(direction), before, amount);
 	}
 
 	/**

@@ -1339,7 +1339,7 @@ for (const { id, title, direction } of [
 	{ id: 'workbench.action.resizeEditorUp', title: localize2('resizeEditorUp', "Resize Editor Up"), direction: GroupDirection.UP },
 	{ id: 'workbench.action.resizeEditorDown', title: localize2('resizeEditorDown', "Resize Editor Down"), direction: GroupDirection.DOWN }
 ]) {
-	registerAction2(class extends Action2 {
+	registerAction2(class extends BaseResizeViewAction {
 		constructor() {
 			super({
 				id,
@@ -1354,7 +1354,7 @@ for (const { id, title, direction } of [
 							properties: {
 								increment: {
 									type: 'number',
-									default: 60,
+									default: BaseResizeViewAction.RESIZE_INCREMENT,
 									description: localize('resizeEditorIncrement', "Amount in CSS pixels. Positive values grow the selected edge; negative values shrink it.")
 								}
 							}
@@ -1365,7 +1365,7 @@ for (const { id, title, direction } of [
 		}
 
 		run(accessor: ServicesAccessor, args?: { increment?: number }): void {
-			const increment = args?.increment ?? 60;
+			const increment = args?.increment ?? BaseResizeViewAction.RESIZE_INCREMENT;
 			if (typeof increment !== 'number' || !Number.isFinite(increment)) {
 				return;
 			}

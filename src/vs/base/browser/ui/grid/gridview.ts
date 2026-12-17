@@ -1509,7 +1509,15 @@ export class GridView implements IDisposable {
 			if (this.hasMaximizedView()) {
 				this.exitMaximizedView();
 			}
-			parent.resizeSash(before ? index - 1 : index, before ? -amount : amount);
+
+			// In a linked 2x2 grid, move both halves of the shared sash like a mouse drag does
+			const linked = depth === 1 && this.disposable2x2.value ? this.root.children[1 - location[0]] : undefined;
+			const sashIndex = before ? index - 1 : index;
+			const delta = before ? -amount : amount;
+			parent.resizeSash(sashIndex, delta);
+			if (linked instanceof BranchNode) {
+				linked.resizeSash(sashIndex, delta);
+			}
 			this.trySet2x2();
 			return;
 		}
