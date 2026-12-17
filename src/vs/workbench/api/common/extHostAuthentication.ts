@@ -660,7 +660,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 	/**
 	 * @returns The sessions with the given scopes whose token has expired or is about to, each with
-	 * that token. Not the ones whose refresh failed a moment ago.
+	 * that token. Not the ones whose last refresh failed, until it is time to refresh them again.
 	 */
 	private _getSessionsToRefresh(sortedScopes: readonly string[]): { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] {
 		const now = Date.now();
