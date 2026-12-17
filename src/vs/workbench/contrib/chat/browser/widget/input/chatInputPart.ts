@@ -584,7 +584,14 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 		if (this.implicitContext) {
 			const implicitChatVariables = this.implicitContext.enabledBaseEntries(this.configurationService.getValue<boolean>('chat.implicitContext.suggestedContext'));
-			contextArr.add(...implicitChatVariables);
+			const attachedFiles = contextArr.asArray().filter(entry => entry.kind === 'file');
+			for (const entry of implicitChatVariables) {
+				const range = isLocation(entry.value) ? entry.value.range : undefined;
+				if (entry.kind === 'file' && isImplicitContextAlreadyAttached(attachedFiles, IChatRequestVariableEntry.toUri(entry), range, undefined)) {
+					continue;
+				}
+				contextArr.add(entry);
+			}
 		}
 		return contextArr;
 	}
