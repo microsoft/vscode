@@ -4,11 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPondGame, IPondGameHost, PondGameId } from './unwrappedPondGames.js';
+import { PondKoi } from './unwrappedPondKoi.js';
 import { PondSkip } from './unwrappedPondSkip.js';
 
 /** Makes a game. Games that aren't built yet play Skip. */
 export function createPondGame(id: PondGameId, host: IPondGameHost): IPondGame {
 	switch (id) {
+		case 'koi':
+			return new PondKoi(host);
 		case 'skip':
 		default:
 			return new PondSkip(host);
