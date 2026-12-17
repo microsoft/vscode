@@ -253,7 +253,7 @@ suite('Sessions - Layout edge tabs', () => {
 		});
 	});
 
-	test('shows a tab only while the pointer rests on the sash of its boundary or on the tab, until it moves elsewhere', async () => {
+	test('shows a tab only while the pointer rests on the sash of its boundary or near the tab, until it moves elsewhere', async () => {
 		const { container, tabs, parts, leftTab, rightTab } = createTabs();
 		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
 		const movePointer = (x: number, y: number, buttons = 0) => {
@@ -267,15 +267,16 @@ suite('Sessions - Layout edge tabs', () => {
 		const webview = append(container, $('iframe'));
 
 		// The sashes reach 2px either side of the boundaries at 280px and 700px. The tabs span 273px to 287px and 693px to
-		// 707px across, and 332px to 352px and 332px to 372px down.
+		// 707px across, and 332px to 352px and 332px to 372px down; the pointer shows them within 24px of that.
 		const steps = {
 			inTheChat: movePointer(500, 300),
 			onTheSessionsListSashNearTheTop: movePointer(281, 60),
 			onTheSidePaneSash: movePointer(700, 100),
 			alongTheSashToTheTab: movePointer(701, 350),
-			besideTheTab: movePointer(710, 360),
+			nearTheTab: movePointer(728, 390),
+			pastTheHoverAreaOfTheTab: movePointer(735, 360),
+			nearTheHiddenTab: movePointer(672, 312),
 			besideTheSashAwayFromTheTab: movePointer(710, 100),
-			onTheHiddenTab: movePointer(706, 360),
 			onTheScrollbarOfTheChatBesideTheSash: movePointer(690, 200),
 			justBesideTheSash: movePointer(697, 200),
 			onTheSashWithAButtonPressed: movePointer(700, 200, 1),
@@ -296,9 +297,10 @@ suite('Sessions - Layout edge tabs', () => {
 			onTheSessionsListSashNearTheTop: 'left',
 			onTheSidePaneSash: 'right',
 			alongTheSashToTheTab: 'right',
-			besideTheTab: 'right',
+			nearTheTab: 'right',
+			pastTheHoverAreaOfTheTab: 'none',
+			nearTheHiddenTab: 'right',
 			besideTheSashAwayFromTheTab: 'none',
-			onTheHiddenTab: 'right',
 			onTheScrollbarOfTheChatBesideTheSash: 'none',
 			justBesideTheSash: 'none',
 			onTheSashWithAButtonPressed: 'none',

@@ -218,15 +218,18 @@ function keepClear(top: number, height: number, left: number, right: number, ext
  * pane, move the boundary of the side pane between its stops, and restore a maximized side pane. They are pointer
  * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
  * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher. A tab shows
- * only while the pointer rests on the sash of its boundary or on the tab, so that it does not cover the content beside
+ * only while the pointer rests on the sash of its boundary or near the tab, so that it does not cover the content beside
  * the boundary.
  */
 export class LayoutEdgeTabs extends Disposable {
 
 	/** Distance of a tab below the middle of its boundary, which clears the grip that a sash draws there. */
 	static readonly HANDLE_CLEARANCE = 12;
-	/** How far beside a shown tab the pointer keeps it showing. */
-	static readonly KEEP_MARGIN = 4;
+	/**
+	 * How far around a tab the pointer shows it and keeps it showing, so that it is easy to find below the grip of the sash
+	 * and to hit, while the rest of the boundary only takes the sash and leaves the content beside it alone.
+	 */
+	static readonly HOVER_MARGIN = 24;
 	/** A boundary at most this far from an edge of the window takes in the rest of the way, which the pointer stops at. */
 	static readonly WINDOW_EDGE_SNAP = 8;
 
@@ -478,18 +481,18 @@ export class LayoutEdgeTabs extends Disposable {
 
 	/**
 	 * Hides a shown tab once the pointer is no longer on the sash of its boundary or near the tab, and shows the tab whose
-	 * sash or hidden tab the pointer is on, after the delay of the sashes' hover feedback unless `immediately`. A pressed
-	 * mouse button, such as for dragging a scrollbar or selecting text, does not show a tab.
+	 * sash the pointer is on or that it is near, after the delay of the sashes' hover feedback unless `immediately`. A
+	 * pressed mouse button, such as for dragging a scrollbar or selecting text, does not show a tab.
 	 */
 	private updateRevealedTab({ pressed = false, immediately = false }: { readonly pressed?: boolean; readonly immediately?: boolean }): void {
 		const pointer = this.pointer;
-		const onSashOrTab = (zones: IRevealZones | undefined, keepMargin: number) => !!pointer && !!zones && (contains(zones.sash, pointer) || contains(zones.tab, pointer, keepMargin));
+		const onSashOrNearTab = (zones: IRevealZones | undefined) => !!pointer && !!zones && (contains(zones.sash, pointer) || contains(zones.tab, pointer, LayoutEdgeTabs.HOVER_MARGIN));
 		for (const tab of [this.leftTab, this.rightTab]) {
-			if (tab.classList.contains('revealed') && !onSashOrTab(this.revealZones.get(tab), LayoutEdgeTabs.KEEP_MARGIN)) {
+			if (tab.classList.contains('revealed') && !onSashOrNearTab(this.revealZones.get(tab))) {
 				tab.classList.remove('revealed');
 			}
 		}
-		let toReveal = [this.leftTab, this.rightTab].find(tab => onSashOrTab(this.revealZones.get(tab), 0));
+		let toReveal = [this.leftTab, this.rightTab].find(tab => onSashOrNearTab(this.revealZones.get(tab)));
 		if (toReveal?.classList.contains('revealed') || (pressed && !immediately)) {
 			toReveal = undefined;
 		}
