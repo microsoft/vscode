@@ -3505,7 +3505,7 @@ class EditorInlayHints extends BaseEditorOption<EditorOption.inlayHints, IEditor
 			fontFamily: EditorStringOption.string(input.fontFamily, this.defaultValue.fontFamily),
 			padding: boolean(input.padding, this.defaultValue.padding),
 			maximumLength: EditorIntOption.clampedInt(input.maximumLength, this.defaultValue.maximumLength, 0, Number.MAX_SAFE_INTEGER),
-			maxHintsCount: EditorIntOption.clampedInt(input.maxHintsCount, this.defaultValue.maxHintsCount, 0, Number.MAX_SAFE_INTEGER)
+			maxHintsCount: EditorIntOption.clampedInt(input.maxHintsCount, this.defaultValue.maxHintsCount, 0, Constants.MAX_SAFE_SMALL_INTEGER)
 		};
 	}
 }
