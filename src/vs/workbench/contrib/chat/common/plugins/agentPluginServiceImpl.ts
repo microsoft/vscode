@@ -27,6 +27,7 @@ import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentPluginInstallation } from '../../../../../platform/agentHost/common/agent.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
+import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -938,6 +939,7 @@ export class CopilotCliAgentPluginDiscovery extends AbstractAgentPluginDiscovery
 		@ILogService logService: ILogService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
+		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
 	) {
 		super(fileService, pathService, logService, workspaceContextService);
 	}
@@ -951,12 +953,22 @@ export class CopilotCliAgentPluginDiscovery extends AbstractAgentPluginDiscovery
 				scheduler.schedule();
 			}
 		}));
-		scheduler.schedule(0);
+		this._register(autorun(reader => {
+			this._agentHostEnablementService.enabled.read(reader);
+			this._runtimeInventoryVersion++;
+			scheduler.schedule(0);
+		}));
 	}
 
 	protected override async _discoverPluginSources(): Promise<readonly IPluginSource[]> {
 		const version = ++this._runtimeInventoryVersion;
-		const isCurrent = () => version === this._runtimeInventoryVersion && !this._store.isDisposed;
+		if (!this._agentHostEnablementService.enabled.get()) {
+			this._runtimeInventoryRetryScheduler.cancel();
+			this._runtimeInventoryRetryCount = 0;
+			this._runtimePlugins.set([], undefined);
+			return [];
+		}
+		const isCurrent = () => version === this._runtimeInventoryVersion && !this._store.isDisposed && this._agentHostEnablementService.enabled.get();
 		const sources: IPluginSource[] = [];
 		let inventory: readonly IAgentPluginInstallation[];
 		try {
