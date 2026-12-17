@@ -254,18 +254,16 @@ suite('Sessions - Layout edge tabs', () => {
 	});
 
 	test('shows a tab only while the pointer rests on the sash of its boundary or near the tab, until it moves elsewhere', async () => {
-		const { container, tabs, parts, layoutEdgeTabsService, leftTab, rightTab } = createTabs();
+		const { tabs, parts, leftTab, rightTab } = createTabs();
 		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
 		const movePointer = (x: number, y: number, buttons = 0) => {
-			// The window's client area starts at 100px, 50px on the screen.
-			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, screenX: x + 100, screenY: y + 50, buttons, pointerType: 'mouse', bubbles: true }));
+			mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, buttons, pointerType: 'mouse', bubbles: true }));
 			return shown();
 		};
 		const pointerOut = (relatedTarget: EventTarget | null) => {
 			mainWindow.document.body.dispatchEvent(new PointerEvent('pointerout', { relatedTarget, pointerType: 'mouse', bubbles: true }));
 			return shown();
 		};
-		const webview = append(container, $('iframe'));
 
 		// The sashes reach 2px either side of the boundaries at 280px and 700px. The tabs span 273px to 287px and 693px to
 		// 707px across, and 332px to 352px and 332px to 372px down; the pointer shows them within 24px of that.
@@ -290,16 +288,6 @@ suite('Sessions - Layout edge tabs', () => {
 				return shown();
 			})(),
 			outOfTheWindow: `${movePointer(850, 300)}, then ${pointerOut(null)}`,
-			intoAWebview: `${movePointer(850, 300)}, then ${pointerOut(webview)}`,
-			// The tab now spans 843px to 857px across.
-			overTheWebviewNearTheTab: (() => {
-				layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: 865 + 100, screenY: 340 + 50 });
-				return shown();
-			})(),
-			overTheWebviewAwayFromTheTab: (() => {
-				layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: 960 + 100, screenY: 100 + 50 });
-				return shown();
-			})(),
 		};
 
 		assert.deepStrictEqual(steps, {
@@ -316,11 +304,48 @@ suite('Sessions - Layout edge tabs', () => {
 			onTheSashWithAButtonPressed: 'none',
 			boundaryMovedAwayFromThePointer: 'none',
 			outOfTheWindow: 'right, then none',
-			intoAWebview: 'right, then none',
-			overTheWebviewNearTheTab: 'right',
-			overTheWebviewAwayFromTheTab: 'none',
 		});
 	});
+
+	test('follows the pointer over a webview, which reports it, and treats it as gone over a frame that does not', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { container, layoutEdgeTabsService, leftTab, rightTab } = createTabs();
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const frame = append(container, $('iframe'));
+		// The window's client area starts at 100px, 50px on the screen.
+		const movePointer = (x: number, y: number) => mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, screenX: x + 100, screenY: y + 50, pointerType: 'mouse', bubbles: true }));
+		const pointerOntoTheFrame = () => mainWindow.document.body.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: frame, pointerType: 'mouse', bubbles: true }));
+		const reportFromTheWebview = (x: number, y: number) => layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: x + 100, screenY: y + 50 });
+
+		// The tab spans 693px to 707px across and 332px to 372px down.
+		movePointer(700, 350);
+		pointerOntoTheFrame();
+		const ontoTheWebview = shown();
+		reportFromTheWebview(720, 350);
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+		const nearTheTab = shown();
+		// The window may tell about the webview only once the pointer is over it already.
+		pointerOntoTheFrame();
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+		const toldLate = shown();
+		reportFromTheWebview(900, 100);
+		const awayFromTheTab = shown();
+		reportFromTheWebview(725, 360);
+		const backNearTheTab = shown();
+		movePointer(700, 350);
+		pointerOntoTheFrame();
+		const ontoAFrameThatDoesNotReport = shown();
+		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
+
+		assert.deepStrictEqual({ ontoTheWebview, nearTheTab, toldLate, awayFromTheTab, backNearTheTab, ontoAFrameThatDoesNotReport, afterAWhile: shown() }, {
+			ontoTheWebview: 'right',
+			nearTheTab: 'right',
+			toldLate: 'right',
+			awayFromTheTab: 'none',
+			backNearTheTab: 'right',
+			ontoAFrameThatDoesNotReport: 'right',
+			afterAWhile: 'none',
+		});
+	}));
 
 	test('shows a tab after the hover delay of the sashes unless the pointer leaves first, or right away when a touch presses near it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { container, configurationService, leftTab, rightTab } = createTabs();
@@ -336,7 +361,7 @@ suite('Sessions - Layout edge tabs', () => {
 		point('pointermove', 'mouse', 282);
 		await timeout(100);
 		const after = shown();
-		// Moving on into a webview, which reports no pointer moves to the window, before the delay is up.
+		// Moving on into a frame, which reports no pointer moves to the window, before the delay is up.
 		point('pointermove', 'mouse', 700);
 		await timeout(100);
 		point('pointerout', 'mouse', 700, append(container, $('iframe')));

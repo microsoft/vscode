@@ -233,6 +233,8 @@ export class LayoutEdgeTabs extends Disposable {
 	static readonly HOVER_MARGIN = 24;
 	/** A boundary at most this far from an edge of the window takes in the rest of the way, which the pointer stops at. */
 	static readonly WINDOW_EDGE_SNAP = 8;
+	/** How long the pointer may be over a frame before it counts as gone, unless the frame reports it, as webviews do. */
+	static readonly FRAME_REPORT_GRACE = 150;
 
 	private readonly element: HTMLElement;
 	private readonly leftTab: HTMLElement;
@@ -247,6 +249,10 @@ export class LayoutEdgeTabs extends Disposable {
 	private tabToReveal: HTMLElement | undefined;
 	/** The last position of the pointer in the window, in client coordinates, or undefined while it is elsewhere. */
 	private pointer: { readonly x: number; readonly y: number } | undefined;
+	/** Whether {@link pointer} comes from content that reports the pointer itself, such as a webview. */
+	private pointerFromEmbeddedContent = false;
+	/** Treats the pointer as gone after it moved onto a frame that has not reported it since. */
+	private readonly pointerOntoFrame = this._register(new MutableDisposable());
 	/** The screen position of the window's client origin, as the last pointer event in the window gave it. */
 	private screenOrigin: { readonly x: number; readonly y: number } | undefined;
 	private renderedTabs: string | undefined;
@@ -339,17 +345,22 @@ export class LayoutEdgeTabs extends Disposable {
 		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer(clientPosition(e), e.pointerType === 'mouse' ? { pressed: true } : { immediately: true }), true));
 		// The window gets no pointer moves while the pointer is outside it, over a native view such as the integrated
 		// browser, or over a frame such as a webview, so a tab shown before would stay. Webviews report the pointer's
-		// screen position instead, so that the area around a tab works over a webview beside it too.
+		// screen position instead, so that the area around a tab works over a webview beside it too. A frame gets a moment
+		// to report the pointer before it counts as gone, and the window may only tell about a webview once the pointer
+		// is over it already.
 		this._register(addDisposableListener(targetWindow, 'pointerout', (e: PointerEvent) => {
 			const to = e.relatedTarget;
-			if (!to || (isHTMLElement(to) && (to.tagName === 'IFRAME' || to.tagName === 'WEBVIEW'))) {
+			if (!to) {
 				this.trackPointer(undefined, {});
+			} else if (isHTMLElement(to) && (to.tagName === 'IFRAME' || to.tagName === 'WEBVIEW') && !this.pointerFromEmbeddedContent) {
+				this.pointerOntoFrame.value = disposableTimeout(() => this.trackPointer(undefined, {}), LayoutEdgeTabs.FRAME_REPORT_GRACE);
+				this.updateRevealedTab({});
 			}
 		}, true));
 		this._register(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, screenY }) => {
 			if (this.screenOrigin) {
 				const zoom = getZoomFactor(targetWindow);
-				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, {});
+				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, {}, true);
 			}
 		}));
 
@@ -489,7 +500,9 @@ export class LayoutEdgeTabs extends Disposable {
 		});
 	}
 
-	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, options: { readonly pressed?: boolean; readonly immediately?: boolean }): void {
+	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, options: { readonly pressed?: boolean; readonly immediately?: boolean }, fromEmbeddedContent = false): void {
+		this.pointerOntoFrame.clear();
+		this.pointerFromEmbeddedContent = fromEmbeddedContent;
 		this.pointer = pointer;
 		this.updateRevealedTab(options);
 	}
@@ -497,7 +510,8 @@ export class LayoutEdgeTabs extends Disposable {
 	/**
 	 * Hides a shown tab once the pointer is no longer on the sash of its boundary or near the tab, and shows the tab whose
 	 * sash the pointer is on or that it is near, after the delay of the sashes' hover feedback unless `immediately`. A
-	 * pressed mouse button, such as for dragging a scrollbar or selecting text, does not show a tab.
+	 * pressed mouse button, such as for dragging a scrollbar or selecting text, does not show a tab, nor does the pointer
+	 * that moved onto a frame which has not reported it yet.
 	 */
 	private updateRevealedTab({ pressed = false, immediately = false }: { readonly pressed?: boolean; readonly immediately?: boolean }): void {
 		const pointer = this.pointer;
@@ -508,7 +522,7 @@ export class LayoutEdgeTabs extends Disposable {
 			}
 		}
 		let toReveal = [this.leftTab, this.rightTab].find(tab => onSashOrNearTab(this.revealZones.get(tab)));
-		if (toReveal?.classList.contains('revealed') || (pressed && !immediately)) {
+		if (toReveal?.classList.contains('revealed') || (pressed && !immediately) || this.pointerOntoFrame.value) {
 			toReveal = undefined;
 		}
 		if (toReveal === this.tabToReveal && !immediately) {
