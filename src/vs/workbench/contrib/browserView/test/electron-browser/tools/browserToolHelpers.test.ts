@@ -4,15 +4,52 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { renderMarkdown } from '../../../../../../base/browser/markdownRenderer.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IAgentNetworkFilterService, AgentNetworkFilterService } from '../../../../../../platform/networkFilter/common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IBrowserViewWorkbenchService } from '../../../common/browserView.js';
 import { BrowserEditorInput } from '../../../common/browserEditorInput.js';
-import { errorResult, getBrowserPagesContext, formatBrowserEditorList, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
+import { errorResult, formatBrowserConfirmationUrl, getBrowserPagesContext, formatBrowserEditorList, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
+import { NavigateBrowserTool } from '../../../electron-browser/tools/navigateBrowserTool.js';
+import { OpenBrowserTool } from '../../../electron-browser/tools/openBrowserTool.js';
+
+suite('Browser tool confirmation links', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const [Tool, suffix] of [[OpenBrowserTool, '。代理将能够读取其内容。'], [NavigateBrowserTool, '，并允许代理访问其内容。']] as const) {
+		test(`${Tool.name} keeps adjacent translated text outside the URL`, async () => {
+			const services = store.add(new TestInstantiationService());
+			services.stub(IAgentNetworkFilterService, { isUriAllowed: () => true });
+			services.stub(IBrowserViewWorkbenchService, { getKnownBrowserViews: () => new Map(), resolveNetwork: () => undefined });
+			const tool = services.createInstance(Tool);
+			for (const url of ['https://example.com/', 'http://example.com/a(b)?q=one&next=](two)!']) {
+				const prepared = await tool.prepareToolInvocation({
+					parameters: { pageId: 'page', type: 'url', url }, toolCallId: 'test', chatSessionResource: undefined,
+				}, CancellationToken.None);
+				const message = prepared?.confirmationMessages?.message;
+				assert.ok(message);
+				// Simulate a translation with no space after the URL placeholder.
+				const localized = (typeof message === 'string' ? message : message.value).replace(/ (?:in the integrated browser|and allow the agent).*/, suffix);
+				const markdown = typeof message === 'string' ? new MarkdownString().appendText(localized) : { ...message, value: localized };
+				const element = store.add(renderMarkdown(markdown)).element;
+				assert.deepStrictEqual(Array.from(element.querySelectorAll('a'), a => [a.textContent, a.dataset.href, a.nextSibling?.textContent]), [[url, url, suffix]]);
+			}
+		});
+	}
+
+	test('does not turn non-web URLs into links', () => {
+		const url = new URL('file:///tmp/[example](https://example.com)');
+		const element = store.add(renderMarkdown(new MarkdownString(formatBrowserConfirmationUrl(url)))).element;
+		assert.deepStrictEqual([element.textContent?.trim(), element.querySelector('a')], [url.href, null]);
+	});
+});
 
 suite('browserToolHelpers - failure reporting', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
