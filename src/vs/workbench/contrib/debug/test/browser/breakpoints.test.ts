@@ -87,17 +87,17 @@ suite('Debug - Breakpoints', () => {
 
 	test('breakpoints removed by deduplication are reported as removed', () => {
 		const modelUri = uri.file('/myfolder/myfile.js');
-		const [first, second] = addBreakpointsAndCheckEvents(model, modelUri, [{ lineNumber: 20, enabled: true }, { lineNumber: 21, enabled: true }]);
-		const tracked = new Set(model.getBreakpoints().map(bp => bp.getId()));
+		const [existing] = addBreakpointsAndCheckEvents(model, modelUri, [{ lineNumber: 20, enabled: true }]);
+		const duplicateId = 'duplicate';
+		const tracked = new Set([existing.getId(), duplicateId]);
 		disposables.add(model.onDidChangeBreakpoints(e => {
 			e?.added?.forEach(bp => tracked.add(bp.getId()));
 			e?.removed?.forEach(bp => tracked.delete(bp.getId()));
 		}));
 
-		model.updateBreakpoints(new Map([[first.getId(), { lineNumber: 20 }], [second.getId(), { lineNumber: 20 }]]));
-		model.addBreakpoints(modelUri, [{ lineNumber: 20, enabled: true }]);
+		model.addBreakpoints(modelUri, [{ id: duplicateId, lineNumber: 20, enabled: true }]);
 
-		assert.deepStrictEqual([...tracked], [model.getBreakpoints()[0].getId()]);
+		assert.deepStrictEqual([...tracked], [existing.getId()]);
 	});
 
 	test('toggling', () => {
