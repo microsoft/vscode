@@ -319,10 +319,10 @@ export class FileSystemResources extends Disposable implements IAgentHostResourc
 		} catch (e) {
 			const error = e instanceof Error ? e : new Error(String(e));
 			const result = toFileOperationResult(error);
-			if (result === FileOperationResult.FILE_NOT_FOUND) {
+			if (result === FileOperationResult.FILE_NOT_FOUND || isErrorWithCode(error, 'ENOENT')) {
 				throw new ProtocolError(AhpErrorCodes.NotFound, `Resource not found: ${uri.toString()}`);
 			}
-			if (result === FileOperationResult.FILE_PERMISSION_DENIED) {
+			if (result === FileOperationResult.FILE_PERMISSION_DENIED || isErrorWithCode(error, 'EACCES') || isErrorWithCode(error, 'EPERM')) {
 				throw new ProtocolError(AhpErrorCodes.PermissionDenied, `Permission denied: ${uri.toString()}`);
 			}
 			throw new ProtocolError(JSON_RPC_INTERNAL_ERROR, `Failed to resolve resource: ${uri.toString()}: ${toErrorMessage(error)}`);

@@ -112,6 +112,25 @@ suite('AgentHostResourceProviders', () => {
 		}
 	});
 
+	test('filesystem fallback reports a dangling symlink target as not found', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'vscode-agent-host-dangling-'));
+		try {
+			const linkUri = URI.file(join(root, 'dangling'));
+			await symlink(join(root, 'missing'), linkUri.fsPath, process.platform === 'win32' ? 'junction' : 'dir');
+			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
+
+			const params = { channel: 'ahp-root://' as const, uri: linkUri.toString() };
+			const noFollow = await resources.resolve({ ...params, followSymlinks: false });
+			assert.deepStrictEqual({ uri: noFollow.uri, type: noFollow.type }, { uri: params.uri, type: ResourceType.Symlink });
+			await assert.rejects(resources.resolve(params), {
+				code: AhpErrorCodes.NotFound,
+				message: `Resource not found: ${params.uri}`,
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	test('routes operations by their resource or source URI and forwards parameters', async () => {
 		const calls: { operation: string; params: object }[] = [];
 		disposables.add(resources.registerProvider('test-resource', {
