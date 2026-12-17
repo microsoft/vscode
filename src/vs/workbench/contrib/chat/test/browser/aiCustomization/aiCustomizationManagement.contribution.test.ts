@@ -79,6 +79,7 @@ suite('AI customization management contribution', () => {
 		readonly unrequireDuringInstall?: boolean;
 		readonly failInstall?: boolean;
 		readonly confirmed?: boolean;
+		readonly marketplaceOwnedServer?: boolean;
 	} = {}) {
 		const operations: string[] = [];
 		const confirmations: IConfirmation[] = [];
@@ -127,6 +128,7 @@ suite('AI customization management contribution', () => {
 			capabilities: [],
 			representativeQueries: [],
 		};
+		const serverResource: ICustomizationMarketplaceResource = { ...pluginResource, identifier: 'slack-mcp', mediaType: CustomizationMarketplaceMediaType.McpServer };
 		let installed = false;
 		const instantiationService = workbenchInstantiationService({}, store);
 		instantiationService.stub(IWorkbenchExtensionManagementService, upcastPartial<IWorkbenchExtensionManagementService>({
@@ -155,10 +157,16 @@ suite('AI customization management contribution', () => {
 			}
 		}());
 		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
-			override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot(options.marketplaceOwned ? [{
-				resource: pluginResource,
-				state: { kind: 'installed', target: { kind: 'plugin', uri: plugin.uri } },
-			}] : []));
+			override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot([
+				...(options.marketplaceOwned ? [{
+					resource: pluginResource,
+					state: { kind: 'installed' as const, target: { kind: 'plugin' as const, uri: plugin.uri } },
+				}] : []),
+				...(options.marketplaceOwnedServer ? [{
+					resource: serverResource,
+					state: { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'slack' } },
+				}] : []),
+			]));
 			override getInstallState(): CustomizationMarketplaceInstallState {
 				return installed ? { kind: 'installed', target: { kind: 'copilotConnector', name: 'slack' } } : { kind: 'available' };
 			}
@@ -178,7 +186,9 @@ suite('AI customization management contribution', () => {
 				}
 				installed = true;
 			}
-			override async uninstall(): Promise<void> { operations.push('remove marketplace plugin'); }
+			override async uninstall(resource: ICustomizationMarketplaceResource): Promise<void> {
+				operations.push(resource === serverResource ? 'remove marketplace MCP' : 'remove marketplace plugin');
+			}
 		}());
 		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
 			override async confirm(confirmation: IConfirmation): Promise<IConfirmationResult> {
@@ -217,6 +227,12 @@ suite('AI customization management contribution', () => {
 			warnings: [],
 			errors: [],
 		});
+	});
+
+	test('removes a catalog-installed MCP server through its marketplace installation', async () => {
+		const fixture = setupConnectorUpgrade({ includeServer: true, marketplaceOwned: true, marketplaceOwnedServer: true });
+		await fixture.run();
+		assert.deepStrictEqual(fixture.operations, ['connect', 'remove marketplace MCP', 'remove marketplace plugin']);
 	});
 
 	test('preserves the plugin when connector installation fails or is cancelled', async () => {

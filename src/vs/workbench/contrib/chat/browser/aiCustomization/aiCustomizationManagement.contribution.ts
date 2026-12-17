@@ -1007,7 +1007,13 @@ export class AICustomizationManagementActionsContribution extends Disposable imp
 								if (!current) {
 									return false;
 								}
-								await mcpWorkbenchService.uninstall(current);
+								// A server installed from a catalog is removed with its installation, so no broken record remains.
+								const installation = installService.installations.get().findByTarget({ kind: 'mcp', id: current.id });
+								if (installation) {
+									await installService.uninstall(installation.resource);
+								} else {
+									await mcpWorkbenchService.uninstall(current);
+								}
 								return true;
 							}
 							const current = getCurrentConnectorUpgradePlugin(source, agentPluginService.plugins.get());

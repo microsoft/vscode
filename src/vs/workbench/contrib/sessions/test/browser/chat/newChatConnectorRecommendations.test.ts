@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import { $, IDimension } from '../../../../../../base/browser/dom.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
@@ -80,6 +82,7 @@ suite('NewChatConnectorRecommendations', () => {
 		let inputReadCount = 0;
 		let connectorInventoryKnown = options.connectorInventoryKnown ?? true;
 		let connectorInventoryLoadCount = 0;
+		let connectorLoader: (() => Promise<void>) | undefined;
 		let provider: IChatTipProvider | undefined;
 		const createInstalledMcpServer = (name: string) => new class extends mock<IWorkbenchMcpServer>() {
 			override readonly id = name;
@@ -126,6 +129,10 @@ suite('NewChatConnectorRecommendations', () => {
 			override get authorizationRequired() { return false; }
 			override async getConnectors() {
 				connectorInventoryLoadCount++;
+				if (connectorLoader) {
+					await connectorLoader();
+					return [];
+				}
 				connectorInventoryKnown = true;
 				onDidChangeConnector.fire();
 				return [];
@@ -186,6 +193,9 @@ suite('NewChatConnectorRecommendations', () => {
 			},
 			fireConnectorAccountChange() {
 				onDidChangeConnectorAccount.fire();
+			},
+			setConnectorLoader(loader: (() => Promise<void>) | undefined) {
+				connectorLoader = loader;
 			},
 			get inputReadCount() { return inputReadCount; },
 			get connectorInventoryLoadCount() { return connectorInventoryLoadCount; },
@@ -277,6 +287,28 @@ suite('NewChatConnectorRecommendations', () => {
 		await Promise.resolve();
 
 		assert.strictEqual(fixture.connectorInventoryLoadCount, 2);
+	});
+
+	test('keeps the inventory unknown without retrying when a background load fails', async () => {
+		const fixture = setup({ connectorInventoryKnown: false });
+		fixture.setConnectorLoader(() => Promise.reject(new Error('HTTP 403')));
+		fixture.setInput('https://slack.com/archives/C123');
+		await timeout(0);
+
+		assert.deepStrictEqual({ loadCount: fixture.connectorInventoryLoadCount, tip: fixture.provider.provideTip() }, { loadCount: 1, tip: undefined });
+	});
+
+	test('replaces a load cancelled by an account change', async () => {
+		const fixture = setup({ connectorInventoryKnown: false });
+		const firstLoad = new DeferredPromise<void>();
+		fixture.setConnectorLoader(() => firstLoad.p);
+		fixture.setInput('https://slack.com/archives/C123');
+		fixture.fireConnectorAccountChange();
+		fixture.setConnectorLoader(undefined);
+		await firstLoad.error(new CancellationError());
+		await timeout(0);
+
+		assert.deepStrictEqual({ loadCount: fixture.connectorInventoryLoadCount, tip: fixture.provider.provideTip()?.id }, { loadCount: 2, tip: 'connectorRecommendation.slack' });
 	});
 
 	test('recommends upgrading an installed equivalent MCP server', () => {

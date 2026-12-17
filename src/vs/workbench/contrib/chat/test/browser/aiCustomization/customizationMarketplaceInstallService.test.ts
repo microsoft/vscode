@@ -2095,6 +2095,27 @@ suite('CustomizationMarketplaceInstallService', () => {
 			});
 		});
 
+		for (const change of ['signed out', 'AI hidden'] as const) {
+			test(`preserves a connection error when ${change} during an already completed connection`, async () => {
+				const fixture = await createFixture();
+				const candidate = connectorResource();
+				fixture.connectorsService.onConnect = async name => {
+					fixture.connectedConnectors.add(name);
+					if (change === 'signed out') {
+						fixture.connectorsService.accountOverride = undefined;
+					} else {
+						fixture.entitlementService.sentiment.hidden = true;
+					}
+					throw new CancellationError();
+				};
+
+				await assert.rejects(fixture.service.install(candidate), isCancellationError);
+				fixture.entitlementService.sentiment.hidden = false;
+
+				assert.deepStrictEqual(recordedResources(fixture.service), []);
+			});
+		}
+
 		test('preserves a connection error when refreshed authorization is required', async () => {
 			const fixture = await createFixture();
 			const candidate = connectorResource();

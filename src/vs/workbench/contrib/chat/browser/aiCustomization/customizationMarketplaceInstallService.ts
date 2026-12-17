@@ -903,7 +903,10 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 					let isConnected = false;
 					if (initiatingAccount && sameConnectorAccount(initiatingAccount, this.copilotConnectorsService.account) && !this.copilotConnectorsService.authorizationRequired) {
 						try {
+							// A disabled source or hidden AI features cancel the operation; never turn that into success.
+							this.checkEnabled(resource.sourceId, token);
 							const connectors = await this.copilotConnectorsService.refresh(token);
+							this.checkEnabled(resource.sourceId, token);
 							isConnected = sameConnectorAccount(initiatingAccount, this.copilotConnectorsService.account)
 								&& !this.copilotConnectorsService.authorizationRequired
 								&& connectors.some(candidate => candidate.name === connector.name && candidate.connectionStatus === 'connected');
@@ -1402,8 +1405,9 @@ function isConnectorAccountEqual(
 		&& target.enterprise === account.enterprise;
 }
 
-function sameConnectorAccount(first: ICopilotConnectorAccount, second: ICopilotConnectorAccount): boolean {
-	return first.providerId === second.providerId
+function sameConnectorAccount(first: ICopilotConnectorAccount, second: ICopilotConnectorAccount | undefined): boolean {
+	return !!second
+		&& first.providerId === second.providerId
 		&& first.accountName === second.accountName
 		&& first.enterprise === second.enterprise;
 }

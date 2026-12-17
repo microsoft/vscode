@@ -52,6 +52,7 @@ export class NewChatConnectorRecommendations extends Disposable implements IChat
 	private _tipStateKey = '';
 	private _tip: IChatTip | undefined;
 	private _connectorInventoryLoading = false;
+	private _connectorInventoryAccountChanged = false;
 
 	constructor(
 		private readonly options: {
@@ -92,7 +93,12 @@ export class NewChatConnectorRecommendations extends Disposable implements IChat
 		this._register(this.mcpWorkbenchService.onReset(() => this.update()));
 		this._register(this.customizationMarketplaceInstallService.onDidChange(() => this.update()));
 		this._register(this.copilotConnectorsService.onDidChange(() => this.update()));
-		this._register(this.copilotConnectorsService.onDidChangeAccount(() => this.update()));
+		this._register(this.copilotConnectorsService.onDidChangeAccount(() => {
+			if (this._connectorInventoryLoading) {
+				this._connectorInventoryAccountChanged = true;
+			}
+			this.update();
+		}));
 		this._register(autorun(reader => {
 			for (const plugin of this.agentPluginService.plugins.read(reader)) {
 				plugin.mcpServerDefinitions.read(reader);
@@ -178,12 +184,26 @@ export class NewChatConnectorRecommendations extends Disposable implements IChat
 			return;
 		}
 		this._connectorInventoryLoading = true;
-		void this.copilotConnectorsService.getConnectors(CancellationToken.None).finally(() => {
+		this._connectorInventoryAccountChanged = false;
+		void this.loadConnectorInventory();
+	}
+
+	private async loadConnectorInventory(): Promise<void> {
+		try {
+			await this.copilotConnectorsService.getConnectors(CancellationToken.None);
+		} catch {
+			// The inventory stays unknown, which keeps recommendations suppressed until a later load succeeds.
+		} finally {
 			this._connectorInventoryLoading = false;
-			if (!this._store.isDisposed && this.copilotConnectorsService.connectionStateKnown) {
-				this.update();
-			}
-		});
+		}
+		if (this._store.isDisposed) {
+			return;
+		}
+		// Refresh when the inventory became known, or once more when the account changed during the load (the settled
+		// load described the previous account). Ordinary failures are not retried here to avoid a request loop.
+		if (this.copilotConnectorsService.connectionStateKnown || this._connectorInventoryAccountChanged) {
+			this.update();
+		}
 	}
 
 	private getRecommendationId(matching: ReadonlySet<string>): string | undefined {
