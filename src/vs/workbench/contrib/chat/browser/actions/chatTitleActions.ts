@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { marked } from '../../../../../base/common/marked/marked.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -202,24 +203,35 @@ export function registerChatTitleActions(): DisposableStore {
 			const dialogService = accessor.get(IDialogService);
 
 			let item = args[0];
-			if (isChatEditingActionContext(item)) {
-				// Resolve chat editing action context to the last response VM
+			const focusedWidget = args.length === 0 ? chatWidgetService.lastFocusedWidget : undefined;
+			if (focusedWidget) {
+				if (focusedWidget.isLockedToCodingAgent || focusedWidget.isReadOnly || !isAncestorOfActiveElement(focusedWidget.domNode)) {
+					return;
+				}
+				item = focusedWidget.viewModel?.getItems().at(-1);
+			} else if (!isResponseVM(item) && isChatEditingActionContext(item)) {
 				item = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
 			}
-			if (!isResponseVM(item)) {
+			if (!isResponseVM(item) || !item.isComplete) {
 				return;
 			}
 
-			const chatModel = chatService.getSession(item.sessionResource);
-			const chatRequests = chatModel?.getRequests();
-			if (!chatRequests) {
+			const widget = focusedWidget ?? chatWidgetService.getWidgetBySessionResource(item.sessionResource);
+			if (!widget || !isEqual(item.sessionResource, widget.viewModel?.sessionResource)) {
 				return;
 			}
-			const itemIndex = chatRequests?.findIndex(request => request.id === item.requestId);
-			const widget = chatWidgetService.getWidgetBySessionResource(item.sessionResource);
-			const mode = widget?.input.currentModeKind;
-			if (chatModel && (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent)) {
-				const currentEditingSession = widget?.viewModel?.model.editingSession;
+			const chatModel = chatService.getSession(item.sessionResource);
+			if (!chatModel || chatModel.requestInProgress.get()) {
+				return;
+			}
+			const chatRequests = chatModel.getRequests();
+			const itemIndex = chatRequests.findIndex(request => request.id === item.requestId);
+			if (itemIndex < 0 || (focusedWidget && itemIndex !== chatRequests.length - 1)) {
+				return;
+			}
+			const mode = widget.input.currentModeKind;
+			if (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent) {
+				const currentEditingSession = widget.viewModel?.model.editingSession;
 				if (!currentEditingSession) {
 					return;
 				}
@@ -253,13 +265,16 @@ export function registerChatTitleActions(): DisposableStore {
 					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
 				}
 			}
-			const request = chatModel?.getRequests().find(candidate => candidate.id === item.requestId);
+			const request = chatModel.getRequests().find(candidate => candidate.id === item.requestId);
+			if (!request) {
+				return;
+			}
 
 			chatAccessibilityService.acceptRequest(item.sessionResource);
-			chatService.resendRequest(request!, {
-				...widget?.getSelectedModelRequestOptions(),
-				attempt: (request?.attempt ?? -1) + 1,
-				...widget?.getModeRequestOptions(),
+			chatService.resendRequest(request, {
+				...widget.getSelectedModelRequestOptions(),
+				attempt: (request.attempt ?? -1) + 1,
+				...widget.getModeRequestOptions(),
 			});
 		}
 	}));

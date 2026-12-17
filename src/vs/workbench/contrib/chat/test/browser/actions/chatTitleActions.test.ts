@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -37,10 +39,11 @@ suite('RetryChatAction', () => {
 		instantiationService = store.add(new TestInstantiationService());
 	});
 
-	function createMockResponseVM(sessionResource: URI, requestId: string): IChatResponseViewModel {
+	function createMockResponseVM(sessionResource: URI, requestId: string, isComplete = true): IChatResponseViewModel {
 		return {
 			sessionResource,
 			requestId,
+			isComplete,
 			setVote: () => { }, // Required by isResponseVM check
 		} as unknown as IChatResponseViewModel;
 	}
@@ -66,6 +69,7 @@ suite('RetryChatAction', () => {
 				currentLanguageModel: 'test-model',
 			} as IChatWidget['input'],
 			viewModel: {
+				sessionResource: lastResponseItem?.sessionResource,
 				model: {
 					editingSession,
 				},
@@ -81,6 +85,72 @@ suite('RetryChatAction', () => {
 		};
 	}
 
+	function setupRetry(response?: IChatResponseViewModel, busy = false) {
+		const domNode = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
+		store.add(toDisposable(() => domNode.remove()));
+		domNode.focus();
+		const widget = upcastPartial<IChatWidget>({ ...createMockWidget(ChatModeKind.Ask, undefined, response), domNode });
+		const requests = [createMockRequest('first'), createMockRequest('last')];
+		const resent: string[] = [];
+		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
+			override readonly lastFocusedWidget = widget;
+			override getWidgetBySessionResource(resource: URI) {
+				return isEqual(resource, response?.sessionResource) ? widget : undefined;
+			}
+		});
+		instantiationService.set(IChatService, new class extends MockChatService {
+			override getSession(resource: URI) {
+				return isEqual(resource, response?.sessionResource) ? upcastPartial<IChatModel>({
+					getRequests: () => requests,
+					requestInProgress: observableValue('requestInProgress', busy),
+				}) : undefined;
+			}
+			override async resendRequest(request: IChatRequestModel) {
+				resent.push(request.id);
+			}
+		});
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.set(IDialogService, upcastPartial<IDialogService>({}));
+		instantiationService.set(IChatAccessibilityService, upcastPartial<IChatAccessibilityService>({ acceptRequest: () => { } }));
+		const command = CommandsRegistry.getCommand('workbench.action.chat.retry')!;
+		return { domNode, resent, retry: (...args: unknown[]) => command.handler(instantiationService, ...args) };
+	}
+
+	test('without arguments retries the last complete response in the focused chat', async () => {
+		const { retry, resent } = setupRetry(createMockResponseVM(URI.parse('test://session'), 'last'));
+		await retry();
+		assert.deepStrictEqual(resent, ['last']);
+	});
+
+	test('an explicit response takes precedence over the last response', async () => {
+		const resource = URI.parse('test://session');
+		const { retry, resent } = setupRetry(createMockResponseVM(resource, 'last'));
+		await retry(createMockResponseVM(resource, 'first'));
+		assert.deepStrictEqual(resent, ['first']);
+	});
+
+	test('does not fall back to another session or a previously focused chat', async () => {
+		const { retry, resent, domNode } = setupRetry(createMockResponseVM(URI.parse('test://session'), 'last'));
+		await retry({ sessionResource: URI.parse('test://other') });
+		domNode.blur();
+		await retry();
+		assert.deepStrictEqual(resent, []);
+	});
+
+	const session = URI.parse('test://session');
+	for (const [state, response, busy] of [
+		['empty', undefined, false],
+		['streaming', createMockResponseVM(session, 'last', false), false],
+		['busy', createMockResponseVM(session, 'last'), true],
+		['showing a stale response', createMockResponseVM(session, 'first'), false],
+	] as const) {
+		test(`without arguments does nothing when the chat is ${state}`, async () => {
+			const { retry, resent } = setupRetry(response, busy);
+			await retry();
+			assert.deepStrictEqual(resent, []);
+		});
+	}
+
 	test('retry action should not throw when using accessor synchronously', async () => {
 		const sessionResource = URI.parse('test://session');
 		const requestId = 'test-request-1';
@@ -92,6 +162,7 @@ suite('RetryChatAction', () => {
 
 		// Mock chat model
 		const mockChatModel: Partial<IChatModel> = {
+			requestInProgress: observableValue('requestInProgress', false),
 			getRequests: () => [mockRequest as IChatRequestModel],
 		};
 
@@ -167,6 +238,7 @@ suite('RetryChatAction', () => {
 
 		// Mock chat model
 		const mockChatModel: Partial<IChatModel> = {
+			requestInProgress: observableValue('requestInProgress', false),
 			getRequests: () => [mockRequest as IChatRequestModel],
 		};
 
