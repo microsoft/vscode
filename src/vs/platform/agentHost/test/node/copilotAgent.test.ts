@@ -31397,6 +31397,46 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a send queued on a cold peer before its deletion runs first instead of deadlocking the deletion', async () => {
+			const client = new TestCopilotClient([]);
+			const agent = createTestAgent(disposables, { sessionDataService: disposables.add(new TestSessionDataService()), copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'dispose-during-cold-peer-send');
+			const chatUri = URI.parse(buildChatUri(session, 'peer-a'));
+			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
+			await agent.materializeChat(chatUri, session, JSON.stringify({ sdkSessionId: 'peer-sdk-id' }));
+			const sends: string[] = [];
+			(agent as unknown as ChatInternals)._createAgentSession = (launchPlan, _dir, _ac, identity) => {
+				const built = makeFakeChatSession(session, launchPlan.sessionId, undefined, launchPlan.shellManager);
+				(built.fake as { chatChannelUri?: URI }).chatChannelUri = identity?.chatChannelUri;
+				const send = built.fake.send.bind(built.fake);
+				built.fake.send = async (prompt, ...rest) => {
+					sends.push(prompt);
+					return send(prompt, ...rest);
+				};
+				return built.fake;
+			};
+			// A send to a peer without a runtime waits for the session's customization sync before it resumes the peer.
+			const activeClient = (agent as unknown as { _getOrCreateActiveClient(session: URI, directory: URI | undefined): { readonly pluginController: { retryFailedClientSyncIfNeeded(): Promise<void> } } })._getOrCreateActiveClient(session, undefined);
+			const syncStarted = new DeferredPromise<void>();
+			const syncing = new DeferredPromise<void>();
+			const sync = stub(activeClient.pluginController, 'retryFailedClientSyncIfNeeded').callsFake(async () => {
+				syncStarted.complete();
+				await syncing.p;
+			});
+			disposables.add(toDisposable(() => sync.restore()));
+
+			const send = agent.chats.sendMessage(chatUri, 'hello peer', undefined, undefined, undefined, undefined, exactChatContext(session, chatUri));
+			await syncStarted.p;
+			const dispose = agent.chats.disposeChat(chatUri, exactChatContext(session, chatUri));
+			await timeout(0);
+			syncing.complete();
+			await Promise.all([send, dispose]);
+
+			assert.deepStrictEqual({ sends, deleted: client.deletedSessionIds, live: hasLiveChat(agent, chatUri) }, { sends: ['hello peer'], deleted: ['peer-sdk-id'], live: false });
+		});
+
 		test('createChat returns the existing backing without inferring a chat role from the resource', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });

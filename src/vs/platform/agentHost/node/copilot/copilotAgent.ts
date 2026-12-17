@@ -965,9 +965,10 @@ class CopilotSessionLifetime {
 		return undefined;
 	}
 
-	release(task: () => Promise<void>, options?: { readonly cancelHistoryReads?: boolean }): Promise<void> {
+	/** Runs `task` once earlier releases and leases settle; skipped (resolving `undefined`) while the lifetime is disposing or closed. */
+	release<T>(task: () => Promise<T>, options?: { readonly cancelHistoryReads?: boolean }): Promise<T | undefined> {
 		if (this._isDisposing || this._isPermanentlyClosed) {
-			return Promise.resolve();
+			return Promise.resolve(undefined);
 		}
 
 		this._pendingReleases++;
@@ -979,7 +980,7 @@ class CopilotSessionLifetime {
 		const release = (async () => {
 			await previous;
 			await this._waitForLeases();
-			await task();
+			return task();
 		})();
 		const completed = release.finally(() => {
 			this._pendingReleases--;
@@ -991,7 +992,7 @@ class CopilotSessionLifetime {
 				this._reopened = undefined;
 			}
 		});
-		this._exclusiveTail = completed.catch(() => undefined);
+		this._exclusiveTail = completed.then(() => undefined, () => undefined);
 		return completed;
 	}
 
@@ -11403,11 +11404,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (!lifetime) {
 			return;
 		}
-		// Scope finalization can dispose this same lifetime; defer it until `release()` settles to avoid self-deadlock.
-		let finalize: { scope: URI; scopeId: string; workspacelessHint: boolean } | undefined;
-		await lifetime.release(async () => {
-			finalize = await this._disposeChatCoordinated(chat, operationContext);
-		}, { cancelHistoryReads: true });
+		// Scope finalization can dispose this same lifetime; defer it until the release settles to avoid self-deadlock.
+		const finalize = await this._disposeChatCoordinated(chat, operationContext, lifetime);
 		if (lifetimeId === initial.chatKey && this._sessionLifetimes.get(lifetimeId) === lifetime) {
 			// A chat that never had a backing queued on a lifetime of its own; nothing else uses it.
 			this._sessionLifetimes.delete(lifetimeId);
@@ -11417,11 +11415,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private async _disposeChatCoordinated(chat: URI, operationContext: URI | IAgentChatContext): Promise<{ scope: URI; scopeId: string; workspacelessHint: boolean } | undefined> {
+	private async _disposeChatCoordinated(chat: URI, operationContext: URI | IAgentChatContext, lifetime: CopilotSessionLifetime): Promise<{ scope: URI; scopeId: string; workspacelessHint: boolean } | undefined> {
 		const chatKey = chat.toString();
 		const initial = this._resolveChatContext(chat, operationContext);
 		const provisionalKey = initial.provisionalKey;
-		return this._queueChat(initial.lifetimeId, initial.sequencerKey, 'disposeChat', async () => {
+		// Work queued on the chat can wait for a pending release, so release the lifetime only once that work has run.
+		return this._queueChat(initial.lifetimeId, initial.sequencerKey, 'disposeChat', () => lifetime.release(async () => {
 			const current = this._resolveChatContext(chat, operationContext);
 			const target = current.target;
 			const backing = this._chatBackings.get(chatKey);
@@ -11488,7 +11487,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return { scope: current.ownerSession, scopeId: current.ownerSessionId, workspacelessHint };
 			}
 			return undefined;
-		});
+		}, { cancelHistoryReads: true }));
 	}
 
 	/** Local scoped storage operations never need a sponsor or the legacy desktop runtime. */
