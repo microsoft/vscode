@@ -3027,7 +3027,7 @@ suite('TabbedModelPicker', () => {
 		};
 	}
 
-	test('model routers get a tab of their own after every provider, none of which lists them; each says what it is for, and the last row starts a new one', () => {
+	test('model routers get a tab of their own after every provider, none of which lists them; a row is its name alone, with what it is for in its tooltip, and the last row starts a new one', () => {
 		const daily = routerModel('Daily', 'First to build, Second for quick questions.');
 		const review = routerModel('Review', 'A second opinion.');
 		let created = 0;
@@ -3036,6 +3036,7 @@ suite('TabbedModelPicker', () => {
 		const routers = {
 			...tabState(result.popup),
 			descriptions: Array.from(result.popup.querySelectorAll('.chat-model-picker-tabbed .monaco-list-row .detail'), detail => detail.textContent).filter(Boolean),
+			heights: Array.from(result.popup.querySelectorAll<HTMLElement>('.chat-model-picker-tabbed .monaco-list-row.chat-model-picker-model'), row => row.style.height),
 		};
 		const newRouter = Array.from(result.popup.querySelectorAll<HTMLElement>('.chat-model-picker-tabbed .monaco-list-row')).find(row => row.querySelector('.title')?.textContent === 'New Router...');
 		// It runs a command, so it is not announced as one of the choices around it.
@@ -3059,7 +3060,8 @@ suite('TabbedModelPicker', () => {
 				tabs: ['Copilot', 'Ollama', 'Routers'],
 				active: 'Routers',
 				rows: ['--Pinned', 'Review', 'Daily', '--', 'New Router...'],
-				descriptions: ['A second opinion.', 'First to build, Second for quick questions.'],
+				descriptions: [],
+				heights: ['24px', '24px'],
 			},
 			afterNewRouter: { role: 'menuitem', created: 1, visible: false },
 			copilot: ['Auto', '--', 'First', 'Fixed', 'Fourth', 'Second', 'Third'],
@@ -3127,7 +3129,7 @@ suite('TabbedModelPicker', () => {
 		pinControl('Review')?.click();
 		const routerPin = { daily: dailyPin, review: reviewPin, afterUnpin: pinControl('Review')?.getAttribute('aria-label'), unpins: [...result.unpins] };
 		reopen(result);
-		const customize = Array.from(result.popup.querySelectorAll<HTMLElement>('.chat-model-picker-tabbed .monaco-list-row')).find(row => row.querySelector('.title')?.textContent === 'Customize Fusion (Experimental)...');
+		const customize = Array.from(result.popup.querySelectorAll<HTMLElement>('.chat-model-picker-tabbed .monaco-list-row')).find(row => row.querySelector('.title')?.textContent === 'Customize Copilot Fusion (Experimental)...');
 		// It runs a command, so it is not announced as one of the choices around it.
 		const customizeRole = customize?.getAttribute('role');
 		customize?.click();
@@ -3145,7 +3147,7 @@ suite('TabbedModelPicker', () => {
 			copilot: {
 				tabs: ['Copilot', 'Ollama'],
 				active: 'Copilot',
-				rows: ['--Fusion', copilotFusionName, 'Daily', 'Review', 'Customize Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'],
+				rows: ['--Fusion', copilotFusionName, 'Daily', 'Review', 'Customize Copilot Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'],
 				checked: ['Daily'],
 			},
 			routerPin: { daily: undefined, review: 'Unpin Model', afterUnpin: undefined, unpins: [review.identifier] },
@@ -3159,7 +3161,7 @@ suite('TabbedModelPicker', () => {
 		// Fusion's rows, which the popup always has room for, whatever follows them.
 		const fusionRows = (popup: HTMLElement) => {
 			const rows = listRows(popup);
-			return rows.slice(0, rows.indexOf('Customize Fusion (Experimental)...') + 1);
+			return rows.slice(0, rows.indexOf('Customize Copilot Fusion (Experimental)...') + 1);
 		};
 		const open = async (selectedModelId: string) => {
 			const result = createPicker({ models: [createFusionModel(), ...models, ...routers], selectedModelId, onCreateModelRouter: () => { } });
@@ -3171,8 +3173,8 @@ suite('TabbedModelPicker', () => {
 			result.dismiss();
 			return { ...opened, toggled };
 		};
-		const folded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Customize Fusion (Experimental)...'];
-		const unfolded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Charlie', 'Delta', 'Customize Fusion (Experimental)...'];
+		const folded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Customize Copilot Fusion (Experimental)...'];
+		const unfolded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Charlie', 'Delta', 'Customize Copilot Fusion (Experimental)...'];
 		assert.deepStrictEqual({ usingAlpha: await open(routers[0].identifier), usingDelta: await open(routers[3].identifier) }, {
 			usingAlpha: { rows: folded, expanded: 'false', label: 'More Routers, 2 more routers', toggled: unfolded },
 			usingDelta: { rows: unfolded, expanded: 'true', label: 'More Routers, 2 more routers', toggled: folded },
@@ -3194,7 +3196,7 @@ suite('TabbedModelPicker', () => {
 			underFusion: ['Copilot'],
 			withoutFusion: ['Copilot', 'Routers'],
 			routersTab: { tabs: ['Copilot', 'Routers'], active: 'Routers', rows: ['Daily', '--', 'New Router...'] },
-			backUnderFusion: { tabs: ['Copilot'], active: 'Copilot', rows: ['--Fusion', copilotFusionName, 'Daily', 'Customize Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'] },
+			backUnderFusion: { tabs: ['Copilot'], active: 'Copilot', rows: ['--Fusion', copilotFusionName, 'Daily', 'Customize Copilot Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'] },
 		});
 	});
 
@@ -3252,7 +3254,7 @@ suite('TabbedModelPicker', () => {
 		const routers = ['Alpha', 'Bravo', 'Charlie'].map(name => routerModel(name, `${name} routes.`));
 		const fusionRows = (popup: HTMLElement) => {
 			const rows = listRows(popup);
-			return rows.slice(0, rows.indexOf('Customize Fusion (Experimental)...') + 1);
+			return rows.slice(0, rows.indexOf('Customize Copilot Fusion (Experimental)...') + 1);
 		};
 		const result = createPicker({ models: [createFusionModel(), ...models, ...routers.slice(0, 2)], onCreateModelRouter: () => { } });
 		result.picker.refresh([createFusionModel(), ...models, ...routers]);
@@ -3264,8 +3266,8 @@ suite('TabbedModelPicker', () => {
 		element(result.popup, '.chat-model-picker-section-toggle').click();
 		await timeout(0);
 		result.picker.refresh([createFusionModel(), ...models, ...routers, model('Late')]);
-		const folded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Customize Fusion (Experimental)...'];
-		const unfolded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Charlie', 'Customize Fusion (Experimental)...'];
+		const folded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Customize Copilot Fusion (Experimental)...'];
+		const unfolded = ['--Fusion', copilotFusionName, 'Alpha', 'Bravo', 'More Routers', 'Charlie', 'Customize Copilot Fusion (Experimental)...'];
 		assert.deepStrictEqual({ arrived, putInUse, inUseShown, openedThenRefreshed: fusionRows(result.popup) }, {
 			arrived: folded,
 			putInUse: unfolded,
@@ -3312,7 +3314,7 @@ suite('TabbedModelPicker', () => {
 		const withCreating = createPicker({ models: [createFusionModel(), ...models], onCreateModelRouter: () => { } });
 		assert.deepStrictEqual({ rowsWithoutCreating, rowsWithCreating: tabState(withCreating.popup) }, {
 			rowsWithoutCreating: { tabs: ['Copilot'], active: 'Copilot', rows: [copilotFusionName, '--', 'First', 'Fixed', 'Second'] },
-			rowsWithCreating: { tabs: ['Copilot'], active: 'Copilot', rows: ['--Fusion', copilotFusionName, 'Customize Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'] },
+			rowsWithCreating: { tabs: ['Copilot'], active: 'Copilot', rows: ['--Fusion', copilotFusionName, 'Customize Copilot Fusion (Experimental)...', '--', 'First', 'Fixed', 'Second'] },
 		});
 	});
 
