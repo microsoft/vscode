@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { $, append, IDimension } from '../../../../../base/browser/dom.js';
+import { EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
@@ -36,6 +37,8 @@ suite('Sessions - Layout telemetry', () => {
 		const panel = place(append(container, $('div')), 284, 244, 416, 356);
 		const sidePane = place(append(container, $('div')), 704, 40, 296, 560);
 		const details = place(append(sidePane, $('div')), 150, 0, 146, 560);
+		// Takes the place of the chat while it shows.
+		const customView = place(append(container, $('div')), 284, 40, 416, 200);
 		const sash = (parent: HTMLElement, orientation: 'vertical' | 'horizontal', left: number, top: number, width: number, height: number) => place(append(parent, $(`.monaco-sash.${orientation}`)), left, top, width, height);
 		const sashes = {
 			// Full height, so its middle lies beside the bottom panel rather than the chat.
@@ -52,8 +55,9 @@ suite('Sessions - Layout telemetry', () => {
 			[Parts.PANEL_PART, panel],
 			[Parts.EDITOR_PART, sidePane],
 			[Parts.AUXILIARYBAR_PART, details],
+			[Parts.CUSTOM_VIEW_GRID_PART, customView],
 		]);
-		const hidden = new Set<Parts>();
+		const hidden = new Set<Parts>([Parts.CUSTOM_VIEW_GRID_PART]);
 
 		let dimension: IDimension = { width: 1000, height: 600 };
 		const onDidLayoutMainContainer = disposables.add(new Emitter<IDimension>());
@@ -80,17 +84,21 @@ suite('Sessions - Layout telemetry', () => {
 			dimension = size;
 			onDidLayoutMainContainer.fire(size);
 		};
-		return { parts: { sessionsList, chat, panel, sidePane, details }, sashes, sash, hidden, events, resizeWindow };
+		return { parts: { sessionsList, chat, panel, sidePane, details, customView }, sashes, sash, hidden, events, resizeWindow };
 	}
 
 	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
-	async function gesture(sash: HTMLElement, layout: () => void, options?: { readonly doubleClick?: boolean }): Promise<void> {
+	async function gesture(sash: HTMLElement, layout: () => void, options?: { readonly doubleClick?: boolean; readonly tap?: boolean }): Promise<void> {
 		sash.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 		layout();
 		sash.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
 		if (options?.doubleClick) {
 			sash.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		}
+		if (options?.tap) {
+			// Taps of touch gestures do not bubble.
+			sash.dispatchEvent(new CustomEvent(TouchEventType.Tap));
 		}
 		await nextFrame();
 		await nextFrame();
@@ -158,6 +166,28 @@ suite('Sessions - Layout telemetry', () => {
 			{ ...sizes, detailsWidth: 146, detailsHeight: 560, boundary: 'sessionsList' },
 			{ ...sizes, detailsWidth: 146, detailsHeight: 560, boundary: 'sidePane' },
 			{ ...sizes, detailsWidth: 296, detailsHeight: 300, boundary: 'details' },
+		]);
+	});
+
+	test('recognizes a touch double tap, and the boundaries beside a custom view in place of the chat', async () => {
+		const { parts, sashes, sash, hidden, events } = createLayout();
+
+		// The second tap soon after the first resets the boundary.
+		await gesture(sashes.panel, () => { }, { tap: true });
+		await gesture(sashes.panel, () => Object.assign(parts.panel.style, { top: '194px', height: '406px' }), { tap: true });
+		hidden.add(Parts.SESSIONS_PART).delete(Parts.CUSTOM_VIEW_GRID_PART);
+		await gesture(sashes.sessionsList, () => {
+			parts.sessionsList.style.width = '300px';
+			Object.assign(parts.customView.style, { left: '304px', width: '396px' });
+		});
+		// A sash within the custom view moves no boundary.
+		const withinCustomView = sash(parts.customView, 'vertical', 0, 0, 4, 200);
+		await gesture(withinCustomView, () => parts.sessionsList.style.width = '320px');
+
+		const sizes = { windowWidth: 1000, windowHeight: 600, sidePaneWidth: 296, detailsWidth: 146, detailsHeight: 560, panelHeight: 406, editorMaximized: false };
+		assert.deepStrictEqual(boundariesMoved(events), [
+			{ ...sizes, sessionsListWidth: 280, chatWidth: 416, boundary: 'panel', reset: true },
+			{ ...sizes, sessionsListWidth: 300, chatWidth: 0, boundary: 'sessionsList', reset: false },
 		]);
 	});
 

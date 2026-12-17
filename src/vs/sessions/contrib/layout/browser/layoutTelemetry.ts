@@ -5,6 +5,7 @@
 
 import { isFullscreen } from '../../../../base/browser/browser.js';
 import { addDisposableListener, EventType, getWindow, isHTMLElement, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
+import { EventType as TouchEventType } from '../../../../base/browser/touch.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -17,9 +18,9 @@ import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
 /** A boundary between the parts of the desktop Agents window that a sash moves. */
 type LayoutBoundary = 'sessionsList' | 'sidePane' | 'details' | 'panel';
 
-/** The parts of the desktop Agents window whose sizes the boundaries set. */
-type LayoutPart = Parts.SIDEBAR_PART | Parts.SESSIONS_PART | Parts.EDITOR_PART | Parts.AUXILIARYBAR_PART | Parts.PANEL_PART;
-const LAYOUT_PARTS: readonly LayoutPart[] = [Parts.SIDEBAR_PART, Parts.SESSIONS_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART, Parts.PANEL_PART];
+/** The parts of the desktop Agents window whose sizes the boundaries set, and the custom view that can take the chat's place. */
+type LayoutPart = Parts.SIDEBAR_PART | Parts.SESSIONS_PART | Parts.EDITOR_PART | Parts.AUXILIARYBAR_PART | Parts.PANEL_PART | Parts.CUSTOM_VIEW_GRID_PART;
+const LAYOUT_PARTS: readonly LayoutPart[] = [Parts.SIDEBAR_PART, Parts.SESSIONS_PART, Parts.EDITOR_PART, Parts.AUXILIARYBAR_PART, Parts.PANEL_PART, Parts.CUSTOM_VIEW_GRID_PART];
 
 /** The size of the window and of its parts, in CSS pixels with zoom applied. Hidden parts measure 0. */
 interface ILayoutSizes {
@@ -38,7 +39,7 @@ type LayoutSizesClassification = {
 	windowWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the window in CSS pixels, with zoom applied.' };
 	windowHeight: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The height of the window in CSS pixels, with zoom applied.' };
 	sessionsListWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the Sessions list, or 0 while it is hidden.' };
-	chatWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the chat area, with all chats of the session grid, or 0 while it is hidden.' };
+	chatWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the chat area, with all chats of the session grid, or 0 while it is hidden, such as while a custom view takes its place.' };
 	sidePaneWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the side pane, including docked Details, or 0 while it is closed.' };
 	detailsWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of Details (the Changes and Files views), or 0 while hidden.' };
 	detailsHeight: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The height of Details, which a sash sets while Details are docked above or below the editor, or 0 while hidden.' };
@@ -90,9 +91,13 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 	/** How far from the edge of a part the center of the sash on that edge may lie, across the gap between the parts. */
 	private static readonly SASH_TOLERANCE = 8;
 
+	/** How soon after a tap a second tap on the same sash resets it, as a sash counts a double tap. */
+	private static readonly DOUBLE_TAP_DELAY = 250;
+
 	private readonly windowSize = this._register(new DisposableStore());
 	private readonly sashCheck = this._register(new MutableDisposable());
 	private sashGesture: ISashGesture | undefined;
+	private lastSashTap: { readonly sash: HTMLElement; readonly time: number } | undefined;
 
 	constructor(
 		@IAgentWorkbenchLayoutService private readonly layoutService: IAgentWorkbenchLayoutService,
@@ -142,6 +147,23 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 				this.scheduleSashCheck();
 			}
 		}, true));
+		// On a touch screen, a sash resets its boundary on a second tap soon after the first. Taps do not bubble, but reach
+		// this capturing listener.
+		this._register(addDisposableListener(container, TouchEventType.Tap, e => {
+			const gesture = this.sashGesture;
+			if (!gesture || !isHTMLElement(e.target) || !gesture.sash.contains(e.target)) {
+				this.lastSashTap = undefined;
+				return;
+			}
+			const time = Date.now();
+			if (this.lastSashTap?.sash === gesture.sash && time - this.lastSashTap.time < LayoutTelemetryContribution.DOUBLE_TAP_DELAY) {
+				this.lastSashTap = undefined;
+				gesture.reset = true;
+				this.scheduleSashCheck();
+			} else {
+				this.lastSashTap = { sash: gesture.sash, time };
+			}
+		}, true));
 	}
 
 	/** Reports the gesture once the layout settled, if it moved its boundary since it started or since its last report. */
@@ -168,13 +190,13 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 	}
 
 	/**
-	 * The boundary that a sash lies on. Sashes of the window's grid lie on an edge of the chat, also while the part beyond
-	 * that edge is collapsed: the Sessions list is to its left, the side pane to its right and the bottom panel below it.
-	 * The sash of docked Details lies on an edge of Details within the side pane. Sashes within the content of a part,
-	 * such as between the chats of the session grid, move no boundary.
+	 * The boundary that a sash lies on. Sashes of the window's grid lie on an edge of the chat, or of a custom view in its
+	 * place, also while the part beyond that edge is collapsed: the Sessions list is to its left, the side pane to its
+	 * right and the bottom panel below it. The sash of docked Details lies on an edge of Details within the side pane.
+	 * Sashes within the content of a part, such as between the chats of the session grid, move no boundary.
 	 */
 	private getBoundary(sash: HTMLElement): LayoutBoundary | undefined {
-		const chat = this.getPartRect(Parts.SESSIONS_PART);
+		const chat = this.getPartRect(Parts.SESSIONS_PART) ?? this.getPartRect(Parts.CUSTOM_VIEW_GRID_PART);
 		const details = this.getPartRect(Parts.AUXILIARYBAR_PART);
 		const rect = sash.getBoundingClientRect();
 		const x = rect.left + rect.width / 2;
