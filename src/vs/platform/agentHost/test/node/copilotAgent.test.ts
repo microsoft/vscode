@@ -15881,7 +15881,8 @@ suite('CopilotAgent', () => {
 			test('resumes a moved chat from its original storage with the worktree transferred to its new owner', async () => {
 				const fixture = await createFixture(false, false, AgentSession.uri('ahp-session', 'session-wide'));
 				afterTest(() => fixture.dispose());
-				const { agent, session: storage, chats: [chat], sessionDataService, previous, secondary, worktreeIsolation } = fixture;
+				const { agent, client, session: storage, chats: [chat], sessionDataService, previous, secondary, worktreeIsolation } = fixture;
+				client.getSessionMetadata = async id => sdkSession(id, secondary.fsPath);
 				const owner = AgentSession.uri('ahp-session', 'destination');
 				const handle = 'c9373c68-e1ee-47c8-9466-cab0e4791f8d';
 				await seedSessionAdditionalWorktrees(sessionDataService, owner, [{
@@ -15895,8 +15896,13 @@ suite('CopilotAgent', () => {
 
 				assert.deepStrictEqual({
 					storage: getPeerChatStub(agent, chat)?.resourceUri.toString(),
+					directory: fixture.resumed.find(resume => resume.id === AgentSession.id(storage))?.directory,
 					worktrees: resolve.getCalls().map(call => call.args[0].toString()),
-				}, { storage: storage.toString(), worktrees: [detachedWorktreeRecordUri(handle).toString()] });
+				}, {
+					storage: storage.toString(),
+					directory: previous.fsPath,
+					worktrees: [detachedWorktreeRecordUri(handle).toString()],
+				});
 			});
 
 			for (const exclusive of [false, true]) {
