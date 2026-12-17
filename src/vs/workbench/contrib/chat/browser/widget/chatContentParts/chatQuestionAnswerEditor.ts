@@ -19,6 +19,7 @@ import { ITextModel } from '../../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { PlaceholderTextContribution } from '../../../../../../editor/contrib/placeholderText/browser/placeholderTextContribution.js';
 import { InlineCompletionsController } from '../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
+import { ContentHoverController } from '../../../../../../editor/contrib/hover/browser/contentHoverController.js';
 import { Context as SuggestContext } from '../../../../../../editor/contrib/suggest/browser/suggest.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -174,7 +175,8 @@ export class ChatQuestionAnswerEditor extends Disposable {
 			bracketPairColorization: { enabled: false },
 		};
 		const widgetOptions = getSimpleCodeEditorWidgetOptions();
-		widgetOptions.contributions?.push(...EditorExtensionsRegistry.getSomeEditorContributions([PlaceholderTextContribution.ID, InlineCompletionsController.ID]));
+		// The hover shows the toolbar of the ghost text under the pointer, with Accept, as in the chat input.
+		widgetOptions.contributions?.push(...EditorExtensionsRegistry.getSomeEditorContributions([ContentHoverController.ID, PlaceholderTextContribution.ID, InlineCompletionsController.ID]));
 
 		this._editor = this._register(instantiationService.createInstance(CodeEditorWidget, this._editorElement, editorOptions, widgetOptions));
 		this._editor.setModel(this._model);

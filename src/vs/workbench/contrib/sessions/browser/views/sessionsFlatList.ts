@@ -99,6 +99,8 @@ export interface ISessionsFlatListOptions {
 	readonly showMetadataSeparators?: boolean;
 	/** Short outcome shown before the time of a completed row, such as "Cancelled". */
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** The title a row shows instead of the session's own title. */
+	readonly getTitle?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** Whether opening a row immediately marks its session as read. Defaults to `true`. */
 	readonly markSessionReadOnOpen?: boolean;
 	/**
@@ -175,6 +177,7 @@ export class SessionsFlatList extends Disposable {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			showMetadataWhileActive: this.options.showMetadataWhileActive,
 			getCompletedStatusMessage: this.options.getCompletedStatusMessage,
+			getTitle: this.options.getTitle,
 			getSearchHint: element => isSessionItem(element) ? this._searchMatches?.get(element.sessionId)?.hint : undefined,
 		};
 

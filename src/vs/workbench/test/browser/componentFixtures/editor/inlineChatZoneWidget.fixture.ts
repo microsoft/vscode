@@ -56,7 +56,7 @@ import { IChatDebugService } from '../../../../contrib/chat/common/chatDebugServ
 import { ChatOpenDiagnosticsService, IChatOpenDiagnosticsService } from '../../../../contrib/chat/common/chatOpenDiagnosticsService.js';
 import { IPromptsService } from '../../../../contrib/chat/common/promptSyntax/service/promptsService.js';
 import { IChatWidgetHistoryService } from '../../../../contrib/chat/common/widget/chatWidgetHistoryService.js';
-import { IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
+import { CHAT_DEFAULT_MAX_CONTENT_WIDTH, IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
 import { IAgentSessionsService } from '../../../../contrib/chat/browser/agentSessions/agentSessionsService.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostConnectionsService } from '../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
@@ -233,6 +233,7 @@ function renderInlineChatZoneWidget({ container, disposableStore, theme, focus }
 			reg.defineInstance(IChatLayoutService, new class extends mock<IChatLayoutService>() {
 				override readonly fontFamily = observableValue<string | null>('fontFamily', null);
 				override readonly fontSize = observableValue('fontSize', 13);
+				override readonly maxContentWidth = observableValue('maxContentWidth', CHAT_DEFAULT_MAX_CONTENT_WIDTH);
 			}());
 			reg.defineInstance(IChatTipService, new class extends mock<IChatTipService>() {
 				override readonly onDidChangeTip = Event.None;

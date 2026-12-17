@@ -422,7 +422,7 @@ function connectRenderer(
 		codeBlockEditorHostTransportMessage: () => { },
 		gutterMarkers: () => { },
 		comments: () => { },
-		revealComment: () => { },
+		revealCommentThread: () => { },
 		revealLinkTarget: () => { },
 		captureNavigationState: () => ({ version: client.version, revision: 0, scrollTop: 0 }),
 		revealRange: request => { reveals.push(request); },

@@ -159,7 +159,7 @@ suite('DictationSession', () => {
 		const { service } = createService(transcript, false);
 		const model = store.add(createTextModel(''));
 		const editor = store.add(createTestCodeEditor(model));
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
 		try {
 			await startDictation(service, editor, mainWindow, new NullLogService());

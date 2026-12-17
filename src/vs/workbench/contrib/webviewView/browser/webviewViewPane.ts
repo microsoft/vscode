@@ -20,8 +20,9 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { ViewPane, ViewPaneShowActions } from '../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../browser/parts/views/viewsViewlet.js';
+import { AuxiliaryBarFocusContext, PanelFocusContext, SidebarFocusContext } from '../../../common/contextkeys.js';
 import { Memento } from '../../../common/memento.js';
-import { IViewBadge, IViewDescriptorService } from '../../../common/views.js';
+import { IViewBadge, IViewDescriptorService, ViewContainerLocation } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ExtensionKeyedWebviewOriginStore, IOverlayWebview, IWebviewService, WebviewContentPurpose } from '../../webview/browser/webview.js';
 import { WebviewWindowDragMonitor } from '../../webview/browser/webviewWindowDragMonitor.js';
@@ -52,6 +53,7 @@ export class WebviewViewPane extends ViewPane {
 	private _activated = false;
 
 	private _container?: HTMLElement;
+	private webviewContextKeyService?: IContextKeyService;
 	private _rootContainer?: HTMLElement;
 
 	private readonly defaultTitle: string;
@@ -122,6 +124,24 @@ export class WebviewViewPane extends ViewPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 
+		// Forwarded keys target the overlay, outside the part's DOM focus tracker.
+		// Scope the part keys to the webview body, not the workbench or view header.
+		const context = this.webviewContextKeyService = this._register(this.scopedContextKeyService.createScoped(container));
+		const sidebar = SidebarFocusContext.bindTo(context);
+		const auxiliaryBar = AuxiliaryBarFocusContext.bindTo(context);
+		const panel = PanelFocusContext.bindTo(context);
+		const updateLocation = (location: ViewContainerLocation | null) => context.bufferChangeEvents(() => {
+			sidebar.set(location === ViewContainerLocation.Sidebar);
+			auxiliaryBar.set(location === ViewContainerLocation.AuxiliaryBar);
+			panel.set(location === ViewContainerLocation.Panel);
+		});
+		updateLocation(this.viewDescriptorService.getViewLocationById(this.id));
+		this._register(this.viewDescriptorService.onDidChangeLocation(e => {
+			if (e.views.some(view => view.id === this.id)) {
+				updateLocation(e.to);
+			}
+		}));
+
 		this._container = container;
 		this._rootContainer = undefined;
 
@@ -157,7 +177,7 @@ export class WebviewViewPane extends ViewPane {
 	private updateTreeVisibility() {
 		if (this.isBodyVisible()) {
 			this.activate();
-			this._webview.value?.claim(this, getWindow(this.element), undefined);
+			this._webview.value?.claim(this, getWindow(this.element), this.webviewContextKeyService);
 		} else {
 			this._webview.value?.release(this);
 		}

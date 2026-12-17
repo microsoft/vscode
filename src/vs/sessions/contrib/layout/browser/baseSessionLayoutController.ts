@@ -38,7 +38,7 @@ import { IUntitledTextEditorService } from '../../../../workbench/services/untit
 import { Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../../workbench/services/panecomposite/browser/panecomposite.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
-import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
+import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions } from '../../../browser/workbench.js';
 import { Menus, SessionActivityBarGroup } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { SessionsWelcomeVisibleContext, IsQuickChatSessionContext, DesktopLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -847,7 +847,7 @@ export abstract class BaseLayoutController extends Disposable {
 				});
 			}
 
-			run(accessor: ServicesAccessor): void {
+			run(accessor: ServicesAccessor, options?: ISidePaneToggleOptions): void {
 				// In a chat window, whichever key runs it: the window's editor, never the side panel of the main window.
 				const chatWindow = accessor.get(IChatWindowService).activeWindow;
 				if (chatWindow) {
@@ -855,7 +855,7 @@ export abstract class BaseLayoutController extends Disposable {
 					return;
 				}
 
-				const nowVisible = accessor.get(IAgentWorkbenchLayoutService).toggleSidePane();
+				const nowVisible = accessor.get(IAgentWorkbenchLayoutService).toggleSidePane(options);
 
 				logSidePanelToggle(accessor.get(ITelemetryService), nowVisible);
 

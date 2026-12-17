@@ -422,6 +422,11 @@ export interface IModifiedFileEntry {
 	 */
 	readonly linesRemoved?: IObservable<number>;
 
+	/** Net changes since the session started, including edits already kept. */
+	readonly sessionDiffStats?: IEditSessionDiffStats;
+	/** Returns false if the current session diff could not be resolved. */
+	updateSessionDiffStats?(): Promise<boolean>;
+
 	getEditorIntegration(editor: IEditorPane): IModifiedFileEntryEditorIntegration;
 	/**
 	 * Gets the document diff info, waiting for any ongoing promises to flush.

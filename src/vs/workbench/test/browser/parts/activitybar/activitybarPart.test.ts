@@ -10,10 +10,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { TestExtensionService, TestStorageService } from '../../../common/workbenchTestServices.js';
-import { TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { TestEnvironmentService, TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { ActivitybarPart, ActivityBarCompositeBar } from '../../../../browser/parts/activitybar/activitybarPart.js';
 import { IViewSize } from '../../../../../base/browser/ui/grid/grid.js';
 import { COMPACT_FLOATING_PANEL_OUTER_MARGIN, isCompactMenuInTitlebar, IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
+import { $, append, Dimension, getWindow } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IPaneCompositePart } from '../../../../browser/parts/paneCompositePart.js';
@@ -29,10 +30,11 @@ import { Extensions, PaneCompositeDescriptor } from '../../../../browser/panecom
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
-import { ACTIVITY_BAR_BACKGROUND, ACTIVITY_BAR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
+import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_BACKGROUND, ACTIVITY_BAR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { editorBackground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
 import { ActionsOrientation } from '../../../../../base/browser/ui/actionbar/actionbar.js';
-import { Dimension } from '../../../../../base/browser/dom.js';
 import { GlobalCompositeBar } from '../../../../browser/parts/globalCompositeBar.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
@@ -42,6 +44,10 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { getMenuBarVisibility, hasNativeMenu, hasNativeTitlebar } from '../../../../../platform/window/common/window.js';
 import { isMacintosh, isWeb } from '../../../../../base/common/platform.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import '../../../../browser/parts/activitybar/media/activityaction.css';
+import '../../../../contrib/modernUI/browser/media/activityBar.css';
 
 function stubMenubarServices(instantiationService: TestInstantiationService): void {
 	// The custom menu bar expects the main menu to have at least one (possibly empty) group.
@@ -881,6 +887,48 @@ suite('ActivitybarPart', () => {
 		}, 300, 35);
 
 		assert.deepStrictEqual(laidOut, new Dimension(265, 35));
+	});
+
+	test('modern activity bar item background customization takes precedence over theme active background', () => {
+		const theme = ColorThemeData.createUnloadedTheme('vs-dark', {
+			[ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#313233',
+		});
+		theme.setCustomColors({ [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#ff0000' });
+		const themingParticipants = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution).getThemingParticipants();
+		const style = mainWindow.document.createElement('style');
+		style.textContent = generateColorThemeCSS(theme, `#${fixtureId}`, themingParticipants, TestEnvironmentService).code;
+		mainWindow.document.head.appendChild(style);
+		disposables.add({ dispose: () => style.remove() });
+
+		fixture.className = 'monaco-workbench modern-ui';
+		const activityBar = append(fixture, $('.activitybar'));
+		const content = append(activityBar, $('.content'));
+		const compositeBar = append(content, $('.composite-bar'));
+		const actionBar = append(compositeBar, $('.monaco-action-bar'));
+		const actionItem = append(actionBar, $('.action-item.checked'));
+		const indicator = append(actionItem, $('.active-item-indicator'));
+
+		const activeBackground = () => getWindow(indicator).getComputedStyle(indicator).backgroundColor;
+		const modernCustomization = activeBackground();
+		fixture.classList.remove('modern-ui');
+		const legacyThemeBackground = activeBackground();
+		theme.setCustomColors({
+			[ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#00ff00',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#ff0000',
+		});
+		style.textContent = generateColorThemeCSS(theme, `#${fixtureId}`, themingParticipants, TestEnvironmentService).code;
+		fixture.classList.add('modern-ui');
+		const explicitLegacyCustomization = activeBackground();
+
+		assert.deepStrictEqual({
+			modernCustomization,
+			legacyThemeBackground,
+			explicitLegacyCustomization,
+		}, {
+			modernCustomization: 'rgb(255, 0, 0)',
+			legacyThemeBackground: 'rgb(49, 50, 51)',
+			explicitLegacyCustomization: 'rgb(0, 255, 0)',
+		});
 	});
 
 	// --- compact menu ownership ------------------------------------------------
