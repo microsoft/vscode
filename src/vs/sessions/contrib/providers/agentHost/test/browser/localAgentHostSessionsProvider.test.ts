@@ -2810,6 +2810,23 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}));
 
+	test('resending equal session metadata does not recompute metadata-derived state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('equal-meta', { summary: 'Equal Meta Session' }));
+
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions()[0]!;
+		const createMeta = () => withSessionSourceControlState(undefined, { merge: { commit: 'abc123' }, latestOutcome: SessionSourceControlOutcome.Merge });
+
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+		const icons: unknown[] = [];
+		disposables.add(autorun(reader => { icons.push(session.completedStateIcon?.read(reader)); }));
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+
+		assert.deepStrictEqual({ runs: icons.length, iconId: session.completedStateIcon?.get()?.id }, { runs: 1, iconId: Codicon.gitMerge.id });
+	}));
+
 	test('session metadata marks a folder workspace as a repository', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		agentHost.addSession(createSession('git-folder-meta', {
 			summary: 'Git Folder Session',
