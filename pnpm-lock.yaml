@@ -870,9 +870,6 @@ importers:
       best-effort-json-parser:
         specifier: ^1.2.1
         version: 1.2.1
-      diff:
-        specifier: ^8.0.4
-        version: 8.0.4
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -1578,9 +1575,6 @@ importers:
       playwright:
         specifier: ^1.61.1
         version: 1.61.1
-      vscode-languageserver-types:
-        specifier: ^3.17.2
-        version: 3.17.5
       vscode-markdown-languageservice:
         specifier: 0.5.0
         version: 0.5.0
