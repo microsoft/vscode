@@ -531,6 +531,28 @@ suite('ChatSessionWorkingSet', () => {
 		});
 	}
 
+	test('opens modified files in a diff editor when chat.editing.reviewInDiffEditor is enabled while deleted files open their original resource', async () => {
+		const { rows, opened, configurationService } = createWorkingSet([{
+			...emptySessionEntryDiff(URI.parse('snapshot:/before/changed.ts'), URI.file('/changed.ts')),
+			modifiedSnapshotURI: URI.parse('snapshot:/after/changed.ts'),
+		}, {
+			...emptySessionEntryDiff(URI.parse('snapshot:/before/deleted.ts'), URI.file('/deleted.ts')),
+			isDeleted: true,
+		}], false);
+		await configurationService.setUserConfiguration(ChatConfiguration.ReviewInDiffEditor, true);
+		for (const row of rows()) {
+			row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		}
+		await timeout(0);
+
+		assert.deepStrictEqual(opened.map(input => isResourceDiffEditorInput(input)
+			? { original: input.original.resource?.toString(), modified: input.modified.resource?.toString() }
+			: isResourceEditorInput(input) ? { resource: input.resource.toString() } : undefined), [
+			{ original: 'snapshot:/before/changed.ts', modified: 'snapshot:/after/changed.ts' },
+			{ resource: 'snapshot:/before/deleted.ts' },
+		]);
+	});
+
 	test('reveals the first edit after opening a working set file', async () => {
 		const file = URI.file('/changed.ts');
 		const pane = upcastPartial<ITextDiffEditorPane>({});

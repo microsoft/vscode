@@ -165,8 +165,10 @@ export const SessionActivityBarGroup = {
 	WindowLayout: '0_windowLayout',
 	/** The side panel toggle, followed by the entries that open its tabs. */
 	SidePanel: '1_sidePanel',
-	/** The terminal and the forwarded ports of the session, followed by the panel toggle. */
+	/** Terminal, Ports and Desktop, followed by the panel toggle. */
 	Panel: '2_panel',
 	/** Links to the active chat's pull requests and issues. */
 	GitHub: '3_github',
+	/** Opens the window's notification center. */
+	Notifications: '4_notifications',
 } as const;

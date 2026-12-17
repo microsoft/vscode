@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual } from 'assert';
-import 'mocha';
 import cargoSpec from '../../../completions/upstream/cargo';
 
 function getNames(items: readonly { name: string | string[] }[]): string[] {

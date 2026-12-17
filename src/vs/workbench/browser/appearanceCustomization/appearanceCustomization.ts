@@ -14,6 +14,7 @@ import { localize } from '../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType, IAccessibleViewService } from '../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
@@ -21,21 +22,16 @@ import { IKeybindingService } from '../../../platform/keybinding/common/keybindi
 import { ResultKind } from '../../../platform/keybinding/common/keybindingResolver.js';
 import { defaultMenuStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
-import { AppearanceCustomizationLayout, AppearanceCustomizationModel, AppearanceCustomizationProperty, AppearanceCustomizationSettings, IAppearanceCustomizationOptions, IAppearanceMenuOptions } from './appearanceCustomizationModel.js';
-import { AppearanceColorPanel, AppearanceCombinedPanel, AppearanceIconPanel, getAppearanceAccessibleContent, IAppearanceCustomizationDelegate, IAppearanceEmojiPicker, IAppearancePanelState } from './appearanceCustomizationWidget.js';
+import { AppearanceCustomizationModel, AppearanceCustomizationProperty, AppearanceCustomizationSettings, IAppearanceCustomizationOptions, IAppearanceMenuOptions } from './appearanceCustomizationModel.js';
+import { AppearanceCombinedPanel, getAppearanceAccessibleContent, handleAccessibilityKeys, IAppearanceCustomizationDelegate, IAppearanceEmojiPicker, IAppearancePanelState } from './appearanceCustomizationWidget.js';
 
 export { mixedAppearanceValue } from './appearanceCustomizationModel.js';
 export type { AppearanceCustomizationControl, AppearanceCustomizationProperty, AppearanceCustomizationValue, IAppearanceCustomizationOptions, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions } from './appearanceCustomizationModel.js';
 
-const verbositySettingKey = 'accessibility.verbosity.appearanceCustomization';
-const colorActionId = 'appearanceCustomization.color';
-const iconActionId = 'appearanceCustomization.icon';
+export const appearanceCustomizationVerbositySettingKey = 'accessibility.verbosity.appearanceCustomization';
 const appearanceActionId = 'appearanceCustomization.appearance';
-const accessibilityHelpCommandId = 'editor.action.accessibilityHelp';
+export const accessibilityHelpCommandId = 'editor.action.accessibilityHelp';
 const accessibleViewCommandId = 'editor.action.accessibleView';
-
-/** A panel of one property, or the combined panel of both. */
-type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
 
 /** Own one controller per consumer and dispose it with that consumer. */
 export class AppearanceCustomization extends Disposable {
@@ -49,62 +45,60 @@ export class AppearanceCustomization extends Disposable {
 	}
 
 	/**
-	 * Whether session groups, sections and terminals offer the appearance items; read when a menu opens. Without it, they
+	 * Whether session groups, sections and terminals offer the Appearance item; read when a menu opens. Without it, they
 	 * keep their own Change Icon and Change Color pickers.
 	 */
 	get enabled(): boolean {
 		return this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
 	}
 
-	/** Whether menus offer one Appearance item; read when a menu or panel opens. */
-	private get layout(): AppearanceCustomizationLayout {
-		return this.configurationService.getValue(AppearanceCustomizationSettings.LAYOUT) === 'separate' ? 'separate' : 'combined';
-	}
-
 	/**
-	 * The appearance items of a context menu: one Appearance item, or Change Color and Change Icon with the `separate`
-	 * layout. A custom menu shows each item's panel as a flyout that stays open while it is used; a native menu opens the
-	 * same panel on its own when the item is chosen. {@link getOptions} is read when the menu first opens a flyout.
-	 * Dispose the actions when the menu hides: one close summary is reported then, regardless of how many flyouts were opened.
+	 * The Appearance item of a context menu. A custom menu shows its panel as a flyout that stays open while it is used;
+	 * a native menu opens the same panel on its own when the item is chosen. {@link getOptions} is read when the menu
+	 * first opens the flyout. Dispose the actions when the menu hides: one close summary is reported then, regardless of
+	 * how many times the flyout was opened.
 	 */
 	createMenuActions(getOptions: () => IAppearanceMenuOptions): MenuContentAction[] {
-		const layout = this.layout;
 		let session: AppearanceCustomizationSession | undefined;
-		// Moving between the two flyouts closes one before the other opens; the menu keeps the session meanwhile
+		// Closing and reopening the flyout keeps the session while the menu is open
 		const menuHold = new MutableDisposable();
 		const getSession = () => {
 			if (!session || session.isClosed) {
-				session = this.createSession(getOptions(), layout);
+				session = this.createSession(getOptions());
 				menuHold.value = session.hold();
 			}
 			return session;
 		};
-		const kinds: readonly AppearancePanelKind[] = layout === 'combined' ? ['combined'] : ['color', 'icon'];
-		let alive = kinds.length;
-		const onDidDispose = () => {
-			if (--alive === 0) {
-				menuHold.dispose();
-			}
-		};
-		return kinds.map(kind => new AppearanceMenuAction(kind, getSession, () => {
+		return [new AppearanceMenuAction(getSession, () => {
 			menuHold.clear();
 			session = undefined;
-			this.showPanel(getOptions(), layout, kind);
-		}, onDidDispose));
+			this.show(getOptions());
+		}, () => menuHold.dispose())];
 	}
 
 	/**
 	 * Opens the Appearance panel at {@link IAppearanceCustomizationOptions.anchor}, with the presets of
-	 * {@link IAppearanceCustomizationOptions.initialControl} focused. With the `separate` layout, opens the Color panel,
-	 * or the Icon panel for `icon`.
+	 * {@link IAppearanceCustomizationOptions.initialControl} focused.
 	 */
 	show(options: IAppearanceCustomizationOptions): IDisposable {
-		const layout = this.layout;
-		return this.showPanel(options, layout, layout === 'combined' ? 'combined' : options.initialControl === 'icon' ? 'icon' : 'color');
+		const session = this.createSession(options);
+		session.showPanel();
+		return session;
 	}
 
-	private createSession(options: IAppearanceCustomizationOptions, layout: AppearanceCustomizationLayout): AppearanceCustomizationSession {
-		const session = this.instantiationService.createInstance(AppearanceCustomizationSession, options, layout, () => {
+	/**
+	 * Renders the Appearance panel inline in {@link container}, as part of a host's form such as the Group editor's. Its
+	 * choices call {@link IAppearanceCustomizationOptions.apply} immediately; the host decides when they take effect.
+	 * The host calls {@link IEmbeddedAppearance.layout} when its size changes; the panel calls {@link onDidChangeHeight}
+	 * when it expands or collapses a section.
+	 */
+	embed(container: HTMLElement, options: Omit<IAppearanceCustomizationOptions, 'anchor' | 'onClose'>, onDidChangeHeight: () => void, onClose?: IAppearanceCustomizationOptions['onClose'], accessibilityScopes: readonly HTMLElement[] = []): IEmbeddedAppearance {
+		const session = this.createSession({ ...options, anchor: container, onClose: onClose ?? (() => { }) });
+		return session.renderEmbedded(container, onDidChangeHeight, accessibilityScopes);
+	}
+
+	private createSession(options: IAppearanceCustomizationOptions): AppearanceCustomizationSession {
+		const session = this.instantiationService.createInstance(AppearanceCustomizationSession, options, () => {
 			if (this.active.value === session) {
 				this.active.clearAndLeak();
 			}
@@ -112,25 +106,32 @@ export class AppearanceCustomization extends Disposable {
 		this.active.value = session;
 		return session;
 	}
+}
 
-	private showPanel(options: IAppearanceCustomizationOptions, layout: AppearanceCustomizationLayout, kind: AppearancePanelKind): IDisposable {
-		const session = this.createSession(options, layout);
-		session.showPanel(kind);
-		return session;
-	}
+/** An inline Appearance panel; see {@link AppearanceCustomization.embed}. */
+export interface IEmbeddedAppearance extends IDisposable {
+	readonly domNode: HTMLElement;
+	readonly preferredWidth: number;
+	/** Updates the choices after the host changed its values, for example after an external edit. */
+	update(appearance: IAppearanceCustomizationOptions['appearance'] & { readonly name?: string }): void;
+	setEnabled(enabled: boolean): void;
+	handleAccessibilityKey(event: KeyboardEvent): void;
+	/** Focuses the presets of {@link property}. */
+	focus(property: AppearanceCustomizationProperty): void;
+	layout(): void;
 }
 
 class AppearanceMenuAction extends MenuContentAction {
 	private disposed = false;
 
-	constructor(kind: AppearancePanelKind, getSession: () => AppearanceCustomizationSession, run: () => void, private readonly onDidDispose: () => void) {
+	constructor(getSession: () => AppearanceCustomizationSession, run: () => void, private readonly onDidDispose: () => void) {
 		super(
-			kind === 'combined' ? appearanceActionId : kind === 'color' ? colorActionId : iconActionId,
-			kind === 'combined' ? localize('appearance', "Appearance") : kind === 'color' ? localize('changeColor', "Change Color") : localize('changeIcon', "Change Icon"),
-			(container, delegate) => getSession().renderPanel(kind, container, delegate),
+			appearanceActionId,
+			localize('appearance', "Appearance"),
+			(container, delegate) => getSession().renderPanel(container, delegate),
 			async () => run(),
 			// A native menu cannot show the panel beside it; its item opens the panel, so it asks for more input
-			kind === 'combined' ? localize('appearanceEllipsis', "Appearance...") : kind === 'color' ? localize('changeColorEllipsis', "Change Color...") : localize('changeIconEllipsis', "Change Icon..."),
+			localize('appearanceEllipsis', "Appearance..."),
 		);
 	}
 
@@ -159,10 +160,9 @@ class AppearanceCustomizationSession extends Disposable {
 	private readonly model: AppearanceCustomizationModel;
 	private readonly delegate: IAppearanceCustomizationDelegate;
 	private readonly accessibleProvider = this._register(new MutableDisposable<AccessibleContentProvider>());
-	/** Elements whose focus belongs to the session, each with its panel. */
-	private readonly roots = new Map<HTMLElement, AppearancePanelKind>();
-	private readonly panels = new Map<HTMLElement, AppearanceColorPanel | AppearanceIconPanel | AppearanceCombinedPanel>();
-	private pendingRestore: { readonly kind: AppearancePanelKind; readonly state: IAppearancePanelState } | undefined;
+	/** The panels, by the element whose focus belongs to the session. */
+	private readonly panels = new Map<AppearanceCombinedPanel, readonly HTMLElement[]>();
+	private pendingRestore: IAppearancePanelState | undefined;
 	private hosts = 0;
 	private suspended = false;
 	private standaloneOpen = false;
@@ -170,18 +170,16 @@ class AppearanceCustomizationSession extends Disposable {
 
 	constructor(
 		private readonly options: IAppearanceCustomizationOptions,
-		layout: AppearanceCustomizationLayout,
-		onDidDispose: () => void,
+		private readonly onWillDispose: () => void,
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IThemeService private readonly themeService: IThemeService,
 		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 		super();
-		this._register(toDisposable(onDidDispose));
 		this.model = new AppearanceCustomizationModel(options);
-		this.model.layout = layout;
 		this.delegate = {
 			showAccessibleView: type => {
 				const provider = this.createAccessibleProvider(type);
@@ -196,7 +194,7 @@ class AppearanceCustomizationSession extends Disposable {
 				const commandId = resolved.kind === ResultKind.KbFound ? resolved.commandId : undefined;
 				return commandId === accessibilityHelpCommandId ? AccessibleViewType.Help : commandId === accessibleViewCommandId ? AccessibleViewType.View : undefined;
 			},
-			accessibilityHint: this.accessibleViewService.getOpenAriaHint(verbositySettingKey) ?? undefined,
+			accessibilityHint: this.accessibleViewService.getOpenAriaHint(appearanceCustomizationVerbositySettingKey) ?? undefined,
 			emojiPicker: getEmojiPicker(),
 		};
 		for (const type of [AccessibleViewType.Help, AccessibleViewType.View]) {
@@ -214,40 +212,54 @@ class AppearanceCustomizationSession extends Disposable {
 	}
 
 	private get services() {
-		return { hoverService: this.hoverService, themeService: this.themeService };
+		return { hoverService: this.hoverService, themeService: this.themeService, contextKeyService: this.contextKeyService };
 	}
 
-	renderPanel(kind: AppearancePanelKind, container: HTMLElement, menu: IMenuContentDelegate): IMenuContent {
-		const panel = kind === 'combined'
-			? new AppearanceCombinedPanel(container, this.model, this.delegate, menu, this.services)
-			: kind === 'color'
-				? new AppearanceColorPanel(container, this.model, this.delegate, menu, this.services)
-				: new AppearanceIconPanel(container, this.model, this.delegate, menu, this.services);
+	renderPanel(container: HTMLElement, menu: IMenuContentDelegate): IMenuContent {
+		const panel = new AppearanceCombinedPanel(container, this.model, this.delegate, menu, this.services);
 		const pending = this.pendingRestore;
 		this.pendingRestore = undefined;
-		if (pending?.kind === kind) {
-			panel.restoreState(pending.state);
+		if (pending) {
+			panel.restoreState(pending);
 		}
-		this.panels.set(panel.domNode, panel);
-		const release = this.acquire(new Map([[panel.domNode, kind]]));
+		const release = this.acquire(panel);
 		return {
 			focus: selectFirst => panel.focus(selectFirst),
 			layout: () => panel.layout(),
 			retainOnWindowBlur: () => panel.retainOnWindowBlur(),
 			dispose: () => {
-				this.panels.delete(panel.domNode);
 				panel.dispose();
 				release.dispose();
 			},
 		};
 	}
 
-	/**
-	 * Shows the {@link kind} panel on its own, hosted like the flyout of its menu item, as it was in
-	 * {@link restore} when given.
-	 */
-	showPanel(kind: AppearancePanelKind, restore?: IAppearancePanelState): void {
-		this.pendingRestore = restore && { kind, state: restore };
+	renderEmbedded(container: HTMLElement, onDidChangeHeight: () => void, accessibilityScopes: readonly HTMLElement[] = []): IEmbeddedAppearance {
+		const layout = () => {
+			panel.layout();
+			onDidChangeHeight();
+		};
+		// The host's form owns dismissal; Escape and Left do not close an embedded panel
+		const panel = new AppearanceCombinedPanel(container, this.model, this.delegate, { close: () => { }, closeAll: () => { }, layout }, this.services, true);
+		const release = this.acquire(panel, accessibilityScopes);
+		return {
+			domNode: panel.domNode,
+			preferredWidth: panel.preferredWidth,
+			update: appearance => this.model.sync(appearance),
+			setEnabled: enabled => panel.setEnabled(enabled),
+			handleAccessibilityKey: event => handleAccessibilityKeys(event, this.delegate),
+			focus: property => panel.focusRow(property),
+			layout: () => panel.layout(),
+			dispose: () => {
+				panel.dispose();
+				release.dispose();
+			},
+		};
+	}
+
+	/** Shows the panel on its own, hosted like the flyout of its menu item, as it was in {@link restore} when given. */
+	showPanel(restore?: IAppearancePanelState): void {
+		this.pendingRestore = restore;
 		this.standaloneOpen = true;
 		let content: IMenuContent | undefined;
 		let host: HTMLElement | undefined;
@@ -258,17 +270,17 @@ class AppearanceCustomizationSession extends Disposable {
 		};
 		this.contextViewService.showContextView({
 			getAnchor: () => this.options.anchor,
-			// The combined panel grows when it expands a section and is positioned again; the others keep their size
-			canRelayout: kind === 'combined',
+			// The panel grows when it expands a section and is positioned again
+			canRelayout: true,
 			layout: () => content?.layout?.(),
 			render: container => {
 				host = container;
 				const store = new DisposableStore();
-				// The panel's surface, footer rows and focus styles come from the menu container and stylesheet
+				// The panel's surface and focus styles come from the menu container and stylesheet
 				Menu.ensureGlobalStyleSheet(defaultMenuStyles);
 				container.classList.add('monaco-menu-container');
 				const element = dom.append(container, dom.$('.monaco-menu-content'));
-				content = store.add(this.renderPanel(kind, element, { close, closeAll: close, layout: () => this.contextViewService.layout() }));
+				content = store.add(this.renderPanel(element, { close, closeAll: close, layout: () => this.contextViewService.layout() }));
 				// Like the flyout, keep keys and pointer events within the panel
 				for (const type of [dom.EventType.KEY_DOWN, dom.EventType.KEY_UP, dom.EventType.KEY_PRESS, dom.EventType.MOUSE_DOWN, dom.EventType.CLICK, dom.EventType.WHEEL]) {
 					store.add(dom.addDisposableListener(element, type, e => e.stopPropagation()));
@@ -312,19 +324,19 @@ class AppearanceCustomizationSession extends Disposable {
 		});
 	}
 
-	/** Keeps the session open while its menu is open, between its flyouts. */
+	/** Keeps the session open while its menu is open, between showings of its flyout. */
 	hold(): IDisposable {
-		return this.acquire(new Map());
+		return this.acquire(undefined);
 	}
 
-	private acquire(roots: ReadonlyMap<HTMLElement, AppearancePanelKind>): IDisposable {
+	private acquire(panel: AppearanceCombinedPanel | undefined, accessibilityScopes: readonly HTMLElement[] = []): IDisposable {
 		this.hosts++;
-		for (const [root, kind] of roots) {
-			this.roots.set(root, kind);
+		if (panel) {
+			this.panels.set(panel, [panel.domNode, ...accessibilityScopes]);
 		}
 		return toDisposable(() => {
-			for (const root of roots.keys()) {
-				this.roots.delete(root);
+			if (panel) {
+				this.panels.delete(panel);
 			}
 			this.hosts--;
 			if (this.hosts === 0 && !this.suspended) {
@@ -335,14 +347,13 @@ class AppearanceCustomizationSession extends Disposable {
 
 	private createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider | undefined {
 		const active = dom.getActiveElement();
-		const root = dom.isHTMLElement(active) ? [...this.roots.keys()].find(root => dom.isAncestor(active, root)) : undefined;
-		const kind = root && this.roots.get(root);
-		if (!root || !kind || this.closed) {
+		const panel = dom.isHTMLElement(active) ? [...this.panels].find(([, scopes]) => scopes.some(scope => dom.isAncestor(active, scope)))?.[0] : undefined;
+		if (!panel || this.closed) {
 			return undefined;
 		}
 		// The menu closes while the view shows; remember the panel so the user returns to the same control and input
-		const panelState = this.panels.get(root)?.saveState();
-		const content = getAppearanceAccessibleContent(this.model, type);
+		const panelState = panel.saveState();
+		const content = getAppearanceAccessibleContent(this.model, type, panel.embedded);
 		let returning = false;
 		this.suspended = true;
 		const provider = new AccessibleContentProvider(
@@ -355,12 +366,14 @@ class AppearanceCustomizationSession extends Disposable {
 					if (!this.closed) {
 						this.suspended = false;
 						if (this.hosts === 0) {
-							this.showPanel(kind, panelState);
+							this.showPanel(panelState);
+						} else if (panel.embedded && dom.isHTMLElement(active) && active.isConnected) {
+							active.focus();
 						}
 					}
 				});
 			},
-			verbositySettingKey,
+			appearanceCustomizationVerbositySettingKey,
 		);
 		provider.onDispose = () => {
 			if (!returning && !this.closed) {
@@ -378,6 +391,7 @@ class AppearanceCustomizationSession extends Disposable {
 		try {
 			if (!this.closed) {
 				this.closed = true;
+				this.onWillDispose();
 				if (this.standaloneOpen) {
 					this.contextViewService.hideContextView();
 				}

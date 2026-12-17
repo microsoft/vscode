@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -423,7 +422,7 @@ function connectRenderer(
 		codeBlockEditorHostTransportMessage: () => { },
 		gutterMarkers: () => { },
 		comments: () => { },
-		revealComment: () => { },
+		revealCommentThread: () => { },
 		revealLinkTarget: () => { },
 		captureNavigationState: () => ({ version: client.version, revision: 0, scrollTop: 0 }),
 		revealRange: request => { reveals.push(request); },

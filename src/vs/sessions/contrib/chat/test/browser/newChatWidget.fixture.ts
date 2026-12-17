@@ -15,6 +15,7 @@ import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { IChatContextPickService, IChatContextValueItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { extUri } from '../../../../../base/common/resources.js';
@@ -690,6 +691,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly onDidChangeSessionTypes = Event.None;
 				override readonly onDidSendRequest = Event.None;
 				override readonly onDidEndNewSessionRequest = Event.None;
+				override readonly onDidAcceptNewSessionRequest = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 				override async configureNewSessionDraft() { }
 				override isQuickChatTargetAvailable(): boolean { return false; }
@@ -723,9 +725,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 					return (providerId === provider.id ? provider : undefined) as T | undefined;
 				}
 			}());
-			reg.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-				override readonly workspaces = constObservable([]);
-			}());
+			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService());
 			reg.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);
@@ -1229,10 +1229,15 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		assert(!lastControl || Math.abs(toggleBounds.top + toggleBounds.height / 2 - lastControl.top - lastControl.height / 2) < 1,
 			'The chevron and the picker text must share the same center line.');
 		if (!phoneLayout) {
-			const horizontalPadding = parseFloat(trayStyle.getPropertyValue('--vscode-spacing-size80'));
-			assert(Math.abs(controls[0].getBoundingClientRect().left - trayBounds.left - parseFloat(trayStyle.borderLeftWidth) - horizontalPadding) < 1
-				&& Math.abs(trayBounds.right - toggleBounds.right - parseFloat(trayStyle.borderRightWidth) - horizontalPadding) < 1,
-				'The tray must leave equal design-token padding outside the first and last controls.');
+			const padding = parseFloat(trayStyle.getPropertyValue('--vscode-spacing-size80'));
+			const firstControl = controls[0].getBoundingClientRect();
+			assert([
+				firstControl.top - trayBounds.top - parseFloat(trayStyle.borderTopWidth),
+				trayBounds.bottom - firstControl.bottom,
+				firstControl.left - trayBounds.left - parseFloat(trayStyle.borderLeftWidth),
+				trayBounds.right - toggleBounds.right - parseFloat(trayStyle.borderRightWidth),
+			].every(inset => Math.abs(inset - padding) < 1),
+				'The tray must leave equal visible padding around the controls.');
 		}
 		for (const decoration of optionsTray.querySelectorAll<HTMLElement>('.sessions-chat-dropdown-chevron, .repository-config-separator')) {
 			assert(targetWindow.getComputedStyle(decoration).display === 'none', 'Tray pickers must not show separators or dropdown chevrons.');

@@ -8,6 +8,7 @@ import type { ITextDecorationLines } from './editorViewTextStyles.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
@@ -54,6 +55,15 @@ export interface IInlineTextStyle {
 	 * multi-line suggestion moves. Its other paint doesn't matter.
 	 */
 	readonly collapsed?: true;
+	/** CSS px of space outside {@link box}, before and after it: an inline-block's margins. */
+	readonly margins?: readonly [number, number];
+	/**
+	 * The class's paint as a fixed-size CSS `inline-block`, as VS Code draws
+	 * color swatches, for text that draws nothing, such as their non-breaking
+	 * space: the text collapses, and the box takes the class's width, height
+	 * and margins. Present when the renderer draws {@link EditorViewDecorationResolver.inlineBlocks}.
+	 */
+	readonly block?: IInlineTextStyle;
 }
 
 /** A background, padding and border around inline text, like a padded CSS inline element. */
@@ -71,6 +81,10 @@ export interface IInlineBoxStyle {
 	readonly borderWidths?: [number, number, number, number];
 	/** Packed `0xRRGGBBAA` of a solid border; absent leaves only the border's space. */
 	readonly borderColor?: number;
+	/** CSS px of an inline-block's border box, around a line {@link lineHeight} tall. */
+	readonly height?: number;
+	/** CSS px of the line an inline-block's text sits on (its `line-height`). */
+	readonly lineHeight?: number;
 }
 
 /** Sentinel parent color: a decoration that sets `color` computes to something else. */
@@ -159,12 +173,14 @@ export class EditorViewDecorationResolver {
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
+	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
+	private _inlineBlocks = false;
 
 	private readonly _labelCache = new Map<string, IContentLabel | null>();
 	private readonly _labelContainer: HTMLElement;
@@ -197,10 +213,12 @@ export class EditorViewDecorationResolver {
 		this._container.append(line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
-		// so view-line-scoped decoration selectors match. Hidden with opacity, not
-		// visibility, because probes read their own `visibility`.
+		// so view-line-scoped decoration selectors match, and the view lines'
+		// cursor class, so the cursor a span inherits is theirs wherever the
+		// editor sits. Hidden with opacity, not visibility, because probes read
+		// their own `visibility`.
 		this._inlineContainer = document.createElement('div');
-		this._inlineContainer.className = 'view-lines';
+		this._inlineContainer.className = `view-lines ${MOUSE_CURSOR_TEXT_CSS_CLASS_NAME}`;
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';
@@ -241,6 +259,7 @@ export class EditorViewDecorationResolver {
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
 		this._inlineWidthCache.clear();
+		this._mouseCursorCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
@@ -413,6 +432,22 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
+	 * Whether the renderer draws inline boxes with a height (`InlineBoxInput.height`),
+	 * so fixed-size inline-block classes such as color swatches resolve a
+	 * {@link IInlineTextStyle.block}. Only with {@link inlineBoxes}.
+	 */
+	public get inlineBlocks(): boolean {
+		return this._inlineBlocks;
+	}
+
+	public set inlineBlocks(supported: boolean) {
+		if (this._inlineBlocks !== supported) {
+			this._inlineBlocks = supported;
+			this._inlineCache.clear();
+		}
+	}
+
+	/**
 	 * The horizontal space of an empty element carrying `className`, as the
 	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
 	 * `undefined` when the renderer can't draw inline boxes or the class's
@@ -527,7 +562,9 @@ export class EditorViewDecorationResolver {
 			const fontFamily = ownFont && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
 			const size = Number.parseFloat(style.fontSize);
 			const fontSize = ownFont && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined) {
+			// Last: it reads the probe's style without a box.
+			const block = this._inlineBoxes && this._inlineBlocks && style.display === 'inline-block' ? this._readInlineBlock(window, box) : undefined;
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined && !block) {
 				return undefined;
 			}
 			return {
@@ -540,7 +577,94 @@ export class EditorViewDecorationResolver {
 				...(box ? { box } : {}),
 				...(fontFamily !== undefined ? { fontFamily } : {}),
 				...(fontSize !== undefined ? { fontSize } : {}),
+				...(block ? { block } : {}),
 			};
+		} finally {
+			this._inlineContainer.remove();
+		}
+	}
+
+	/**
+	 * The {@link IInlineTextStyle.block} of the inline probe's class, whose
+	 * box `paint` resolved, or `undefined` unless it is an `inline-block` with
+	 * a width, height and line height in px on the baseline. Its content width
+	 * becomes right padding, as its text takes no space.
+	 */
+	private _readInlineBlock(window: Window, paint: IInlineBoxStyle | undefined): IInlineTextStyle | undefined {
+		// Without a box, sizes read as computed values, which need no layout.
+		this._inlineProbe.style.display = 'none';
+		try {
+			const style = window.getComputedStyle(this._inlineProbe);
+			const length = (property: string) => {
+				const value = style.getPropertyValue(property);
+				return value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
+			};
+			const sides = ['top', 'right', 'bottom', 'left'];
+			const [paddingTop, paddingRight, paddingBottom, paddingLeft] = sides.map(side => length(`padding-${side}`));
+			// The computed width of a side with no border style is 0.
+			const borderWidths = sides.map(side => length(`border-${side}-width`)) as [number, number, number, number];
+			// An inline-block's `auto` margins are 0.
+			const [marginLeft, marginRight] = ['margin-left', 'margin-right'].map(property => style.getPropertyValue(property) === 'auto' ? 0 : length(property));
+			const width = length('width');
+			const height = length('height');
+			const lineHeight = length('line-height');
+			if (style.verticalAlign !== 'baseline'
+				|| ![paddingTop, paddingRight, paddingBottom, paddingLeft, ...borderWidths, marginLeft, marginRight, width, height, lineHeight].every(Number.isFinite)) {
+				return undefined;
+			}
+			const borderBox = style.boxSizing === 'border-box';
+			const contentWidth = borderBox ? width - paddingLeft - paddingRight - borderWidths[1] - borderWidths[3] : width;
+			const verticalInsets = paddingTop + paddingBottom + borderWidths[0] + borderWidths[2];
+			return {
+				id: this._nextInlineStyleId++,
+				collapsed: true,
+				box: {
+					...(paint?.background !== undefined ? { background: paint.background } : {}),
+					paddingLeft,
+					paddingRight: paddingRight + Math.max(0, contentWidth),
+					paddingTop,
+					paddingBottom,
+					radii: paint?.radii ?? [0, 0, 0, 0],
+					...(borderWidths.some(borderWidth => borderWidth > 0) ? { borderWidths } : {}),
+					...(paint?.borderColor !== undefined ? { borderColor: paint.borderColor } : {}),
+					height: borderBox ? Math.max(height, verticalInsets) : height + verticalInsets,
+					lineHeight,
+				},
+				...(marginLeft > 0 || marginRight > 0 ? { margins: [Math.max(0, marginLeft), Math.max(0, marginRight)] as const } : {}),
+			};
+		} finally {
+			this._inlineProbe.style.display = '';
+		}
+	}
+
+	/**
+	 * The mouse cursor a token span carrying `className` (one or more inline
+	 * decoration classes) shows, such as `pointer` over a link the trigger
+	 * modifier activates (`goto-definition-link`, `detected-link-active`), or
+	 * `undefined` when it shows the view lines' own. The DOM view lines hold no
+	 * text in this mode, so no span under the mouse shows it.
+	 */
+	public resolveMouseCursor(className: string): string | undefined {
+		const cached = this._mouseCursorCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readMouseCursor(className);
+		this._mouseCursorCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readMouseCursor(className: string): string | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineBaseline.className = 'mtk1';
+		this._inlineTokenProbe.className = `mtk1 ${className}`;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
 		} finally {
 			this._inlineContainer.remove();
 		}
