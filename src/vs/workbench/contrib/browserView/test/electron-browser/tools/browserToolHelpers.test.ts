@@ -30,7 +30,7 @@ suite('Browser tool confirmation links', () => {
 			services.stub(IAgentNetworkFilterService, { isUriAllowed: () => true });
 			services.stub(IBrowserViewWorkbenchService, { getKnownBrowserViews: () => new Map(), resolveNetwork: () => undefined });
 			const tool = services.createInstance(Tool);
-			for (const url of ['https://example.com/', 'http://example.com/a(b)?q=one&next=](two)!']) {
+			for (const url of ['https://example.com/', 'http://example.com/a(b)?q=one&next=](two)!', 'https://example.com/?q=\\*#\\!', 'https://example.com/$(zap)']) {
 				const prepared = await tool.prepareToolInvocation({
 					parameters: { pageId: 'page', type: 'url', url }, toolCallId: 'test', chatSessionResource: undefined,
 				}, CancellationToken.None);

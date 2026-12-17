@@ -234,9 +234,12 @@ export function errorResult(message: string): IToolResult {
 
 export function formatBrowserConfirmationUrl(url: URL): string {
 	const label = escapeMarkdownLinkText(url.href);
-	return url.protocol === 'https:' || url.protocol === 'http:'
-		? new MarkdownString().appendLink(url.href, label).value
-		: label;
+	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+		return label;
+	}
+	// The Markdown renderer removes escapes from the destination again after marked parses it.
+	const destination = url.href.replaceAll('\\', '\\\\');
+	return new MarkdownString().appendLink(destination, label).value;
 }
 
 export function getBrowserNetworkPolicyError(url: string, agentNetworkFilterService: IAgentNetworkFilterService): string | undefined {
