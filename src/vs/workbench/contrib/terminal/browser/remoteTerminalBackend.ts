@@ -14,6 +14,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IRemoteAuthorityResolverService } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
+import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISerializedTerminalCommand } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { IPtyHostLatencyMeasurement, IShellLaunchConfig, IShellLaunchConfigDto, ITerminalBackend, ITerminalBackendRegistry, ITerminalChildProcess, ITerminalEnvironment, ITerminalLogService, ITerminalProcessOptions, ITerminalProfile, ITerminalsLayoutInfo, ITerminalsLayoutInfoById, ProcessPropertyType, TerminalExtensions, TerminalIcon, TerminalSettingId, TitleEventSource, type IProcessPropertyMap } from '../../../../platform/terminal/common/terminal.js';
@@ -28,6 +29,7 @@ import { ICompleteTerminalConfiguration, ITerminalConfiguration, TERMINAL_CONFIG
 import { TerminalStorageKeys } from '../common/terminalStorageKeys.js';
 import { IConfigurationResolverService } from '../../../services/configurationResolver/common/configurationResolver.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
+import { getWorkspaceForTerminal } from '../common/terminalEnvironment.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { IStatusbarService } from '../../../services/statusbar/browser/statusbar.js';
 
@@ -78,28 +80,28 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 	) {
 		super(_remoteTerminalChannel, logService, _historyService, configurationResolverService, statusBarService, workspaceContextService);
 
-		this._remoteTerminalChannel.onProcessData(e => this._ptys.get(e.id)?.handleData(e.event));
-		this._remoteTerminalChannel.onProcessReplay(e => {
+		this._register(this._remoteTerminalChannel.onProcessData(e => this._ptys.get(e.id)?.handleData(e.event)));
+		this._register(this._remoteTerminalChannel.onProcessReplay(e => {
 			this._ptys.get(e.id)?.handleReplay(e.event);
 			if (e.event.commands.commands.length > 0) {
 				this._onRestoreCommands.fire({ id: e.id, commands: e.event.commands.commands });
 			}
-		});
-		this._remoteTerminalChannel.onProcessOrphanQuestion(e => this._ptys.get(e.id)?.handleOrphanQuestion());
-		this._remoteTerminalChannel.onDidRequestDetach(e => this._onDidRequestDetach.fire(e));
-		this._remoteTerminalChannel.onProcessReady(e => this._ptys.get(e.id)?.handleReady(e.event));
-		this._remoteTerminalChannel.onDidChangeProperty(e => this._ptys.get(e.id)?.handleDidChangeProperty(e.property));
-		this._remoteTerminalChannel.onProcessExit(e => {
+		}));
+		this._register(this._remoteTerminalChannel.onProcessOrphanQuestion(e => this._ptys.get(e.id)?.handleOrphanQuestion()));
+		this._register(this._remoteTerminalChannel.onDidRequestDetach(e => this._onDidRequestDetach.fire(e)));
+		this._register(this._remoteTerminalChannel.onProcessReady(e => this._ptys.get(e.id)?.handleReady(e.event)));
+		this._register(this._remoteTerminalChannel.onDidChangeProperty(e => this._ptys.get(e.id)?.handleDidChangeProperty(e.property)));
+		this._register(this._remoteTerminalChannel.onProcessExit(e => {
 			const pty = this._ptys.get(e.id);
 			if (pty) {
 				pty.handleExit(e.event);
 				pty.dispose();
 				this._ptys.delete(e.id);
 			}
-		});
+		}));
 
 		const allowedCommands = ['_remoteCLI.openExternal', '_remoteCLI.windowOpen', '_remoteCLI.getSystemStatus', '_remoteCLI.manageExtensions'];
-		this._remoteTerminalChannel.onExecuteCommand(async e => {
+		this._register(this._remoteTerminalChannel.onExecuteCommand(async e => {
 			// Ensure this request for for this window
 			const pty = this._ptys.get(e.persistentProcessId);
 			if (!pty) {
@@ -118,7 +120,7 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 			} catch (err) {
 				this._remoteTerminalChannel.sendCommandResult(reqId, true, err);
 			}
-		});
+		}));
 
 		this._onPtyHostConnected.fire();
 	}
@@ -190,10 +192,11 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 			reconnectionProperties: shellLaunchConfig.reconnectionProperties,
 			type: shellLaunchConfig.type,
 			isFeatureTerminal: shellLaunchConfig.isFeatureTerminal,
+			forceShellIntegration: shellLaunchConfig.forceShellIntegration,
 			tabActions: shellLaunchConfig.tabActions,
 			shellIntegrationEnvironmentReporting: shellLaunchConfig.shellIntegrationEnvironmentReporting,
 		};
-		const activeWorkspaceRootUri = this._historyService.getLastActiveWorkspaceRoot();
+		const activeWorkspaceRootUri = getWorkspaceForTerminal(shellLaunchConfig.cwd, this._workspaceContextService, this._historyService)?.uri;
 
 		const result = await this._remoteTerminalChannel.createProcess(
 			shellLaunchConfigDto,
@@ -203,7 +206,8 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 			shouldPersist,
 			cols,
 			rows,
-			unicodeVersion
+			unicodeVersion,
+			remoteEnv.os
 		);
 		const pty = this._instantiationService.createInstance(RemotePty, result.persistentTerminalId, shouldPersist, this._remoteTerminalChannel);
 		this._ptys.set(result.persistentTerminalId, pty);
@@ -303,11 +307,11 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 	}
 
 	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		const env = await this._remoteAgentService.getEnvironment();
-		if (env?.os !== OperatingSystem.Windows) {
+		const toWslGuest = direction === 'win-to-unix' && getRemoteName(this.remoteAuthority) === 'wsl';
+		if (!toWslGuest && (await this._remoteAgentService.getEnvironment())?.os !== OperatingSystem.Windows) {
 			return original;
 		}
-		return this._remoteTerminalChannel.getWslPath(original, direction) || original;
+		return this._remoteTerminalChannel.getWslPath(original, direction);
 	}
 
 	async setTerminalLayoutInfo(layout?: ITerminalsLayoutInfoById): Promise<void> {
@@ -364,11 +368,11 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 		return this._remoteTerminalChannel.getPerformanceMarks();
 	}
 
-	installAutoReply(match: string, reply: string): Promise<void> {
-		return this._remoteTerminalChannel.installAutoReply(match, reply);
+	installAutoReply(match: string, reply: string, ownerId: string): Promise<void> {
+		return this._remoteTerminalChannel.installAutoReply(match, reply, ownerId);
 	}
 
-	uninstallAllAutoReplies(): Promise<void> {
-		return this._remoteTerminalChannel.uninstallAllAutoReplies();
+	uninstallAllAutoReplies(ownerId: string): Promise<void> {
+		return this._remoteTerminalChannel.uninstallAllAutoReplies(ownerId);
 	}
 }

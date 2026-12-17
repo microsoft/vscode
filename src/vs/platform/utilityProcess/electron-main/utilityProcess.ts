@@ -13,8 +13,10 @@ import { FileAccess } from '../../../base/common/network.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import Severity from '../../../base/common/severity.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+import { toAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
+import { ICodeWindow } from '../../window/electron-main/window.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
-import { removeDangerousEnvVariables } from '../../../base/common/processes.js';
+import { removeDangerousEnvVariables, restoreSnapExportedVariables } from '../../../base/common/processes.js';
 import { deepClone } from '../../../base/common/objects.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { isUNCAccessRestrictionsDisabled, getUNCHostAllowlist } from '../../../base/node/unc.js';
@@ -99,6 +101,14 @@ export interface IWindowUtilityProcessConfiguration extends IUtilityProcessConfi
 	 * when the associated browser window closes or reloads.
 	 */
 	readonly windowLifecycleBound?: boolean;
+
+	/**
+	 * Optional period in milliseconds to allow for graceful shutdown
+	 * before forcefully killing the process when the window lifecycle ends.
+	 * If not set or 0, the process will be killed immediately.
+	 * This is useful for extension hosts that need time to deactivate extensions.
+	 */
+	readonly windowLifecycleGraceTime?: number;
 }
 
 function isWindowUtilityProcessConfiguration(config: IUtilityProcessConfiguration): config is IWindowUtilityProcessConfiguration {
@@ -140,6 +150,18 @@ export interface IUtilityProcessCrashEvent extends IUtilityProcessExitBaseEvent 
 export interface IUtilityProcessInfo {
 	readonly pid: number;
 	readonly name: string;
+}
+
+/**
+ * How crashes of a utility process are attributed to the window it belongs to.
+ */
+interface IWindowTelemetryAttribution {
+	readonly assignmentContext: string | undefined;
+	readonly isAgentsWindow: boolean;
+}
+
+function toWindowTelemetryAttribution(window: ICodeWindow): IWindowTelemetryAttribution {
+	return { assignmentContext: window.assignmentContext, isAgentsWindow: !!window.config?.isSessionsWindow };
 }
 
 export class UtilityProcess extends Disposable {
@@ -214,6 +236,13 @@ export class UtilityProcess extends Disposable {
 		return true;
 	}
 
+	/**
+	 * The experiment attribution of the window the utility process belongs to, if any.
+	 */
+	protected getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
+		return undefined;
+	}
+
 	start(configuration: IUtilityProcessConfiguration): boolean {
 		const started = this.doStart(configuration);
 
@@ -237,8 +266,12 @@ export class UtilityProcess extends Disposable {
 		const serviceName = `${this.configuration.type}-${this.id}`;
 		const modulePath = FileAccess.asFileUri('bootstrap-fork.js').fsPath;
 		const args = this.configuration.args ?? [];
-		const execArgv = this.configuration.execArgv ?? [];
+		const execArgv = [...(this.configuration.execArgv ?? [])];
 		const allowLoadingUnsignedLibraries = this.configuration.allowLoadingUnsignedLibraries;
+		const jsFlags = app.commandLine.getSwitchValue('js-flags');
+		if (jsFlags) {
+			execArgv.push(`--js-flags=${jsFlags}`);
+		}
 		const respondToAuthRequestsFromMainProcess = this.configuration.respondToAuthRequestsFromMainProcess;
 		const stdio = 'pipe';
 		const env = this.createEnv(configuration);
@@ -263,6 +296,7 @@ export class UtilityProcess extends Disposable {
 
 	private createEnv(configuration: IUtilityProcessConfiguration): NodeJS.ProcessEnv {
 		const env: NodeJS.ProcessEnv = configuration.env ? { ...configuration.env } : { ...deepClone(process.env) };
+		restoreSnapExportedVariables(env);
 
 		// Apply supported environment variables from config
 		env['VSCODE_ESM_ENTRYPOINT'] = configuration.entryPoint;
@@ -339,6 +373,7 @@ export class UtilityProcess extends Disposable {
 					type: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The type of utility process to understand the origin of the crash better.' };
 					reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The reason of the utility process crash to understand the nature of the crash better.' };
 					code: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The exit code of the utility process to understand the nature of the crash better' };
+					isAgentsWindow: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the utility process belongs to an Agents window, to attribute its crashes to it.' };
 					owner: 'bpasero';
 					comment: 'Provides insight into reasons the utility process crashed.';
 				};
@@ -346,11 +381,15 @@ export class UtilityProcess extends Disposable {
 					type: string;
 					reason: string;
 					code: number;
+					isAgentsWindow: boolean;
 				};
+				const attribution = this.getWindowTelemetryAttribution();
 				this.telemetryService.publicLog2<UtilityProcessCrashEvent, UtilityProcessCrashClassification>('utilityprocesscrash', {
 					type: configuration.type,
 					reason: details.reason,
-					code: details.exitCode
+					code: details.exitCode,
+					isAgentsWindow: !!attribution?.isAgentsWindow,
+					...toAssignmentContextTelemetry(attribution?.assignmentContext)
 				});
 
 				// Event
@@ -452,6 +491,9 @@ export class UtilityProcess extends Disposable {
 
 export class WindowUtilityProcess extends UtilityProcess {
 
+	private responseWindow: ICodeWindow | undefined;
+	private responseWindowAttribution: IWindowTelemetryAttribution | undefined;
+
 	constructor(
 		@ILogService logService: ILogService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
@@ -459,6 +501,10 @@ export class WindowUtilityProcess extends UtilityProcess {
 		@ILifecycleMainService lifecycleMainService: ILifecycleMainService
 	) {
 		super(logService, telemetryService, lifecycleMainService);
+	}
+
+	protected override getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
+		return this.responseWindowAttribution ?? (this.responseWindow ? toWindowTelemetryAttribution(this.responseWindow) : undefined);
 	}
 
 	override start(configuration: IWindowUtilityProcessConfiguration): boolean {
@@ -476,6 +522,7 @@ export class WindowUtilityProcess extends UtilityProcess {
 		}
 
 		// Register to window events
+		this.responseWindow = responseWindow;
 		this.registerWindowListeners(responseWindow.win, configuration);
 
 		// Establish & exchange message ports
@@ -487,12 +534,29 @@ export class WindowUtilityProcess extends UtilityProcess {
 
 	private registerWindowListeners(window: BrowserWindow, configuration: IWindowUtilityProcessConfiguration): void {
 
+		// Once the window closes or loads another workbench, keep attributing
+		// crashes to the workbench that started the process.
+		const keepAttribution = () => {
+			if (this.responseWindow) {
+				this.responseWindowAttribution = toWindowTelemetryAttribution(this.responseWindow);
+				this.responseWindow = undefined;
+			}
+		};
+		this._register(Event.filter(this.lifecycleMainService.onWillLoadWindow, e => e.window.win === window)(keepAttribution));
+		this._register(Event.fromNodeEventEmitter(window, 'closed')(keepAttribution));
+
 		// If the lifecycle of the utility process is bound to the window,
-		// we kill the process if the window closes or changes
+		// we terminate the process if the window closes or changes.
+		// If a grace period is configured, we wait for the process to exit
+		// before terminating (e.g. extensions need time to deactivate).
 
 		if (configuration.windowLifecycleBound) {
-			this._register(Event.filter(this.lifecycleMainService.onWillLoadWindow, e => e.window.win === window)(() => this.kill()));
-			this._register(Event.fromNodeEventEmitter(window, 'closed')(() => this.kill()));
+			const graceTime = configuration.windowLifecycleGraceTime;
+			const terminate = graceTime && graceTime > 0
+				? () => this.waitForExit(graceTime)
+				: () => this.kill();
+			this._register(Event.filter(this.lifecycleMainService.onWillLoadWindow, e => e.window.win === window)(terminate));
+			this._register(Event.fromNodeEventEmitter(window, 'closed')(terminate));
 		}
 	}
 }

@@ -31,12 +31,14 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { unsupportedSchemas } from '../../../../platform/markers/common/markerService.js';
 import Severity from '../../../../base/common/severity.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IListElementRenderDetails } from '../../../../base/browser/ui/list/list.js';
 
 const $ = DOM.$;
 
 interface IMarkerIconColumnTemplateData {
 	readonly icon: HTMLElement;
 	readonly actionBar: ActionBar;
+	readonly elementDisposables: DisposableStore;
 }
 
 interface IMarkerCodeColumnTemplateData {
@@ -44,7 +46,8 @@ interface IMarkerCodeColumnTemplateData {
 	readonly sourceLabel: HighlightedLabel;
 	readonly codeLabel: HighlightedLabel;
 	readonly codeLink: Link;
-	readonly templateDisposable: DisposableStore;
+	readonly templateDisposables: DisposableStore;
+	readonly elementDisposables: DisposableStore;
 }
 
 interface IMarkerFileColumnTemplateData {
@@ -79,10 +82,12 @@ class MarkerSeverityColumnRenderer implements ITableRenderer<MarkerTableItem, IM
 			actionViewItemProvider: (action: IAction, options) => action.id === QuickFixAction.ID ? this.instantiationService.createInstance(QuickFixActionViewItem, <QuickFixAction>action, options) : undefined
 		});
 
-		return { actionBar, icon };
+		return { actionBar, icon, elementDisposables: new DisposableStore() };
 	}
 
 	renderElement(element: MarkerTableItem, index: number, templateData: IMarkerIconColumnTemplateData): void {
+		templateData.elementDisposables.clear();
+
 		const toggleQuickFix = (enabled?: boolean) => {
 			if (!isUndefinedOrNull(enabled)) {
 				const container = DOM.findParentWithClass(templateData.icon, 'monaco-table-td')!;
@@ -100,17 +105,25 @@ class MarkerSeverityColumnRenderer implements ITableRenderer<MarkerTableItem, IM
 			templateData.actionBar.push([quickFixAction], { icon: true, label: false });
 			toggleQuickFix(viewModel.quickFixAction.enabled);
 
-			quickFixAction.onDidChange(({ enabled }) => toggleQuickFix(enabled));
-			quickFixAction.onShowQuickFixes(() => {
+			templateData.elementDisposables.add(quickFixAction.onDidChange(({ enabled }) => toggleQuickFix(enabled)));
+			templateData.elementDisposables.add(quickFixAction.onShowQuickFixes(() => {
 				const quickFixActionViewItem = <QuickFixActionViewItem>templateData.actionBar.viewItems[0];
 				if (quickFixActionViewItem) {
 					quickFixActionViewItem.showQuickFixes();
 				}
-			});
+			}));
 		}
 	}
 
-	disposeTemplate(templateData: IMarkerIconColumnTemplateData): void { }
+	disposeElement(element: MarkerTableItem, index: number, templateData: IMarkerIconColumnTemplateData, details?: IListElementRenderDetails): void {
+		templateData.elementDisposables.clear();
+		templateData.actionBar.clear();
+	}
+
+	disposeTemplate(templateData: IMarkerIconColumnTemplateData): void {
+		templateData.elementDisposables.dispose();
+		templateData.actionBar.dispose();
+	}
 }
 
 class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarkerCodeColumnTemplateData> {
@@ -124,18 +137,20 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 	) { }
 
 	renderTemplate(container: HTMLElement): IMarkerCodeColumnTemplateData {
-		const templateDisposable = new DisposableStore();
+		const templateDisposables = new DisposableStore();
+		const elementDisposables = new DisposableStore();
+		templateDisposables.add(elementDisposables);
 		const codeColumn = DOM.append(container, $('.code'));
 
-		const sourceLabel = templateDisposable.add(new HighlightedLabel(codeColumn));
+		const sourceLabel = templateDisposables.add(new HighlightedLabel(codeColumn));
 		sourceLabel.element.classList.add('source-label');
 
-		const codeLabel = templateDisposable.add(new HighlightedLabel(codeColumn));
+		const codeLabel = templateDisposables.add(new HighlightedLabel(codeColumn));
 		codeLabel.element.classList.add('code-label');
 
-		const codeLink = templateDisposable.add(new Link(codeColumn, { href: '', label: '' }, {}, this.hoverService, this.openerService));
+		const codeLink = templateDisposables.add(new Link(codeColumn, { href: '', label: '' }, {}, this.hoverService, this.openerService));
 
-		return { codeColumn, sourceLabel, codeLabel, codeLink, templateDisposable };
+		return { codeColumn, sourceLabel, codeLabel, codeLink, templateDisposables, elementDisposables };
 	}
 
 	renderElement(element: MarkerTableItem, index: number, templateData: IMarkerCodeColumnTemplateData): void {
@@ -153,7 +168,7 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 				templateData.codeColumn.title = `${element.marker.source} (${element.marker.code.value})`;
 				templateData.sourceLabel.set(element.marker.source, element.sourceMatches);
 
-				const codeLinkLabel = templateData.templateDisposable.add(new HighlightedLabel($('.code-link-label')));
+				const codeLinkLabel = templateData.elementDisposables.add(new HighlightedLabel($('.code-link-label')));
 				codeLinkLabel.set(element.marker.code.value, element.codeMatches);
 
 				templateData.codeLink.link = {
@@ -168,8 +183,12 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 		}
 	}
 
+	disposeElement(element: MarkerTableItem, index: number, templateData: IMarkerCodeColumnTemplateData, details?: IListElementRenderDetails): void {
+		templateData.elementDisposables.clear();
+	}
+
 	disposeTemplate(templateData: IMarkerCodeColumnTemplateData): void {
-		templateData.templateDisposable.dispose();
+		templateData.templateDisposables.dispose();
 	}
 }
 
@@ -278,7 +297,7 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 	) {
 		super();
 
-		this.table = this.instantiationService.createInstance(WorkbenchTable,
+		this.table = this._register(this.instantiationService.createInstance(WorkbenchTable,
 			'Markers',
 			this.container,
 			new MarkersTableVirtualDelegate(),
@@ -333,9 +352,9 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 				this.instantiationService.createInstance(MarkerSourceColumnRenderer),
 			],
 			options
-		) as WorkbenchTable<MarkerTableItem>;
+		) as WorkbenchTable<MarkerTableItem>);
 
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const list = this.table.domNode.querySelector('.monaco-list-rows')! as HTMLElement;
 
 		// mouseover/mouseleave event handlers

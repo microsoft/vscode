@@ -130,7 +130,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.inputResultView.editor,
 		);
 		this.scrollSynchronizer = this._register(new ScrollSynchronizer(this._viewModel, this.input1View, this.input2View, this.baseView, this.inputResultView, this._layoutModeObs));
-		this._onDidChangeSizeConstraints = new Emitter<void>();
+		this._onDidChangeSizeConstraints = this._register(new Emitter<void>());
 		this.onDidChangeSizeConstraints = this._onDidChangeSizeConstraints.event;
 		this.baseViewDisposables = this._register(new DisposableStore());
 		this.showNonConflictingChangesStore = this.instantiationService.createInstance(PersistentStore<boolean>, 'mergeEditor/showNonConflictingChanges');
@@ -753,6 +753,8 @@ class MergeEditorLayoutStore {
 
 export class MergeEditorOpenHandlerContribution extends Disposable {
 
+	static readonly ID = 'workbench.contrib.mergeEditorOpenHandler';
+
 	constructor(
 		@IEditorService private readonly _editorService: IEditorService,
 		@ICodeEditorService codeEditorService: ICodeEditorService,
@@ -761,9 +763,10 @@ export class MergeEditorOpenHandlerContribution extends Disposable {
 		this._store.add(codeEditorService.registerCodeEditorOpenHandler(this.openCodeEditorFromMergeEditor.bind(this)));
 	}
 
-	private async openCodeEditorFromMergeEditor(input: ITextResourceEditorInput, _source: ICodeEditor | null, sideBySide?: boolean | undefined): Promise<ICodeEditor | null> {
+	private async openCodeEditorFromMergeEditor(input: ITextResourceEditorInput, _source: ICodeEditor | null, sideBySide?: boolean | undefined, modal?: boolean | undefined): Promise<ICodeEditor | null> {
 		const activePane = this._editorService.activeEditorPane;
 		if (!sideBySide
+			&& !modal
 			&& input.options
 			&& activePane instanceof MergeEditor
 			&& activePane.getControl()

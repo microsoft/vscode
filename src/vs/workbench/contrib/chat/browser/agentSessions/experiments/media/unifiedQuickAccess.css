@@ -8,25 +8,23 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 6px 12px;
-	border-top: 1px solid var(--vscode-pickerGroup-border, transparent);
+	padding: 2px 6px 8px;
 	gap: 8px;
-	background: var(--vscode-quickInput-background);
 }
 
 /* Radio tabs styling override for unified quick access */
 .unified-quick-access-tabs .monaco-custom-radio {
 	display: flex;
 	align-items: center;
-	gap: 2px;
+	gap: 4px;
 	flex: 1;
 }
 
 .unified-quick-access-tabs .monaco-custom-radio .monaco-button {
-	padding: 4px 10px;
+	padding: 5px 10px;
 	font-size: 12px;
-	font-weight: 500;
-	border-radius: 4px;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	border-radius: var(--vscode-cornerRadius-small);
 	background: transparent;
 	color: var(--vscode-quickInput-foreground);
 	opacity: 0.7;
@@ -45,6 +43,10 @@
 	color: var(--vscode-quickInputList-focusForeground);
 }
 
+.unified-quick-access-tabs .monaco-custom-radio .monaco-button:focus {
+	outline-offset: 0 !important;
+}
+
 /* Send button container */
 .unified-quick-access-send-container {
 	display: flex;
@@ -58,7 +60,7 @@
 	gap: 4px;
 	padding: 4px 12px;
 	font-size: 12px;
-	font-weight: 500;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	border-radius: 4px;
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
@@ -77,12 +79,12 @@
 }
 
 .unified-send-button .codicon {
-	font-size: 14px !important;
+	font-size: var(--vscode-codiconFontSize-compact) !important;
 	color: var(--vscode-button-foreground) !important;
 }
 
 .unified-send-label {
-	font-weight: 500;
+	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
 /* Quick pick item enhancements for agent sessions */
@@ -107,7 +109,7 @@
 	padding: 2px 6px;
 	border-radius: 10px;
 	font-size: 11px;
-	font-weight: 500;
+	font-weight: var(--vscode-fontWeight-semiBold);
 	background: var(--vscode-badge-background);
 	color: var(--vscode-badge-foreground);
 }
@@ -147,7 +149,7 @@
 }
 
 .unified-quick-access-pr-badge .codicon {
-	font-size: 12px;
+	font-size: var(--vscode-codiconFontSize-compact);
 }
 
 /* Action text styling (e.g., "Run 'zsh' command?") */

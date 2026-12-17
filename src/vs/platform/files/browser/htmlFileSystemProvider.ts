@@ -88,7 +88,7 @@ export class HTMLFileSystemProvider extends Disposable implements IFileSystemPro
 		}
 	}
 
-	async readdir(resource: URI): Promise<[string, FileType][]> {
+	async readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]> {
 		try {
 			const handle = await this.getDirectoryHandle(resource);
 			if (!handle) {
@@ -98,6 +98,9 @@ export class HTMLFileSystemProvider extends Disposable implements IFileSystemPro
 			const result: [string, FileType][] = [];
 
 			for await (const [name, child] of handle) {
+				if (maxChildren !== undefined && result.length >= maxChildren) {
+					throw this.createFileSystemProviderError(resource, 'Too many directory entries, readdir', FileSystemProviderErrorCode.FileTooLarge);
+				}
 				result.push([name, WebFileSystemAccess.isFileSystemFileHandle(child) ? FileType.File : FileType.Directory]);
 			}
 
@@ -437,9 +440,9 @@ export class HTMLFileSystemProvider extends Disposable implements IFileSystemPro
 		}
 	}
 
-	private async getDirectoryHandle(resource: URI): Promise<FileSystemDirectoryHandle | undefined> {
+	async getDirectoryHandle(resource: URI): Promise<FileSystemDirectoryHandle | undefined> {
 		const handle = await this.doGetHandle(resource);
-		if (handle instanceof FileSystemDirectoryHandle) {
+		if (handle && WebFileSystemAccess.isFileSystemDirectoryHandle(handle)) {
 			return handle;
 		}
 

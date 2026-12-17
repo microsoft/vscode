@@ -148,7 +148,7 @@
 }
 
 .issue-reporter-body .windows.web:lang(zh-Hans) {
-	font-family: "Segoe WPC", "Segoe UI", "Microsoft YaHei", sans-serif;
+	font-family: "Segoe WPC", "Segoe UI", "vscode-digit-full-stop", "Microsoft YaHei", sans-serif;
 }
 
 .issue-reporter-body .windows.web:lang(zh-Hant) {
@@ -568,6 +568,13 @@ body.issue-reporter-body  {
 .issue-reporter-body .public-elements .monaco-text-button,
 .issue-reporter-body .public-elements .monaco-button-dropdown {
 	align-self: flex-end;
+}
+
+.issue-reporter-body .public-elements .monaco-text-button .codicon-loading {
+	margin-right: 4px;
+	vertical-align: text-bottom;
+	line-height: inherit;
+	font-size: inherit;
 }
 
 .issue-reporter-body .public-elements #show-repo-name {

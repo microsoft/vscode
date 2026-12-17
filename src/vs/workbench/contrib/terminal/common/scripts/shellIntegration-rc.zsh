@@ -79,6 +79,8 @@ if [ -z "${VSCODE_PYTHON_AUTOACTIVATE_GUARD:-}" ]; then
 			builtin printf '\x1b[0m\x1b[7m * \x1b[0;103m VS Code Python zsh activation failed with exit code %d \x1b[0m' "$__vsc_activation_status"
 		fi
 	fi
+	# Remove any leftover Python activation env vars.
+	unset -m 'VSCODE_PYTHON_*_ACTIVATE'
 fi
 
 # Report prompt type
@@ -102,6 +104,15 @@ fi
 if [ "${VSCODE_PREVENT_SHELL_HISTORY:-}" = "1" ]; then
 	builtin setopt HIST_IGNORE_SPACE
 	builtin unset VSCODE_PREVENT_SHELL_HISTORY
+fi
+
+# Agent terminal zsh fixups: disable bang history expansion so ! in double
+# quotes does not hang on dquote>, and enable inline # comments so the
+# agent can annotate commands.
+if [ "${VSCODE_AGENT_ZSH_FIXUPS:-}" = "1" ]; then
+	builtin setopt NO_BANG_HIST
+	builtin setopt INTERACTIVE_COMMENTS
+	builtin unset VSCODE_AGENT_ZSH_FIXUPS
 fi
 
 # The property (P) and command (E) codes embed values which require escaping.
@@ -160,7 +171,7 @@ __vsc_prompt_end() {
 }
 
 __vsc_update_cwd() {
-	builtin printf '\e]633;P;Cwd=%s\a' "$(__vsc_escape_value "${PWD}")"
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "${PWD}")" "$__vsc_nonce"
 }
 
 __update_env_cache_aa() {
@@ -177,6 +188,7 @@ __update_env_cache_aa() {
 __update_env_cache() {
 	local key="$1"
 	local value="$2"
+	local i
 
 	for (( i=1; i <= $#__vsc_env_keys; i++ )); do
 		if [[ "${__vsc_env_keys[$i]}" == "$key" ]]; then
@@ -195,6 +207,8 @@ __update_env_cache() {
 }
 
 __vsc_update_env() {
+	local key var value
+
 	if [[ ${#envVarsToReport[@]} -gt 0 ]]; then
 		builtin printf '\e]633;EnvSingleStart;%s;%s;\a' 0 $__vsc_nonce
 		if [ $__vsc_use_aa -eq 1 ]; then

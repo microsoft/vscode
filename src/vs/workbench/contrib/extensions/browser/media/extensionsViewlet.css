@@ -54,41 +54,6 @@
 
 .extensions-viewlet > .header > .notification-container {
 	margin-top: 10px;
-	display: flex;
-	justify-content: space-between;
-}
-
-.extensions-viewlet > .header .notification-container .message-container {
-	padding-left: 4px;
-}
-
-.extensions-viewlet > .header .notification-container .message-container .codicon {
-	vertical-align: text-top;
-	padding-right: 5px;
-}
-
-.extensions-viewlet .notification-container .message-text-action {
-	cursor: pointer;
-	margin-left: 5px;
-	color: var(--vscode-textLink-foreground);
-	text-decoration: underline;
-}
-
-.extensions-viewlet .notification-container .message-text-action:hover,
-.extensions-viewlet .notification-container .message-text-action:active {
-	color: var(--vscode-textLink-activeForeground);
-}
-
-.extensions-viewlet .notification-container .message-action {
-	cursor: pointer;
-	padding: 2px;
-	border-radius: 5px;
-	height: 16px;
-}
-
-.extensions-viewlet .notification-container .message-action:hover {
-	background-color: var(--vscode-toolbar-hoverBackground);
-	outline: 1px dashed var(--vscode-toolbar-hoverOutline);
 }
 
 .extensions-viewlet > .extensions {
@@ -141,6 +106,11 @@
 
 .extensions-viewlet > .extensions .extension-list-item {
 	position: absolute;
+	box-shadow: var(--vscode-shadow-sm);
+}
+
+.extensions-viewlet > .extensions .extension-list-item:hover {
+	box-shadow: var(--vscode-shadow-md);
 }
 
 .extensions-viewlet > .extensions .extension-list-item.loading {

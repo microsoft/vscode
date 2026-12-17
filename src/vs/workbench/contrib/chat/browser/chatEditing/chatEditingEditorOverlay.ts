@@ -8,9 +8,9 @@ import { combinedDisposable, Disposable, DisposableMap, DisposableStore, Mutable
 import { autorun, derived, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IChatEditingService, IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
+import { findChatEditingSessionEntry, IChatEditReviewSession, IChatEditingService, IModifiedFileEntry, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
-import { ActionViewItem, IBaseActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { ActionViewItem, IActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IAction, IActionRunner } from '../../../../../base/common/actions.js';
 import { $, addDisposableGenericMouseMoveListener, append } from '../../../../../base/browser/dom.js';
 import { assertType } from '../../../../../base/common/types.js';
@@ -28,6 +28,10 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { getCodeEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { CustomEditorInput } from '../../../customEditor/browser/customEditorInput.js';
+import { ICustomEditorService } from '../../../customEditor/common/customEditor.js';
 
 export class ChatEditingAcceptRejectActionViewItem extends ActionViewItem {
 
@@ -35,7 +39,7 @@ export class ChatEditingAcceptRejectActionViewItem extends ActionViewItem {
 
 	constructor(
 		action: IAction,
-		options: IBaseActionViewItemOptions,
+		options: IActionViewItemOptions,
 		private readonly _entry: IObservable<IModifiedFileEntry | undefined>,
 		private readonly _editor: { focus(): void } | undefined,
 		private readonly _keybindingService: IKeybindingService,
@@ -92,7 +96,7 @@ export class ChatEditingAcceptRejectActionViewItem extends ActionViewItem {
 
 	protected override getTooltip(): string | undefined {
 		const value = super.getTooltip();
-		if (!value || this.options.keybinding) {
+		if (!value) {
 			return value;
 		}
 		return this._keybindingService.appendKeybinding(value, this._action.id);
@@ -106,9 +110,9 @@ class ChatEditorOverlayWidget extends Disposable {
 
 	private readonly _showStore = this._store.add(new DisposableStore());
 
-	private readonly _session = observableValue<IChatEditingSession | undefined>(this, undefined);
+	private readonly _session = observableValue<IChatEditReviewSession | undefined>(this, undefined);
 	private readonly _entry = observableValue<IModifiedFileEntry | undefined>(this, undefined);
-	private readonly _isBusy: IObservable<boolean | undefined>;
+	readonly isBusy: IObservable<boolean | undefined>;
 
 	private readonly _navigationBearings = observableValue<{ changeCount: number; activeIdx: number; entriesCount: number }>(this, { changeCount: -1, activeIdx: -1, entriesCount: -1 });
 
@@ -121,7 +125,7 @@ class ChatEditorOverlayWidget extends Disposable {
 		this._domNode = document.createElement('div');
 		this._domNode.classList.add('chat-editor-overlay-widget');
 
-		this._isBusy = derived(r => {
+		this.isBusy = derived(r => {
 			const entry = this._entry.read(r);
 			return entry?.waitsForLastEdits.read(r);
 		});
@@ -129,12 +133,12 @@ class ChatEditorOverlayWidget extends Disposable {
 
 		const progressNode = document.createElement('div');
 		progressNode.classList.add('chat-editor-overlay-progress');
-		append(progressNode, renderIcon(ThemeIcon.modify(Codicon.loading, 'spin')));
+		append(progressNode, renderIcon(ThemeIcon.modify(Codicon.loadingCompact, 'spin')));
 		const textProgress = append(progressNode, $('span.progress-message'));
 		this._domNode.appendChild(progressNode);
 
 		this._store.add(autorun(r => {
-			const busy = this._isBusy.read(r);
+			const busy = this.isBusy.read(r);
 
 			this._domNode.classList.toggle('busy', busy);
 			textProgress.innerText = '';
@@ -154,7 +158,7 @@ class ChatEditorOverlayWidget extends Disposable {
 		return this._domNode;
 	}
 
-	show(session: IChatEditingSession, entry: IModifiedFileEntry | undefined, indicies: { entryIndex: IObservable<number>; changeIndex: IObservable<number> }) {
+	show(session: IChatEditReviewSession, entry: IModifiedFileEntry | undefined, indicies: { entryIndex: IObservable<number>; changeIndex: IObservable<number> }) {
 
 		this._showStore.clear();
 
@@ -246,7 +250,7 @@ class ChatEditorOverlayWidget extends Disposable {
 							} else {
 								result = localize('tooltip_nm', "{0} changes in {1} files", changeCount, entriesCount);
 							}
-							if (!that._isBusy.get()) {
+							if (!that.isBusy.get()) {
 								return result;
 							}
 							return localize('tooltip_busy', "{0} - Working...", result);
@@ -274,7 +278,7 @@ class ChatEditorOverlayWidget extends Disposable {
 	}
 }
 
-class ChatEditingOverlayController {
+export class ChatEditingOverlayController {
 
 	private readonly _store = new DisposableStore();
 
@@ -285,6 +289,7 @@ class ChatEditingOverlayController {
 		group: IEditorGroup,
 		@IInstantiationService instaService: IInstantiationService,
 		@IChatEditingService chatEditingService: IChatEditingService,
+		@ICustomEditorService customEditorService: ICustomEditorService,
 	) {
 
 		this._domNode.classList.add('chat-editing-editor-overlay');
@@ -297,6 +302,11 @@ class ChatEditingOverlayController {
 		this._domNode.appendChild(widget.getDomNode());
 		this._store.add(toDisposable(() => this._domNode.remove()));
 		this._store.add(widget);
+
+		// The busy pulse is drawn on this unclipped host because the widget clips its overflow
+		this._store.add(autorun(r => {
+			this._domNode.classList.toggle('busy', !!widget.isBusy.read(r));
+		}));
 
 		const show = () => {
 			if (!container.contains(this._domNode)) {
@@ -313,11 +323,31 @@ class ChatEditingOverlayController {
 
 		const activeEditorSignal = observableSignalFromEvent(this, Event.any(group.onDidActiveEditorChange, group.onDidModelChange));
 
+		const activeCustomEditorNavigationObs = derived(r => {
+			activeEditorSignal.read(r);
+			const input = group.activeEditorPane?.input;
+			if (!(input instanceof CustomEditorInput)) {
+				return undefined;
+			}
+			return observableFromEvent(input.onDidChangeNavigation, () => input.navigation).read(r);
+		});
+
 		const activeUriObs = derivedOpts({ equalsFn: isEqual }, r => {
 
 			activeEditorSignal.read(r); // signal
 
 			const editor = group.activeEditorPane;
+
+			if (!getCodeEditor(editor?.getControl())) {
+				const input = editor?.input;
+				const hasNavigation = activeCustomEditorNavigationObs.read(r) !== undefined;
+				const isCustomTextEditor = input instanceof CustomEditorInput
+					&& (customEditorService.getCustomEditorCapabilities(input.viewType)?.isTextEditor === true || hasNavigation);
+				if (!isCustomTextEditor) {
+					return undefined;
+				}
+			}
+
 			const uri = EditorResourceAccessor.getOriginalUri(editor?.input, { supportSideBySide: SideBySideEditor.PRIMARY });
 
 			return uri;
@@ -333,16 +363,7 @@ class ChatEditingOverlayController {
 			}
 
 			// Directly query global editing sessions (inline chat has its own overlay)
-			for (const session of chatEditingService.editingSessionsObs.read(r)) {
-				if (!session.isGlobalEditingSession) {
-					continue;
-				}
-				const entry = session.readEntry(uri, r);
-				if (entry) {
-					return { session, entry };
-				}
-			}
-			return undefined;
+			return findChatEditingSessionEntry(chatEditingService.editingSessionsObs.read(r).filter(session => session.isGlobalEditingSession.read(r)), uri, r);
 		});
 
 		this._store.add(autorun(r => {
@@ -394,6 +415,7 @@ export class ChatEditingEditorOverlay implements IWorkbenchContribution {
 	constructor(
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 
 		const editorGroups = observableFromEvent(
@@ -402,9 +424,13 @@ export class ChatEditingEditorOverlay implements IWorkbenchContribution {
 			() => editorGroupsService.groups
 		);
 
-		const overlayWidgets = new DisposableMap<IEditorGroup>();
+		const overlayWidgets = this._store.add(new DisposableMap<IEditorGroup>());
 
 		this._store.add(autorun(r => {
+
+			if (environmentService.isSessionsWindow) {
+				return;
+			}
 
 			const toDelete = new Set(overlayWidgets.keys());
 			const groups = editorGroups.read(r);

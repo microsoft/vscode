@@ -6,7 +6,8 @@
 import { toLocalISOString } from '../../../base/common/date.js';
 import { memoize } from '../../../base/common/decorators.js';
 import { FileAccess, Schemas } from '../../../base/common/network.js';
-import { dirname, join, normalize, resolve } from '../../../base/common/path.js';
+import { dirname, join, normalize, posix, resolve, win32 } from '../../../base/common/path.js';
+import { OS, OperatingSystem } from '../../../base/common/platform.js';
 import { env } from '../../../base/common/process.js';
 import { joinPath } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
@@ -45,6 +46,11 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 
 	@memoize
 	get appRoot(): string { return dirname(FileAccess.asFileUri('').fsPath); }
+
+	@memoize
+	get appBundleRoot(): string {
+		return this.isBuilt ? getAppBundleRoot(this.appRoot, OS, !!this.productService.win32VersionedUpdate) : this.appRoot;
+	}
 
 	@memoize
 	get userHome(): URI { return URI.file(this.paths.homeDir); }
@@ -108,9 +114,6 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 	get untitledWorkspacesHome(): URI { return URI.file(join(this.userDataPath, 'Workspaces')); }
 
 	@memoize
-	get builtinProfilesHome(): URI { return joinPath(URI.file(this.appRoot), 'resources', 'profiles'); }
-
-	@memoize
 	get builtinExtensionsPath(): string {
 		const cliBuiltinExtensionsDir = this.args['builtin-extensions-dir'];
 		if (cliBuiltinExtensionsDir) {
@@ -148,6 +151,21 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 		}
 
 		return joinPath(this.userHome, this.productService.dataFolderName, 'extensions').fsPath;
+	}
+
+	@memoize
+	get appSharedDataHome(): URI {
+		const cliSharedDataDir = this.args['shared-data-dir'];
+		if (cliSharedDataDir) {
+			return URI.file(resolve(cliSharedDataDir));
+		}
+
+		const vscodePortable = env['VSCODE_PORTABLE'];
+		if (vscodePortable) {
+			return URI.file(join(vscodePortable, 'shared-data'));
+		}
+
+		return joinPath(this.userHome, this.productService.sharedDataFolderName);
 	}
 
 	@memoize
@@ -202,6 +220,14 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 		}
 
 		return false;
+	}
+
+	get skipBuiltinExtensions(): readonly string[] {
+		const value = env['VSCODE_SKIP_BUILTIN_EXTENSIONS'];
+		if (!value) {
+			return [];
+		}
+		return value.split(',').map(id => id.trim()).filter(id => id);
 	}
 
 	@memoize
@@ -267,6 +293,10 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 		return this.args['export-policy-data'];
 	}
 
+	get exportDefaultKeybindings(): string | undefined {
+		return this.args['export-default-keybindings'];
+	}
+
 	get continueOn(): string | undefined {
 		return this.args['continueOn'];
 	}
@@ -282,6 +312,24 @@ export abstract class AbstractNativeEnvironmentService implements INativeEnviron
 		private readonly paths: INativeEnvironmentPaths,
 		protected readonly productService: IProductService
 	) { }
+}
+
+/** Resolves packaged application contents without widening non-packaged layouts to an ancestor. */
+export function getAppBundleRoot(appRoot: string, os: OperatingSystem, win32VersionedUpdate: boolean): string {
+	const paths = os === OperatingSystem.Windows ? win32 : posix;
+	const resources = paths.dirname(appRoot);
+	if (paths.basename(appRoot) !== 'app' || paths.basename(resources).toLowerCase() !== 'resources') {
+		return appRoot;
+	}
+
+	let bundleRoot = paths.dirname(resources);
+	if (os === OperatingSystem.Macintosh && paths.basename(bundleRoot) !== 'Contents') {
+		return appRoot;
+	}
+	if (os === OperatingSystem.Windows && win32VersionedUpdate) {
+		bundleRoot = paths.dirname(bundleRoot);
+	}
+	return bundleRoot === paths.parse(bundleRoot).root ? appRoot : bundleRoot;
 }
 
 export function parseExtensionHostDebugPort(args: NativeParsedArgs, isBuilt: boolean): IExtensionHostDebugParams {

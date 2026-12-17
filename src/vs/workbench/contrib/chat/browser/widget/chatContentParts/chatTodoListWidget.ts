@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
+import { trackFocus } from '../../../../../../base/browser/dom.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { IconLabel } from '../../../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../../../base/browser/ui/list/list.js';
@@ -12,11 +13,13 @@ import { Disposable, DisposableStore } from '../../../../../../base/common/lifec
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService, IContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatTodo, IChatTodoListService } from '../../../common/tools/chatTodoListService.js';
+import { ChatInputStackSlot, setChatInputStackSlot } from '../input/chatInputStack.js';
 
 class TodoListDelegate implements IListVirtualDelegate<IChatTodo> {
 	getHeight(element: IChatTodo): number {
@@ -111,6 +114,8 @@ class TodoListRenderer implements IListRenderer<IChatTodo, ITodoListTemplate> {
 
 export class ChatTodoListWidget extends Disposable {
 	public readonly domNode: HTMLElement;
+	private _slot: HTMLElement | undefined;
+	private _visible = false;
 
 	private _isExpanded: boolean = false;
 	private _userManuallyExpanded: boolean = false;
@@ -123,14 +128,23 @@ export class ChatTodoListWidget extends Disposable {
 	private _currentSessionResource: URI | undefined;
 	private _todoList: WorkbenchList<IChatTodo> | undefined;
 
+	private readonly _inChatTodoListContextKey: IContextKey<boolean>;
+
 	constructor(
 		@IChatTodoListService private readonly chatTodoListService: IChatTodoListService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super();
 
+		this._inChatTodoListContextKey = ChatContextKeys.inChatTodoList.bindTo(contextKeyService);
 		this.domNode = this.createChatTodoWidget();
+
+		// Track focus state for context key
+		const focusTracker = this._register(trackFocus(this.domNode));
+		this._register(focusTracker.onDidFocus(() => this._inChatTodoListContextKey.set(true)));
+		this._register(focusTracker.onDidBlur(() => this._inChatTodoListContextKey.set(false)));
 
 		// Listen to context key changes to update clear button state when request state changes
 		this._register(this.contextKeyService.onDidChangeContext(e => {
@@ -145,7 +159,21 @@ export class ChatTodoListWidget extends Disposable {
 	}
 
 	private hideWidget(): void {
-		this.domNode.style.display = 'none';
+		this.setVisible(false);
+	}
+
+	/** Add the list to its slot in the chat input stack. */
+	attachTo(slot: HTMLElement): void {
+		this._slot = slot;
+		slot.appendChild(this.domNode);
+		setChatInputStackSlot(slot, this._visible ? ChatInputStackSlot.Docked : ChatInputStackSlot.Empty);
+	}
+
+	/** Show or hide the list, and report the same to the stack. */
+	private setVisible(visible: boolean): void {
+		this._visible = visible;
+		this.domNode.style.display = visible ? 'block' : 'none';
+		setChatInputStackSlot(this._slot, visible ? ChatInputStackSlot.Docked : ChatInputStackSlot.Empty);
 	}
 
 	private createChatTodoWidget(): HTMLElement {
@@ -199,12 +227,21 @@ export class ChatTodoListWidget extends Disposable {
 	private createClearButton(): void {
 		this.clearButton = new Button(this.clearButtonContainer, {
 			supportIcons: true,
+			ariaLabel: localize('chat.todoList.clearButton', 'Clear all todos'),
 		});
 		this.clearButton.element.tabIndex = 0;
 		this.clearButton.icon = Codicon.clearAll;
 		this._register(this.clearButton);
 
 		this._register(this.clearButton.onDidClick(() => {
+			const todoCount = this._currentSessionResource ? this.chatTodoListService.getTodos(this._currentSessionResource).length : 0;
+			this.telemetryService.publicLog2<ChatTodoListWidgetEvent, ChatTodoListWidgetClassification>(
+				'chatTodoListWidget',
+				{
+					action: 'clear',
+					todoCount
+				}
+			);
 			this.clearAllTodos();
 		}));
 	}
@@ -236,6 +273,27 @@ export class ChatTodoListWidget extends Disposable {
 		}
 	}
 
+	public hasTodos(): boolean {
+		return this.domNode.classList.contains('has-todos') && !!this._todoList && this._todoList.length > 0;
+	}
+
+	public hasFocus(): boolean {
+		return dom.isAncestorOfActiveElement(this.todoListContainer);
+	}
+
+	public focus(): boolean {
+		if (!this.hasTodos()) {
+			return false;
+		}
+
+		if (!this._isExpanded) {
+			this.toggleExpanded();
+		}
+
+		this._todoList?.domFocus();
+		return this.hasFocus();
+	}
+
 	private updateTodoDisplay(): void {
 		if (!this._currentSessionResource) {
 			return;
@@ -246,12 +304,13 @@ export class ChatTodoListWidget extends Disposable {
 
 		if (!shouldShow) {
 			this.domNode.classList.remove('has-todos');
+			this.hideWidget();
 			return;
 		}
 
 		this.domNode.classList.add('has-todos');
 		this.renderTodoList(todoList);
-		this.domNode.style.display = 'block';
+		this.setVisible(true);
 	}
 
 	private renderTodoList(todoList: IChatTodo[]): void {
@@ -318,6 +377,15 @@ export class ChatTodoListWidget extends Disposable {
 		this.expandIcon.classList.toggle('codicon-chevron-right', !this._isExpanded);
 
 		this.todoListContainer.style.display = this._isExpanded ? 'block' : 'none';
+
+		const todoCount = this._currentSessionResource ? this.chatTodoListService.getTodos(this._currentSessionResource).length : 0;
+		this.telemetryService.publicLog2<ChatTodoListWidgetEvent, ChatTodoListWidgetClassification>(
+			'chatTodoListWidget',
+			{
+				action: this._isExpanded ? 'expand' : 'collapse',
+				todoCount
+			}
+		);
 
 		if (this._currentSessionResource) {
 			const todoList = this.chatTodoListService.getTodos(this._currentSessionResource);
@@ -424,3 +492,15 @@ export class ChatTodoListWidget extends Disposable {
 		}
 	}
 }
+
+type ChatTodoListWidgetEvent = {
+	action: 'expand' | 'collapse' | 'clear';
+	todoCount: number;
+};
+
+type ChatTodoListWidgetClassification = {
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The user action on the todo list widget (expand, collapse, or clear).' };
+	todoCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of todos at the time of the action.' };
+	owner: 'bhavyaus';
+	comment: 'Tracks user interactions with the chat todo list widget.';
+};

@@ -30,14 +30,14 @@ import { env, LogOutputChannel } from 'vscode';
  * Checks if the current VS Code installation is a Windows user or system setup.
  * Returns false for archive, portable, or non-Windows installations.
  */
-function isWindowsUserOrSystemSetup(): boolean {
+async function isWindowsUserOrSystemSetup(): Promise<boolean> {
 	if (process.platform !== 'win32') {
 		return false;
 	}
 
 	try {
 		const productJsonPath = path.join(env.appRoot, 'product.json');
-		const productJson = JSON.parse(fs.readFileSync(productJsonPath, 'utf8'));
+		const productJson = JSON.parse(await fs.promises.readFile(productJsonPath, 'utf8'));
 		const target = productJson.target as string | undefined;
 
 		// Target is 'user' or 'system' for Inno Setup installations.
@@ -61,7 +61,7 @@ interface SourceAskpassPaths {
  * Computes a SHA-256 hash of the combined contents of all askpass-related files.
  * This hash is used to create content-addressed directories.
  */
-function computeContentHash(sourcePaths: SourceAskpassPaths): string {
+async function computeContentHash(sourcePaths: SourceAskpassPaths): Promise<string> {
 	const hash = crypto.createHash('sha256');
 
 	// Hash all source files in a deterministic order
@@ -74,7 +74,7 @@ function computeContentHash(sourcePaths: SourceAskpassPaths): string {
 	];
 
 	for (const file of files) {
-		const content = fs.readFileSync(file);
+		const content = await fs.promises.readFile(file);
 		hash.update(content);
 		// Include filename in hash to ensure different files with same content produce different hash
 		hash.update(path.basename(file));
@@ -128,6 +128,74 @@ async function copyFileSecure(
 	await setWindowsPermissions(dest, logger);
 }
 
+/**
+ * Updates the modification time of a directory to mark it as recently used.
+ */
+async function updateDirectoryMtime(dirPath: string, logger: LogOutputChannel): Promise<void> {
+	try {
+		const now = new Date();
+		await fs.promises.utimes(dirPath, now, now);
+		logger.trace(`[askpassManager] Updated mtime for ${dirPath}`);
+	} catch (err) {
+		logger.warn(`[askpassManager] Failed to update mtime for ${dirPath}: ${err}`);
+	}
+}
+
+/**
+ * Garbage collects old content-addressed askpass directories that haven't been used in 7 days.
+ * This prevents accumulation of old versions when VS Code updates.
+ */
+async function garbageCollectOldDirectories(
+	askpassBaseDir: string,
+	currentHash: string,
+	logger: LogOutputChannel
+): Promise<void> {
+	try {
+		// Check if the askpass base directory exists
+		try {
+			await fs.promises.access(askpassBaseDir);
+		} catch {
+			// Directory doesn't exist, nothing to clean
+			return;
+		}
+
+		const entries = await fs.promises.readdir(askpassBaseDir);
+		const sevenDaysAgo = Date.now() - (7 * 24 * 60 * 60 * 1000);
+
+		for (const entry of entries) {
+			// Skip the current content-addressed directory
+			if (entry === currentHash) {
+				continue;
+			}
+
+			const entryPath = path.join(askpassBaseDir, entry);
+
+			try {
+				const stat = await fs.promises.stat(entryPath);
+
+				// Only process directories
+				if (!stat.isDirectory()) {
+					continue;
+				}
+
+				// Check if the directory hasn't been used in 7 days
+				if (stat.mtime.getTime() < sevenDaysAgo) {
+					logger.info(`[askpassManager] Removing old askpass directory: ${entryPath} (last used: ${stat.mtime.toISOString()})`);
+
+					// Remove the directory and all its contents
+					await fs.promises.rm(entryPath, { recursive: true, force: true });
+				} else {
+					logger.trace(`[askpassManager] Keeping askpass directory: ${entryPath} (last used: ${stat.mtime.toISOString()})`);
+				}
+			} catch (err) {
+				logger.warn(`[askpassManager] Failed to process/remove directory ${entryPath}: ${err}`);
+			}
+		}
+	} catch (err) {
+		logger.warn(`[askpassManager] Failed to garbage collect old directories: ${err}`);
+	}
+}
+
 export interface AskpassPaths {
 	readonly askpass: string;
 	readonly askpassMain: string;
@@ -144,7 +212,7 @@ export interface AskpassPaths {
  * @param storageDir The user-controlled storage directory (context.storageUri.fsPath)
  * @param logger Logger for diagnostic output
  */
-async function ensureAskpassScripts(
+export async function ensureAskpassScripts(
 	sourceDir: string,
 	storageDir: string,
 	logger: LogOutputChannel
@@ -158,11 +226,12 @@ async function ensureAskpassScripts(
 	};
 
 	// Compute content hash
-	const contentHash = computeContentHash(sourcePaths);
+	const contentHash = await computeContentHash(sourcePaths);
 	logger.trace(`[askpassManager] Content hash: ${contentHash}`);
 
 	// Create content-addressed directory
-	const askpassDir = path.join(storageDir, 'askpass', contentHash);
+	const askpassBaseDir = path.join(storageDir, 'askpass');
+	const askpassDir = path.join(askpassBaseDir, contentHash);
 
 	const destPaths: AskpassPaths = {
 		askpass: path.join(askpassDir, 'askpass.sh'),
@@ -177,6 +246,10 @@ async function ensureAskpassScripts(
 		const stat = await fs.promises.stat(destPaths.askpass);
 		if (stat.isFile()) {
 			logger.trace(`[askpassManager] Using existing content-addressed askpass at ${askpassDir}`);
+
+			// Update mtime to mark this directory as recently used
+			await updateDirectoryMtime(askpassDir, logger);
+
 			return destPaths;
 		}
 	} catch {
@@ -200,6 +273,12 @@ async function ensureAskpassScripts(
 
 	logger.info(`[askpassManager] Successfully created content-addressed askpass scripts`);
 
+	// Update mtime to mark this directory as recently used
+	await updateDirectoryMtime(askpassDir, logger);
+
+	// Garbage collect old directories
+	await garbageCollectOldDirectories(askpassBaseDir, contentHash, logger);
+
 	return destPaths;
 }
 
@@ -214,7 +293,7 @@ export async function getAskpassPaths(
 	logger: LogOutputChannel
 ): Promise<AskpassPaths> {
 	// Try content-addressed paths on Windows user/system setups
-	if (storagePath && isWindowsUserOrSystemSetup()) {
+	if (storagePath && await isWindowsUserOrSystemSetup()) {
 		try {
 			return await ensureAskpassScripts(sourceDir, storagePath, logger);
 		} catch (err) {

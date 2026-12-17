@@ -5,14 +5,14 @@
 
 import './nativeEditContext.css';
 import { isFirefox } from '../../../../../base/browser/browser.js';
-import { addDisposableListener, getActiveElement, getWindow, getWindowId } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, getActiveElement, getShadowRoot, getWindow, getWindowId } from '../../../../../base/browser/dom.js';
 import { FastDomNode } from '../../../../../base/browser/fastDomNode.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { EditorOption } from '../../../../common/config/editorOptions.js';
 import { EndOfLinePreference, IModelDeltaDecoration } from '../../../../common/model.js';
-import { ViewConfigurationChangedEvent, ViewCursorStateChangedEvent, ViewDecorationsChangedEvent, ViewFlushedEvent, ViewLinesChangedEvent, ViewLinesDeletedEvent, ViewLinesInsertedEvent, ViewScrollChangedEvent, ViewZonesChangedEvent } from '../../../../common/viewEvents.js';
+import { ViewConfigurationChangedEvent, ViewCursorStateChangedEvent, ViewDecorationsChangedEvent, ViewFlushedEvent, ViewFocusChangedEvent, ViewLinesChangedEvent, ViewLinesDeletedEvent, ViewLinesInsertedEvent, ViewScrollChangedEvent, ViewZonesChangedEvent } from '../../../../common/viewEvents.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { RestrictedRenderingContext, RenderingContext, HorizontalPosition } from '../../../view/renderingContext.js';
 import { ViewController } from '../../../view/viewController.js';
@@ -33,6 +33,8 @@ import { IME } from '../../../../../base/common/ime.js';
 import { OffsetRange } from '../../../../common/core/ranges/offsetRange.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { inputLatency } from '../../../../../base/browser/performance.js';
+import { disposableTimeout } from '../../../../../base/common/async.js';
+import { MutableDisposable } from '../../../../../base/common/lifecycle.js';
 
 // Corresponds to classes in nativeEditContext.css
 enum CompositionClassName {
@@ -57,10 +59,15 @@ export class NativeEditContext extends AbstractEditContext {
 	private readonly _editContext: EditContext;
 	private readonly _screenReaderSupport: ScreenReaderSupport;
 	private _previousEditContextSelection: OffsetRange = new OffsetRange(0, 0);
+	private _previousEditContextText: string = '';
 	private _editContextPrimarySelection: Selection = new Selection(1, 1, 1, 1);
 
 	// Overflow guard container
 	private readonly _parent: HTMLElement;
+	private _parentBounds: DOMRect | null = null;
+	private readonly _parentBoundsUpdate = this._register(new MutableDisposable());
+	// Selection and control bounds relative to the overflow guard container
+	private _relativeSelectionAndControlBounds: DOMRect | null = null;
 	private _decorations: string[] = [];
 	private _primarySelection: Selection = new Selection(1, 1, 1, 1);
 
@@ -173,18 +180,20 @@ export class NativeEditContext extends AbstractEditContext {
 			if (!pasteEvent.text) {
 				return;
 			}
+			let isBlock = false;
 			let pasteOnNewLine = false;
 			let multicursorText: string[] | null = null;
 			let mode: string | null = null;
 			if (pasteEvent.metadata) {
 				const options = this._context.configuration.options;
 				const emptySelectionClipboard = options.get(EditorOption.emptySelectionClipboard);
+				isBlock = !!pasteEvent.metadata.isBlock;
 				pasteOnNewLine = emptySelectionClipboard && !!pasteEvent.metadata.isFromEmptySelection;
 				multicursorText = typeof pasteEvent.metadata.multicursorText !== 'undefined' ? pasteEvent.metadata.multicursorText : null;
 				mode = pasteEvent.metadata.mode;
 			}
 			this.logService.trace('NativeEditContext#paste (before viewController.paste)');
-			this._viewController.paste(pasteEvent.text, pasteOnNewLine, multicursorText, mode);
+			this._viewController.paste(pasteEvent.text, pasteOnNewLine, multicursorText, mode, isBlock);
 		}));
 
 		// Edit context events
@@ -232,11 +241,22 @@ export class NativeEditContext extends AbstractEditContext {
 			this._context.viewModel.onCompositionEnd();
 		}));
 		let reenableTracking: boolean = false;
+		this._register(addDisposableListener(this._imeTextArea.domNode, 'blur', e => {
+			// Focus moved to another element while IME is disabled (a null relatedTarget means the window lost focus)
+			if (reenableTracking && e.relatedTarget && e.relatedTarget !== this.domNode.domNode) {
+				reenableTracking = false;
+				this._focusTracker.resume();
+			}
+		}));
 		this._register(IME.onDidChange(() => {
 			if (IME.enabled && reenableTracking) {
-				this._focusTracker.resume();
-				this.domNode.focus();
 				reenableTracking = false;
+				this._focusTracker.resume();
+				const shadowRoot = getShadowRoot(this._imeTextArea.domNode);
+				const activeElement = shadowRoot ? shadowRoot.activeElement : this._imeTextArea.domNode.ownerDocument.activeElement;
+				if (activeElement === this._imeTextArea.domNode) {
+					this.domNode.focus();
+				}
 			}
 			if (!IME.enabled && this.isFocused()) {
 				this._focusTracker.pause();
@@ -245,6 +265,19 @@ export class NativeEditContext extends AbstractEditContext {
 			}
 		}));
 		this._register(NativeEditContextRegistry.register(ownerID, this));
+		this._register(context.viewModel.model.onDidChangeContent((e) => {
+			let doChange = false;
+			for (const change of e.changes) {
+				if (change.range.startLineNumber <= this._editContextPrimarySelection.endLineNumber
+					&& change.range.endLineNumber >= this._editContextPrimarySelection.startLineNumber) {
+					doChange = true;
+					break;
+				}
+			}
+			if (doChange) {
+				this._updateEditContext();
+			}
+		}));
 	}
 
 	// --- Public methods ---
@@ -270,15 +303,26 @@ export class NativeEditContext extends AbstractEditContext {
 
 	public override prepareRender(ctx: RenderingContext): void {
 		this._screenReaderSupport.prepareRender(ctx);
-		this._updateSelectionAndControlBoundsData(ctx);
-	}
-
-	public override onDidRender(): void {
-		this._updateSelectionAndControlBoundsAfterRender();
+		// The edit context bounds are only used while this editor has focus
+		if (this.isFocused()) {
+			this._updateSelectionAndControlBoundsData(ctx);
+		}
 	}
 
 	public render(ctx: RestrictedRenderingContext): void {
 		this._screenReaderSupport.render(ctx);
+		if (this.isFocused()) {
+			this._updateSelectionAndControlBounds();
+		}
+	}
+
+	public override onFocusChanged(e: ViewFocusChangedEvent): boolean {
+		if (!e.isFocused) {
+			this._parentBounds = null;
+			this._parentBoundsUpdate.clear();
+		}
+		// Render to update the edit context bounds, which are skipped while unfocused
+		return true;
 	}
 
 	public override onCursorStateChanged(e: ViewCursorStateChangedEvent): boolean {
@@ -304,25 +348,15 @@ export class NativeEditContext extends AbstractEditContext {
 	}
 
 	public override onLinesChanged(e: ViewLinesChangedEvent): boolean {
-		this._updateEditContextOnLineChange(e.fromLineNumber, e.fromLineNumber + e.count - 1);
 		return true;
 	}
 
 	public override onLinesDeleted(e: ViewLinesDeletedEvent): boolean {
-		this._updateEditContextOnLineChange(e.fromLineNumber, e.toLineNumber);
 		return true;
 	}
 
 	public override onLinesInserted(e: ViewLinesInsertedEvent): boolean {
-		this._updateEditContextOnLineChange(e.fromLineNumber, e.toLineNumber);
 		return true;
-	}
-
-	private _updateEditContextOnLineChange(fromLineNumber: number, toLineNumber: number): void {
-		if (this._editContextPrimarySelection.endLineNumber < fromLineNumber || this._editContextPrimarySelection.startLineNumber > toLineNumber) {
-			return;
-		}
-		this._updateEditContext();
 	}
 
 	public override onScrollChanged(e: ViewScrollChangedEvent): boolean {
@@ -406,8 +440,15 @@ export class NativeEditContext extends AbstractEditContext {
 		if (!editContextState) {
 			return;
 		}
-		this._editContext.updateText(0, Number.MAX_SAFE_INTEGER, editContextState.text ?? ' ');
-		this._editContext.updateSelection(editContextState.selectionStartOffset, editContextState.selectionEndOffset);
+		const newText = editContextState.text ?? ' ';
+		if (newText !== this._previousEditContextText) {
+			this._editContext.updateText(0, this._previousEditContextText.length, newText);
+			this._previousEditContextText = newText;
+		}
+		if (editContextState.selectionStartOffset !== this._previousEditContextSelection.start ||
+			editContextState.selectionEndOffset !== this._previousEditContextSelection.endExclusive) {
+			this._editContext.updateSelection(editContextState.selectionStartOffset, editContextState.selectionEndOffset);
+		}
 		this._editContextPrimarySelection = editContextState.editContextPrimarySelection;
 		this._previousEditContextSelection = new OffsetRange(editContextState.selectionStartOffset, editContextState.selectionEndOffset);
 	}
@@ -527,19 +568,18 @@ export class NativeEditContext extends AbstractEditContext {
 		}
 	}
 
-	private _updateSelectionAndControlBoundsAfterRender() {
+	private _updateSelectionAndControlBounds(): void {
 		const options = this._context.configuration.options;
-		const contentLeft = options.get(EditorOption.layoutInfo).contentLeft;
+		const layoutInfo = options.get(EditorOption.layoutInfo);
+		const contentLeft = layoutInfo.contentLeft;
 
 		const viewSelection = this._context.viewModel.coordinatesConverter.convertModelRangeToViewRange(this._primarySelection);
 		const verticalOffsetStart = this._context.viewLayout.getVerticalOffsetForLineNumber(viewSelection.startLineNumber);
 		const verticalOffsetEnd = this._context.viewLayout.getVerticalOffsetAfterLineNumber(viewSelection.endLineNumber);
 
-		// Make sure this doesn't force an extra layout (i.e. don't call it before rendering finished)
-		const parentBounds = this._parent.getBoundingClientRect();
-		const top = parentBounds.top + verticalOffsetStart - this._scrollTop;
+		const top = verticalOffsetStart - this._scrollTop;
 		const height = verticalOffsetEnd - verticalOffsetStart;
-		let left = parentBounds.left + contentLeft - this._scrollLeft;
+		let left = contentLeft - this._scrollLeft;
 		let width: number;
 
 		if (this._primarySelection.isEmpty()) {
@@ -548,19 +588,35 @@ export class NativeEditContext extends AbstractEditContext {
 			}
 			width = 0;
 		} else {
-			width = parentBounds.width - contentLeft;
+			width = layoutInfo.width - contentLeft;
 		}
 
-		const selectionBounds = new DOMRect(left, top, width, height);
-		this._editContext.updateSelectionBounds(selectionBounds);
-		this._editContext.updateControlBounds(selectionBounds);
+		this._relativeSelectionAndControlBounds = new DOMRect(left, top, width, height);
+		if (!this._parentBoundsUpdate.value) {
+			// !!! Reading the bounds of the parent during rendering can force a synchronous layout.
+			// !!! A task posted from the animation frame runs after the frame is painted, when the
+			// !!! layout is clean and reading the bounds is cheap.
+			this._parentBoundsUpdate.value = disposableTimeout(() => {
+				this._parentBoundsUpdate.clear();
+				const relativeBounds = this._relativeSelectionAndControlBounds;
+				if (!relativeBounds) {
+					return;
+				}
+				const parentBounds = this._parent.getBoundingClientRect();
+				this._parentBounds = parentBounds;
+				const selectionBounds = new DOMRect(parentBounds.left + relativeBounds.left, parentBounds.top + relativeBounds.top, relativeBounds.width, relativeBounds.height);
+				this._editContext.updateSelectionBounds(selectionBounds);
+				this._editContext.updateControlBounds(selectionBounds);
+			});
+		}
 	}
 
 	private _updateCharacterBounds(e: CharacterBoundsUpdateEvent): void {
 		const options = this._context.configuration.options;
 		const typicalHalfWidthCharacterWidth = options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
 		const contentLeft = options.get(EditorOption.layoutInfo).contentLeft;
-		const parentBounds = this._parent.getBoundingClientRect();
+		// The bounds are not cached yet if they were not read since this editor gained focus
+		const parentBounds = this._parentBounds ?? this._parent.getBoundingClientRect();
 
 		const characterBounds: DOMRect[] = [];
 		const offsetTransformer = new PositionOffsetTransformer(this._editContext.text);

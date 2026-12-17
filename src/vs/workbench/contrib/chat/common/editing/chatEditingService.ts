@@ -4,11 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { decodeHex, encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { CancellationError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorunSelfDisposable, IObservable, IReader, ISettableObservable } from '../../../../../base/common/observable.js';
+import { autorunSelfDisposable, IObservable, IReader } from '../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IDocumentDiff } from '../../../../../editor/common/diff/documentDiffProvider.js';
@@ -20,11 +18,22 @@ import { RawContextKey } from '../../../../../platform/contextkey/common/context
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IEditorPane } from '../../../../common/editor.js';
 import { ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
-import { IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatProgress, IChatWorkspaceEdit } from '../chatService/chatService.js';
-import { ChatModel, IChatRequestDisablement, IChatResponseModel } from '../model/chatModel.js';
+import { IChatProgress, IChatWorkspaceEdit } from '../chatService/chatService.js';
+import { ChatModel, IChatEditMetadata, IChatRequestDisablement, IChatResponseModel } from '../model/chatModel.js';
 import { IChatAgentResult } from '../participants/chatAgents.js';
 
 export const IChatEditingService = createDecorator<IChatEditingService>('chatEditingService');
+
+export interface IChatEditingSessionProvider {
+	/**
+	 * Creates the editing session of a chat. The chat model may not be
+	 * registered with the chat service yet.
+	 *
+	 * @param isGlobalEditingSession Whether the session is the long lived one of
+	 * a chat in the chat view or an editor, rather than a short lived one.
+	 */
+	createEditingSession(chatSessionResource: URI, isGlobalEditingSession: boolean): IChatEditingSession;
+}
 
 export interface IChatEditingService {
 
@@ -37,7 +46,7 @@ export interface IChatEditingService {
 	/**
 	 * All editing sessions, sorted by recency, e.g the last created session comes first.
 	 */
-	readonly editingSessionsObs: IObservable<readonly IChatEditingSession[]>;
+	readonly editingSessionsObs: IObservable<readonly IChatEditReviewSession[]>;
 
 	/**
 	 * Creates a new short lived editing session
@@ -45,36 +54,23 @@ export interface IChatEditingService {
 	createEditingSession(chatModel: ChatModel): IChatEditingSession;
 
 	/**
+	 * Registers a review session that was not created via {@link createEditingSession},
+	 * so editor-level review UI can discover its entries. Disposing the result removes it.
+	 */
+	registerEditReviewSession(session: IChatEditReviewSession): IDisposable;
+
+	/**
 	 * Creates an editing session with state transferred from the provided session.
 	 */
 	transferEditingSession(chatModel: ChatModel, session: IChatEditingSession): IChatEditingSession;
 
-	//#region related files
-
-	hasRelatedFilesProviders(): boolean;
-	registerRelatedFilesProvider(handle: number, provider: IChatRelatedFilesProvider): IDisposable;
-	getRelatedFiles(chatSessionResource: URI, prompt: string, files: URI[], token: CancellationToken): Promise<{ group: string; files: IChatRelatedFile[] }[] | undefined>;
-
-	//#endregion
-}
-
-export interface IChatRequestDraft {
-	readonly prompt: string;
-	readonly files: readonly URI[];
-}
-
-export interface IChatRelatedFileProviderMetadata {
-	readonly description: string;
-}
-
-export interface IChatRelatedFile {
-	readonly uri: URI;
-	readonly description: string;
-}
-
-export interface IChatRelatedFilesProvider {
-	readonly description: string;
-	provideRelatedFiles(chatRequest: IChatRequestDraft, token: CancellationToken): Promise<IChatRelatedFile[] | undefined>;
+	/**
+	 * Registers a provider that creates editing sessions for chat sessions
+	 * with the given URI scheme. When {@link createEditingSession} is called
+	 * for a chat model whose sessionResource matches the scheme, the provider
+	 * is used instead of the default implementation.
+	 */
+	registerEditingSessionProvider(scheme: string, provider: IChatEditingSessionProvider): IDisposable;
 }
 
 export interface WorkingSetDisplayMetadata {
@@ -83,9 +79,9 @@ export interface WorkingSetDisplayMetadata {
 }
 
 export interface IStreamingEdits {
-	pushText(edits: TextEdit[], isLastEdits: boolean): void;
-	pushNotebookCellText(cell: URI, edits: TextEdit[], isLastEdits: boolean): void;
-	pushNotebook(edits: ICellEditOperation[], isLastEdits: boolean): void;
+	pushText(edits: TextEdit[], isLastEdits: boolean, metadata: IChatEditMetadata): void;
+	pushNotebookCellText(cell: URI, edits: TextEdit[], isLastEdits: boolean, metadata: IChatEditMetadata): void;
+	pushNotebook(edits: ICellEditOperation[], isLastEdits: boolean, metadata: IChatEditMetadata): void;
 	/** Marks edits as done, idempotent */
 	complete(): void;
 }
@@ -114,22 +110,46 @@ export interface ISnapshotEntry {
 	readonly isDeleted?: boolean;
 }
 
-export interface IChatEditingSession extends IDisposable {
-	readonly isGlobalEditingSession: boolean;
+/**
+ * A reviewable set of file changes: entries with editor decorations that can
+ * be kept or undone. This is the minimal surface that editor-level review UI
+ * (decorations, hunk navigation, keep/undo actions) depends on. Full chat
+ * editing sessions additionally support checkpoints, streaming edits, storage
+ * and multi-diff via {@link IChatEditingSession}.
+ */
+export interface IChatEditReviewSession extends IDisposable {
+	readonly isGlobalEditingSession: IObservable<boolean>;
 	readonly chatSessionResource: URI;
 	readonly onDidDispose: Event<void>;
-	readonly state: IObservable<ChatEditingSessionState>;
 	readonly entries: IObservable<readonly IModifiedFileEntry[]>;
-	/** Requests disabled by undo/redo in the session */
-	readonly requestDisablement: IObservable<IChatRequestDisablement[]>;
-	readonly explanationWidgetVisible: ISettableObservable<boolean>;
-
-	show(previousChanges?: boolean): Promise<void>;
-	accept(...uris: URI[]): Promise<void>;
-	reject(...uris: URI[]): Promise<void>;
 	getEntry(uri: URI): IModifiedFileEntry | undefined;
 	readEntry(uri: URI, reader: IReader): IModifiedFileEntry | undefined;
+	accept(...uris: URI[]): Promise<void>;
+	reject(...uris: URI[]): Promise<void>;
+}
 
+/** Finds the pending review for a file, without letting a settled entry in another session hide it. */
+export function findChatEditingSessionEntry(sessions: readonly IChatEditReviewSession[], uri: URI, reader?: IReader): { session: IChatEditReviewSession; entry: IModifiedFileEntry } | undefined {
+	for (const session of sessions) {
+		const entry = reader ? session.readEntry(uri, reader) : session.getEntry(uri);
+		if (entry?.state.read(reader) === ModifiedFileEntryState.Modified) {
+			return { session, entry };
+		}
+	}
+	return undefined;
+}
+
+export interface IChatEditingSession extends IChatEditReviewSession {
+	readonly supportsKeepUndo: IObservable<boolean>;
+	/** Provider-owned review files without editor entries, such as deleted or binary files. */
+	readonly additionalReviewFiles?: IObservable<readonly IEditSessionEntryDiff[]>;
+	/** Waits for provider-owned entries to catch up before opening a review editor. */
+	resolveEntry?(uri: URI): Promise<IModifiedFileEntry | undefined>;
+	readonly state: IObservable<ChatEditingSessionState>;
+	/** Requests disabled by undo/redo in the session */
+	readonly requestDisablement: IObservable<IChatRequestDisablement[]>;
+
+	show(previousChanges?: boolean): Promise<void>;
 	restoreSnapshot(requestId: string, stopId: string | undefined): Promise<void>;
 
 	/**
@@ -138,8 +158,8 @@ export interface IChatEditingSession extends IDisposable {
 	 * agents that make changes on-disk rather than streaming edits through the
 	 * chat session.
 	 */
-	startExternalEdits(responseModel: IChatResponseModel, operationId: number, resources: URI[], undoStopId: string): Promise<IChatProgress[]>;
-	stopExternalEdits(responseModel: IChatResponseModel, operationId: number): Promise<IChatProgress[]>;
+	startExternalEdits(responseModel: IChatResponseModel, operationId: number, resources: URI[], undoStopId: string, contentFor?: URI[]): Promise<IChatProgress[]>;
+	stopExternalEdits(responseModel: IChatResponseModel, operationId: number, contentFor?: URI[]): Promise<IChatProgress[]>;
 
 	/**
 	 * Gets the snapshot URI of a file at the request and _after_ changes made in the undo stop.
@@ -209,6 +229,21 @@ export interface IChatEditingSession extends IDisposable {
 	readonly canRedo: IObservable<boolean>;
 	undoInteraction(): Promise<void>;
 	redoInteraction(): Promise<void>;
+
+	/**
+	 * Triggers generation of explanations for all modified files in the session.
+	 */
+	triggerExplanationGeneration(): Promise<void>;
+
+	/**
+	 * Clears any active explanation generation.
+	 */
+	clearExplanations(): void;
+
+	/**
+	 * Whether explanations are currently being generated or displayed.
+	 */
+	hasExplanations(): boolean;
 }
 
 export function chatEditingSessionIsReady(session: IChatEditingSession): Promise<void> {
@@ -218,62 +253,6 @@ export function chatEditingSessionIsReady(session: IChatEditingSession): Promise
 			if (state !== ChatEditingSessionState.Initial) {
 				reader.dispose();
 				resolve();
-			}
-		});
-	});
-}
-
-export function editEntriesToMultiDiffData(entriesObs: IObservable<readonly IEditSessionEntryDiff[]>): IChatMultiDiffData {
-	const multiDiffData = entriesObs.map(entries => ({
-		title: localize('chatMultidiff.autoGenerated', 'Changes to {0} files', entries.length),
-		resources: entries.map(entry => ({
-			originalUri: entry.originalURI,
-			modifiedUri: entry.modifiedURI,
-			goToFileUri: entry.modifiedURI,
-			added: entry.added,
-			removed: entry.removed,
-		}))
-	}));
-
-	return {
-		kind: 'multiDiffData',
-		collapsed: true,
-		multiDiffData,
-		toJSON(): IChatMultiDiffDataSerialized {
-			return {
-				kind: 'multiDiffData',
-				collapsed: this.collapsed,
-				multiDiffData: multiDiffData.get(),
-			};
-		}
-	};
-}
-
-export function awaitCompleteChatEditingDiff(diff: IObservable<IEditSessionEntryDiff>, token?: CancellationToken): Promise<IEditSessionEntryDiff>;
-export function awaitCompleteChatEditingDiff(diff: IObservable<readonly IEditSessionEntryDiff[]>, token?: CancellationToken): Promise<readonly IEditSessionEntryDiff[]>;
-export function awaitCompleteChatEditingDiff(diff: IObservable<readonly IEditSessionEntryDiff[] | IEditSessionEntryDiff>, token?: CancellationToken): Promise<readonly IEditSessionEntryDiff[] | IEditSessionEntryDiff> {
-	return new Promise<readonly IEditSessionEntryDiff[] | IEditSessionEntryDiff>((resolve, reject) => {
-		autorunSelfDisposable(reader => {
-			if (token) {
-				if (token.isCancellationRequested) {
-					reader.dispose();
-					return reject(new CancellationError());
-				}
-				reader.store.add(token.onCancellationRequested(() => {
-					reader.dispose();
-					reject(new CancellationError());
-				}));
-			}
-
-			const current = diff.read(reader);
-			if (current instanceof Array) {
-				if (!current.some(c => c.isBusy)) {
-					reader.dispose();
-					resolve(current);
-				}
-			} else if (!current.isBusy) {
-				reader.dispose();
-				resolve(current);
 			}
 		});
 	});
@@ -290,6 +269,26 @@ export interface IEditSessionEntryDiff extends IEditSessionDiffStats {
 	/** LHS and RHS of a diff editor, if opened: */
 	originalURI: URI;
 	modifiedURI: URI;
+
+	/**
+	 * Optional frozen "after" content for the RHS. When set, this is the exact
+	 * modified-side snapshot the diff represents (e.g. an agent-host per-turn
+	 * checkpoint), as opposed to {@link modifiedURI} which may be the live
+	 * working file and therefore include later changes. Consumers that want the
+	 * changeset's own diff should prefer this when present; {@link modifiedURI}
+	 * remains the file's identity for labels and go-to-file.
+	 *
+	 * Note: distinct from the agent-host checkpoint-ref readability fix (#323932).
+	 * That made the frozen snapshot blobs *readable*; this field carries *which*
+	 * snapshot to diff against so a per-turn review shows only that turn's changes.
+	 */
+	modifiedSnapshotURI?: URI;
+
+	/** Whether the modified resource was created by this edit. */
+	isCreated?: boolean;
+
+	/** Whether the modified resource was deleted by this edit. */
+	isDeleted?: boolean;
 
 	/** Diff state information: */
 	quitEarly: boolean;
@@ -386,7 +385,11 @@ export interface IModifiedFileEntry {
 	readonly lastModifyingRequestId: string;
 
 	readonly state: IObservable<ModifiedFileEntryState>;
-	readonly isCurrentlyBeingModifiedBy: IObservable<{ responseModel: IChatResponseModel; undoStopId: string | undefined } | undefined>;
+	/**
+	 * Set while an agent writes the file. The response is unknown when the
+	 * agent runs elsewhere, like an agent host's, which only reports the file.
+	 */
+	readonly isCurrentlyBeingModifiedBy: IObservable<{ responseModel: IChatResponseModel | undefined; undoStopId: string | undefined } | undefined>;
 	readonly lastModifyingResponse: IObservable<IChatResponseModel | undefined>;
 	readonly rewriteRatio: IObservable<number>;
 
@@ -400,11 +403,6 @@ export interface IModifiedFileEntry {
 	enableReviewModeUntilSettled(): void;
 
 	/**
-	 * Whether explanation widgets should be visible for this entry
-	 */
-	readonly explanationWidgetVisible?: IObservable<boolean>;
-
-	/**
 	 * Number of changes for this file
 	 */
 	readonly changesCount: IObservable<number>;
@@ -412,7 +410,7 @@ export interface IModifiedFileEntry {
 	/**
 	 * Diff information for this entry
 	 */
-	readonly diffInfo?: IObservable<IDocumentDiff>;
+	readonly diffInfo?: IObservable<IDocumentDiff & { readonly modifiedVersionId?: number }>;
 
 	/**
 	 * Number of lines added in this entry.
@@ -424,16 +422,16 @@ export interface IModifiedFileEntry {
 	 */
 	readonly linesRemoved?: IObservable<number>;
 
+	/** Net changes since the session started, including edits already kept. */
+	readonly sessionDiffStats?: IEditSessionDiffStats;
+	/** Returns false if the current session diff could not be resolved. */
+	updateSessionDiffStats?(): Promise<boolean>;
+
 	getEditorIntegration(editor: IEditorPane): IModifiedFileEntryEditorIntegration;
 	/**
 	 * Gets the document diff info, waiting for any ongoing promises to flush.
 	 */
 	getDiffInfo?(): Promise<IDocumentDiff>;
-}
-
-export interface IChatEditingSessionStream {
-	textEdits(resource: URI, textEdits: TextEdit[], isLastEdits: boolean, responseModel: IChatResponseModel): void;
-	notebookEdits(resource: URI, edits: ICellEditOperation[], isLastEdits: boolean, responseModel: IChatResponseModel): void;
 }
 
 export const enum ChatEditingSessionState {
@@ -453,9 +451,6 @@ export const inChatEditingSessionContextKey = new RawContextKey<boolean | undefi
 export const hasUndecidedChatEditingResourceContextKey = new RawContextKey<boolean | undefined>('hasUndecidedChatEditingResource', false);
 export const hasAppliedChatEditsContextKey = new RawContextKey<boolean | undefined>('hasAppliedChatEdits', false);
 export const applyingChatEditsFailedContextKey = new RawContextKey<boolean | undefined>('applyingChatEditsFailed', false);
-
-export const chatEditingMaxFileAssignmentName = 'chatEditingSessionFileLimit';
-export const defaultChatEditingMaxFileLimit = 10;
 
 export const enum ChatEditKind {
 	Created,

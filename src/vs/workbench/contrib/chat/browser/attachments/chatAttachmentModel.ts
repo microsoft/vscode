@@ -5,7 +5,7 @@
 
 import { URI } from '../../../../../base/common/uri.js';
 import { Emitter } from '../../../../../base/common/event.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { combinedDisposable, Disposable, DisposableMap, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IChatRequestFileEntry, IChatRequestVariableEntry, isPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -16,6 +16,7 @@ import { IChatAttachmentResolveService } from './chatAttachmentResolveService.js
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 
 export interface IChatAttachmentChangeEvent {
 	readonly deleted: readonly string[];
@@ -47,34 +48,37 @@ export class ChatAttachmentModel extends Disposable {
 		return this._attachments.size;
 	}
 
-	get fileAttachments(): URI[] {
-		return this.attachments.filter(file => file.kind === 'file' && URI.isUri(file.value))
-			.map(file => file.value as URI);
-	}
-
 	getAttachmentIDs() {
 		return new Set(this._attachments.keys());
 	}
 
 	async addFile(uri: URI, range?: IRange) {
-		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
-			const context = await this.asImageVariableEntry(uri);
-			if (context) {
-				this.addContext(context);
-			}
-			return;
-		} else {
-			this.addContext(this.asFileVariableEntry(uri, range));
+		const result = this.resolveFile(uri, range);
+		const entry = result instanceof Promise ? await result : result;
+		if (entry) {
+			this.addContext(entry);
 		}
 	}
 
+	/** Resolve without attaching, keeping regular files synchronous for callers of addFile. */
+	resolveFile(uri: URI, range?: IRange): IChatRequestFileEntry | Promise<IChatRequestVariableEntry | undefined> {
+		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
+			return this.asImageVariableEntry(uri);
+		}
+		if (uri.scheme === Schemas.vscodeBrowser) {
+			return this.chatAttachmentResolveService.resolveEditorAttachContext({ resource: uri });
+		}
+		return this.asFileVariableEntry(uri, range);
+	}
+
 	addFolder(uri: URI) {
-		this.addContext({
+		const entry: IChatRequestVariableEntry = {
 			kind: 'directory',
 			value: uri,
 			id: uri.toString(),
 			name: basename(uri),
-		});
+		};
+		this.addContext(entry);
 	}
 
 	clear(clearStickyAttachments: boolean = false): void {
@@ -131,17 +135,34 @@ export class ChatAttachmentModel extends Disposable {
 				this._attachments.set(item.id, item);
 				added.push(item);
 				this._watchAttachment(item);
+				this._maybeResolveDirectoryImageCount(item);
 			} else if (!equals(oldItem, item)) {
 				this._fileWatchers.deleteAndDispose(item.id);
 				this._attachments.set(item.id, item);
 				updated.push(item);
 				this._watchAttachment(item);
+				this._maybeResolveDirectoryImageCount(item);
 			}
 		}
 
 		if (deleted.length > 0 || added.length > 0 || updated.length > 0) {
 			this._onDidChange.fire({ deleted, added, updated });
 		}
+	}
+
+	private _maybeResolveDirectoryImageCount(attachment: IChatRequestVariableEntry): void {
+		// Resolve the folder's image count asynchronously so the UI can warn when
+		// it exceeds the model's per-request image limit. Skip if already resolved.
+		if (attachment.kind !== 'directory' || typeof attachment.imageCount === 'number' || !URI.isUri(attachment.value)) {
+			return;
+		}
+		const uri = attachment.value;
+		this.chatAttachmentResolveService.countDirectoryImages(uri).then(imageCount => {
+			const current = this._attachments.get(attachment.id);
+			if (current && current.kind === 'directory' && typeof current.imageCount !== 'number' && URI.isUri(current.value) && isEqual(current.value, uri)) {
+				this.updateContext(Iterable.empty(), [{ ...current, imageCount }]);
+			}
+		}, onUnexpectedError);
 	}
 
 	private _watchAttachment(attachment: IChatRequestVariableEntry): void {

@@ -35,7 +35,7 @@ import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { CONTEXT_CAN_VIEW_MEMORY, CONTEXT_EXPRESSION_SELECTED, CONTEXT_VARIABLE_IS_READONLY, CONTEXT_VARIABLE_TYPE, CONTEXT_WATCH_EXPRESSIONS_EXIST, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, CONTEXT_WATCH_ITEM_TYPE, IDebugConfiguration, IDebugService, IDebugViewWithVariables, IExpression, CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VARIABLE_EVALUATE_NAME_PRESENT, WATCH_VIEW_ID, CONTEXT_DEBUG_TYPE } from '../common/debug.js';
 import { Expression, Variable, VisualizedExpression } from '../common/debugModel.js';
-import { AbstractExpressionDataSource, AbstractExpressionsRenderer, expressionAndScopeLabelProvider, IExpressionTemplateData, IInputBoxOptions, renderViewTree } from './baseDebugView.js';
+import { AbstractExpressionDataSource, AbstractExpressionsRenderer, expressionAndScopeLabelProvider, getExpressionHoverText, IExpressionTemplateData, IInputBoxOptions, renderViewTree } from './baseDebugView.js';
 import { COPY_WATCH_EXPRESSION_COMMAND_ID, setDataBreakpointInfoResponse } from './debugCommands.js';
 import { DebugExpressionRenderer } from './debugExpressionRenderer.js';
 import { watchExpressionsAdd, watchExpressionsRemoveAll } from './debugIcons.js';
@@ -74,10 +74,10 @@ export class WatchExpressionsView extends ViewPane implements IDebugViewWithVari
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
-		this.watchExpressionsUpdatedScheduler = new RunOnceScheduler(() => {
+		this.watchExpressionsUpdatedScheduler = this._register(new RunOnceScheduler(() => {
 			this.needsRefresh = false;
 			this.tree.updateChildren();
-		}, 50);
+		}, 50));
 		this.watchExpressionsExist = CONTEXT_WATCH_EXPRESSIONS_EXIST.bindTo(contextKeyService);
 		this.watchExpressionsExist.set(this.debugService.getModel().getWatchExpressions().length > 0);
 		this.expressionRenderer = instantiationService.createInstance(DebugExpressionRenderer);
@@ -322,24 +322,12 @@ export class WatchExpressionsRenderer extends AbstractExpressionsRenderer {
 			text = typeof expression.value === 'string' ? `${expression.name} =` : expression.name;
 		}
 
-		let title: string;
-		if (expression.type) {
-			if (showType) {
-				title = `${expression.name}`;
-			} else {
-				title = expression.type === expression.value ?
-					expression.type :
-					`${expression.type}`;
-			}
-		} else {
-			title = expression.value;
-		}
-
-		data.label.set(text, highlights, title);
+		data.label.set(text, highlights, getExpressionHoverText(expression));
 		data.elementDisposable.add(this.expressionRenderer.renderValue(data.value, expression, {
 			showChanged: true,
 			maxValueLength: MAX_VALUE_RENDER_LENGTH_IN_VIEWLET,
 			colorize: true,
+			singleLine: true,
 			session: expression.getSession(),
 		}));
 	}
@@ -690,5 +678,32 @@ registerAction2(class CopyExpression extends ViewAction<WatchExpressionsView> {
 		if (value) {
 			clipboardService.writeText(value.name);
 		}
+	}
+});
+
+export const COPY_ALL_WATCH_EXPRESSIONS_COMMAND_ID = 'workbench.debug.viewlet.action.copyAllWatchExpressions';
+
+registerAction2(class CopyAllWatchExpressions extends ViewAction<WatchExpressionsView> {
+	constructor() {
+		super({
+			id: COPY_ALL_WATCH_EXPRESSIONS_COMMAND_ID,
+			title: localize('copyAllWatchExpressions', "Copy All"),
+			f1: false,
+			viewId: WATCH_VIEW_ID,
+			precondition: CONTEXT_WATCH_EXPRESSIONS_EXIST,
+			menu: {
+				id: MenuId.DebugWatchContext,
+				order: 45,
+				group: '3_modification'
+			}
+		});
+	}
+
+	runInView(accessor: ServicesAccessor): void {
+		const clipboardService = accessor.get(IClipboardService);
+		const debugService = accessor.get(IDebugService);
+		const watches = debugService.getModel().getWatchExpressions();
+		const lines = watches.map(w => `${w.name}: ${w.value}`);
+		clipboardService.writeText(lines.join('\n'));
 	}
 });

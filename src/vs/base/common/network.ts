@@ -8,6 +8,7 @@ import * as platform from './platform.js';
 import { equalsIgnoreCase, startsWithIgnoreCase } from './strings.js';
 import { URI } from './uri.js';
 import * as paths from './path.js';
+import { IDisposable, IReference, toDisposable } from './lifecycle.js';
 
 export namespace Schemas {
 
@@ -36,6 +37,7 @@ export namespace Schemas {
 	 * An embedded code snippet.
 	 */
 	export const walkThroughSnippet = 'walkThroughSnippet';
+	export const vscodeOnboardingSample = 'vscode-onboarding-sample';
 
 	export const http = 'http';
 
@@ -60,6 +62,7 @@ export namespace Schemas {
 	export const vscodeUserData = 'vscode-userdata';
 
 	export const vscodeCustomEditor = 'vscode-custom-editor';
+	export const vscodeWindowCanvas = 'vscode-window-canvas';
 
 	export const vscodeNotebookCell = 'vscode-notebook-cell';
 	export const vscodeNotebookCellMetadata = 'vscode-notebook-cell-metadata';
@@ -71,9 +74,15 @@ export namespace Schemas {
 
 	export const vscodeSettings = 'vscode-settings';
 
+	/** Scheme used for the settings files of named layouts. */
+	export const vscodeLayoutSettings = 'vscode-layout-settings';
+
 	export const vscodeWorkspaceTrust = 'vscode-workspace-trust';
 
 	export const vscodeTerminal = 'vscode-terminal';
+
+	/** Scheme used for the image carousel editor. */
+	export const vscodeImageCarousel = 'vscode-image-carousel';
 
 	/** Scheme used for code blocks in chat. */
 	export const vscodeChatCodeBlock = 'vscode-chat-code-block';
@@ -87,8 +96,18 @@ export namespace Schemas {
 	/** Scheme used for the chat input part */
 	export const vscodeChatInput = 'chatSessionInput';
 
+	/** Scheme used for the Agents window new-session composer input */
+	export const sessionsChatInput = 'sessions-chat';
+
 	/** Scheme used for local chat session content */
 	export const vscodeLocalChatSession = 'vscode-chat-session';
+
+	/** Scheme used for read-only resources owned by a chat response or attachment */
+	export const vscodeChatResponseResource = 'vscode-chat-response-resource';
+	/** Scheme used for Agent Host terminal channels. */
+	export const agentHostTerminal = 'ahp-terminal';
+	/** Scheme used for subscription-backed Agent Host terminal output editors. */
+	export const vscodeChatTerminalOutput = 'vscode-chat-terminal-output';
 
 	/**
 	 * Scheme used internally for webviews that aren't linked to a resource (i.e. not custom editors)
@@ -125,6 +144,11 @@ export namespace Schemas {
 	 * Scheme used vs live share
 	 */
 	export const vsls = 'vsls';
+
+	/**
+	 * Scheme used by the built-in git extension for resources at a specific revision
+	 */
+	export const git = 'git';
 
 	/**
 	 * Scheme used for the Source Control commit input's text document
@@ -224,7 +248,7 @@ class RemoteAuthoritiesImpl {
 			try {
 				return this._delegate(uri);
 			} catch (err) {
-				errors.onUnexpectedError(err);
+				errors.onUnexpectedExternalError(err);
 				return uri;
 			}
 		}
@@ -270,11 +294,42 @@ export const nodeModulesPath: AppResourcePath = 'vs/../../node_modules';
 export const nodeModulesAsarPath: AppResourcePath = 'vs/../../node_modules.asar';
 export const nodeModulesAsarUnpackedPath: AppResourcePath = 'vs/../../node_modules.asar.unpacked';
 
+export const AGENTS_AUTHORITY = 'agents';
 export const VSCODE_AUTHORITY = 'vscode-app';
+
+interface BrowserUriProvider {
+	uriToBrowserUri?: (uri: URI) => URI;
+	resolve: (uri: URI) => Promise<IReference<URI>>;
+	/** Whether {@link resolve} would have to read the resource, rather than only name it or reuse what it read before. */
+	resolvingReads?: (uri: URI) => boolean;
+}
 
 class FileAccessImpl {
 
 	private static readonly FALLBACK_AUTHORITY = VSCODE_AUTHORITY;
+	private readonly browserUriProviders = new Map<string, BrowserUriProvider>();
+
+	/** Registers a browser-resource transport for a filesystem scheme. */
+	registerBrowserUriProvider(scheme: string, provider: BrowserUriProvider): IDisposable {
+		if (this.browserUriProviders.has(scheme)) {
+			throw new Error(`Browser URI provider already registered for ${scheme}`);
+		}
+		this.browserUriProviders.set(scheme, provider);
+		return toDisposable(() => this.browserUriProviders.delete(scheme));
+	}
+
+	/**
+	 * Whether {@link resolveBrowserUri} would have to read the resource now, as on web hosts without
+	 * a resource endpoint. Callers can put that off for a resource that is not shown yet.
+	 */
+	resolvingBrowserUriReads(uri: URI): boolean {
+		return this.browserUriProviders.get(uri.scheme)?.resolvingReads?.(uri) ?? false;
+	}
+
+	/** Resolves filesystem resources, including scoped object URLs on web hosts without a resource endpoint. */
+	resolveBrowserUri(uri: URI): Promise<IReference<URI>> | undefined {
+		return this.browserUriProviders.get(uri.scheme)?.resolve(uri);
+	}
 
 	/**
 	 * Returns a URI to use in contexts where the browser is responsible
@@ -294,6 +349,10 @@ class FileAccessImpl {
 	 * **Note:** use `dom.ts#asCSSUrl` whenever the URL is to be used in CSS context.
 	 */
 	uriToBrowserUri(uri: URI): URI {
+		const provider = this.browserUriProviders.get(uri.scheme);
+		if (provider?.uriToBrowserUri) {
+			return provider.uriToBrowserUri(uri);
+		}
 		// Handle remote URIs via `RemoteAuthorities`
 		if (uri.scheme === Schemas.vscodeRemote) {
 			return RemoteAuthorities.rewrite(uri);

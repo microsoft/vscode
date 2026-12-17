@@ -3,13 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import gulp from 'gulp';
+import { gulp, filter } from './lib/gulp/facade.ts';
 import * as path from 'path';
-import * as task from './lib/task.ts';
+import * as task from './lib/gulp/task.ts';
 import * as util from './lib/util.ts';
 import electron from '@vscode/gulp-electron';
 import { config } from './lib/electron.ts';
-import filter from 'gulp-filter';
 import * as deps from './lib/dependencies.ts';
 import { existsSync, readdirSync } from 'fs';
 
@@ -20,7 +19,6 @@ const BUILD_TARGETS = [
 	{ platform: 'win32', arch: 'arm64' },
 	{ platform: 'darwin', arch: null, opts: { stats: true } },
 	{ platform: 'linux', arch: 'x64' },
-	{ platform: 'linux', arch: 'armhf' },
 	{ platform: 'linux', arch: 'arm64' },
 ];
 
@@ -45,19 +43,19 @@ BUILD_TARGETS.forEach(buildTarget => {
 	tasks.push(util.rimraf(destinationExe), util.rimraf(destinationPdb));
 
 	// electron
-	tasks.push(() => electron.dest(destinationExe, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch }));
+	tasks.push(() => electron.dest(destinationExe, { ...config, platform, arch }));
 
 	// pdbs for windows
 	if (platform === 'win32') {
 		tasks.push(
-			() => electron.dest(destinationPdb, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, pdbs: true }),
+			() => electron.dest(destinationPdb, { ...config, platform, arch, pdbs: true }),
 			() => confirmPdbsExist(destinationExe, destinationPdb)
 		);
 	}
 
 	if (platform === 'linux') {
 		tasks.push(
-			() => electron.dest(destinationPdb, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, symbols: true })
+			() => electron.dest(destinationPdb, { ...config, platform, arch, symbols: true })
 		);
 	}
 
@@ -70,18 +68,23 @@ BUILD_TARGETS.forEach(buildTarget => {
 		task.series(...tasks)
 	);
 
-	gulp.task(setupSymbolsTask);
+	task.task(setupSymbolsTask);
 });
 
-function getProductionDependencySources() {
+/**
+ * Returns the files of the production dependencies, at their packaged paths.
+ */
+function getProductionDependencyFiles(): NodeJS.ReadWriteStream {
 	const productionDependencies = deps.getProductionDependencies(root);
-	return productionDependencies.map(d => path.relative(root, d)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat();
+	const sources = productionDependencies.map(d => path.relative(root, d.source)).map(d => [`${d}/**`, `!${d}/**/{test,tests}/**`]).flat();
+	return gulp.src(sources, { base: '.', dot: true })
+		.pipe(deps.toPackagedLayout(productionDependencies));
 }
 
 function nodeModules(destinationExe: string, destinationPdb: string, platform: string): task.CallbackTask {
 
 	const exe = () => {
-		return gulp.src(getProductionDependencySources(), { base: '.', dot: true })
+		return getProductionDependencyFiles()
 			.pipe(filter([
 				'**/*.node',
 				// Exclude these paths.
@@ -93,22 +96,22 @@ function nodeModules(destinationExe: string, destinationPdb: string, platform: s
 
 	if (platform === 'win32') {
 		const pdb = () => {
-			return gulp.src(getProductionDependencySources(), { base: '.', dot: true })
+			return getProductionDependencyFiles()
 				.pipe(filter(['**/*.pdb']))
 				.pipe(gulp.dest(destinationPdb));
 		};
 
-		return gulp.parallel(exe, pdb) as task.CallbackTask;
+		return task.parallel(exe, pdb) as task.CallbackTask;
 	}
 
 	if (platform === 'linux') {
 		const pdb = () => {
-			return gulp.src(getProductionDependencySources(), { base: '.', dot: true })
+			return getProductionDependencyFiles()
 				.pipe(filter(['**/*.sym']))
 				.pipe(gulp.dest(destinationPdb));
 		};
 
-		return gulp.parallel(exe, pdb) as task.CallbackTask;
+		return task.parallel(exe, pdb) as task.CallbackTask;
 	}
 
 	return exe;

@@ -6,10 +6,10 @@
 import './media/chatEditorController.css';
 
 import { getTotalWidth } from '../../../../../base/browser/dom.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
-import { DisposableStore, dispose, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun, autorunSelfDisposable, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { themeColorFromId } from '../../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, IOverlayWidgetPositionCoordinates, IViewZone, MouseTargetType } from '../../../../../editor/browser/editorBrowser.js';
@@ -44,14 +44,14 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { ctxCursorInChangeRange } from './chatEditingEditorContextKeys.js';
 import { LinkedList } from '../../../../../base/common/linkedList.js';
 import { ChatEditingExplanationWidgetManager } from './chatEditingExplanationWidget.js';
-import { ILanguageModelsService } from '../../common/languageModels.js';
+import { IChatEditingExplanationModelManager } from './chatEditingExplanationModelManager.js';
 import { IChatWidgetService } from '../chat.js';
-import { IViewsService } from '../../../../services/views/common/viewsService.js';
 
 export interface IDocumentDiff2 extends IDocumentDiff {
 
 	originalModel: ITextModel;
 	modifiedModel: ITextModel;
+	readonly modifiedVersionId?: number;
 
 	keep(changes: DetailedLineRangeMapping): Promise<boolean>;
 	undo(changes: DetailedLineRangeMapping): Promise<boolean>;
@@ -92,10 +92,10 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 	private readonly _diffHunkWidgetPool = this._store.add(new ObjectPool<DiffHunkWidget>());
 	private readonly _diffHunkWidgets: DiffHunkWidget[] = [];
 	private _viewZones: string[] = [];
+	/** Closes the diff editors that {@link toggleDiff} opened once the changes are kept or undone. */
+	private readonly _closeDiffEditorsWhenDecided = this._store.add(new MutableDisposable());
 
 	private readonly _accessibleDiffViewVisible = observableValue<boolean>(this, false);
-
-	private _explanationWidgetManager: ChatEditingExplanationWidgetManager | undefined = undefined;
 
 	constructor(
 		private readonly _entry: IModifiedFileEntry,
@@ -106,10 +106,9 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 		@IAccessibilitySignalService private readonly _accessibilitySignalsService: IAccessibilitySignalService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@IChatEditingService private readonly _chatEditingService: IChatEditingService,
-		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
+		@IChatEditingService _chatEditingService: IChatEditingService,
+		@IChatEditingExplanationModelManager private readonly _explanationModelManager: IChatEditingExplanationModelManager,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
-		@IViewsService private readonly _viewsService: IViewsService,
 	) {
 		this._diffLineDecorations = _editor.createDecorationsCollection();
 		const codeEditorObs = observableCodeEditor(_editor);
@@ -117,27 +116,13 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 		this._diffLineDecorations = this._editor.createDecorationsCollection(); // tracks the line range w/o visuals (used for navigate)
 		this._diffVisualDecorations = this._editor.createDecorationsCollection(); // tracks the real diff with character level inserts
 
-		this._store.add(autorun(r => {
-			const visible = this._entry.explanationWidgetVisible?.read(r) ?? false;
-			if (visible) {
-				if (!this._explanationWidgetManager) {
-					this._explanationWidgetManager = this._store.add(new ChatEditingExplanationWidgetManager(this._editor, this._chatWidgetService, this._viewsService));
-					// Pass the current diff info when creating lazily (untracked - diff changes handled separately)
-					const diff = documentDiffInfo.read(undefined);
-					this._explanationWidgetManager.update(diff, true);
-					// Generate explanations asynchronously
-					ChatEditingExplanationWidgetManager.generateExplanations(
-						this._explanationWidgetManager.widgets,
-						diff,
-						this._languageModelsService,
-						CancellationToken.None
-					);
-				}
-				this._explanationWidgetManager.show();
-			} else {
-				this._explanationWidgetManager?.hide();
-			}
-		}));
+		// Create explanation widget manager and connect it to the model manager
+		this._store.add(new ChatEditingExplanationWidgetManager(
+			this._editor,
+			this._chatWidgetService,
+			this._explanationModelManager,
+			this._entry.modifiedURI,
+		));
 
 		const enabledObs = derived(r => {
 			if (!isEqual(codeEditorObs.model.read(r)?.uri, documentDiffInfo.read(r).modifiedModel.uri)) {
@@ -447,6 +432,7 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 						const viewZoneData: IViewZone = {
 							afterLineNumber: diffEntry.modified.startLineNumber - 1,
 							heightInLines: result.heightInLines,
+							minWidthInPx: result.minWidthInPx,
 							domNode,
 							ordinal: 50000 + 2 // more than https://github.com/microsoft/vscode/blob/bf52a5cfb2c75a7327c9adeaefbddc06d529dcad/src/vs/workbench/contrib/inlineChat/browser/inlineChatZoneWidget.ts#L42
 						};
@@ -498,17 +484,6 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 		for (const extraWidget of this._diffHunkWidgetPool.free) {
 			extraWidget.remove();
 		}
-
-		// Update explanation widgets for chat changes
-		// Get visibility from session that owns this entry
-		let explanationVisible = false;
-		for (const session of this._chatEditingService.editingSessionsObs.get()) {
-			if (session.entries.get().some((e: IModifiedFileEntry) => e.entryId === this._entry.entryId)) {
-				explanationVisible = session.explanationWidgetVisible.get();
-				break;
-			}
-		}
-		this._explanationWidgetManager?.update(diff, explanationVisible);
 
 		const positionObs = observableFromEvent(this._editor.onDidChangeCursorPosition, _ => this._editor.getPosition());
 
@@ -731,10 +706,11 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 
 			if (diffEditor && diffEditor.input) {
 				diffEditor.getControl()?.setSelection(selection);
-				const d = autorun(r => {
+				// Ends with this integration too, as when the entry is disposed before its changes are decided.
+				this._closeDiffEditorsWhenDecided.value = autorunSelfDisposable(r => {
 					const state = this._entry.state.read(r);
 					if (state === ModifiedFileEntryState.Accepted || state === ModifiedFileEntryState.Rejected) {
-						d.dispose();
+						r.dispose();
 						const editorIdents: IEditorIdentifier[] = [];
 						for (const candidate of this._editorService.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE)) {
 							if (isDiffEditorInput(candidate.editor)
@@ -769,6 +745,12 @@ class DiffHunkWidget implements IOverlayWidget, IModifiedFileEntryChangeHunk {
 
 	private readonly _domNode: HTMLElement;
 	private readonly _store = new DisposableStore();
+	// Match the opacity transition in chatEditorController.css.
+	private readonly _hideToolbarScheduler = this._store.add(new RunOnceScheduler(() => this._hideToolbar(), 200));
+	private readonly _toolbarStore = this._store.add(new DisposableStore());
+	private _toolbar: MenuWorkbenchToolBar | undefined;
+	private _toolbarVisible = false;
+	private _runningActions = 0;
 	private _position: IOverlayWidgetPosition | undefined;
 	private _lastStartLineNumber: number | undefined;
 	private _removed: boolean = false;
@@ -779,12 +761,19 @@ class DiffHunkWidget implements IOverlayWidget, IModifiedFileEntryChangeHunk {
 		private _change: DetailedLineRangeMapping,
 		private _versionId: number,
 		private _lineDelta: number,
-		@IInstantiationService instaService: IInstantiationService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		this._domNode = document.createElement('div');
 		this._domNode.className = 'chat-diff-change-content-widget';
+		this._editor.addOverlayWidget(this);
+	}
 
-		const toolbar = instaService.createInstance(MenuWorkbenchToolBar, this._domNode, MenuId.ChatEditingEditorHunk, {
+	private _showToolbar(): void {
+		// Preserve the toolbar when reusing a visible widget to avoid blinking and losing focus.
+		if (this._toolbar) {
+			return;
+		}
+		const toolbar = this._toolbarStore.add(this._instantiationService.createInstance(MenuWorkbenchToolBar, this._domNode, MenuId.ChatEditingEditorHunk, {
 			telemetrySource: 'chatEditingEditorHunk',
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			toolbarOptions: { primaryGroup: () => true, },
@@ -809,11 +798,31 @@ class DiffHunkWidget implements IOverlayWidget, IModifiedFileEntryChangeHunk {
 				}
 				return undefined;
 			}
-		});
+		}));
 
-		this._store.add(toolbar);
-		this._store.add(toolbar.actionRunner.onWillRun(_ => _editor.focus()));
-		this._editor.addOverlayWidget(this);
+		this._toolbar = toolbar;
+		this._toolbarStore.add(toolbar.actionRunner.onWillRun(() => {
+			this._runningActions++;
+			this._editor.focus();
+		}));
+		this._toolbarStore.add(toolbar.actionRunner.onDidRun(() => {
+			// Keep the runner alive until every completion listener has received the result.
+			queueMicrotask(() => {
+				this._runningActions--;
+				if (!this._toolbarVisible) {
+					this._hideToolbar();
+				}
+			});
+		}));
+	}
+
+	private _hideToolbar(): void {
+		// Resolving a hunk can hide its toolbar before the action reports completion.
+		if (this._toolbarVisible || this._runningActions > 0 || this._hideToolbarScheduler.isScheduled()) {
+			return;
+		}
+		this._toolbarStore.clear();
+		this._toolbar = undefined;
 	}
 
 	update(diffInfo: IDocumentDiff2, change: DetailedLineRangeMapping, versionId: number, lineDelta: number): void {
@@ -825,6 +834,7 @@ class DiffHunkWidget implements IOverlayWidget, IModifiedFileEntryChangeHunk {
 
 	dispose(): void {
 		this._store.dispose();
+		this._toolbar = undefined;
 		this._editor.removeOverlayWidget(this);
 		this._removed = true;
 	}
@@ -857,11 +867,25 @@ class DiffHunkWidget implements IOverlayWidget, IModifiedFileEntryChangeHunk {
 	}
 
 	remove(): void {
+		this._toolbarVisible = false;
+		this._hideToolbarScheduler.cancel();
+		this._hideToolbar();
 		this._editor.removeOverlayWidget(this);
 		this._removed = true;
 	}
 
 	toggle(show: boolean) {
+		if (this._store.isDisposed || this._removed) {
+			return;
+		}
+		const wasVisible = this._toolbarVisible;
+		this._toolbarVisible = show;
+		if (show) {
+			this._hideToolbarScheduler.cancel();
+			this._showToolbar();
+		} else if (wasVisible) {
+			this._hideToolbarScheduler.schedule();
+		}
 		this._domNode.classList.toggle('hover', show);
 		if (this._lastStartLineNumber) {
 			this.layout(this._lastStartLineNumber);

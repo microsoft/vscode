@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual, strictEqual } from 'assert';
+import type * as cp from 'child_process';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { DEFAULT_TERMINAL_OSX, IExternalTerminalConfiguration } from '../../common/externalTerminal.js';
 import { LinuxExternalTerminalService, MacExternalTerminalService, WindowsExternalTerminalService } from '../../node/externalTerminalService.js';
@@ -127,6 +128,18 @@ suite('ExternalTerminalService', () => {
 		);
 	});
 
+	test(`WinTerminalService - does not spawn detached, which would disable Ctrl+C in the terminal (#205417)`, () => {
+		const spawnOptions: cp.SpawnOptions[] = [];
+		const mockSpawner = {
+			spawn: (_command: string, _args: string[], opts: cp.SpawnOptions) => {
+				spawnOptions.push(opts);
+				return { on: () => { } };
+			}
+		} as unknown as typeof cp;
+		new WindowsExternalTerminalService().spawnTerminal(mockSpawner, mockConfig.terminal.external, 'cmd', 'c:/foo');
+		deepStrictEqual(spawnOptions.map(options => !!options.detached), [false]);
+	});
+
 	test(`MacTerminalService - uses terminal from configuration`, done => {
 		const testCwd = 'path/to/workspace';
 		const mockSpawner: any = {
@@ -165,6 +178,29 @@ suite('ExternalTerminalService', () => {
 		);
 	});
 
+	test(`MacTerminalService - Ghostty.app should be spawned correctly`, done => {
+		const testCwd = 'path/to/workspace';
+		const mockSpawner: any = {
+			spawn: (command: any, args: any, opts: any) => {
+				strictEqual(command, '/usr/bin/open');
+				strictEqual(args[0], '-a');
+				strictEqual(args[1], 'Ghostty.app');
+				strictEqual(args[2], testCwd);
+				strictEqual(opts.cwd, testCwd);
+				done();
+				return {
+					on: (evt: any) => evt
+				};
+			}
+		};
+		const testService = new MacExternalTerminalService();
+		testService.spawnTerminal(
+			mockSpawner,
+			{ osxExec: 'Ghostty.app' },
+			testCwd
+		);
+	});
+
 	test(`LinuxTerminalService - uses terminal from configuration`, done => {
 		const testCwd = 'path/to/workspace';
 		const mockSpawner: any = {
@@ -181,6 +217,27 @@ suite('ExternalTerminalService', () => {
 		testService.spawnTerminal(
 			mockSpawner,
 			mockConfig.terminal.external,
+			testCwd
+		);
+	});
+
+	test(`LinuxTerminalService - Ghostty should be spawned with working directory`, done => {
+		const testCwd = 'path/to/workspace';
+		const mockSpawner: any = {
+			spawn: (command: any, args: any, opts: any) => {
+				strictEqual(command, 'ghostty');
+				deepStrictEqual(args, [`--working-directory=${testCwd}`]);
+				strictEqual(opts.cwd, testCwd);
+				done();
+				return {
+					on: (evt: any) => evt
+				};
+			}
+		};
+		const testService = new LinuxExternalTerminalService();
+		testService.spawnTerminal(
+			mockSpawner,
+			{ linuxExec: 'ghostty' },
 			testCwd
 		);
 	});

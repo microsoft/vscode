@@ -4,14 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { adjustCellDiffAndOriginalModelBasedOnCellAddDelete, adjustCellDiffAndOriginalModelBasedOnCellMovements, adjustCellDiffForKeepingADeletedCell, adjustCellDiffForKeepingAnInsertedCell, adjustCellDiffForRevertingADeletedCell, adjustCellDiffForRevertingAnInsertedCell } from '../../../browser/chatEditing/notebook/helpers.js';
-import { ICellDiffInfo } from '../../../browser/chatEditing/notebook/notebookCellChanges.js';
-import { nullDocumentDiff } from '../../../../../../editor/common/diff/documentDiffProvider.js';
-import { ObservablePromise, observableValue } from '../../../../../../base/common/observable.js';
-import { CellEditType, CellKind, ICell, ICellEditOperation, NotebookCellsChangeType } from '../../../../notebook/common/notebookCommon.js';
-import { ITextModel } from '../../../../../../editor/common/model.js';
+import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { ITransaction, ObservablePromise, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { nullDocumentDiff } from '../../../../../../editor/common/diff/documentDiffProvider.js';
+import { ITextModel } from '../../../../../../editor/common/model.js';
+import { SaveReason } from '../../../../../common/editor.js';
+import { CellEditType, CellKind, ICell, ICellEditOperation, NotebookCellsChangeType } from '../../../../notebook/common/notebookCommon.js';
+import { ChatEditingModifiedNotebookEntry } from '../../../browser/chatEditing/chatEditingModifiedNotebookEntry.js';
+import { adjustCellDiffAndOriginalModelBasedOnCellAddDelete, adjustCellDiffAndOriginalModelBasedOnCellMovements, adjustCellDiffForKeepingAnInsertedCell, adjustCellDiffForRevertingADeletedCell, adjustCellDiffForRevertingAnInsertedCell } from '../../../browser/chatEditing/notebook/helpers.js';
+import { ICellDiffInfo } from '../../../browser/chatEditing/notebook/notebookCellChanges.js';
+import { ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { hash } from '../../../../../../base/common/hash.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 
@@ -396,168 +401,6 @@ suite('ChatEditingModifiedNotebookEntry', function () {
 				{
 					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 2,
 					modifiedCellIndex: 3, modifiedModel: createModifiedModel('4'),
-				},
-			]);
-		});
-	});
-
-	suite('Keep Deleted Cell', function () {
-
-		const keep = () => Promise.resolve(true);
-		const undo = () => Promise.resolve(true);
-		const diff = observableValue('cell1', nullDocumentDiff);
-		const appliedEdits: ICellEditOperation[] = [];
-		setup(() => {
-			appliedEdits.length = 0;
-		});
-		ensureNoDisposablesAreLeakedInTestSuite();
-		function createModifiedModel(id: string): ObservablePromise<ITextModel> {
-			// eslint-disable-next-line local/code-no-any-casts
-			return `Modified:${id}` as any;
-
-		}
-		function createOriginalModel(id: string): ObservablePromise<ITextModel> {
-			// eslint-disable-next-line local/code-no-any-casts
-			return `Original:${id}` as any;
-
-		}
-		function applyEdits(edits: ICellEditOperation[]): boolean {
-			appliedEdits.push(...edits);
-			return true;
-		}
-
-		test('Keep first deleted cell', async function () {
-			const cellsDiffInfo: ICellDiffInfo[] = [
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('0'), originalCellIndex: 0,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('1'), originalCellIndex: 1,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 2,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-			];
-
-			const result = adjustCellDiffForKeepingADeletedCell(0,
-				cellsDiffInfo,
-				applyEdits);
-
-			assert.deepStrictEqual(appliedEdits, [
-				{ editType: CellEditType.Replace, index: 0, cells: [], count: 1 },
-			]);
-			assert.deepStrictEqual(result, [
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('1'), originalCellIndex: 0,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 1,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-			]);
-		});
-		test('Keep second deleted cell', async function () {
-			const cellsDiffInfo: ICellDiffInfo[] = [
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('0'), originalCellIndex: 0,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('1'), originalCellIndex: 1,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 2,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-			];
-
-			const result = adjustCellDiffForKeepingADeletedCell(1,
-				cellsDiffInfo,
-				applyEdits);
-
-			assert.deepStrictEqual(appliedEdits, [
-				{ editType: CellEditType.Replace, index: 1, cells: [], count: 1 },
-			]);
-			assert.deepStrictEqual(result, [
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('0'), originalCellIndex: 0,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 1,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-			]);
-		});
-
-		test('Keep first deleted with multiple cells', async function () {
-			const cellsDiffInfo: ICellDiffInfo[] = [
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('0'), originalCellIndex: 0,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-				{
-					diff, keep, undo, type: 'delete', originalModel: createOriginalModel('1'), originalCellIndex: 1,
-					modifiedCellIndex: undefined, modifiedModel: createModifiedModel('null'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 2, modifiedModel: createModifiedModel('1'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 2,
-					modifiedCellIndex: 3, modifiedModel: createModifiedModel('2'),
-				},
-			];
-
-			const result = adjustCellDiffForKeepingADeletedCell(1,
-				cellsDiffInfo,
-				applyEdits);
-
-			assert.deepStrictEqual(appliedEdits, [
-				{ editType: CellEditType.Replace, index: 1, cells: [], count: 1 },
-			]);
-			assert.deepStrictEqual(result, [
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 0, modifiedModel: createModifiedModel('New0'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('0'), originalCellIndex: 0,
-					modifiedCellIndex: 1, modifiedModel: createModifiedModel('0'),
-				},
-				{
-					diff, keep, undo, type: 'insert', originalModel: createOriginalModel('null'), originalCellIndex: undefined,
-					modifiedCellIndex: 2, modifiedModel: createModifiedModel('1'),
-				},
-				{
-					diff, keep, undo, type: 'unchanged', originalModel: createOriginalModel('2'), originalCellIndex: 1,
-					modifiedCellIndex: 3, modifiedModel: createModifiedModel('2'),
 				},
 			]);
 		});
@@ -2088,6 +1931,50 @@ suite('ChatEditingModifiedNotebookEntry', function () {
 					modifiedCellIndex: 3, modifiedModel: createModifiedModel('New1'),
 				},
 			]);
+		});
+	});
+
+	suite('Auto Save', function () {
+		test('saves after the final notebook edit', async function () {
+			const notebookUri = URI.from({ scheme: Schemas.file, path: '/test.ipynb' });
+			let saveOptions: { reason: SaveReason; skipSaveParticipants: boolean } | undefined;
+
+			const entry = {
+				modifiedURI: notebookUri,
+				modifiedModel: { uri: notebookUri, cells: [] },
+				originalModel: { uri: notebookUri, cells: [] },
+				modifiedResourceRef: {
+					object: {
+						save: async (options: { reason: SaveReason; skipSaveParticipants: boolean }) => {
+							saveOptions = options;
+							return true;
+						}
+					}
+				},
+				editedCells: new ResourceSet(),
+				cellEntryMap: new ResourceMap(),
+				_cellsDiffInfo: observableValue<ICellDiffInfo[]>('diffInfo', []),
+				_stateObs: observableValue('state', ModifiedFileEntryState.Modified),
+				_rewriteRatioObs: observableValue('rewriteRatio', 0),
+				_waitsForLastEdits: observableValue('waitsForLastEdits', false),
+				_isCurrentlyBeingModifiedByObs: observableValue('isCurrentlyBeingModifiedBy', undefined),
+				_applyEdits: async (operation: () => Promise<void>) => operation(),
+				_resetEditsState(tx: ITransaction | undefined) {
+					this._isCurrentlyBeingModifiedByObs.set(undefined, tx);
+					this._rewriteRatioObs.set(0, tx);
+					this._waitsForLastEdits.set(false, tx);
+				},
+				_shouldAutoSave() {
+					return this.modifiedURI.scheme !== Schemas.untitled;
+				}
+			};
+
+			await ChatEditingModifiedNotebookEntry.prototype.acceptAgentEdits.call(entry, notebookUri, [], true, undefined, {});
+
+			assert.deepStrictEqual(saveOptions, {
+				reason: SaveReason.AUTO,
+				skipSaveParticipants: true,
+			});
 		});
 	});
 
