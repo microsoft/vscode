@@ -77,6 +77,9 @@ export class DebugSession implements IDebugSession {
 	private lastContinuedThreadId: number | undefined;
 	private repl: ReplModel;
 	private stoppedDetails: IRawStoppedDetails[] = [];
+	private readonly pendingStoppedDetails = new Set<IRawStoppedDetails>();
+	private readonly supersededStoppedThreadIds = new WeakMap<IRawStoppedDetails, Set<number>>();
+	private readonly supersededStoppedDetails = new WeakSet<IRawStoppedDetails>();
 	private readonly statusQueue = this.rawListeners.add(new ThreadStatusScheduler());
 
 	/** Test run this debug session was spawned by */
@@ -435,7 +438,8 @@ export class DebugSession implements IDebugSession {
 		} else if (this.correlatedTestRun && !this.correlatedTestRun.completedAt && !this.didTerminateTestRun) {
 			this.cancelCorrelatedTestRun();
 		} else if (this.raw) {
-			if (this.raw.capabilities.supportsTerminateRequest && this._configuration.resolved.request === 'launch') {
+			// For attach, only terminate when the adapter would honor terminateDebuggee (#143991)
+			if (this.raw.capabilities.supportsTerminateRequest && (this._configuration.resolved.request === 'launch' || this.raw.capabilities.supportTerminateDebuggee)) {
 				await this.raw.terminate(restart);
 			} else {
 				await this.raw.disconnect({ restart, terminateDebuggee: true });
@@ -450,7 +454,7 @@ export class DebugSession implements IDebugSession {
 	/**
 	 * end the current debug adapter session
 	 */
-	async disconnect(restart = false, suspend = false): Promise<void> {
+	async disconnect(restart = false, suspend = false, stopCompound = true): Promise<void> {
 		if (!this.raw) {
 			// Adapter went down but it did not send a 'terminated' event, simulate like the event has been sent
 			this.onDidExitAdapter();
@@ -458,13 +462,13 @@ export class DebugSession implements IDebugSession {
 
 		this.cancelAllRequests();
 		if (this._options.lifecycleManagedByParent && this.parentSession) {
-			await this.parentSession.disconnect(restart, suspend);
+			await this.parentSession.disconnect(restart, suspend, stopCompound);
 		} else if (this.raw) {
 			// TODO terminateDebuggee should be undefined by default?
 			await this.raw.disconnect({ restart, terminateDebuggee: false, suspendDebuggee: suspend });
 		}
 
-		if (!restart) {
+		if (!restart && stopCompound) {
 			this._options.compoundRoot?.sessionStopped();
 		}
 	}
@@ -481,7 +485,20 @@ export class DebugSession implements IDebugSession {
 		if (this._options.lifecycleManagedByParent && this.parentSession) {
 			await this.parentSession.restart();
 		} else {
-			await this.raw.restart({ arguments: this.configuration });
+			const stoppedDetails = this.stoppedDetails.slice();
+			const restartStoppedDetails: IRawStoppedDetails[] = [];
+			this.stoppedDetails = restartStoppedDetails;
+			this.model.clearThreads(this.getId(), false);
+			this._onDidChangeState.fire();
+			try {
+				await this.raw.restart({ arguments: this.configuration });
+			} catch (error) {
+				if (this.stoppedDetails === restartStoppedDetails && restartStoppedDetails.length === 0) {
+					this.stoppedDetails = [];
+					await Promise.all(stoppedDetails.map(details => this.handleStop(details)));
+				}
+				throw error;
+			}
 		}
 	}
 
@@ -668,7 +685,7 @@ export class DebugSession implements IDebugSession {
 		return this.raw.custom(request, args);
 	}
 
-	stackTrace(threadId: number, startFrame: number, levels: number, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined> {
+	stackTrace(threadId: number, startFrame: number, levels: number | undefined, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined> {
 		if (!this.raw) {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'stackTrace'));
 		}
@@ -710,7 +727,11 @@ export class DebugSession implements IDebugSession {
 		}
 
 		const token = threadId ? this.getNewCancellationToken(threadId) : undefined;
-		return this.raw.variables({ variablesReference, filter, start, count }, token);
+		return this.raw.variables({ variablesReference, filter, start, count, format: this.valueFormat }, token);
+	}
+
+	private get valueFormat(): DebugProtocol.ValueFormat | undefined {
+		return this.capabilities.supportsValueFormattingOptions ? this.debugService.getViewModel().valueFormat : undefined;
 	}
 
 	evaluate(expression: string, frameId: number, context?: string, location?: { line: number; column: number; source: DebugProtocol.Source }): Promise<DebugProtocol.EvaluateResponse | undefined> {
@@ -718,7 +739,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'evaluate'));
 		}
 
-		return this.raw.evaluate({ expression, frameId, context, line: location?.line, column: location?.column, source: location?.source });
+		return this.raw.evaluate({ expression, frameId, context, line: location?.line, column: location?.column, source: location?.source, format: this.valueFormat });
 	}
 
 	async restartFrame(frameId: number, threadId: number): Promise<void> {
@@ -816,7 +837,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'setVariable'));
 		}
 
-		return this.raw.setVariable({ variablesReference, name, value });
+		return this.raw.setVariable({ variablesReference, name, value, format: this.valueFormat });
 	}
 
 	setExpression(frameId: number, expression: string, value: string): Promise<DebugProtocol.SetExpressionResponse | undefined> {
@@ -824,7 +845,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'setExpression'));
 		}
 
-		return this.raw.setExpression({ expression, value, frameId });
+		return this.raw.setExpression({ expression, value, frameId, format: this.valueFormat });
 	}
 
 	gotoTargets(source: DebugProtocol.Source, line: number, column?: number): Promise<DebugProtocol.GotoTargetsResponse | undefined> {
@@ -1016,17 +1037,21 @@ export class DebugSession implements IDebugSession {
 
 		const stoppedDetails = data.stoppedDetails;
 		if (stoppedDetails) {
+			const stoppedThreadIds = data.stoppedThreadIds && new Set(data.stoppedThreadIds);
 			// Set the availability of the threads' callstacks depending on
 			// whether the thread is stopped or not
 			if (stoppedDetails.allThreadsStopped) {
 				this.threads.forEach(thread => {
+					if (stoppedThreadIds && !stoppedThreadIds.has(thread.threadId)) {
+						return;
+					}
 					thread.stoppedDetails = thread.threadId === stoppedDetails.threadId ? stoppedDetails : { reason: thread.stoppedDetails?.reason };
 					thread.stopped = true;
 					thread.clearCallStack();
 				});
 			} else {
 				const thread = typeof stoppedDetails.threadId === 'number' ? this.threads.get(stoppedDetails.threadId) : undefined;
-				if (thread) {
+				if (thread && (!stoppedThreadIds || stoppedThreadIds.has(thread.threadId))) {
 					// One thread is stopped, only update that thread.
 					thread.stoppedDetails = stoppedDetails;
 					thread.clearCallStack();
@@ -1048,16 +1073,34 @@ export class DebugSession implements IDebugSession {
 	}
 
 	private async fetchThreads(stoppedDetails?: IRawStoppedDetails): Promise<void> {
-		if (this.raw) {
-			const response = await this.raw.threads();
-			if (response?.body && response.body.threads) {
-				this.model.rawUpdate({
-					sessionId: this.getId(),
-					threads: response.body.threads,
-					stoppedDetails
-				});
+		try {
+			if (this.raw) {
+				const response = await this.raw.threads();
+				if (response?.body && response.body.threads) {
+					const stoppedThreadIds = stoppedDetails ? this.getUnsupersededStoppedThreadIds(stoppedDetails, response.body.threads.map(thread => thread.id)) : undefined;
+					this.model.rawUpdate({
+						sessionId: this.getId(),
+						threads: response.body.threads,
+						stoppedDetails: stoppedThreadIds?.length ? stoppedDetails : undefined,
+						stoppedThreadIds
+					});
+				}
+			}
+		} finally {
+			if (stoppedDetails) {
+				this.pendingStoppedDetails.delete(stoppedDetails);
 			}
 		}
+	}
+
+	private getUnsupersededStoppedThreadIds(details: IRawStoppedDetails, threadIds: number[]): number[] {
+		if (this.supersededStoppedDetails.has(details)) {
+			return [];
+		}
+
+		const affectedThreadIds = details.allThreadsStopped ? threadIds : typeof details.threadId === 'number' ? [details.threadId] : [];
+		const supersededThreadIds = this.supersededStoppedThreadIds.get(details);
+		return affectedThreadIds.filter(threadId => !supersededThreadIds?.has(threadId));
 	}
 
 	initializeForTest(raw: RawDebugSession): void {
@@ -1135,6 +1178,18 @@ export class DebugSession implements IDebugSession {
 
 		this.rawListeners.add(this.raw.onDidContinued(async event => {
 			const allThreads = event.body.allThreadsContinued !== false;
+			for (const stoppedDetails of this.pendingStoppedDetails) {
+				if (allThreads) {
+					this.supersededStoppedDetails.add(stoppedDetails);
+				} else if (stoppedDetails.allThreadsStopped || stoppedDetails.threadId === event.body.threadId) {
+					let supersededThreadIds = this.supersededStoppedThreadIds.get(stoppedDetails);
+					if (!supersededThreadIds) {
+						supersededThreadIds = new Set<number>();
+						this.supersededStoppedThreadIds.set(stoppedDetails, supersededThreadIds);
+					}
+					supersededThreadIds.add(event.body.threadId);
+				}
+			}
 			this.stoppedDetails = allThreads ? [] : this.stoppedDetails.filter(sd => sd.threadId !== event.body.threadId);
 
 			let affectedThreads: number[] | Promise<number[]>;
@@ -1356,7 +1411,20 @@ export class DebugSession implements IDebugSession {
 
 	private async handleStop(event: IRawStoppedDetails) {
 		this.passFocusScheduler.cancel();
+		for (const stoppedDetails of this.pendingStoppedDetails) {
+			if (typeof event.threadId === 'number' && (stoppedDetails.allThreadsStopped || stoppedDetails.threadId === event.threadId)) {
+				let supersededThreadIds = this.supersededStoppedThreadIds.get(stoppedDetails);
+				if (!supersededThreadIds) {
+					supersededThreadIds = new Set<number>();
+					this.supersededStoppedThreadIds.set(stoppedDetails, supersededThreadIds);
+				}
+				supersededThreadIds.add(event.threadId);
+			} else if (event.allThreadsStopped && typeof event.threadId !== 'number') {
+				this.supersededStoppedDetails.add(stoppedDetails);
+			}
+		}
 		this.stoppedDetails.push(event);
+		this.pendingStoppedDetails.add(event);
 
 		// do this very eagerly if we have hitBreakpointIds, since it may take a
 		// moment for breakpoints to set and we want to do our best to not miss
@@ -1365,7 +1433,7 @@ export class DebugSession implements IDebugSession {
 			this._waitToResume = this.enableDependentBreakpoints(event.hitBreakpointIds);
 		}
 
-		this.statusQueue.run(
+		await this.statusQueue.run(
 			this.fetchThreads(event).then(() => event.threadId === undefined ? this.threadIds : [event.threadId]),
 			async (threadId, token) => {
 				const hasLotsOfThreads = event.threadId === undefined && this.threadIds.length > 10;

@@ -10,6 +10,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -85,12 +86,32 @@ const ContinuableRemoteProviderIdsContext = new RawContextKey<string[]>('session
 const ContinuableRemoteSessionTypesContext = new RawContextKey<string[]>('sessions.continuableRemoteSessionTypes', [], { type: 'array', description: localize('continuableRemoteSessionTypes', "The session types of the sessions of remotes that are or can be shared as GitHub environments.") });
 
 /**
- * Tracks the remotes whose sessions can continue through a GitHub environment: those shared as one, also while
- * disconnected, and those this window can share as one.
+ * Tracks the remotes whose sessions can continue through a GitHub environment, in windows that support GitHub
+ * environments.
  */
 export class ContinuableRemotesContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.sessions.continuableRemotes';
+
+	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IProductService productService: IProductService,
+	) {
+		super();
+		// Server-web does not ship the GitHub authentication browser bundle that GitHub environments need (#344852).
+		// The tracker is not created there, because creating the sharing service it depends on looks up GitHub sessions.
+		const isServerWeb = isWeb && productService.embedderIdentifier === 'server-distro';
+		if (!isServerWeb) {
+			this._register(instantiationService.createInstance(ContinuableRemotesTracker));
+		}
+	}
+}
+
+/**
+ * Tracks the remotes whose sessions can continue through a GitHub environment: those shared as one, also while
+ * disconnected, and those this window can share as one.
+ */
+class ContinuableRemotesTracker extends Disposable {
 
 	constructor(
 		@IAgentHostConnectionsService connectionsService: IAgentHostConnectionsService,
@@ -478,12 +499,12 @@ const continueOnTitle = localize2('continueOn', "Continue on");
 const continueOnWebCommand: ICommandAction = { id: OPEN_SESSION_ON_WEB_COMMAND_ID, title: localize2('continueOnWeb', "Continue on Web"), precondition: singleSessionPrecondition };
 const continueOnMobileCommand: ICommandAction = { id: OPEN_SESSION_ON_MOBILE_COMMAND_ID, title: localize2('continueOnMobile', "Continue on Mobile"), precondition: singleSessionPrecondition };
 
-// In the Share menu of the last response's toolbar, after Copy. A single action shows as its own button, with its icon.
+// In the Share menu of the last response's toolbar. A single action shows as its own button, with its icon.
 MenuRegistry.appendMenuItems([{
 	id: MenuId.ChatMessageFooterShare,
 	item: {
 		command: { ...continueOnWebCommand, icon: Codicon.globe },
-		group: '2_continueOn',
+		group: 'navigation',
 		order: 1,
 		when: ContextKeyExpr.and(IsWebContext.negate(), LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
 	},
@@ -491,7 +512,7 @@ MenuRegistry.appendMenuItems([{
 	id: MenuId.ChatMessageFooterShare,
 	item: {
 		command: { ...continueOnMobileCommand, icon: Codicon.deviceMobile },
-		group: '2_continueOn',
+		group: 'navigation',
 		order: 2,
 		when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastResponseContext, ContinuableChatSessionTypeContext),
 	},

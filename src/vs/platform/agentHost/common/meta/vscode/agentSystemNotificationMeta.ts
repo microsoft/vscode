@@ -76,9 +76,10 @@ const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecis
 /**
  * Why a model router did what it did with a turn. `carriedOn` and `wentBack` go by the earlier turn the
  * message carries on with, and `noAnswer` by nothing, so the routes' wording decided none of the three.
+ * `movedUp` is a message that carries on with work on a low-cost model and clearly fits a route on a costlier one.
  */
-export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable' | 'chatTooLong';
-const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable', 'chatTooLong']);
+export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable' | 'chatTooLong' | 'movedUp';
+const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable', 'chatTooLong', 'movedUp']);
 
 /** How well a route matched a message on its own, whatever the router then did with the turn. */
 export interface IAgentModelRouterDecisionMatch {

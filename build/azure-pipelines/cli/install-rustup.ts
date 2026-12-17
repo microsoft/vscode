@@ -23,9 +23,6 @@ function getInstallerHost(): string {
 		if (arch) {
 			return `${arch}-unknown-linux-${existsSync('/etc/alpine-release') ? 'musl' : 'gnu'}`;
 		}
-		if (process.arch === 'arm') {
-			return 'armv7-unknown-linux-gnueabihf';
-		}
 	}
 	throw new Error(`Unsupported rustup host: ${process.platform}-${process.arch}`);
 }

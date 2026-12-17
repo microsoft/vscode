@@ -153,6 +153,10 @@ export interface InlineBoxInput {
 	borderWidths?: [number, number, number, number];
 	/** Paints the border solid; absent leaves only its space. */
 	borderColor?: number;
+	/** CSS px of an inline-block's border box; ignored unless {@link EditorView.supportsInlineBlocks}. */
+	height?: number;
+	/** CSS px of the line the text of a box with a `height` sits on. */
+	lineHeight?: number;
 }
 
 /** Text drawn after a line's last character; not part of its columns. */
@@ -315,6 +319,8 @@ export interface EditorView {
 	readonly decorationStrokeStyles?: readonly DecorationStrokeStyle[];
 	/** Lines' `inlineBoxes` take space and paint. Absent in npm 0.0.3 and older, which ignore them. */
 	readonly supportsInlineBoxes?: boolean;
+	/** Inline boxes take a `height` and `lineHeight`. Absent in npm 0.0.7 and older, which ignore them. */
+	readonly supportsInlineBlocks?: boolean;
 	attachSurface?(id: string, canvas: HTMLCanvasElement, width: number, height: number): void;
 	resizeSurface?(id: string, width: number, height: number): void;
 	detachSurface?(id: string): void;

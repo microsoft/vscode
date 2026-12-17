@@ -10,7 +10,7 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
-import { constObservable, derived, IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -1111,15 +1111,25 @@ suite('AICustomizationItemsModel', () => {
 		let disposables: DisposableStore;
 		let instaService: TestInstantiationService;
 		let providerItems: ICustomizationItem[];
+		let onDidChangeProvider: Emitter<void>;
+		let onDidProvide: Emitter<void>;
+		let pendingProvides: DeferredPromise<ICustomizationItem[]>[];
 
 		setup(() => {
 			disposables = new DisposableStore();
 			providerItems = [];
+			onDidChangeProvider = disposables.add(new Emitter<void>());
+			onDidProvide = disposables.add(new Emitter<void>());
+			pendingProvides = [];
 
 			const sessionType = 'agent-host-test';
 			const provider: ICustomizationItemProvider = {
-				onDidChange: Event.None,
-				provideChatSessionCustomizations: () => Promise.resolve(providerItems.slice()),
+				onDidChange: onDidChangeProvider.event,
+				provideChatSessionCustomizations: () => {
+					const pending = pendingProvides.shift();
+					onDidProvide.fire();
+					return pending?.p ?? Promise.resolve(providerItems.slice());
+				},
 			};
 			const descriptor: IHarnessDescriptor = {
 				id: sessionType,
@@ -1213,6 +1223,35 @@ suite('AICustomizationItemsModel', () => {
 					instructions: ['style'],
 				},
 			);
+		});
+
+		test('a change while the provider resolves does not show an empty list', async () => {
+			const skill = (name: string): ICustomizationItem => ({ uri: URI.parse(`agent-host://t/skills/${name}/SKILL.md`), type: PromptsType.skill, name, source: AICustomizationSources.plugin, extensionId: undefined, pluginUri: undefined, userInvocable: true });
+			providerItems = [skill('commit'), skill('review')];
+			const model = disposables.add(instaService.createInstance(AICustomizationItemsModel));
+			const items = model.getItems(AICustomizationManagementSection.Skills);
+			await model.whenSectionLoaded(AICustomizationManagementSection.Skills);
+			const shown: string[][] = [];
+			disposables.add(autorun(reader => { shown.push(items.read(reader).map(item => item.name)); }));
+
+			// The first refetch is still waiting for the provider when a second change invalidates its result.
+			const first = new DeferredPromise<ICustomizationItem[]>();
+			const second = new DeferredPromise<ICustomizationItem[]>();
+			pendingProvides.push(first, second);
+			const firstRequested = Event.toPromise(onDidProvide.event);
+			onDidChangeProvider.fire();
+			await firstRequested;
+			onDidChangeProvider.fire();
+			await first.complete(providerItems.slice());
+			// Let the first refetch finish before the refetch scheduled by the second change starts.
+			await timeout(0);
+			await second.complete([...providerItems, skill('triage')]);
+			await model.whenSectionLoaded(AICustomizationManagementSection.Skills);
+
+			assert.deepStrictEqual(shown, [
+				['commit', 'review'],
+				['commit', 'review', 'triage'],
+			]);
 		});
 	});
 });

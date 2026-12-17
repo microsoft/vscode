@@ -25,6 +25,7 @@ import { IAgentSessionsService } from '../../../../chat/browser/agentSessions/ag
 import { AgentSessionProviders, AgentSessionTarget, markCloudTaskOpen } from '../../../../chat/browser/agentSessions/agentSessions.js';
 import { IChatService, IChatSendRequestOptions } from '../../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
+import type { IChatAgentAttachmentCapabilities } from '../../../../chat/common/participants/chatAgents.js';
 import { ChatSessionStatus, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
@@ -1794,6 +1795,14 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 
 	private _usesSandbox(session?: RemoteNewSession): boolean {
 		return !session?.isAutomationDraft && (session?.isQuickChat.get() === true || this.providerMode === 'sandbox' || isCloudSandboxEnabled(this.configurationService));
+	}
+
+	getDraftAttachmentCapabilities(sessionId: string | undefined): IChatAgentAttachmentCapabilities | undefined {
+		const draft = sessionId === undefined ? undefined : this._newSessions.get(sessionId);
+		if ((sessionId !== undefined && !draft) || !this._usesSandbox(draft)) {
+			return undefined;
+		}
+		return { supportsFileAttachments: true, supportsImageAttachments: true, supportsPromptAttachments: true };
 	}
 
 	private _getSandboxCatalog(): CloudSandboxModels {

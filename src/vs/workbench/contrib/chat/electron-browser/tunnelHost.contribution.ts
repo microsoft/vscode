@@ -297,7 +297,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many other devices are connected while this computer is shared."),
+			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many of your other devices are connected while this computer is shared."),
 		},
 		[RemoteConnectionsOfferDevTunnelSettingId]: {
 			type: 'boolean',
@@ -305,7 +305,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('chat.remoteConnections.offerDevTunnel', "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. Dev Tunnel is still offered while it shares this computer."),
+			description: localize('chat.remoteConnections.offerDevTunnel', "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. When off, they show a switch that shares this computer as a GitHub environment, and turning it off also stops a Dev Tunnel that shares this computer."),
 		},
 	},
 });

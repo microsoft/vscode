@@ -35,7 +35,7 @@ import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { IColorMap, IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { Menus } from './menus.js';
 import { SessionsChatBackgroundAvailableContext, SessionsChatBackgroundImageConfiguredContext } from '../common/contextkeys.js';
-import { activeSessionViewBackground, activeSessionViewForeground, agentsBackground, agentsChatInputBackground, agentsChatInputFocusBorder, agentsChatInputForeground, agentsChatInputPlaceholderForeground, agentsDetailBackground, agentsGradientTintColor, agentsPanelBackground, agentsPanelForeground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../common/theme.js';
+import { activeSessionViewBackground, activeSessionViewForeground, agentsActionPickerFocusBorder, agentsBackground, agentsChatInputBackground, agentsChatInputFocusBorder, agentsChatInputForeground, agentsChatInputPlaceholderForeground, agentsDetailBackground, agentsGradientTintColor, agentsPanelBackground, agentsPanelForeground, inactiveSessionViewBackground, inactiveSessionViewForeground } from '../common/theme.js';
 import { ISessionsChatBackgroundService } from './chatBackgroundService.js';
 
 export const AGENT_SESSIONS_CHAT_BACKGROUND_IMAGE_TINT_SETTING = 'chat.agentSessions.backgroundImageTint';
@@ -277,18 +277,39 @@ export function generateChatBackgroundTheme(theme: IColorTheme, imageColor: Colo
 	for (const surface of surfaces) {
 		tintSurface(surface);
 	}
-	for (const backdrop of new Set(surfaces.flatMap(surface => surface.backdrop ? [surface.backdrop] : []))) {
+	const menuSelectionFill = theme.getColor(menuSelectionBackground);
+	const menuSelectionText = theme.getColor(menuSelectionForeground);
+	const explicitMenuSelectionFill = theme.getColor(menuSelectionBackground, false);
+	const getMenuSelectionFill = () => colors[menuSelectionBackground] ?? explicitMenuSelectionFill ?? getColor(listHoverBackground);
+	const menuBackdropIds = [menuBackground, agentsPanelBackground];
+	const isMenuSelectionReadable = (fill: Color | undefined, backdrop: string) => {
+		const originalBackdrop = theme.getColor(backdrop);
+		const tintedBackdrop = getColor(backdrop);
+		if (!fill || !menuSelectionFill || !menuSelectionText || !originalBackdrop?.isOpaque() || !tintedBackdrop?.isOpaque()) {
+			return true;
+		}
+		const original = menuSelectionFill.makeOpaque(originalBackdrop);
+		const tinted = fill.makeOpaque(tintedBackdrop);
+		const minimumContrast = Math.min(4.5, original.getContrastRatio(menuSelectionText.makeOpaque(original)));
+		return tinted.getContrastRatio(menuSelectionText.makeOpaque(tinted)) >= minimumContrast;
+	};
+	for (const backdrop of new Set([...menuBackdropIds, ...surfaces.flatMap(surface => surface.backdrop ? [surface.backdrop] : [])])) {
 		const children = surfaces.filter(surface => surface.backdrop === backdrop);
 		const readable = children.every(surface => {
 			const background = getSurfaceColor(surface);
 			return surface.textColors.every(text => background.getContrastRatio(getTextColor(text).makeOpaque(background)) >= text.minimumContrast);
 		});
-		if (!readable) {
+		const readableMenuSelection = !menuBackdropIds.includes(backdrop) || isMenuSelectionReadable(menuSelectionFill, backdrop);
+		if (!readable || !readableMenuSelection) {
 			// Low-opacity fills may not be able to compensate for a changed backdrop.
 			colors[backdrop] = theme.getColor(backdrop)!;
 			for (const surface of children) {
 				tintSurface(surface);
 			}
+		}
+		if (menuSelectionFill && !menuSelectionFill.isOpaque() && !explicitMenuSelectionFill
+			&& !menuBackdropIds.every(backdrop => isMenuSelectionReadable(getMenuSelectionFill(), backdrop))) {
+			colors[menuSelectionBackground] = menuSelectionFill;
 		}
 	}
 
@@ -327,11 +348,28 @@ export function generateChatBackgroundTheme(theme: IColorTheme, imageColor: Colo
 		}
 	}
 	const menuFocusBorder = theme.getColor(menuSelectionBorder);
-	const menuSurface = getColor(menuBackground);
-	if (menuFocusBorder && menuSurface?.isOpaque()) {
-		const menuFocusSurfaces = [menuSurface, (getColor(listHoverBackground) ?? menuSurface).makeOpaque(menuSurface)];
-		colors[menuSelectionBorder] = getImageAccentColor(menuFocusBorder, imageColor, candidate =>
-			menuFocusSurfaces.every(background => candidate.makeOpaque(background).getContrastRatio(background) >= 3));
+	if (menuFocusBorder) {
+		const menuBackdrops = menuBackdropIds.map(getColor).filter((color): color is Color => !!color?.isOpaque());
+		if (menuBackdrops.length) {
+			const contrastAgainstSelection = (selection: Color | undefined) => {
+				const surfaces = [...menuBackdrops, ...menuBackdrops.map(backdrop => selection?.makeOpaque(backdrop) ?? backdrop)];
+				return (candidate: Color) => surfaces.every(background => candidate.makeOpaque(background).getContrastRatio(background) >= 3);
+			};
+			const tintedSelection = getMenuSelectionFill();
+			const hasContrast = contrastAgainstSelection(tintedSelection);
+			let border = getImageAccentColor(menuFocusBorder, imageColor, hasContrast);
+			if (!hasContrast(border) && menuSelectionFill && !menuSelectionFill.equals(tintedSelection)) {
+				colors[menuSelectionBackground] = menuSelectionFill;
+				border = getImageAccentColor(menuFocusBorder, imageColor, contrastAgainstSelection(menuSelectionFill));
+			}
+			colors[menuSelectionBorder] = border;
+		}
+		const panel = getColor(agentsPanelBackground);
+		if (panel?.isOpaque() && !theme.getColor(agentsActionPickerFocusBorder)) {
+			const pickerRow = getColor(listHoverBackground)?.makeOpaque(panel) ?? panel;
+			colors[agentsActionPickerFocusBorder] = getImageAccentColor(menuFocusBorder, imageColor, candidate =>
+				candidate.makeOpaque(pickerRow).getContrastRatio(pickerRow) >= 3);
+		}
 	}
 	for (const { foregrounds, backgrounds } of [
 		{ foregrounds: [textLinkForeground, textLinkActiveForeground], backgrounds: [activeSessionViewBackground, inactiveSessionViewBackground, agentsPanelBackground, agentsDetailBackground, editorBackground, editorHoverBackground] },

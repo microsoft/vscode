@@ -25,9 +25,9 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IRemoteAgentConnection, IRemoteAgentService } from '../../../../../services/remote/common/remoteAgentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
-import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
+import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService, type ByokModelUnavailableReason } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { AgentHostRemoteByokNotificationContribution } from '../../../browser/agentSessions/agentHost/agentHostRemoteByokNotification.js';
-import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService, resolveChatInputNotificationBody } from '../../../browser/widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService, resolveChatInputNotificationBody } from '../../../browser/widget/input/chatInputNotificationService.js';
 import { ChatInputNotificationWidget } from '../../../browser/widget/input/chatInputNotificationWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService } from '../../../common/languageModelsConfiguration.js';
@@ -82,6 +82,8 @@ suite('AgentHostRemoteByokNotification', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const storageService = options.storageService ?? store.add(new InMemoryStorageService());
 		const modelsChanged = store.add(new Emitter<string>());
+		const visibilityChanged = store.add(new Emitter<void>());
+		const hiddenModels = new Set<string>();
 		const sentimentChanged = store.add(new Emitter<void>());
 		const connectionsChanged = store.add(new Emitter<void>());
 		const workspaceConnectionChanged = store.add(new Emitter<PersistentConnectionEvent>());
@@ -101,6 +103,8 @@ suite('AgentHostRemoteByokNotification', () => {
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(ILanguageModelsService, {
 			onDidChangeLanguageModels: modelsChanged.event,
+			onDidChangeModelVisibility: visibilityChanged.event,
+			isModelHidden: identifier => hiddenModels.has(identifier),
 			getLanguageModelIds: () => models.map(model => model.id),
 			lookupLanguageModel: id => models.find(model => model.id === id),
 			hasResolvedVendor: () => resolved,
@@ -185,6 +189,26 @@ suite('AgentHostRemoteByokNotification', () => {
 			setServable(...authorities: string[]) {
 				modelSourceStatus.setServedModels(new Set(), new Set(), new Set(authorities));
 			},
+			/** The host calls BYOK models directly, serving some of this window's or none, and doesn't have `unavailable`. */
+			setUnavailable(authority: string, serving: boolean, unavailable: Record<string, ByokModelUnavailableReason>) {
+				modelSourceStatus.setServedModels(new Set(), new Set(serving ? [authority] : []), new Set([authority]), new Map([[authority, new Map(Object.entries(unavailable))]]));
+			},
+			setHiddenModels(...identifiers: string[]) {
+				hiddenModels.clear();
+				identifiers.forEach(identifier => hiddenModels.add(identifier));
+				visibilityChanged.fire();
+			},
+			/** The warning an input shows, with its body. */
+			summary(inputContext = context()) {
+				const notification = getNotification(inputContext);
+				const body = notification && resolveChatInputNotificationBody(notification, inputContext, error => { throw error; });
+				return notification && body && {
+					id: notification.id,
+					message: notification.message,
+					description: body.description,
+					actions: body.actions.map(action => action.kind === ChatInputNotificationActionKind.Command ? { label: action.label, commandId: action.commandId, commandArgs: action.commandArgs } : { label: action.label }),
+				};
+			},
 		};
 	}
 
@@ -218,7 +242,7 @@ suite('AgentHostRemoteByokNotification', () => {
 	});
 
 	for (const isSessionsWindow of [false, true]) {
-		test(`only warns in the editor, including after adding models (isSessionsWindow: ${isSessionsWindow})`, () => {
+		test(`only warns in the editor about a host that doesn't call BYOK models directly, including after adding models (isSessionsWindow: ${isSessionsWindow})`, () => {
 			const fixture = createFixture({ models: [createModel()], isSessionsWindow });
 			const initiallyVisible = fixture.isVisible();
 			fixture.setModels([]);
@@ -349,6 +373,78 @@ suite('AgentHostRemoteByokNotification', () => {
 			{ remoteHost: unreachable, workspace: unsupported },
 			{ remoteHost: unsupported, workspace: unreachable },
 		]);
+	});
+
+	for (const isSessionsWindow of [false, true]) {
+		test(`says why the host doesn't have the models it can't call directly (isSessionsWindow: ${isSessionsWindow})`, () => {
+			const fixture = createFixture({ models: [createModel({ id: 'first' }), createModel({ id: 'second' })], isSessionsWindow });
+			const states = [fixture.summary()];
+			fixture.setUnavailable('host', true, { second: 'requestHeaders' });
+			states.push(fixture.summary());
+			fixture.setUnavailable('host', false, { first: 'privateEndpoint', second: 'requestHeaders' });
+			states.push(fixture.summary());
+			fixture.setUnavailable('host', true, {});
+			states.push(fixture.summary());
+
+			const showReasons = { label: 'Show Reasons', commandId: 'workbench.action.chat.manage', commandArgs: [undefined, remoteType] };
+			const none = 'Your bring your own key (BYOK) models aren\'t available in this remote Copilot session.';
+			assert.deepStrictEqual(states, [
+				// The Agents window only warns about models the host could have.
+				isSessionsWindow ? undefined : { id: 'agentHost.remoteByok', message: none, description: 'Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.', actions: [] },
+				{
+					id: 'agentHost.remoteByok.unavailableModels',
+					message: 'Some of your bring your own key (BYOK) models aren\'t available in this remote Copilot session.',
+					description: 'This agent host only uses models it can call directly. To use the others, switch to the local agent harness.',
+					actions: [showReasons],
+				},
+				{
+					id: 'agentHost.remoteByok',
+					message: none,
+					description: 'This agent host only uses models it can call directly, not models with settings it can\'t apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.',
+					actions: [showReasons],
+				},
+				undefined,
+			]);
+		});
+	}
+
+	test('ignores models the user hid when the host doesn\'t have them', () => {
+		const fixture = createFixture({ models: [createModel({ id: 'first' }), createModel({ id: 'second' })] });
+		fixture.setUnavailable('host', true, { second: 'requestHeaders' });
+		const visible = fixture.isVisible();
+		fixture.setHiddenModels('second');
+		const hidden = fixture.isVisible();
+		fixture.setHiddenModels();
+		assert.deepStrictEqual([visible, hidden, fixture.isVisible()], [true, false, true]);
+	});
+
+	test('replaces a shown warning in the same input when the host starts serving some of the models', () => {
+		const fixture = createFixture({ models: [createModel({ id: 'first' }), createModel({ id: 'second' })] });
+		fixture.setUnavailable('host', false, { first: 'privateEndpoint', second: 'requestHeaders' });
+		fixture.show();
+		fixture.setUnavailable('host', true, { second: 'requestHeaders' });
+		const replaced = fixture.summary()?.id;
+		fixture.show();
+		fixture.setUnavailable('host', false, { first: 'privateEndpoint', second: 'requestHeaders' });
+		assert.deepStrictEqual({ replaced, afterBoth: fixture.summary()?.id }, { replaced: 'agentHost.remoteByok.unavailableModels', afterBoth: undefined });
+	});
+
+	test('a dismissed warning stays hidden until reload when the host starts or stops serving some of the models', () => {
+		const unavailable = { first: 'privateEndpoint', second: 'requestHeaders' } as const;
+		const states: (string | undefined)[] = [];
+		for (const [servingFirst, unavailableFirst, servingThen, unavailableThen] of [
+			[false, unavailable, true, { second: 'requestHeaders' }],
+			[true, { second: 'requestHeaders' }, false, unavailable],
+		] as const) {
+			const fixture = createFixture({ models: [createModel({ id: 'first' }), createModel({ id: 'second' })] });
+			fixture.setUnavailable('host', servingFirst, unavailableFirst);
+			fixture.show();
+			states.push(fixture.summary()?.id);
+			fixture.dismiss();
+			fixture.setUnavailable('host', servingThen, unavailableThen);
+			states.push(fixture.summary()?.id);
+		}
+		assert.deepStrictEqual(states, ['agentHost.remoteByok', undefined, 'agentHost.remoteByok.unavailableModels', undefined]);
 	});
 
 	test('refreshes existing inputs when the first BYOK model is added', () => {

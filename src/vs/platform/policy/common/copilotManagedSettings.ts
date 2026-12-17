@@ -33,12 +33,15 @@ export function isManagedSettingGovernanceActive(key: string): boolean {
 
 /** Detect raw governance without counting the harness permission controls or their containing object. */
 export function hasRawManagedSettings(data: RawManagedSettingsData | undefined): boolean {
-	return data !== undefined && Object.entries(data).some(([key, value]) => {
-		if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
-			return Object.keys(value).some(key => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${key}`));
-		}
-		return isManagedSettingGovernanceActive(key);
-	});
+	return data !== undefined && Object.keys(data).some(key => isRawGovernanceKey(data, key));
+}
+
+function isRawGovernanceKey(data: RawManagedSettingsData, key: string): boolean {
+	const value = data[key];
+	if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
+		return Object.keys(value).some(child => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${child}`));
+	}
+	return isManagedSettingGovernanceActive(key);
 }
 
 /** Windows registry root for GitHub Copilot policies. */
@@ -88,6 +91,9 @@ export const COPILOT_ALLOW_MANAGED_HOOKS_ONLY_KEY = 'allowManagedHooksOnly';
 
 /** Managed-settings transport control that requires a fresh server fetch on startup. */
 export const COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY = 'forceRemoteSettingsRefresh';
+
+/** Managed setting that can disable GitHub environment sharing, discovery, and connections. */
+export const COPILOT_REMOTE_CONTROL_MODE_KEY = 'remoteControl.mode';
 
 /** Enterprise escape hatch for automatic Copilot harness routing in VS Code. */
 export const COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY = 'vscode.temporaryDefaultToLocalHarness';
@@ -583,6 +589,7 @@ const DEVICE_GOVERNANCE_KEYS: ReadonlySet<string> = new Set([
 	COPILOT_EXTRA_MARKETPLACES_KEY,
 	COPILOT_MODEL_DEFAULT_MODE_KEY,
 	COPILOT_MODEL_KEY,
+	COPILOT_REMOTE_CONTROL_MODE_KEY,
 	COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_KEY,
 	COPILOT_TOP_LEVEL_MODEL_KEY,
 	COPILOT_OTEL_CAPTURE_CONTENT_KEY,
@@ -604,20 +611,28 @@ export interface IManagedSettingsLayer {
 	readonly settings?: unknown;
 }
 
-/**
- * Presence-based governance across the Copilot runtime's managed-settings channels, counted per channel
- * the way the client counts its own: the device channel counts only keys VS Code reads, and any other
- * channel counts any governance key.
- */
+const MODEL_DEFAULT_KEYS: readonly string[] = [COPILOT_TOP_LEVEL_MODEL_KEY, COPILOT_MODEL_KEY, COPILOT_FUSION_TIER_KEY];
+
+/** Model defaults don't restrict model choice, and remote control is enforced by the host, not the harness. */
+function governsThirdPartyHarnesses(settings: RawManagedSettingsData, key: string): boolean {
+	if (isManagedSettingInBlock(key, 'remoteControl') || MODEL_DEFAULT_KEYS.includes(key)) {
+		return false;
+	}
+	// The server may also send the legacy model default inside a permissions block.
+	if (key === 'permissions' && isManagedSettingsObject(settings.permissions) && Object.hasOwn(settings.permissions, 'model')) {
+		return Object.keys(settings.permissions).length > 1;
+	}
+	return isRawGovernanceKey(settings, key);
+}
+
+/** Checks harness governance per runtime channel. Only device keys read by VS Code participate. */
 export function isManagedGovernanceActiveInLayers(layers: readonly IManagedSettingsLayer[]): boolean {
 	return layers.some(({ source, settings }) => {
 		if (!isManagedSettingsObject(settings)) {
 			return false;
 		}
-		if (source === 'device') {
-			return Object.keys(normalizeManagedSettings(settings)).some(key => DEVICE_GOVERNANCE_KEYS.has(key) && isManagedSettingGovernanceActive(key));
-		}
-		return hasRawManagedSettings(settings);
+		const values = source === 'device' ? normalizeManagedSettings(settings) : settings;
+		return Object.keys(values).some(key => (source !== 'device' || DEVICE_GOVERNANCE_KEYS.has(key)) && governsThirdPartyHarnesses(values, key));
 	});
 }
 
@@ -868,7 +883,8 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 			}
 			if (existing) {
 				existing.contributions.push({ channel, value });
-				if (((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
+				if ((key === COPILOT_REMOTE_CONTROL_MODE_KEY && value === 'disabled' && existing.value !== 'disabled')
+					|| ((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
 					|| ((key === COPILOT_SANDBOX_ALLOW_BYPASS_KEY || key === COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY || key === COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY || key === COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY || key === COPILOT_SANDBOX_AUTH_GIT_KEY || key === COPILOT_SANDBOX_AUTH_GH_KEY) && value === false && existing.value !== false)) {
 					existing.value = value;
 					existing.source = channel;
