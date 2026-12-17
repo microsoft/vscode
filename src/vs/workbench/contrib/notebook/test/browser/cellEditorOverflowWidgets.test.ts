@@ -490,4 +490,32 @@ suite('Notebook cell editor overflow widgets', () => {
 			});
 		});
 	});
+
+	test('code: collapsed input preview shows the rendered cell when the template editor still holds the previous cell', async () => {
+		await runWithFakedTimers({}, async () => {
+			await withTestNotebook([
+				['CELL-0', 'plaintext', CellKind.Code],
+				['CELL-1', 'plaintext', CellKind.Code]
+			], async (notebookEditor, viewModel, _store, notebookServices) => {
+				const fixtureStore = new DisposableStore();
+				const renderedCells = fixtureStore.add(new DisposableStore());
+				try {
+					const fixture = createFixture(notebookEditor, notebookServices, fixtureStore);
+					const [first, second] = viewModel.viewCells as CodeCellViewModel[];
+					const template = ownTemplate(fixture.codeRenderer.renderTemplate(DOM.append(fixture.root, DOM.$('.cell-row'))), renderedCells);
+					template.cellParts = template.templateDisposables.add(new CellPartsCollection(mainWindow, [], []));
+					fixture.codeRenderer.renderElement(first, 0, template, { height: 100 });
+					template.editor.setModel(await first.resolveTextModel());
+					fixture.codeRenderer.disposeElement(first, 0, template);
+
+					second.isInputCollapsed = true;
+					fixture.codeRenderer.renderElement(second, 1, template, { height: 100 });
+					assert.strictEqual(template.cellInputCollapsedContainer.querySelector('.cell-collapse-preview')?.textContent, 'CELL-1');
+				} finally {
+					renderedCells.dispose();
+					fixtureStore.dispose();
+				}
+			});
+		});
+	});
 });
