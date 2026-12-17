@@ -8,6 +8,7 @@ import { Action2, registerAction2 } from '../../../../../../platform/actions/com
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { AgentHostByokModelsEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -41,6 +42,9 @@ registerAction2(class ManageModelGateways extends Action2 {
 		const registrar = getWorkbenchContribution<AgentHostModelSourceRegistrar>(AgentHostModelSourceRegistrar.ID);
 		const gateways = registrar.getGateways();
 		if (!gateways.length) {
+			if (accessor.get(IConfigurationService).inspect(ModelGatewaysSettingId).policyValue !== undefined) {
+				throw new Error(localize('gateway.managedEmpty', "Your organization has not made any model gateways available."));
+			}
 			await accessor.get(IPreferencesService).openApplicationSettings({ jsonEditor: true, revealSetting: { key: ModelGatewaysSettingId, edit: true } });
 			return;
 		}

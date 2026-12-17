@@ -727,7 +727,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 
 	getGateways(): readonly IModelGateway[] {
 		const setting = this._configurationService.inspect<unknown>(ModelGatewaysSettingId);
-		return readModelGateways(setting.applicationValue ?? setting.userLocalValue ?? []);
+		return readModelGateways(setting.policyValue !== undefined ? setting.policyValue : setting.applicationValue ?? setting.userLocalValue ?? []);
 	}
 
 	isGatewayConnected(connection: IAgentConnection, name: string): boolean {
