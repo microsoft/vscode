@@ -260,6 +260,12 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	/** Resizes a side pane showing editor content to one of its two widths, as {@link getSidePaneWidth} describes. */
 	setSidePaneWidth(width: SidePaneWidth): void;
 
+	/**
+	 * Whether toggling the closed side pane reopens editor content, which has two widths, because it showed editor
+	 * content when it closed. Session layouts can still change what shows once it opens.
+	 */
+	isSidePaneReopeningWithEditor(): boolean;
+
 	captureSidePaneComposition(): ISidePaneState;
 
 	restoreSidePaneComposition(composition: ISidePaneState): void;
@@ -2751,6 +2757,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (this.isSidePaneVisible()) {
 			this.toggleSidePane();
 		}
+	}
+
+	isSidePaneReopeningWithEditor(): boolean {
+		return (this._sidePaneStateBeforeHide ?? this._defaultSidePaneState).editor;
 	}
 
 	captureSidePaneComposition(): ISidePaneState {

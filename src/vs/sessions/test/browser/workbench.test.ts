@@ -177,6 +177,7 @@ suite('Sessions - Workbench', () => {
 	const toggleSecondarySideBarDesktop = DesktopWorkbench.prototype.toggleSecondarySideBar as (this: ITestWorkbench) => void;
 	const isSecondarySideBarVisibleDesktop = DesktopWorkbench.prototype.isSecondarySideBarVisible as (this: ITestWorkbench) => boolean;
 	const toggleSidePane = DesktopWorkbench.prototype.toggleSidePane as (this: ITestWorkbench, options?: ISidePaneToggleOptions) => boolean;
+	const isSidePaneReopeningWithEditor = Workbench.prototype.isSidePaneReopeningWithEditor as (this: ITestWorkbench) => boolean;
 	const setAutoHideSessionsList = Workbench.prototype.setAutoHideSessionsList as (this: ITestWorkbench, enabled: boolean) => void;
 	const toggleSessionsList = Workbench.prototype.toggleSessionsList as (this: ITestWorkbench) => boolean;
 	const getSidePaneWidth = DesktopWorkbench.prototype.getSidePaneWidth as (this: ITestWorkbench) => SidePaneWidth | undefined;
@@ -1039,6 +1040,19 @@ suite('Sessions - Workbench', () => {
 			editorVisible: true,
 			auxiliaryBarVisible: false,
 			revealCount: 1,
+		});
+	});
+
+	test('a closed side pane reopens with editor content only if it showed editor content when it closed', () => {
+		const withEditor = createHost({ single: true, partVisibility: { editor: true, auxiliaryBar: true } });
+		const detailsOnly = createHost({ single: true, partVisibility: { editor: false, auxiliaryBar: true } });
+
+		toggleSidePane.call(withEditor);
+		toggleSidePane.call(detailsOnly);
+
+		assert.deepStrictEqual({ withEditor: isSidePaneReopeningWithEditor.call(withEditor), detailsOnly: isSidePaneReopeningWithEditor.call(detailsOnly) }, {
+			withEditor: true,
+			detailsOnly: false,
 		});
 	});
 

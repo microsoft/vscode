@@ -41,6 +41,7 @@ export const enum LayoutEdgeTabAction {
 	WidenChat = 'widenChat',
 	WidenSidePanel = 'widenSidePanel',
 	CloseSidePanel = 'closeSidePanel',
+	OpenSidePanel = 'openSidePanel',
 	OpenNarrowSidePanel = 'openNarrowSidePanel',
 	OpenWideSidePanel = 'openWideSidePanel',
 }
@@ -50,6 +51,8 @@ export interface ILayoutEdgeTabsState {
 	readonly sidePaneVisible: boolean;
 	readonly sidePaneMaximized: boolean;
 	readonly sidePaneWidth: SidePaneWidth | undefined;
+	/** Whether the closed side pane reopens with editor content, which has the two widths. */
+	readonly sidePaneReopensWithEditor: boolean;
 	/** Whether opening the side pane hides the Sessions list, as `sessions.sidePane.autoHideSessionsList` sets. */
 	readonly linked: boolean;
 	/** Whether the Sessions list is hidden only because the side pane opened, so closing the side pane shows it again. */
@@ -87,8 +90,8 @@ export interface ILayoutEdgeTabs {
  * the side pane is wide, the right one, where it is narrow, and the right edge of the window, where it is closed. Its
  * tab offers the two stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to
  * the last one. While the side pane shows no editor content or the two widths do not fit, the boundary can only move
- * to the edge. The title of the side pane's editor area maximizes it; while it is maximized, a tab at its left edge
- * restores it or closes it.
+ * to the edge, and a closed side pane that reopens without editor content only opens. The title of the side pane's
+ * editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
 	const close = (double: boolean): ILayoutEdgeTabSegment => ({ action: LayoutEdgeTabAction.CloseSidePanel, double, linked: state.sessionsListHiddenForSidePane });
@@ -107,10 +110,12 @@ export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs 
 			left,
 			right: {
 				edge: true,
-				segments: [
-					{ action: LayoutEdgeTabAction.OpenNarrowSidePanel, double: false, linked },
-					{ action: LayoutEdgeTabAction.OpenWideSidePanel, double: true, linked },
-				],
+				segments: state.sidePaneReopensWithEditor
+					? [
+						{ action: LayoutEdgeTabAction.OpenNarrowSidePanel, double: false, linked },
+						{ action: LayoutEdgeTabAction.OpenWideSidePanel, double: true, linked },
+					]
+					: [{ action: LayoutEdgeTabAction.OpenSidePanel, double: false, linked }],
 			},
 		};
 	}
@@ -144,6 +149,8 @@ function getActionPresentation(action: LayoutEdgeTabAction): ILayoutEdgeTabActio
 			return { direction: 'left', label: localize('layoutEdgeTab.widenSidePanel', "Widen Side Panel"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
 		case LayoutEdgeTabAction.CloseSidePanel:
 			return { direction: 'right', label: localize('layoutEdgeTab.closeSidePanel', "Close Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.closeSidePanelLinked', "Linked to the Sessions list: closing the side panel shows the Sessions list that opening it hid.") };
+		case LayoutEdgeTabAction.OpenSidePanel:
+			return { direction: 'left', label: localize('layoutEdgeTab.openSidePanel', "Open Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
 		case LayoutEdgeTabAction.OpenNarrowSidePanel:
 			return { direction: 'left', label: localize('layoutEdgeTab.openNarrowSidePanel', "Open Narrow Side Panel"), linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
 		case LayoutEdgeTabAction.OpenWideSidePanel:
@@ -336,6 +343,7 @@ export class LayoutEdgeTabs extends Disposable {
 			sidePaneVisible: layoutService.isSidePaneVisible(),
 			sidePaneMaximized,
 			sidePaneWidth: layoutService.getSidePaneWidth(),
+			sidePaneReopensWithEditor: layoutService.isSidePaneReopeningWithEditor(),
 			linked: this.configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true,
 			sessionsListHiddenForSidePane: layoutService.isSessionsListHiddenForSidePane(),
 			sidePaneHiddenForSessionsList: layoutService.isSidePaneHiddenForSessionsList(),
@@ -424,6 +432,11 @@ export class LayoutEdgeTabs extends Disposable {
 			case LayoutEdgeTabAction.CloseSidePanel:
 				if (this.layoutService.isSidePaneVisible()) {
 					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID);
+				}
+				break;
+			case LayoutEdgeTabAction.OpenSidePanel:
+				if (!this.layoutService.isSidePaneVisible()) {
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
 				}
 				break;
 			case LayoutEdgeTabAction.OpenNarrowSidePanel:
