@@ -9,7 +9,7 @@ import { InstantiationService } from '../../../instantiation/common/instantiatio
 import { NullLogService } from '../../../log/common/log.js';
 import { buildBranchChangesetUri, buildUncommittedChangesetUri, ChangesetKind } from '../../common/changesetUri.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { ChangesetOperationScope, ChangesetOperationStatus, SessionStatus } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChangesetOperationScope, ChangesetOperationStatus, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationContribution } from '../../node/agentHostCheckoutOperationProvider.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 
@@ -29,6 +29,7 @@ suite('AgentHostCheckoutOperationContribution', () => {
 			status: SessionStatus.Idle,
 			createdAt: new Date(1).toISOString(),
 			modifiedAt: new Date(1).toISOString(),
+			defaultChat: buildDefaultChatUri(sessionKey),
 		});
 		const contribution = disposables.add(new AgentHostCheckoutOperationContribution(
 			stateManager,
@@ -37,14 +38,14 @@ suite('AgentHostCheckoutOperationContribution', () => {
 		return { contribution, stateManager };
 	}
 
-	test('advertises Checkout only for the uncommitted changeset on a new session', () => {
+	test('advertises only Checkout on the unused draft uncommitted changeset', () => {
 		const { contribution, stateManager } = createContribution();
 
-		const checkoutOperation = contribution.getOperations({
+		const checkoutOperations = contribution.getOperations({
 			sessionKey,
 			changesetUri: uncommittedChangesetUri,
 			changesetKind: ChangesetKind.Uncommitted,
-		})?.[0];
+		});
 		const branchOperations = contribution.getOperations({
 			sessionKey,
 			changesetUri: branchChangesetUri,
@@ -58,14 +59,14 @@ suite('AgentHostCheckoutOperationContribution', () => {
 			changesetKind: ChangesetKind.Uncommitted,
 		});
 
-		assert.deepStrictEqual({ checkoutOperation, branchOperations, readySessionOperations }, {
-			checkoutOperation: {
+		assert.deepStrictEqual({ checkoutOperations, branchOperations, readySessionOperations }, {
+			checkoutOperations: [{
 				id: 'checkout',
 				label: 'Checkout',
 				group: 'checkout',
 				scopes: [ChangesetOperationScope.Changeset],
 				status: ChangesetOperationStatus.Idle,
-			},
+			}],
 			branchOperations: undefined,
 			readySessionOperations: undefined,
 		});

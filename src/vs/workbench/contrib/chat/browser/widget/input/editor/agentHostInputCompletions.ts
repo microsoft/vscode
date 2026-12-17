@@ -8,7 +8,7 @@ import { Schemas } from '../../../../../../../base/common/network.js';
 import { assertType } from '../../../../../../../base/common/types.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../../nls.js';
-import { AgentHostCompletionReferenceKind, chatReferenceVariableEntryId, toAgentHostCompletionVariableEntry, toChatReferenceDynamicVariableValue, type IAgentHostCompletionVariableValue, type IChatReferenceDynamicVariableValue } from '../../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, chatReferenceVariableEntryId, getAgentHostCompletionReferenceKindFromValue, toAgentHostCompletionVariableEntry, toChatReferenceDynamicVariableValue, type IAgentHostCompletionVariableValue, type IChatReferenceDynamicVariableValue } from '../../../../common/attachments/chatVariableEntries.js';
 import { Position } from '../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../editor/common/core/range.js';
 import { CompletionItem, CompletionItemKind } from '../../../../../../../editor/common/languages.js';
@@ -21,15 +21,13 @@ import { IStorageService } from '../../../../../../../platform/storage/common/st
 import { IWorkspaceContextService } from '../../../../../../../platform/workspace/common/workspace.js';
 import { IAgentHostService } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { getCompletionAction, type IAgentHostCompletionAction } from '../../../../../../../platform/agentHost/common/meta/agentCompletionAttachmentMeta.js';
-import { Registry } from '../../../../../../../platform/registry/common/platform.js';
-import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry } from '../../../../../../common/contributions.js';
-import { LifecyclePhase } from '../../../../../../services/lifecycle/common/lifecycle.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../../common/contributions.js';
 import { ChatDynamicVariableModel } from '../../../attachments/chatDynamicVariables.js';
 import { IChatInputCompletionItem, IChatSessionsService, isAgentHostTarget } from '../../../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../../../common/model/chatUri.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat.js';
 import { applyAgentHostCompletionAction, isPolicyBlockedCompletionAction } from '../../../agentHostCompletionAction.js';
-import { applyAgentHostSessionConfigChange } from '../../../agentSessions/agentHost/applyAgentHostSessionConfig.js';
+import { applyAgentHostSessionConfigChange, getAgentHostSessionConfig } from '../../../agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
@@ -43,8 +41,8 @@ import { getPromptSlashCommandFilterText } from './chatInputCompletionUtils.js';
  * connection can announce its own trigger characters via the protocol's
  * `InitializeResult.completionTriggerCharacters`. When a content provider
  * is registered, we ask it for its trigger chars and register a Monaco
- * completion provider scoped to that scheme; when it is unregistered we
- * tear the registration down.
+ * completion provider scoped to that scheme. Capability changes refresh that
+ * registration; unregistering the content provider tears it down.
  *
  * The provider uses the same `_addReferenceCmd` pattern as
  * `BuiltinDynamicCompletions`: when an item is accepted, a command runs
@@ -53,17 +51,22 @@ import { getPromptSlashCommandFilterText } from './chatInputCompletionUtils.js';
  */
 export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<IChatWidget, string> {
 
+	static readonly ID = 'workbench.contrib.agentHostInputCompletions';
+
 	private static readonly addReferenceCommand = '_chatAgentHostAddReferenceCmd';
 	private static readonly configActionCommand = '_chatAgentHostConfigActionCmd';
 
 	/** Per-scheme registrations of the Monaco completion provider. */
 	private readonly _registrations = this._register(new DisposableMap<string>());
+	private readonly _pendingRegistrations = new Map<string, Promise<readonly string[] | undefined>>();
 
 	constructor(
 		@ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@IChatSessionsService chatSessionsService: IChatSessionsService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
+		@IAgentHostUntitledProvisionalSessionService private readonly _provisionalService: IAgentHostUntitledProvisionalSessionService,
 	) {
 		super(languageFeaturesService, chatSessionsService);
 
@@ -77,7 +80,7 @@ export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<ICh
 				fullName: arg.displayName,
 				data: arg.data,
 				_meta: arg._meta,
-			});
+			}, getAgentHostCompletionReferenceKindFromValue(arg.data) !== undefined);
 			if (arg.submitOnAccept) {
 				await arg.widget.acceptInput();
 			} else if (arg.retriggerSuggestions) {
@@ -105,7 +108,8 @@ export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<ICh
 				workspaceContextService: accessor.get(IWorkspaceContextService),
 				configurationService: accessor.get(IConfigurationService),
 			};
-			const applied = await applyAgentHostCompletionAction(arg.action, dialogService, storageService, async config => { await applyAgentHostSessionConfigChange(sessionResource, config, services); });
+			const applied = await applyAgentHostCompletionAction(arg.action, dialogService, storageService, async config => { await applyAgentHostSessionConfigChange(sessionResource, config, services); },
+				getAgentHostSessionConfig(sessionResource, this._provisionalService, this._connectionsService));
 			if (applied && arg.reference) {
 				arg.widget.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID)?.addReference({
 					id: arg.reference.id,
@@ -123,11 +127,12 @@ export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<ICh
 		for (const scheme of this._chatSessionsService.getContentProviderSchemes()) {
 			void this._registerForScheme(scheme);
 		}
-		this._register(this._chatSessionsService.onDidChangeContentProviderSchemes(({ added, removed }) => {
+		this._register(this._chatSessionsService.onDidChangeContentProviderSchemes(({ added, removed, changed }) => {
 			for (const scheme of removed) {
+				this._pendingRegistrations.delete(scheme);
 				this._registrations.deleteAndDispose(scheme);
 			}
-			for (const scheme of added) {
+			for (const scheme of [...added, ...changed ?? []]) {
 				void this._registerForScheme(scheme);
 			}
 		}));
@@ -137,14 +142,21 @@ export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<ICh
 		if (!isAgentHostTarget(scheme)) {
 			return;
 		}
-		const triggerCharacters = await this._chatSessionsService.getChatInputCompletionTriggerCharacters(scheme);
-		if (!triggerCharacters || triggerCharacters.length === 0) {
+		const pending = this._chatSessionsService.getChatInputCompletionTriggerCharacters(scheme);
+		this._pendingRegistrations.set(scheme, pending);
+		const triggerCharacters = await pending;
+		if (this._store.isDisposed || this._pendingRegistrations.get(scheme) !== pending) {
 			return;
 		}
+		this._pendingRegistrations.delete(scheme);
 
 		// The provider may have been removed while we were awaiting the
 		// trigger characters. Re-check before registering.
 		if (!this._chatSessionsService.getContentProviderSchemes().includes(scheme)) {
+			return;
+		}
+		this._registrations.deleteAndDispose(scheme);
+		if (!triggerCharacters?.length) {
 			return;
 		}
 
@@ -182,10 +194,9 @@ export class AgentHostInputCompletions extends AgentHostInputCompletionsBase<ICh
 			case 'command': {
 				const action = getCompletionAction(attachment._meta);
 				if (action) {
-					// Omit an elevated auto-approve toggle (Allow all / Assisted)
-					// when enterprise policy disables global auto-approval, rather
-					// than offering an item that would warn then clamp to Default.
-					if (isPolicyBlockedCompletionAction(action, this._configurationService)) {
+					const resource = widget.viewModel?.model.sessionResource;
+					const config = resource ? getAgentHostSessionConfig(resource, this._provisionalService, this._connectionsService) : undefined;
+					if (isPolicyBlockedCompletionAction(action, this._configurationService, config)) {
 						return undefined;
 					}
 					// Config-action completion (permission/mode toggle). Keep-text
@@ -335,4 +346,4 @@ class AgentHostConfigActionArgument {
 	) { }
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).registerWorkbenchContribution(AgentHostInputCompletions, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(AgentHostInputCompletions.ID, AgentHostInputCompletions, WorkbenchPhase.Eventually);

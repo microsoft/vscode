@@ -3,27 +3,32 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { disposableTimeout } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { autorun, constObservable, derived, IObservable, keepObserved } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
-import { IQuickInputButton, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
+import { IProgressService, ProgressLocation } from '../../../../../platform/progress/common/progress.js';
+import { IQuickInputButton, IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { ChatConfiguration } from '../../common/constants.js';
-import { IAgentPluginRepositoryService } from '../../common/plugins/agentPluginRepositoryService.js';
-import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { type IMarketplaceReference, MarketplaceReferenceKind, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/pluginMarketplaceService.js';
-import { getStrictKnownMarketplaces, isMarketplaceReferenceAllowed } from '../../common/plugins/strictKnownMarketplaces.js';
+import { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../common/aiCustomizationWorkspaceService.js';
+import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { parseMarketplaceReference } from '../../common/plugins/pluginMarketplaceService.js';
+import { getPluginInstallUnavailableMessage, waitForInstalledPlugin, whenMarketplacesListed } from '../aiCustomization/customizationHarnessPlugins.js';
 import { InstalledAgentPluginsViewId } from '../chat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 
@@ -41,16 +46,26 @@ export class ManagePluginsAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		accessor.get(IExtensionsWorkbenchService).openSearch('@agentPlugins ');
+		await accessor.get(ICommandService).executeCommand(AICustomizationManagementCommands.OpenEditor, AICustomizationManagementSection.Plugins);
 	}
 }
 
 interface IInstallFromSourceActionOptions {
-	/** When `true`, do not reveal the installed plugin in the Extensions viewlet after install. */
+	/** When `true`, do not reveal the installed plugin in Chat Customizations after install. */
 	readonly skipReveal?: boolean;
 }
 
-class InstallFromSourceAction extends Action2 {
+/** How long to wait for the harness to list a plugin installed from source before revealing it. */
+const INSTALLED_PLUGIN_REVEAL_TIMEOUT = 10_000;
+
+/**
+ * The message shown when the active session's harness doesn't manage plugin marketplaces.
+ */
+export function getPluginMarketplacesUnavailableMessage(): string {
+	return localize('pluginMarketplacesUnavailable', "Plugin marketplaces aren't available for this session's agent.");
+}
+
+export class InstallFromSourceAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.installPluginFromSource';
 
 	constructor() {
@@ -76,12 +91,29 @@ class InstallFromSourceAction extends Action2 {
 
 	async run(accessor: ServicesAccessor, options?: IInstallFromSourceActionOptions): Promise<boolean> {
 		const quickInputService = accessor.get(IQuickInputService);
-		const pluginInstallService = accessor.get(IPluginInstallService);
-		const extensionsWorkbenchService = accessor.get(IExtensionsWorkbenchService);
+		const commandService = accessor.get(ICommandService);
 		const fileDialogService = accessor.get(IFileDialogService);
+		const customizationHarnessService = accessor.get(ICustomizationHarnessService);
+		const notificationService = accessor.get(INotificationService);
+		const progressService = accessor.get(IProgressService);
 
 		const store = new DisposableStore();
+		// Holds the active session's harness operations while the input is open.
+		const pluginOperations = derived(reader => customizationHarnessService.activeOperations.read(reader)?.plugins.read(reader));
+		store.add(keepObserved(pluginOperations));
+		if (!pluginOperations.get()) {
+			store.dispose();
+			notificationService.error(getPluginInstallUnavailableMessage());
+			return false;
+		}
 		const inputBox = store.add(quickInputService.createInputBox());
+		store.add(autorun(reader => {
+			const sessionResource = customizationHarnessService.activeSessionResource.read(reader);
+			const harness = customizationHarnessService.getDescriptorForSession(sessionResource);
+			inputBox.title = harness
+				? localize('installPluginFromSourceForHarness', "Install Plugin from Source ({0})", harness.label)
+				: localize('installPluginFromSourceTitle', "Install Plugin from Source");
+		}));
 		const pickFolderButton: IQuickInputButton = {
 			iconClass: ThemeIcon.asClassName(Codicon.folder),
 			tooltip: localize('pickPluginFolder', "Pick Folder"),
@@ -100,8 +132,15 @@ class InstallFromSourceAction extends Action2 {
 				return;
 			}
 
+			const sessionResource = customizationHarnessService.activeSessionResource.get();
+			const operations = pluginOperations.get();
+			if (!operations) {
+				notificationService.error(getPluginInstallUnavailableMessage());
+				return;
+			}
+
 			// Quick format validation keeps the input box open for correction.
-			const validationError = pluginInstallService.validatePluginSource(source);
+			const validationError = operations.validateSource?.(source);
 			if (validationError) {
 				inputBox.validationMessage = validationError;
 				return;
@@ -115,29 +154,31 @@ class InstallFromSourceAction extends Action2 {
 				// Hide the input box so it doesn't conflict with trust/progress dialogs.
 				inputBox.hide();
 
-				const result = await pluginInstallService.installPluginFromSource(source);
-				if (!result.success) {
-					if (result.message) {
-						// Re-open with the error so the user can correct their input.
-						inputBox.validationMessage = result.message;
-					}
-					inputBox.show();
-				} else {
-					installed = true;
+				const pluginId = await progressService.withProgress({
+					location: ProgressLocation.Notification,
+					title: localize('installingPluginFromSource', "Installing plugin from source..."),
+					cancellable: false,
+				}, () => operations.install({ kind: 'source', source }, CancellationToken.None));
+				installed = true;
+				try {
 					if (!options?.skipReveal) {
-						const ref = parseMarketplaceReference(source);
-						if (ref) {
-							extensionsWorkbenchService.openSearch(`@agentPlugins ${ref.displayLabel}`);
-						}
+						const revealUri = pluginId !== undefined ? await getInstalledPluginContentUri(operations, pluginId, store) : undefined;
+						await commandService.executeCommand(AICustomizationManagementCommands.OpenEditor, {
+							section: AICustomizationManagementSection.Plugins,
+							sessionResource,
+							revealUri,
+						});
 					}
+				} catch (error) {
+					notificationService.error(error instanceof Error ? error : String(error));
+				} finally {
 					store.dispose();
 				}
 			} catch (e) {
-				// An unexpected failure (e.g. cancelled trust prompt) would otherwise
-				// leave the hidden input box and awaited promise stuck. Re-show it with
-				// the error so the user can retry or cancel.
-				const detail = e instanceof Error ? e.message : String(e);
-				inputBox.validationMessage = localize('installFromSourceFailed', "Failed to install plugin: {0}", detail);
+				// The harness rejects with a cancellation error when the user declines a confirmation.
+				if (!isCancellationError(e)) {
+					notificationService.error(localize('installFromSourceFailed', "Failed to install plugin: {0}", getErrorMessage(e)));
+				}
 				inputBox.show();
 			} finally {
 				installing = false;
@@ -182,13 +223,87 @@ class InstallFromSourceAction extends Action2 {
 	}
 }
 
-interface IMarketplaceQuickPickItem extends IQuickPickItem {
-	readonly kind: 'add' | 'marketplace';
-	readonly reference?: IMarketplaceReference;
-	readonly managedByPolicy: boolean;
+/**
+ * The content folder of the plugin that `operations` installed with the ID `pluginId`, once the harness lists it.
+ * `undefined` when the harness doesn't list it in time or reports no content folder.
+ */
+async function getInstalledPluginContentUri(operations: ICustomizationPluginOperations, pluginId: string, store: DisposableStore): Promise<URI | undefined> {
+	const cts = store.add(new CancellationTokenSource());
+	store.add(disposableTimeout(() => cts.cancel(), INSTALLED_PLUGIN_REVEAL_TIMEOUT));
+	const installed = await waitForInstalledPlugin(constObservable(operations), plugin => plugin.id === pluginId, cts.token);
+	return installed?.plugin.contentUri;
 }
 
 export const MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID = 'workbench.action.chat.managePluginMarketplaces';
+
+/**
+ * Waits until `operations` has listed its marketplaces. Resolves `undefined` when the active session's harness stops
+ * offering `operations` first, because they can't list them anymore then.
+ */
+async function waitForMarketplaceInventory(
+	operations: ICustomizationMarketplaceOperations,
+	activeOperations: IObservable<ICustomizationMarketplaceOperations | undefined>,
+	store: DisposableStore,
+): Promise<ICustomizationInventory<ICustomizationMarketplace> | undefined> {
+	const cts = store.add(new CancellationTokenSource());
+	store.add(autorun(reader => {
+		if (activeOperations.read(reader) !== operations) {
+			cts.cancel();
+		}
+	}));
+	try {
+		return await whenMarketplacesListed(operations, cts.token);
+	} catch (error) {
+		if (isCancellationError(error)) {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
+export class AddPluginMarketplaceAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.addPluginMarketplace';
+
+	constructor() {
+		super({
+			id: AddPluginMarketplaceAction.ID,
+			title: localize2('addPluginMarketplace', "Add Plugin Marketplace"),
+			category: CHAT_CATEGORY,
+			precondition: ChatContextKeys.enabled,
+			f1: true,
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		const quickInputService = accessor.get(IQuickInputService);
+		const harnessService = accessor.get(ICustomizationHarnessService);
+		const notificationService = accessor.get(INotificationService);
+		const store = new DisposableStore();
+		try {
+			// Holds the active session's harness operations until the marketplace is added.
+			const marketplaceOperations = derived(reader => harnessService.activeOperations.read(reader)?.marketplaces.read(reader));
+			store.add(keepObserved(marketplaceOperations));
+			const operations = marketplaceOperations.get();
+			if (!operations) {
+				notificationService.info(getPluginMarketplacesUnavailableMessage());
+				return;
+			}
+			const inventory = await waitForMarketplaceInventory(operations, marketplaceOperations, store);
+			if (!inventory) {
+				return;
+			}
+			const added = await promptMarketplaceSource(quickInputService, inventory.items.map(marketplace => marketplace.source), async source => {
+				await operations.add(source);
+			});
+			if (added) {
+				await commandService.executeCommand(ManagePluginMarketplacesAction.ID);
+			}
+		} finally {
+			store.dispose();
+		}
+	}
+}
 
 export class ManagePluginMarketplacesAction extends Action2 {
 	static readonly ID = MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID;
@@ -215,162 +330,79 @@ export class ManagePluginMarketplacesAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		const quickInputService = accessor.get(IQuickInputService);
-		const configurationService = accessor.get(IConfigurationService);
-		const pluginRepositoryService = accessor.get(IAgentPluginRepositoryService);
-		const commandService = accessor.get(ICommandService);
-		const fileService = accessor.get(IFileService);
-		const notificationService = accessor.get(INotificationService);
-
-		while (true) {
-			const { extraValues, effectiveValues } = readConfiguredMarketplaces(configurationService);
-			const refs = parseMarketplaceReferences(effectiveValues);
-			const policyCanonicalIds = new Set(parseMarketplaceReferences(extraValues).map(reference => reference.canonicalId));
-			const defaultCanonicalIds = new Set(parseMarketplaceReferences(
-				configurationService.inspect<readonly unknown[]>(ChatConfiguration.PluginMarketplaces)?.defaultValue ?? []
-			).map(reference => reference.canonicalId));
-			const items: QuickPickInput<IMarketplaceQuickPickItem>[] = [{
-				id: 'addMarketplace',
-				label: localize('addMarketplace', "{0} Add Marketplace...", '$(add)'),
-				ariaLabel: localize('addMarketplaceAriaLabel', "Add Marketplace"),
-				detail: localize('addMarketplaceDetail', "Add a GitHub repository, Git repository URL, or local repository URI"),
-				alwaysShow: true,
-				kind: 'add',
-				managedByPolicy: false,
-			}];
-			if (refs.length > 0) {
-				items.push({ type: 'separator', label: localize('configuredMarketplaces', "Configured Marketplaces") });
-				items.push(...refs.map(reference => {
-					const descriptions = [
-						defaultCanonicalIds.has(reference.canonicalId) ? localize('defaultMarketplace', "Default") : undefined,
-						policyCanonicalIds.has(reference.canonicalId) ? localize('managedMarketplace', "Managed by Enterprise Policy") : undefined,
-					].filter((description): description is string => description !== undefined);
-					return {
-						id: reference.canonicalId,
-						label: reference.displayLabel,
-						description: descriptions.join(', ') || undefined,
-						detail: reference.kind === MarketplaceReferenceKind.LocalFileUri
-							? localize('localMarketplaceDetail', "Local repository: {0}", reference.displayLabel)
-							: reference.cloneUrl,
-						kind: 'marketplace' as const,
-						reference,
-						managedByPolicy: policyCanonicalIds.has(reference.canonicalId),
-					};
-				}));
-			}
-
-			const selected = await quickInputService.pick(items, {
-				title: localize('managePluginMarketplacesQuickPick', "Manage Plugin Marketplaces"),
-				placeHolder: refs.length === 0
-					? localize('noMarketplaces', "No plugin marketplaces configured")
-					: localize('selectMarketplace', "Select a plugin marketplace"),
-				prompt: localize('marketplaceTrustPrompt', "Only add marketplaces you trust."),
-				matchOnDescription: true,
-				matchOnDetail: true,
-			});
-			if (!selected) {
-				return;
-			}
-			if (selected.kind === 'add') {
-				const added = await this.addMarketplace(quickInputService, configurationService, notificationService);
-				if (!added) {
-					return;
-				}
-				continue;
-			}
-
-			const ref = selected.reference;
-			if (!ref) {
-				return;
-			}
-			const actionItems: IQuickPickItem[] = [];
-			const repoUri = pluginRepositoryService.getRepositoryUri(ref);
-			if (await fileService.exists(repoUri)) {
-				actionItems.push({ id: 'openDirectory', label: localize('openMarketplaceDirectory', "Open Folder") });
-			}
-			if (!selected.managedByPolicy) {
-				actionItems.push({ id: 'removeMarketplace', label: localize('removeMarketplace', "Remove Marketplace") });
-			}
-			if (actionItems.length === 0) {
-				return;
-			}
-
-			const action = await quickInputService.pick(actionItems, {
-				title: localize('managePluginMarketplace', "Manage Plugin Marketplace"),
-				placeHolder: localize('selectMarketplaceAction', "Select an action for '{0}'", ref.displayLabel),
-			});
-			if (!action) {
-				return;
-			}
-
-			switch (action.id) {
-				case 'openDirectory':
-					await commandService.executeCommand('revealFileInOS', repoUri);
-					return;
-				case 'removeMarketplace': {
-					const { userValues } = readConfiguredMarketplaces(configurationService);
-					const updated = userValues.filter(value => typeof value === 'string' && parseMarketplaceReference(value)?.canonicalId !== ref.canonicalId);
-					await configurationService.updateValue(ChatConfiguration.PluginMarketplaces, updated);
-					break;
-				}
-			}
-		}
-	}
-
-	private async addMarketplace(
-		quickInputService: IQuickInputService,
-		configurationService: IConfigurationService,
-		notificationService: INotificationService,
-	): Promise<boolean> {
-		const value = await quickInputService.input({
-			title: localize('addPluginMarketplace', "Add Plugin Marketplace"),
-			placeHolder: localize('pluginMarketplaceSourcePlaceholder', "owner/repo, Git URL, or local repository URI"),
-			prompt: localize('marketplaceTrustPrompt', "Only add marketplaces you trust."),
-			ignoreFocusLost: true,
-			validateInput: async input => this.getMarketplaceInputError(input, configurationService),
+		await accessor.get(ICommandService).executeCommand(AICustomizationManagementCommands.OpenEditor, {
+			section: AICustomizationManagementSection.Plugins,
+			sessionResource: accessor.get(ICustomizationHarnessService).activeSessionResource.get(),
+			showPluginMarketplaces: true,
 		});
-		if (value === undefined) {
-			return false;
-		}
+	}
+}
 
-		const validationError = this.getMarketplaceInputError(value, configurationService);
-		if (validationError) {
-			notificationService.notify({ severity: Severity.Warning, message: validationError });
-			return false;
-		}
-
+/**
+ * Prompts for a marketplace source, validating it inline and keeping the input open
+ * until `addMarketplace` succeeds. Resolves `true` once a marketplace was added.
+ */
+function promptMarketplaceSource(quickInputService: IQuickInputService, configuredSources: readonly string[], addMarketplace: (source: string) => Promise<void>): Promise<boolean> {
+	const configuredIds = new Set(configuredSources.map(source => parseMarketplaceReference(source)?.canonicalId));
+	const getError = (value: string) => {
 		const reference = parseMarketplaceReference(value);
 		if (!reference) {
-			return false;
+			return localize('invalidMarketplaceSource', "Enter a valid GitHub repository, Git repository URL, or local repository URI.");
 		}
-		const { userValues } = readConfiguredMarketplaces(configurationService);
-		const updated = [
-			...userValues.filter((entry): entry is string => typeof entry === 'string'),
-			reference.rawValue,
-		];
-		await configurationService.updateValue(ChatConfiguration.PluginMarketplaces, updated);
-		return true;
-	}
+		return configuredIds.has(reference.canonicalId) ? localize('marketplaceAlreadyConfigured', "This marketplace is already configured.") : undefined;
+	};
 
-	private getMarketplaceInputError(value: string, configurationService: IConfigurationService): string | undefined {
-		const reference = parseMarketplaceReference(value);
-		if (!reference) {
-			return localize('invalidMarketplaceSource', "Enter a GitHub repository, Git repository URL, or local repository URI.");
-		}
-		const configured = parseMarketplaceReferences(readConfiguredMarketplaces(configurationService).effectiveValues);
-		if (configured.some(candidate => candidate.canonicalId === reference.canonicalId)) {
-			return localize('marketplaceAlreadyConfigured', "This marketplace is already configured.");
-		}
-		const allowlist = getStrictKnownMarketplaces(configurationService.getValue(ChatConfiguration.StrictMarketplaces));
-		if (!isMarketplaceReferenceAllowed(allowlist, reference)) {
-			return localize('marketplaceNotAllowed', "This marketplace is not allowed by enterprise policy.");
-		}
-		return undefined;
-	}
+	const store = new DisposableStore();
+	const inputBox = store.add(quickInputService.createInputBox());
+	inputBox.title = localize('addPluginMarketplace', "Add Plugin Marketplace");
+	inputBox.placeholder = localize('pluginMarketplaceSourcePlaceholder', "owner/repo, Git URL, or local repository URI");
+	inputBox.prompt = localize('marketplaceTrustPrompt', "Only add marketplaces you trust.");
+	inputBox.ignoreFocusOut = true;
+
+	return new Promise(resolve => {
+		let added = false;
+		const updateValidation = (value: string) => {
+			const error = getError(value.trim());
+			inputBox.severity = error ? Severity.Error : Severity.Ignore;
+			inputBox.validationMessage = error;
+			return error;
+		};
+		store.add(inputBox.onDidAccept(async () => {
+			if (inputBox.busy || updateValidation(inputBox.value)) {
+				return;
+			}
+			inputBox.busy = true;
+			inputBox.enabled = false;
+			try {
+				await addMarketplace(inputBox.value.trim());
+				if (!store.isDisposed) {
+					added = true;
+					inputBox.hide();
+				}
+			} catch (error) {
+				if (!store.isDisposed) {
+					inputBox.severity = Severity.Error;
+					inputBox.validationMessage = localize('addMarketplaceFailed', "Failed to add marketplace: {0}", getErrorMessage(error));
+				}
+			} finally {
+				if (!store.isDisposed) {
+					inputBox.busy = false;
+					inputBox.enabled = true;
+				}
+			}
+		}));
+		store.add(inputBox.onDidChangeValue(updateValidation));
+		store.add(inputBox.onDidHide(() => {
+			resolve(added);
+			store.dispose();
+		}));
+		inputBox.show();
+	});
 }
 
 export function registerChatPluginActions() {
 	registerAction2(ManagePluginsAction);
 	registerAction2(InstallFromSourceAction);
+	registerAction2(AddPluginMarketplaceAction);
 	registerAction2(ManagePluginMarketplacesAction);
 }

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IContextMenuProvider } from '../../contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../contextmenu.js';
 import { $, addDisposableListener, append, EventHelper, EventType, isMouseEvent } from '../../dom.js';
 import { StandardKeyboardEvent } from '../../keyboardEvent.js';
 import { EventType as GestureEventType, Gesture } from '../../touch.js';
@@ -183,6 +183,7 @@ export interface IDropdownMenuOptions extends IBaseDropdownOptions {
 	closeAnimation?: IContextViewCloseAnimation;
 	getAnchor?: () => HTMLElement;
 	menuAsChild?: boolean; // scope down for #99448
+	menuAsPopover?: IContextMenuDelegate['hostAsPopover'];
 	readonly skipTelemetry?: boolean;
 }
 
@@ -236,7 +237,8 @@ export class DropdownMenu extends BaseDropdown {
 			onHide: () => this.onHide(),
 			actionRunner: this.menuOptions ? this.menuOptions.actionRunner : undefined,
 			anchorAlignment: this.menuOptions ? this.menuOptions.anchorAlignment : AnchorAlignment.LEFT,
-			domForShadowRoot: this._options.menuAsChild ? this.element : undefined,
+			domForShadowRoot: this._options.menuAsChild || this._options.menuAsPopover ? this.element : undefined,
+			hostAsPopover: this._options.menuAsPopover,
 			skipTelemetry: this._options.skipTelemetry
 		});
 	}

@@ -7,34 +7,58 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CanvasesEnabledSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../../workbench/browser/editor.js';
 import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../../../../workbench/common/editor.js';
+import { CanvasInput, ICanvasContextService, ICanvasService } from '../../../../../workbench/contrib/canvases/common/canvas.js';
+import { CanvasService } from '../../../../../workbench/contrib/canvases/electron-browser/canvasService.js';
+import { IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IAuxiliaryWindowService } from '../../../../../workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { EditorService } from '../../../../../workbench/services/editor/browser/editorService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { GroupDirection, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../../../workbench/services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { IChat, ISessionCanvas } from '../../../../services/sessions/common/session.js';
+import { IChat, ISessionCanvas } from '../../../../../workbench/services/sessions/common/session.js';
 import { ChatLayoutMode } from '../../../../common/chatLayout.js';
 import { BaseLayoutController } from '../../../layout/browser/baseSessionLayoutController.js';
 import { createTestHarness, makeSession } from '../../../layout/test/browser/layoutControllerTestUtils.js';
-import { ISessionCanvasService, SessionCanvasInput } from '../../common/sessionCanvas.js';
-import { SessionCanvasService } from '../../electron-browser/sessionCanvasService.js';
+import { SessionCanvasContextService } from '../../electron-browser/sessionCanvasService.js';
+import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { IPinnedCanvasService } from '../../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
 import { SessionCanvasSerializer } from '../../electron-browser/sessionCanvasSerializer.js';
+import { WindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvasService.js';
+import { WindowCanvasInput, IWindowCanvas, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
+import { WindowCanvasEditor } from '../../browser/windowCanvasEditor.js';
+import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { IFocusedSessionHostService, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { focusedSessionHostServiceOf, sessionHostServiceOf } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 class TestCanvasLayoutController extends BaseLayoutController { }
+
+class TestWindowCanvas extends Disposable implements IWindowCanvas {
+	draft = '';
+	visible = false;
+	render(): void { }
+	layout(): void { }
+	focus(): void { }
+	setVisible(visible: boolean): void { this.visible = visible; }
+}
 
 suite('Session canvas working sets', () => {
 	const store = new DisposableStore();
@@ -51,7 +75,7 @@ suite('Session canvas working sets', () => {
 		const factoryRegistry = Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory);
 		instantiationService.invokeFunction(accessor => factoryRegistry.start(accessor));
 		store.add(registerTestEditor('canvas-working-set-file', [new SyncDescriptor(TestFileEditorInput)], 'canvas-working-set-file'));
-		store.add(registerTestEditor(SessionCanvasInput.EDITOR_ID, [new SyncDescriptor(SessionCanvasInput)]));
+		store.add(registerTestEditor(CanvasInput.EDITOR_ID, [new SyncDescriptor(CanvasInput)]));
 		const parts = await createEditorParts(instantiationService, store);
 		store.add(parts.onDidAddGroup(group => {
 			for (const input of group.editors) {
@@ -63,6 +87,8 @@ suite('Session canvas working sets', () => {
 		instantiationService.stub(IEditorGroupsService, parts);
 		const editorService = store.add(instantiationService.createInstance(EditorService, undefined));
 		instantiationService.stub(IEditorService, editorService);
+		instantiationService.stub(IAgentWorkbenchLayoutService, 'isEditorMaximized', () => harness.editorMaximized);
+		instantiationService.stub(IAgentWorkbenchLayoutService, 'setEditorMaximized', (maximized: boolean) => harness.layoutService.setEditorMaximized(maximized));
 		harness.instaService.stub(IEditorGroupsService, parts);
 		harness.instaService.stub(IEditorService, editorService);
 		harness.instaService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
@@ -70,10 +96,19 @@ suite('Session canvas working sets', () => {
 		}));
 		const configurationService = harness.instaService.invokeFunction(accessor => accessor.get(IConfigurationService)) as TestConfigurationService;
 		await configurationService.setUserConfiguration(CanvasesEnabledSettingId, true);
+		harness.instaService.stub(INotificationService, new TestNotificationService());
+		harness.instaService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }));
+		harness.instaService.stub(IChatService, upcastPartial<IChatService>({ chatModels: constObservable([]), getSession: () => undefined }));
+		harness.instaService.stub(ICustomViewService, upcastPartial<ICustomViewService>({ activeCustomView: constObservable(undefined) }));
 		store.add(harness.instaService.createInstance(TestCanvasLayoutController));
-		const canvasService = store.add(harness.instaService.createInstance(SessionCanvasService));
-		instantiationService.stub(ISessionCanvasService, canvasService);
-		store.add(factoryRegistry.registerEditorSerializer(SessionCanvasInput.ID, SessionCanvasSerializer));
+		harness.instaService.stub(IPinnedCanvasService, upcastPartial<IPinnedCanvasService>({ entries: constObservable([]), getTrackedCanvas: () => undefined, isPinned: () => false, isShown: () => false }));
+		harness.instaService.stub(IChatWindowService, upcastPartial<IChatWindowService>({ getWindow: () => undefined, windows: constObservable([]) }));
+		harness.instaService.stub(ISessionHostService, sessionHostServiceOf(store, { mainWindowActiveSession: harness.activeSessionObs, gridShown: harness.visibleSessionsObs, windowSessions: constObservable([]) }));
+		harness.instaService.stub(IFocusedSessionHostService, focusedSessionHostServiceOf(harness.activeSessionObs));
+		harness.instaService.stub(ICanvasContextService, store.add(harness.instaService.createInstance(SessionCanvasContextService)));
+		const canvasService = store.add(harness.instaService.createInstance(CanvasService));
+		instantiationService.stub(ICanvasService, canvasService);
+		store.add(factoryRegistry.registerEditorSerializer(CanvasInput.ID, SessionCanvasSerializer));
 		const canvas: ISessionCanvas = {
 			resource: URI.parse('test-canvas:/preview'),
 			instanceId: 'preview',
@@ -93,7 +128,7 @@ suite('Session canvas working sets', () => {
 		await timeout(0);
 		const file = store.add(new TestFileEditorInput(URI.file('/repo/file.txt'), 'canvas-working-set-file'));
 		await editorService.openEditor(file, { pinned: true, inactive: true });
-		const originalCanvas = editorService.editors.find(input => input instanceof SessionCanvasInput);
+		const originalCanvas = editorService.editors.find(input => input instanceof CanvasInput);
 		assert.ok(originalCanvas);
 		assert.ok(originalCanvas.serializationId);
 		const sessionB = makeSession(URI.parse('session:B'));
@@ -105,6 +140,55 @@ suite('Session canvas working sets', () => {
 	}
 
 	for (const mode of ['session-shared', 'chat-shared', 'chat'] as const) {
+		test(`native window canvas retains content across real editor working-set replacement (${mode})`, async () => {
+			const { harness, instantiationService, parts, editorService, sessionA, sessionB, switchTo } = await createHarness(mode);
+			instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined), hideCustomView: () => { } });
+			const nativeCanvases = store.add(instantiationService.createInstance(WindowCanvasService));
+			instantiationService.stub(IWindowCanvasService, nativeCanvases);
+			store.add(nativeCanvases.connectWorkingSets({
+				state: harness.editorWorkingSetService.restoreState,
+				registerEditorToRetain: input => harness.editorWorkingSetService.registerEditorToRetain(input),
+				suppressEditorPartAutoVisibility: () => Disposable.None,
+			}));
+			store.add(Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+				EditorPaneDescriptor.create(WindowCanvasEditor, WindowCanvasInput.EDITOR_ID, 'Canvas'),
+				[new SyncDescriptor(WindowCanvasInput)],
+			));
+			store.add(nativeCanvases.registerCanvas({ id: 'test.inbox', title: 'Inbox', icon: Codicon.inbox, ctor: new SyncDescriptor(TestWindowCanvas) }));
+			await nativeCanvases.openCanvas('test.inbox');
+			const first = editorService.activeEditor;
+			assert.ok(first instanceof WindowCanvasInput);
+			const content = nativeCanvases.getPresentation(first).content;
+			assert.ok(content instanceof TestWindowCanvas);
+			content.draft = 'unsent';
+
+			nativeCanvases.deactivateCanvas();
+			await switchTo(sessionB);
+			const afterB = editorService.editors.filter(input => input instanceof WindowCanvasInput);
+			await switchTo(sessionA);
+			const afterA = editorService.editors.filter((input): input is WindowCanvasInput => input instanceof WindowCanvasInput);
+			const sessionEditorRestored = editorService.activeEditor?.typeId !== WindowCanvasInput.ID;
+			const navigationAfterRestore = nativeCanvases.navigationRequest.get();
+			await nativeCanvases.openCanvas('test.inbox', { source: 'history' });
+			assert.deepStrictEqual({
+				afterB: afterB.length, afterA: afterA.length,
+				sameContent: nativeCanvases.getPresentation(afterA[0]).content === content,
+				draft: content.draft,
+				sessionEditorRestored,
+				navigationAfterRestore,
+				historyDestination: nativeCanvases.activeCanvasOpen.get(),
+				maximizeCalls: harness.setEditorMaximizedCalls,
+			}, {
+				afterB: 1, afterA: 1, sameContent: true, draft: 'unsent', sessionEditorRestored: true,
+				navigationAfterRestore: undefined, historyDestination: { id: 'test.inbox', source: 'history' },
+				maximizeCalls: [],
+			});
+
+			await parts.activeGroup.closeEditor(afterA[0]);
+			await switchTo(sessionB);
+			assert.strictEqual(editorService.editors.some(input => input instanceof WindowCanvasInput), false);
+		});
+
 		test(`restores a live canvas and ordinary editor automatically after A-B-A (${mode})`, async () => {
 			const { harness, parts, editorService, canvasService, sessionA, sessionB, originalCanvas, switchTo } = await createHarness(mode);
 			await parts.activeGroup.setSelection(originalCanvas, []);
@@ -125,14 +209,14 @@ suite('Session canvas working sets', () => {
 				selection: parts.activeGroup.selectedEditors.map(input => input.typeId),
 				layout: parts.getLayout(),
 				reopenable: canvasService.reopenableCanvases.get().length,
-				canonical: (editorService.activeEditor as SessionCanvasInput | undefined)?.serializationId === originalCanvas.serializationId,
+				canonical: (editorService.activeEditor as CanvasInput | undefined)?.serializationId === originalCanvas.serializationId,
 				editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
 				focusPreserved: document.activeElement === focus,
 			}, {
 				sessionBEditors: 0,
-				editors: [SessionCanvasInput.ID, 'canvas-working-set-file'],
-				activeEditor: SessionCanvasInput.ID,
-				selection: [SessionCanvasInput.ID],
+				editors: [CanvasInput.ID, 'canvas-working-set-file'],
+				activeEditor: CanvasInput.ID,
+				selection: [CanvasInput.ID],
 				layout,
 				reopenable: 0,
 				canonical: true,
@@ -219,7 +303,7 @@ suite('Session canvas working sets', () => {
 		await switchTo(sessionA);
 		await canvasService.revealCanvas(originalCanvas.reference);
 		const afterReturn = harness.editorWorkingSetService.restoreState.get();
-		const canvasesAfterReturn = editorService.editors.filter(input => input instanceof SessionCanvasInput).length;
+		const canvasesAfterReturn = editorService.editors.filter(input => input instanceof CanvasInput).length;
 
 		harness.workspaceFolders = [...harness.workspaceFolders, { uri: otherWorkspace.uri }];
 		harness.onDidChangeWorkspaceFolders.fire();
@@ -256,7 +340,7 @@ suite('Session canvas working sets', () => {
 		(sessionA.activeChat as ISettableObservable<IChat>).set(peer, undefined);
 		await timeout(0);
 		const canvasesBeforeSwitch = editorService.editors
-			.filter((input): input is SessionCanvasInput => input instanceof SessionCanvasInput)
+			.filter((input): input is CanvasInput => input instanceof CanvasInput)
 			.map(input => input.reference.chat.toString())
 			.sort();
 
@@ -266,7 +350,7 @@ suite('Session canvas working sets', () => {
 		assert.deepStrictEqual({
 			canvasesBeforeSwitch,
 			canvasesAfterSwitch: editorService.editors
-				.filter((input): input is SessionCanvasInput => input instanceof SessionCanvasInput)
+				.filter((input): input is CanvasInput => input instanceof CanvasInput)
 				.map(input => input.reference.chat.toString())
 				.sort(),
 		}, {
@@ -291,7 +375,7 @@ suite('Session canvas working sets', () => {
 			editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
 		}, {
 			layout,
-			groups: [[SessionCanvasInput.ID, 'canvas-working-set-file'], ['canvas-working-set-file']],
+			groups: [[CanvasInput.ID, 'canvas-working-set-file'], ['canvas-working-set-file']],
 			active: file.resource.toString(),
 			editorVisible: false,
 		});
@@ -304,7 +388,7 @@ suite('Session canvas working sets', () => {
 		store.add(toDisposable(() => focus.remove()));
 		harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
 		focus.focus();
-		const modalBeforeSwitch = parts.activeModalEditorPart?.activeGroup.editors.some(input => input instanceof SessionCanvasInput) === true;
+		const modalBeforeSwitch = parts.activeModalEditorPart?.activeGroup.editors.some(input => input instanceof CanvasInput) === true;
 
 		await switchTo(sessionB);
 		await switchTo(sessionA);
@@ -313,7 +397,7 @@ suite('Session canvas working sets', () => {
 		assert.deepStrictEqual({
 			modalBeforeSwitch,
 			modalAfterSwitch: parts.activeModalEditorPart !== undefined,
-			mainCanvases: parts.mainPart.activeGroup.editors.filter(input => input instanceof SessionCanvasInput).length,
+			mainCanvases: parts.mainPart.activeGroup.editors.filter(input => input instanceof CanvasInput).length,
 			activeEditor: editorService.activeEditor?.typeId,
 			editorVisible: harness.partVisibility.get(Parts.EDITOR_PART),
 			focusPreserved: document.activeElement === focus,
@@ -321,7 +405,7 @@ suite('Session canvas working sets', () => {
 			modalBeforeSwitch: true,
 			modalAfterSwitch: false,
 			mainCanvases: 1,
-			activeEditor: SessionCanvasInput.ID,
+			activeEditor: CanvasInput.ID,
 			editorVisible: false,
 			focusPreserved: true,
 		});
@@ -341,11 +425,11 @@ suite('Session canvas working sets', () => {
 			afterSwitch,
 			activeAfterExplicitReopen: editorService.activeEditor?.typeId,
 			reopenableAfterExplicitReopen: canvasService.reopenableCanvases.get().length,
-			newPresentation: (editorService.activeEditor as SessionCanvasInput | undefined)?.serializationId !== originalCanvas.serializationId,
+			newPresentation: (editorService.activeEditor as CanvasInput | undefined)?.serializationId !== originalCanvas.serializationId,
 			genericReopenSupported: originalCanvas.canReopen(),
 		}, {
 			afterSwitch: { editors: ['canvas-working-set-file'], reopenable: 1 },
-			activeAfterExplicitReopen: SessionCanvasInput.ID,
+			activeAfterExplicitReopen: CanvasInput.ID,
 			reopenableAfterExplicitReopen: 0,
 			newPresentation: true,
 			genericReopenSupported: false,
@@ -357,7 +441,7 @@ suite('Session canvas working sets', () => {
 		await switchTo(sessionB);
 		canvases.set(undefined, undefined);
 		await switchTo(sessionA);
-		const restored = editorService.editors.find(input => input instanceof SessionCanvasInput);
+		const restored = editorService.editors.find(input => input instanceof CanvasInput);
 		assert.ok(restored);
 		const whileHydrating = {
 			title: restored.canvas.get()?.title,
@@ -398,7 +482,7 @@ suite('Session canvas working sets', () => {
 			const peerEditors = editorService.editors.map(input => input.getName());
 			sessionA.activeChat.set(main, undefined);
 			await timeout(0);
-			const restored = editorService.editors.find(input => input instanceof SessionCanvasInput);
+			const restored = editorService.editors.find(input => input instanceof CanvasInput);
 			assert.deepStrictEqual({
 				peerEditors,
 				mainEditors: editorService.editors.map(input => input.typeId),
@@ -406,7 +490,7 @@ suite('Session canvas working sets', () => {
 				exactChat: restored?.reference.chat.toString(),
 			}, {
 				peerEditors: ['Peer'],
-				mainEditors: [SessionCanvasInput.ID, 'canvas-working-set-file'],
+				mainEditors: [CanvasInput.ID, 'canvas-working-set-file'],
 				canonical: true, exactChat: main.resource.toString(),
 			});
 		});
@@ -416,13 +500,13 @@ suite('Session canvas working sets', () => {
 		const { editorService, canvasService, sessionA, sessionB, originalCanvas, switchTo } = await createHarness();
 		await switchTo(sessionB);
 		await switchTo(sessionA);
-		const canonical = editorService.editors.find(input => input instanceof SessionCanvasInput);
+		const canonical = editorService.editors.find(input => input instanceof CanvasInput);
 		await Promise.all([
 			canvasService.revealCanvas(originalCanvas.reference),
 			canvasService.revealCanvas(originalCanvas.reference),
 		]);
 		assert.deepStrictEqual({
-			canvases: editorService.editors.filter(input => input instanceof SessionCanvasInput).length,
+			canvases: editorService.editors.filter(input => input instanceof CanvasInput).length,
 			canonical: canonical?.serializationId === originalCanvas.serializationId,
 			originalDisposed: originalCanvas.isDisposed(),
 		}, { canvases: 1, canonical: true, originalDisposed: true });
@@ -460,8 +544,8 @@ suite('Session canvas working sets', () => {
 		const serializationId = originalCanvas.serializationId!;
 		canvasService.dispose();
 		canvases.set([{ ...canvas, source: undefined }], undefined);
-		const freshService = store.add(harness.instaService.createInstance(SessionCanvasService));
-		instantiationService.stub(ISessionCanvasService, freshService);
+		const freshService = store.add(harness.instaService.createInstance(CanvasService));
+		instantiationService.stub(ICanvasService, freshService);
 		await switchTo(sessionA);
 		assert.deepStrictEqual({
 			editors: editorService.editors.map(input => input.typeId),

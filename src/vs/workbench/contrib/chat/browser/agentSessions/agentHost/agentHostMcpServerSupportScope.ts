@@ -13,7 +13,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_CONFIG } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { isStrictPluginOnlyCustomizationEnabled, StrictPluginOnlyCustomization } from '../../../common/customizationLockdown.js';
 import { ICustomizationMcpServerCompatibility, ICustomizationMcpServerCompatibilityScope } from '../../../common/customizationHarnessService.js';
@@ -90,6 +90,8 @@ export function getMcpCompatibilityDetail(reason: AgentHostMcpSupportReason): st
 	switch (reason) {
 		case AgentHostMcpSupportReason.UnsupportedSourceLocation:
 			return localize('mcpCompatibilityUnsupportedSourceLocation', "The current configuration location for this server is not supported by the Copilot harness.\nTo migrate this server, move its configuration to the workspace root .mcp.json file.");
+		case AgentHostMcpSupportReason.CopilotHomeNotForwarded:
+			return localize('mcpCompatibilityCopilotHomeNotForwarded', "Servers from the GitHub Copilot CLI configuration are only used by Copilot CLI sessions on the machine that owns the configuration, so their settings and credentials are not shared with other agents or remote hosts.\nTo use this server in this session, add it to an MCP configuration for this agent or host.");
 		case AgentHostMcpSupportReason.RequiresUserInteraction:
 			return localize('mcpCompatibilityRequiresUserInteraction', "Input and command variables are not supported by the Copilot harness.\nTo migrate this server, replace them with concrete values or environment variables defined directly in the server configuration.");
 		case AgentHostMcpSupportReason.UnresolvedConfiguration:
@@ -100,10 +102,6 @@ export function getMcpCompatibilityDetail(reason: AgentHostMcpSupportReason): st
 			return localize('mcpCompatibilityEnvironmentFileIgnored', "Environment files are not supported by the Copilot harness.\nTo migrate this server, move required variables from the environment file into the server env configuration.");
 		case AgentHostMcpSupportReason.WorkingDirectoryNotPortable:
 			return localize('mcpCompatibilityWorkingDirectoryNotPortable', "Working directory settings cannot be migrated to the workspace root .mcp.json file.\nTo migrate this server, remove the cwd property.");
-		case AgentHostMcpSupportReason.GalleryMetadataNotPortable:
-			return localize('mcpCompatibilityGalleryMetadataNotPortable', "Gallery metadata isn't supported. Migrating removes it and stops registry updates.");
-		case AgentHostMcpSupportReason.ServerVersionNotPortable:
-			return localize('mcpCompatibilityServerVersionNotPortable', "Version metadata isn't supported. Migrating removes it; version pins are kept.");
 		case AgentHostMcpSupportReason.SseTransportNotPortable:
 			return localize('mcpCompatibilitySseTransportNotPortable', "SSE transport settings cannot be migrated to the workspace root .mcp.json file.\nTo migrate this server, use the default HTTP transport.");
 		case AgentHostMcpSupportReason.SandboxConfigurationIgnored:
@@ -111,11 +109,13 @@ export function getMcpCompatibilityDetail(reason: AgentHostMcpSupportReason): st
 		case AgentHostMcpSupportReason.DevelopmentModeIgnored:
 			return localize('mcpCompatibilityDevelopmentModeIgnored', "Development mode isn't supported. Migrating removes dev.");
 		case AgentHostMcpSupportReason.OAuthClientConfigurationIgnored:
-			return localize('mcpCompatibilityOAuthClientConfigurationIgnored', "Custom OAuth client configuration is not supported by the Copilot harness.\nTo migrate this server, remove the custom OAuth client configuration and sign in when the Copilot harness prompts for authentication.");
+			return localize('mcpCompatibilityOAuthClientConfigurationIgnored', "The Copilot harness does not receive this server's custom OAuth client configuration from VS Code.\nMigrate this server to keep its OAuth client ID. Servers that use a client secret or enterprise-managed sign-in cannot be migrated.");
 		case AgentHostMcpSupportReason.DefinitionNotLoaded:
 			return localize('mcpCompatibilityDefinitionNotLoaded', "Compatibility cannot be determined because the server definition has not loaded.\nTo migrate this server, wait for MCP discovery to finish, then refresh this view. If the issue persists, check the server configuration for errors.");
 		case AgentHostMcpSupportReason.SourceUnknown:
 			return localize('mcpCompatibilitySourceUnknown', "Compatibility cannot be determined because the server configuration source is unknown.\nTo migrate this server, move its configuration to a recognized location such as the workspace root .mcp.json file.");
+		case AgentHostMcpSupportReason.BlockedByPolicy:
+			return localize('mcpCompatibilityBlockedByPolicy', "This server is blocked by your organization's MCP server policy.");
 	}
 }
 
@@ -145,6 +145,7 @@ export class AgentHostMcpServerSupportScope extends Disposable {
 		@IMcpWorkbenchService private readonly _mcpWorkbenchService: IMcpWorkbenchService,
 		@IConfigurationResolverService private readonly _configurationResolverService: IConfigurationResolverService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IAllowedMcpServersService private readonly _allowedMcpServersService: IAllowedMcpServersService,
 	) {
 		super();
 		this._updateDelayer = this._register(new Delayer<void>(MCP_SUPPORT_UPDATE_DEBOUNCE_DELAY));
@@ -155,6 +156,7 @@ export class AgentHostMcpServerSupportScope extends Disposable {
 				const initialAssessment = await assessMcpServersForCopilotAgentHost(
 					this._mcpService.servers.get(),
 					this._configurationResolverService,
+					this._allowedMcpServersService,
 					this._sessionType,
 					this._roots,
 					lazyState.state,
@@ -225,6 +227,7 @@ export class AgentHostMcpServerSupportScope extends Disposable {
 			scheduleUpdate();
 		}));
 		this._register(this._mcpWorkbenchService.onChange(scheduleUpdate));
+		this._register(this._allowedMcpServersService.onDidChangeAllowedMcpServers(scheduleUpdate));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration(mcpAccessConfig) || event.affectsConfiguration(COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_CONFIG)) {
 				scheduleUpdate();

@@ -248,7 +248,11 @@ export class HoverService extends Disposable implements IHoverService {
 	}
 
 	private _createHover(options: IHoverOptions, skipLastFocusedUpdate?: boolean): ICreateHoverResult | undefined {
-		this._currentDelayedHover?.dispose();
+		const delayedHoverIndex = this._hoverStack.findIndex(entry => entry.hover === this._currentDelayedHover);
+		// Keep a shown delayed hover alive when it owns the target of a nested hover.
+		if (delayedHoverIndex < 0 || delayedHoverIndex > this._getContainingHoverIndex(options.target)) {
+			this._currentDelayedHover?.dispose();
+		}
 		this._currentDelayedHover = undefined;
 
 		if (options.content === '') {
@@ -691,6 +695,13 @@ export class HoverService extends Disposable implements IHoverService {
 			// from window reactivation (e.g. Alt-tab), don't re-show.
 			const fromHover = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.monaco-hover');
 			if (fromHover || !e.relatedTarget) {
+				return;
+			}
+			// If focus leaves a quick input, e.g. a closing quick pick restoring
+			// focus to where it was opened, don't show. Focus moving within the
+			// quick input still shows hovers on its buttons.
+			const fromQuickInput = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.quick-input-widget');
+			if (fromQuickInput && !fromQuickInput.contains(targetElement)) {
 				return;
 			}
 			if (!eventIsRelatedToTarget(e, targetElement)) {

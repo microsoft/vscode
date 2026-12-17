@@ -10,6 +10,7 @@ export interface MermaidExtensionConfig {
 	readonly showControls: ShowControlsMode;
 	readonly resizable: boolean;
 	readonly maxHeight: string;
+	readonly interactiveEditing: boolean;
 }
 
 export const enum ShowControlsMode {

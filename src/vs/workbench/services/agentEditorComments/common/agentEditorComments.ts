@@ -40,6 +40,11 @@ export interface IAgentEditorCommentsProvider {
 	getCommentIds?(resource: URI, includeRelated?: boolean): readonly string[];
 	addComment(resource: URI, range: IRange, body: string): void;
 	deleteComment(resource: URI, id: string): void;
+	/**
+	 * Whether a comment controller of the comment service already shows the comments of the resource, so that editors
+	 * that show both don't show them twice.
+	 */
+	isShownByCommentController?(resource: URI): boolean;
 }
 
 /**
@@ -63,6 +68,8 @@ export interface IAgentEditorCommentsBridge {
 	addComment(resource: URI, range: IRange, body: string): void;
 	deleteComment(resource: URI, id: string): void;
 	revealComment(resource: URI, id: string): void;
+	/** Whether a comment controller of the comment service already shows the comments of the resource. */
+	isShownByCommentController(resource: URI): boolean;
 
 	registerProvider(provider: IAgentEditorCommentsProvider): IDisposable;
 }
@@ -128,6 +135,10 @@ export class AgentEditorCommentsBridge extends Disposable implements IAgentEdito
 
 	revealComment(resource: URI, id: string): void {
 		this._onDidRevealComment.fire({ resource, id });
+	}
+
+	isShownByCommentController(resource: URI): boolean {
+		return this._getProvider(resource)?.isShownByCommentController?.(resource) ?? false;
 	}
 
 	private _getProvider(resource: URI): IAgentEditorCommentsProvider | undefined {

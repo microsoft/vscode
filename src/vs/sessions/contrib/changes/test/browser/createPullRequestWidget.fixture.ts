@@ -17,10 +17,10 @@ import { ILayoutService } from '../../../../../platform/layout/browser/layoutSer
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { CreatePullRequestPreferences, ICreatePullRequestPreferences } from '../../common/createPullRequestPreferences.js';
-import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestDetails } from '../../common/pullRequestCreation.js';
-import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { CreatePullRequestWidget } from '../../browser/createPullRequestWidget.js';
+import { CreatePullRequestPreferences, ICreatePullRequestPreferences } from '../../../../../workbench/contrib/sessions/common/createPullRequestPreferences.js';
+import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestDetails } from '../../../../../workbench/contrib/sessions/common/pullRequestCreation.js';
+import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineFlow, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { CreatePullRequestWidget } from '../../../../../workbench/contrib/sessionChanges/browser/createPullRequestWidget.js';
 
 const details: ISessionPullRequestDetails = {
 	title: 'Preserve keyboard focus when switching sessions',
@@ -42,7 +42,8 @@ const details: ISessionPullRequestDetails = {
 interface IFixtureOptions {
 	readonly loading?: boolean;
 	readonly draft?: boolean;
-	readonly mergeMode?: 'Agent Merge' | 'Auto-Merge';
+	readonly mergeMode?: 'Agent Merge' | 'Autopilot' | 'Auto-Merge';
+	readonly artifactIntegrations?: boolean;
 	readonly generationError?: boolean;
 	readonly creationError?: boolean;
 	readonly creating?: boolean;
@@ -97,6 +98,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				agentMergeOptions: options.agentMergeOptions ?? details.agentMergeOptions,
 				...(options.generationError ? { title: '', description: '', generationError: 'The generation service is unavailable.' } : {}),
 				...(options.restrictedRepository ? { autoMergeAllowed: false, agentMergeAvailable: false, agentMergeOptions: undefined, mergeMethods: [] } : {}),
+				...(options.artifactIntegrations ? { agentMergeAvailable: false, agentMergeOptions: undefined, autopilotAvailable: true } : {}),
 			}),
 			create: async () => {
 				if (options.creationError) {
@@ -110,6 +112,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 		branchName: options.header?.branchName ?? details.branchName,
 		baseBranchName: options.header?.baseBranchName ?? details.baseBranchName,
 		initialDraft: options.draft,
+		artifactIntegrations: options.artifactIntegrations,
 		preferences: preferences.read(),
 		onDidChangePreferences: change => preferences.update(change),
 		sendToChat: async () => { },
@@ -144,7 +147,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 	}
 }
 
-export default defineThemedFixtureGroup({ path: 'sessions/createPullRequest' }, {
+const states = {
 	Loading: defineComponentFixture({ render: context => render(context, { loading: true }), additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
 	LoadingNarrow: defineComponentFixture({ render: context => render(context, { loading: true, narrow: true }) }),
 	Ready: defineComponentFixture({ render: context => render(context), additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
@@ -175,10 +178,69 @@ export default defineThemedFixtureGroup({ path: 'sessions/createPullRequest' }, 
 	AgentMergeCustom: defineComponentFixture({ render: context => render(context, { mergeMode: 'Agent Merge', agentMergeOptions: { addressReviews: false, fixCI: true, resolveConflicts: false, mergePullRequest: 'ifUnchanged' } }) }),
 	AgentMergeNarrow: defineComponentFixture({ render: context => render(context, { mergeMode: 'Agent Merge', narrow: true }) }),
 	DraftWithAgentMerge: defineComponentFixture({ render: context => render(context, { draft: true, mergeMode: 'Agent Merge' }) }),
+	Autopilot: defineComponentFixture({ render: context => render(context, { artifactIntegrations: true, mergeMode: 'Autopilot' }), additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	DraftWithAutopilot: defineComponentFixture({ render: context => render(context, { artifactIntegrations: true, draft: true, mergeMode: 'Autopilot' }) }),
 	AutoMerge: defineComponentFixture({ render: context => render(context, { mergeMode: 'Auto-Merge' }), additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
 	Narrow: defineComponentFixture({ render: context => render(context, { narrow: true, mergeMode: 'Auto-Merge' }) }),
 	GenerationFailed: defineComponentFixture({ render: context => render(context, { generationError: true }) }),
 	CreationFailed: defineComponentFixture({ render: context => render(context, { creationError: true }) }),
 	Creating: defineComponentFixture({ render: context => render(context, { creating: true }) }),
 	RestrictedRepository: defineComponentFixture({ render: context => render(context, { restrictedRepository: true }) }),
+};
+
+export default defineThemedFixtureGroup({ path: 'sessions/createPullRequest' }, {
+	...states,
+	Flow: defineFlow({
+		scale: 0.65,
+		nodes: {
+			loading: {
+				title: 'Generating details',
+				note: 'Title and description are generated from the session changes.',
+				fixture: states.Loading,
+			},
+			generationFailed: {
+				title: 'Generation failed',
+				note: 'Falls back to manual entry with an inline error.',
+				fixture: states.GenerationFailed,
+			},
+			ready: {
+				title: 'Ready to create',
+				note: 'Default options; user can edit title, description, or merge mode.',
+				fixture: states.Ready,
+			},
+			draft: {
+				title: 'Create as draft',
+				fixture: states.Draft,
+			},
+			agentMerge: {
+				title: 'Agent Merge',
+				note: 'Agent addresses reviews, CI failures, and conflicts.',
+				fixture: states.AgentMerge,
+			},
+			autoMerge: {
+				title: 'Auto-Merge',
+				fixture: states.AutoMerge,
+			},
+			creating: {
+				title: 'Creating pull request',
+				fixture: states.Creating,
+			},
+			creationFailed: {
+				title: 'Creation failed',
+				note: 'Shows the error while keeping the entered details.',
+				fixture: states.CreationFailed,
+			},
+		},
+		edges: [
+			{ from: 'loading', to: 'ready', label: 'details generated' },
+			{ from: 'loading', to: 'generationFailed', label: 'generation fails' },
+			{ from: 'ready', to: 'draft', label: 'check Draft' },
+			{ from: 'ready', to: 'agentMerge', label: 'select Agent Merge' },
+			{ from: 'ready', to: 'autoMerge', label: 'select Auto-Merge' },
+			{ from: 'ready', to: 'creating', label: 'Create' },
+			{ from: 'agentMerge', to: 'creating', label: 'Create' },
+			{ from: 'autoMerge', to: 'creating', label: 'Create' },
+			{ from: 'creating', to: 'creationFailed', label: 'GitHub error' },
+		],
+	}),
 });

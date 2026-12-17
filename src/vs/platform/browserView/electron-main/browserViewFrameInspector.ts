@@ -35,6 +35,8 @@ interface INode {
 	attributes: string[];
 	children?: INode[];
 	pseudoElements?: INode[];
+	shadowRoots?: INode[];
+	shadowRootType?: string;
 }
 
 interface ILayoutMetricsResult {
@@ -412,32 +414,23 @@ export async function extractNodeData(connection: ICDPConnection, id: { backendN
 	using store = useScopedDisposal();
 
 	const discoveredNodesByNodeId: Record<number, INode> = {};
+	const registerNode = (node: INode, parentId?: number): void => {
+		discoveredNodesByNodeId[node.nodeId] = { ...node, parentId };
+		for (const child of [...(node.children ?? []), ...(node.pseudoElements ?? []), ...(node.shadowRoots ?? [])]) {
+			registerNode(child, node.nodeId);
+		}
+	};
 	store.add(connection.onEvent(event => {
 		if (event.method === 'DOM.setChildNodes') {
-			const { nodes } = event.params as { nodes: INode[] };
+			const { nodes, parentId } = event.params as { nodes: INode[]; parentId: number };
 			for (const node of nodes) {
-				discoveredNodesByNodeId[node.nodeId] = node;
-				if (node.children) {
-					for (const child of node.children) {
-						discoveredNodesByNodeId[child.nodeId] = {
-							...child,
-							parentId: node.nodeId
-						};
-					}
-				}
-				if (node.pseudoElements) {
-					for (const pseudo of node.pseudoElements) {
-						discoveredNodesByNodeId[pseudo.nodeId] = {
-							...pseudo,
-							parentId: node.nodeId
-						};
-					}
-				}
+				registerNode(node, parentId);
 			}
 		}
 	}));
 
-	await connection.sendCommand('DOM.getDocument');
+	const { root } = await connection.sendCommand('DOM.getDocument') as { root: INode };
+	registerNode(root);
 
 	const { node } = await connection.sendCommand('DOM.describeNode', id) as { node: INode };
 	if (!node) {
@@ -480,12 +473,16 @@ export async function extractNodeData(connection: ICDPConnection, id: { backendN
 	const ancestors: IElementAncestor[] = [];
 	let currentNode: INode | undefined = discoveredNodesByNodeId[nodeId] ?? node;
 	while (currentNode) {
-		const attributes = attributeArrayToRecord(currentNode.attributes);
-		ancestors.unshift({
-			tagName: currentNode.localName,
-			id: attributes.id,
-			classNames: attributes.class?.trim().split(/\s+/).filter(Boolean)
-		});
+		if (currentNode.shadowRootType) {
+			ancestors.unshift({ tagName: '#shadow-root' });
+		} else if (currentNode.localName) {
+			const attributes = attributeArrayToRecord(currentNode.attributes);
+			ancestors.unshift({
+				tagName: currentNode.localName,
+				id: attributes.id,
+				classNames: attributes.class?.trim().split(/\s+/).filter(Boolean)
+			});
+		}
 		currentNode = currentNode.parentId ? discoveredNodesByNodeId[currentNode.parentId] : undefined;
 	}
 

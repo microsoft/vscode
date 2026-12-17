@@ -70,6 +70,11 @@ export class AgentHostChangesetStateCache {
 		return this._completedResults.has(changeset);
 	}
 
+	/** Forgets the completed result of `changeset` until a `Ready` state is set again; its state stays. */
+	forgetCompletedResult(changeset: URI): void {
+		this._completedResults.delete(changeset);
+	}
+
 	get(changeset: URI): ChangesetState | undefined {
 		this._touch(changeset);
 		return this._states.get(changeset);

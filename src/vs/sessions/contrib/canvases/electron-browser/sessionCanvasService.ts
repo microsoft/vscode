@@ -3,636 +3,340 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise } from '../../../../base/common/async.js';
-import { CancellationError } from '../../../../base/common/errors.js';
-import { Event } from '../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IReader, observableFromEvent, observableSignal, runOnChange } from '../../../../base/common/observable.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { autorun, constObservable, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { generateUuid } from '../../../../base/common/uuid.js';
-import { CanvasesEnabledSettingId } from '../../../../platform/agentHost/common/agentService.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { EditorActivation, IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../../../workbench/contrib/browserView/common/browserView.js';
-import { IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
-import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
-import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
-import { IChat, ISession, ISessionCanvas } from '../../../services/sessions/common/session.js';
-import { IActiveSession, ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
-import { editorWorkingSetOwnerIncludes, ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService } from '../../layout/common/sessionEditorWorkingSet.js';
-import { createSessionCanvasReference, getSessionCanvasReferenceKey, ISessionCanvasModelResolution, ISessionCanvasReference, ISessionCanvasReopenTarget, ISessionCanvasService, ISessionCanvasTarget, SessionCanvasInput } from '../common/sessionCanvas.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IProgressService } from '../../../../platform/progress/common/progress.js';
+import { CanvasDefinitionOpener, CanvasInput, ICanvasContext, ICanvasContextService, ICanvasDefinition, ICanvasService, ICanvasWorkingSets, isCanvasOwner } from '../../../../workbench/contrib/canvases/common/canvas.js';
+import { CanvasDefinitionStore } from '../../../../workbench/contrib/canvases/common/canvasDefinitionStore.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
+import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
+import { getMainWindowHost, getWindowHost, IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostKind } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ICustomViewService } from '../../../../workbench/contrib/sessions/browser/customView.js';
+import { IChat, ISession, ISessionCanvasDefinition, isSessionArchiveConfirmed } from '../../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionEditorWorkingSetService } from '../../layout/common/sessionEditorWorkingSet.js';
+import { ISessionCanvasRegistryService } from '../common/sessionCanvas.js';
+import { IPinnedCanvasService } from '../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
+import { canvasOwnerKey, ICanvas, ICanvasOpenOptions, ICanvasOwner, ICanvasReference } from '../../../../workbench/common/canvasReference.js';
+import { openCanvasForUser } from '../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
 
-interface ICanvasPresentation {
-	readonly reference: ISessionCanvasReference;
-	readonly serializationId: string;
-	admitted: boolean;
-	opened: boolean;
-	restoreActive: boolean;
-	canvas: ISessionCanvas | undefined;
-	model: IBrowserViewModel | undefined;
-	modelSource: URI | undefined;
-	modelPromise: { readonly source: URI; readonly value: Promise<IBrowserViewModel> } | undefined;
-	modelDisposeListener: IDisposable | undefined;
-	modelGeneration: number;
-}
-
-interface ICanvasLookup {
-	readonly known: boolean;
-	readonly canvas: ISessionCanvas | undefined;
-}
-
-export class SessionCanvasService extends Disposable implements ISessionCanvasService {
+export class SessionCanvasContextService extends Disposable implements ICanvasContextService {
 
 	declare readonly _serviceBrand: undefined;
-	readonly enabled;
-	readonly reopenableCanvases;
-
-	private readonly _inputs = this._register(new DisposableMap<string, SessionCanvasInput>());
-	private readonly _inputLifetimes = this._register(new DisposableMap<string, DisposableStore>());
-	private readonly _dismissed = new Map<string, ISessionCanvasReference>();
-	private readonly _presentations = new Map<string, ICanvasPresentation>();
-	private readonly _presentationsBySerializationId = new Map<string, ICanvasPresentation>();
-	private readonly _opening = new Map<SessionCanvasInput, { readonly value: Promise<void>; readonly restoreFallback: boolean }>();
-	private readonly _programmaticCloses = new Set<SessionCanvasInput>();
-	private readonly _workingSetSuspensions = new Set<SessionCanvasInput>();
-	private readonly _dismissedChanged = observableSignal(this);
-	private readonly _presentationsChanged = observableSignal(this);
-	private _restoreSettled: DeferredPromise<boolean> | undefined;
+	private readonly removedOwner = this._register(new Emitter<ICanvasOwner>());
+	readonly onDidRemoveOwner = this.removedOwner.event;
+	readonly contexts;
+	readonly workingSets: ICanvasWorkingSets;
+	private readonly knownOwners = new Map<string, ICanvasOwner>();
+	/** The chats chat windows show: the canvases of these chats show in those windows. */
+	private readonly chatWindowChats: IObservable<readonly URI[]>;
 
 	constructor(
-		@ISessionsService private readonly sessionsService: ISessionsService,
-		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
-		@IEditorService private readonly editorService: IEditorService,
-		@IBrowserViewWorkbenchService private readonly browserViewService: IBrowserViewWorkbenchService,
+		@ISessionHostService private readonly sessionHostService: ISessionHostService,
+		@IFocusedSessionHostService private readonly focusedSessionHostService: IFocusedSessionHostService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
-		@IAgentWorkbenchLayoutService private readonly layoutService: IAgentWorkbenchLayoutService,
-		@ISessionEditorWorkingSetService private readonly editorWorkingSetService: ISessionEditorWorkingSetService,
-		@IChatEntitlementService entitlementService: IChatEntitlementService,
-		@IConfigurationService configurationService: IConfigurationService,
-		@ILogService private readonly logService: ILogService,
+		@ISessionEditorWorkingSetService editorWorkingSetService: ISessionEditorWorkingSetService,
+		@ISessionsHostLayoutService layoutService: ISessionsHostLayoutService,
+		@IChatService chatService: IChatService,
+		@ICustomViewService private readonly customViewService: ICustomViewService,
+		@IPinnedCanvasService private readonly pinnedCanvasService: IPinnedCanvasService,
+		@IChatWindowService private readonly chatWindowService: IChatWindowService,
 	) {
 		super();
-		const onDidChangeEnablement = Event.any(
-			entitlementService.onDidChangeSentiment,
-			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(CanvasesEnabledSettingId)),
-		);
-		this.enabled = observableFromEvent(this, onDidChangeEnablement, () =>
-			!entitlementService.sentiment.hidden
-			&& configurationService.getValue<boolean>(CanvasesEnabledSettingId) === true
-		);
-		this.reopenableCanvases = derived(this, reader => {
-			this._dismissedChanged.read(reader);
-			if (!this.enabled.read(reader)) {
-				return [];
+		this.workingSets = {
+			state: editorWorkingSetService.restoreState,
+			registerEditorToRetain: input => editorWorkingSetService.registerEditorToRetain(input),
+			suppressEditorPartAutoVisibility: () => layoutService.suppressEditorPartAutoVisibility(),
+		};
+		this.chatWindowChats = derivedOpts<readonly URI[]>({ owner: this, equalsFn: (a, b) => a.length === b.length && a.every((chat, index) => isEqual(chat, b[index])) },
+			reader => this.chatWindowService.windows.read(reader).flatMap(window => window.chats.read(reader)));
+		// The owner lookup is not observable: re-resolve on session changes, and read each owner's chats below.
+		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
+		this.contexts = derived<readonly ICanvasContext[]>(this, reader => {
+			chatService.chatModels.read(reader);
+			sessionsChanged.read(reader);
+			const contexts: ICanvasContext[] = [];
+			const add = (session: ISession, chat: IChat, background: boolean) => {
+				const owner: ICanvasOwner = { providerId: session.providerId, session: session.resource, chat: chat.resource };
+				const key = canvasOwnerKey(owner);
+				if (contexts.some(context => canvasOwnerKey(context.owner) === key)) {
+					return;
+				}
+				this.knownOwners.set(key, owner);
+				const supportsCanvases = session.capabilities.read(reader).supportsCanvases === true;
+				// Open requests are derived from the chat's canvases, so only read them while the session presents canvases.
+				const openRequests = supportsCanvases ? chatService.getSession(chat.resource)?.canvasContext?.read(reader)?.openRequests : undefined;
+				const canvases = supportsCanvases ? chat.canvases ?? constObservable(undefined) : constObservable([]);
+				const definitionProvider = supportsCanvases ? {
+					onDidChangeDefinitions: chat.onDidChangeCanvasDefinitions ?? Event.None,
+					listCanvases: () => this.sessionsManagementService.listCanvases(session, chat),
+					openCanvas: (canvas: ICanvasDefinition, instanceId: string, options?: ICanvasOpenOptions) => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId, options),
+				} : undefined;
+				contexts.push({ owner, canvases, openRequests, definitionProvider, background });
+			};
+			const focusedHost = focusedSessionHostService.focusedHost.read(reader);
+			const focusedSession = focusedHost.session.read(reader);
+			const focusedChat = focusedHost.chat.read(reader);
+			if (focusedSession && focusedChat) {
+				// A chat window restores and reconciles its canvases without taking focus, as an unfocused one does.
+				add(focusedSession, focusedChat, getWindowHost(focusedHost)?.kind === SessionHostKind.ChatWindow);
 			}
-
-			const reopenable: ISessionCanvasReopenTarget[] = [];
-			for (const reference of this._dismissed.values()) {
-				const target = this.getTarget(reference, reader);
-				if (target?.canvas.source !== undefined) {
-					reopenable.push({ reference, canvas: target.canvas });
+			// The main window presents the canvases of its chat while another window has focus.
+			const mainWindowHost = this.sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId, reader);
+			const mainSession = mainWindowHost?.session.read(reader);
+			const mainChat = mainWindowHost?.chat.read(reader);
+			if (mainSession && mainChat) {
+				add(mainSession, mainChat, true);
+			}
+			// Every chat of every chat window presents its canvases there, whichever chat is active or focused.
+			for (const resource of this.chatWindowChats.read(reader)) {
+				const owner = this.sessionsManagementService.getSessionForChatResource(resource);
+				if (owner) {
+					owner.session.chats.read(reader);
+					add(owner.session, owner.chat, true);
 				}
 			}
-			return reopenable;
+			return contexts;
 		});
-		this._register(sessionsManagementService.onDidChangeSessions(event => {
-			const archived = event.changed.filter(session => session.isArchived.read(undefined));
-			for (const session of [...event.removed, ...archived]) {
-				this._removeSession(session);
+		// Canvas membership is only known for observed chats: hold it for every chat a chat window shows, so the canvases of
+		// its inactive chats restore after a reload. Re-subscribes only when a chat object itself changes.
+		const windowChats = derivedOpts<readonly IChat[]>({ owner: this, equalsFn: (a, b) => a.length === b.length && a.every((chat, index) => chat === b[index]) }, reader => {
+			sessionsChanged.read(reader);
+			const chats: IChat[] = [];
+			for (const resource of this.chatWindowChats.read(reader)) {
+				const owner = this.sessionsManagementService.getSessionForChatResource(resource);
+				if (owner?.session.capabilities.read(reader).supportsCanvases === true) {
+					owner.session.chats.read(reader);
+					chats.push(owner.chat);
+				}
 			}
-		}));
-		this._register(sessionsManagementService.onDidDeleteChat(({ session, chatResource }) => {
-			this._removePresentations(reference => ownsSession(reference, session) && isEqual(reference.chat, chatResource));
-		}));
-		this._register(runOnChange(this.editorWorkingSetService.restoreState, state => {
-			if (state.applying) {
-				this._markPresentedCanvasesForSuspension();
-				return;
-			}
-			if (state.restoring) {
-				return;
-			}
-			this._workingSetSuspensions.clear();
-			this._reconcileRestoredPresentations(state.owner);
-			this._restoreSettled?.complete(true);
-			this._restoreSettled = undefined;
-		}));
-		this._register(toDisposable(() => this._restoreSettled?.complete(false)));
-		this._register(toDisposable(() => {
-			for (const presentation of this._presentations.values()) {
-				this._disposePresentationModel(presentation);
-			}
-		}));
+			return chats;
+		});
 		this._register(autorun(reader => {
-			this._presentationsChanged.read(reader);
-			const enabled = this.enabled.read(reader);
-			const { owner, restoring } = this.editorWorkingSetService.restoreState.read(reader);
-			const activeSession = this.sessionsService.activeSession.read(reader);
-			const activeChat = activeSession?.activeChat.read(reader);
-			const supported = activeSession?.capabilities.read(reader).supportsCanvases === true;
-			const canvases = enabled && supported ? activeChat?.canvases?.read(reader) : undefined;
-			const activeKeys = new Set<string>();
-
-			if (enabled && activeSession) {
-				this._reconcilePresentations(activeSession, reader);
-			}
-
-			if (activeSession && activeChat && enabled && supported) {
-				const workingSetPresented = !restoring && (!owner || editorWorkingSetOwnerIncludes(owner, activeSession.resource, activeChat.resource));
-				for (const canvas of canvases ?? []) {
-					const reference = createSessionCanvasReference(activeSession, activeChat, canvas);
-					const key = getSessionCanvasReferenceKey(reference);
-					activeKeys.add(key);
-					const existingInput = this._inputs.get(key);
-					const presentation = this._presentations.get(key);
-					const membershipPending = canvas.instanceId === undefined;
-					existingInput?.setCanvas(
-						membershipPending && presentation?.canvas
-							? { ...presentation.canvas, source: undefined }
-							: canvas,
-						membershipPending,
-					);
-					if (!workingSetPresented || canvas.source === undefined || this._dismissed.has(key)) {
-						continue;
-					}
-					const input = existingInput ?? this._getOrCreateInput(reference, canvas);
-					if (presentation?.opened || this._opening.has(input)) {
-						continue;
-					}
-					void this._openInput(key, input, presentation?.admitted === true)
-						.catch(error => this.logService.error('[SessionCanvasService] Failed to reveal canvas', error));
-				}
-			}
-
-			if (activeSession && activeChat && canvases !== undefined) {
-				for (const [key, dismissed] of this._dismissed) {
-					if (ownsChat(dismissed, activeSession, activeChat) && !activeKeys.has(key)) {
-						this._deleteDismissed(key);
-					}
-				}
-			}
-
-			if (!enabled) {
-				for (const key of [...this._presentations.keys()]) {
-					this._deletePresentation(key);
-				}
-			}
-
-			for (const [key, input] of this._inputs) {
-				const ownsActiveChat = !!activeSession && !!activeChat && ownsChat(input.reference, activeSession, activeChat);
-				if (!enabled || (ownsActiveChat && (!supported || (canvases !== undefined && !activeKeys.has(key))))) {
-					void this._closeInput(key, input).catch(error => this.logService.error('[SessionCanvasService] Failed to close canvas', error));
+			for (const chat of windowChats.read(reader)) {
+				if (chat.observeCanvases) {
+					// Released after the next run acquired its holds, so an unchanged chat never drops to zero observers.
+					reader.delayedStore.add(chat.observeCanvases());
 				}
 			}
 		}));
-	}
-
-	getTarget(reference: ISessionCanvasReference, reader?: IReader): ISessionCanvasTarget | undefined {
-		const session = this.sessionsService.activeSession.read(reader);
-		if (!session || session.capabilities.read(reader).supportsCanvases !== true
-			|| session.providerId !== reference.providerId || !isEqual(session.resource, reference.session)) {
-			return undefined;
-		}
-		const chat = session.activeChat.read(reader);
-		if (!isEqual(chat.resource, reference.chat)) {
-			return undefined;
-		}
-		const canvas = chat.canvases?.read(reader)?.find(candidate => isEqual(candidate.resource, reference.canvas));
-		return canvas ? { session, chat, canvas } : undefined;
-	}
-
-	isActiveOwner(reference: ISessionCanvasReference, reader?: IReader): boolean {
-		const session = this.sessionsService.activeSession.read(reader);
-		return this.enabled.read(reader)
-			&& session?.capabilities.read(reader).supportsCanvases === true
-			&& ownsSession(reference, session)
-			&& isEqual(session.activeChat.read(reader).resource, reference.chat);
-	}
-
-	async revealCanvas(reference: ISessionCanvasReference): Promise<void> {
-		if (this.editorWorkingSetService.restoreState.get().restoring && !await this._waitForWorkingSetRestore()) {
-			return;
-		}
-		const target = this.enabled.get() ? this.getTarget(reference) : undefined;
-		if (target?.canvas.source === undefined) {
-			return;
-		}
-
-		const key = getSessionCanvasReferenceKey(reference);
-		const input = this._getOrCreateInput(reference, target.canvas);
-		input.setCanvas(target.canvas);
-		this._deleteDismissed(key);
-		await this._openInput(key, input);
-	}
-
-	async reopenCanvas(reference: ISessionCanvasReference): Promise<void> {
-		const key = getSessionCanvasReferenceKey(reference);
-		if (!this._dismissed.has(key)) {
-			return;
-		}
-		await this.revealCanvas(reference);
-	}
-
-	restoreCanvasInput(serializationId: string): SessionCanvasInput | undefined {
-		const presentation = this._presentationsBySerializationId.get(serializationId);
-		const { owner, restoring } = this.editorWorkingSetService.restoreState.get();
-		const session = this.sessionsService.activeSession.get();
-		if (!presentation?.admitted || !restoring || !owner || !this.enabled.get() || this._dismissed.has(getSessionCanvasReferenceKey(presentation.reference))
-			|| !session || session.capabilities.get().supportsCanvases !== true
-			|| !ownsSession(presentation.reference, session)
-			|| !editorWorkingSetOwnerIncludes(owner, presentation.reference.session, presentation.reference.chat)) {
-			return undefined;
-		}
-
-		const lookup = this._lookupCanvas(presentation.reference, session);
-		if (lookup.known && !lookup.canvas) {
-			this._removePresentation(presentation);
-			return undefined;
-		}
-
-		const membershipPending = !lookup.known || lookup.canvas?.instanceId === undefined;
-		const canvas = membershipPending
-			? presentation.canvas && { ...presentation.canvas, source: undefined }
-			: lookup.canvas;
-		const input = this._getOrCreateInput(presentation.reference, canvas, membershipPending);
-		input.setCanvas(canvas, membershipPending);
-		input.setSerializationId(serializationId);
-		presentation.opened = true;
-		return input;
-	}
-
-	resolveCanvasModel(reference: ISessionCanvasReference, source: URI): Promise<ISessionCanvasModelResolution> {
-		const key = getSessionCanvasReferenceKey(reference);
-		const presentation = this._presentations.get(key);
-		if (this._store.isDisposed || !presentation || !isEqual(presentation.canvas?.source, source)) {
-			return Promise.reject(new CancellationError());
-		}
-		if (presentation.model && isEqual(presentation.modelSource, source)) {
-			return Promise.resolve({ model: presentation.model, reused: true });
-		}
-		if (presentation.modelPromise && isEqual(presentation.modelPromise.source, source)) {
-			return presentation.modelPromise.value.then(model => ({ model, reused: true }));
-		}
-		this._disposePresentationModel(presentation);
-		const generation = ++presentation.modelGeneration;
-		const value = this.browserViewService.createExternalBrowserView(source.toString(true), 'canvas').then(model => {
-			const retained = this._presentations.get(key) === presentation
-				&& presentation.modelGeneration === generation
-				&& isEqual(presentation.canvas?.source, source);
-			if (retained) {
-				presentation.model = model;
-				presentation.modelSource = source;
-				presentation.modelDisposeListener = Event.once(model.onWillDispose)(() => {
-					if (presentation.model !== model) {
-						return;
-					}
-					presentation.model = undefined;
-					presentation.modelSource = undefined;
-					presentation.modelDisposeListener = undefined;
-					presentation.modelGeneration++;
-				});
-			} else {
-				model.dispose();
+		this._register(this.sessionsManagementService.onDidChangeSessions(event => {
+			const archived = event.changed.filter(session => isSessionArchiveConfirmed(session));
+			for (const session of [...event.removed, ...archived]) {
+				this.removeOwners(owner => ownsSession(owner, session));
 			}
-			return model;
-		}).finally(() => {
-			if (presentation.modelPromise?.value === value) {
-				presentation.modelPromise = undefined;
+		}));
+		this._register(this.sessionsManagementService.onDidDiscardNewSession(session => {
+			this.removeOwners(owner => ownsSession(owner, session));
+		}));
+		this._register(this.sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => {
+			if (!isEqual(from.resource, to.resource)) {
+				this.removeOwners(owner => ownsSession(owner, from));
+			}
+		}));
+		this._register(this.sessionsManagementService.onDidDeleteChat(({ session, chatResource }) => {
+			this.removeOwners(owner => ownsSession(owner, session) && isEqual(owner.chat, chatResource));
+		}));
+	}
+
+	/**
+	 * The owner shows where its chat does, whichever window has focus: in the chat window that shows its chat, else in
+	 * the main window while it shows the chat.
+	 */
+	isOwnerVisible(owner: ICanvasOwner, reader?: IReader): boolean {
+		const shown = this.getShowingWindow(owner, reader);
+		if (!shown) {
+			return false;
+		}
+		const { windowHost, session } = shown;
+		return session.capabilities.read(reader).supportsCanvases === true
+			&& (windowHost.kind !== SessionHostKind.MainWindow || (!this.customViewService.activeCustomView.read(reader) && isEqual(windowHost.chat.read(reader)?.resource, owner.chat)));
+	}
+
+	getContext(owner: ICanvasOwner, reader?: IReader): ICanvasContext | undefined {
+		const shown = this.getShowingWindow(owner, reader);
+		if (!shown || shown.session.capabilities.read(reader).supportsCanvases !== true) {
+			return this.getPinnedOwnerContext(owner, reader);
+		}
+		const hostChat = shown.host.chat.read(reader);
+		const chat: IChat | undefined = hostChat && isEqual(hostChat.resource, owner.chat)
+			? hostChat
+			: shown.session.chats.read(reader).find(candidate => isEqual(candidate.resource, owner.chat));
+		return { owner, canvases: chat?.canvases ?? constObservable(undefined) };
+	}
+
+	/**
+	 * The window that shows the session of the owner: the chat window that shows its chat, else the main window while it
+	 * shows the session.
+	 */
+	private getShowingWindow(owner: ICanvasOwner, reader: IReader | undefined): { readonly host: ISessionHost; readonly windowHost: ISessionHost; readonly session: ISession } | undefined {
+		const chatHost = this.sessionHostService.getHostOfChat(owner.chat, reader);
+		const chatWindowHost = chatHost && getWindowHost(chatHost);
+		if (chatHost && chatWindowHost?.kind === SessionHostKind.ChatWindow) {
+			const session = chatHost.session.read(reader);
+			return session && ownsSession(owner, session) ? { host: chatHost, windowHost: chatWindowHost, session } : undefined;
+		}
+		// A chat that is not active in its chat window has no host of its own.
+		const chatWindow = this.chatWindowService.windows.read(reader).find(window => window.chats.read(reader).some(chat => isEqual(chat, owner.chat)));
+		const inactiveChatHost = chatWindow && this.sessionHostService.getHostOfWindow(chatWindow.windowId, reader);
+		if (inactiveChatHost?.kind === SessionHostKind.ChatWindow) {
+			// The owner's own session, which differs from the window host's when the window mixes sessions.
+			const session = this.sessionsManagementService.getSessionForChatResource(owner.chat)?.session;
+			return session && ownsSession(owner, session) ? { host: inactiveChatHost, windowHost: inactiveChatHost, session } : undefined;
+		}
+		const mainWindowHost = getMainWindowHost(this.sessionHostService);
+		const session = mainWindowHost.session.read(reader);
+		return session && ownsSession(owner, session) ? { host: mainWindowHost, windowHost: mainWindowHost, session } : undefined;
+	}
+
+	getTrackedCanvas(reference: ICanvasReference, reader?: IReader): ICanvas | undefined {
+		return this.pinnedCanvasService.getTrackedCanvas(reference, reader);
+	}
+
+	isCanvasTracked(reference: ICanvasReference, reader?: IReader): boolean {
+		return this.pinnedCanvasService.isPinned(reference, reader);
+	}
+
+	isPresentedElsewhere(reference: ICanvasReference, reader?: IReader): boolean {
+		return this.pinnedCanvasService.isShown(reference, reader);
+	}
+
+	/** An owner outside the active session stays resolvable while one of its canvases is pinned. */
+	private getPinnedOwnerContext(owner: ICanvasOwner, reader: IReader | undefined): ICanvasContext | undefined {
+		const pinned = this.pinnedCanvasService.entries.read(reader).some(entry => isCanvasOwner(entry.identity, owner));
+		if (!pinned) {
+			return undefined;
+		}
+		const session = this.sessionsManagementService.getSession(owner.session);
+		const chat = session && ownsSession(owner, session)
+			? session.chats.read(reader).find(candidate => isEqual(candidate.resource, owner.chat))
+			: undefined;
+		// Membership of a chat outside the active session is unknown; each pinned canvas is tracked on its own.
+		return { owner, canvases: chat?.canvases ?? constObservable(undefined) };
+	}
+
+	getFrontendSessionResource(owner: ICanvasOwner, reader?: IReader): URI | undefined {
+		const session = this.focusedSessionHostService.focusedHost.read(reader).session.read(reader);
+		return session && ownsSession(owner, session) ? session.resource : undefined;
+	}
+
+	getEditorGroup(owner: ICanvasOwner, input: CanvasInput, restore: boolean): IEditorGroup | undefined {
+		const mainPart = this.editorGroupsService.mainPart;
+		// The window that shows the owner's chat, whichever window has focus: a chat window keeps its canvases in its own
+		// main part, as the main window does.
+		const host = this.sessionHostService.getHostOfChat(owner.chat);
+		const windowHost = host && getWindowHost(host);
+		const windowId = windowHost?.kind === SessionHostKind.ChatWindow
+			? windowHost.windowId.get()
+			: this.chatWindowService.windows.get().find(window => window.chats.get().some(chat => isEqual(chat, owner.chat)))?.windowId;
+		const part = (windowId !== undefined ? this.chatWindowService.getWindow(windowId)?.mainPart : undefined) ?? mainPart;
+		if (part === mainPart && restore) {
+			return mainPart.activeGroup;
+		}
+		if (part === mainPart && this.editorGroupsService.activeGroup.windowId === mainPart.windowId) {
+			// The main window is active: its active group is where editors open by default.
+			return undefined;
+		}
+		return part.groups.find(group => group.contains(input)) ?? part.activeGroup;
+	}
+
+	/** A chat window shows the canvases of the chats it shows, in any of its groups, whichever of its chats is active. */
+	canPresentInGroup(owner: ICanvasOwner, group: IEditorGroup, reader?: IReader): boolean {
+		const chats = this.chatWindowService.windows.read(reader).find(window => window.windowId === group.windowId)?.chats.read(reader) ?? [];
+		return chats.some(chat => isEqual(chat, owner.chat));
+	}
+
+	/** The canvases of a chat a chat window shows are that window's, whichever session the main window shows. */
+	presentsOutsideWorkingSets(owner: ICanvasOwner, reader?: IReader): boolean {
+		return this.chatWindowChats.read(reader).some(chat => isEqual(chat, owner.chat));
+	}
+
+	private removeOwners(owns: (owner: ICanvasOwner) => boolean): void {
+		for (const [key, owner] of this.knownOwners) {
+			if (owns(owner)) {
+				this.knownOwners.delete(key);
+				this.removedOwner.fire(owner);
+			}
+		}
+	}
+}
+
+export class SessionCanvasRegistryService extends Disposable implements ISessionCanvasRegistryService {
+
+	declare readonly _serviceBrand: undefined;
+	readonly owner: IObservable<ICanvasOwner | undefined>;
+	readonly supportsCanvases: IObservable<boolean>;
+	readonly availableCanvases: IObservable<readonly ISessionCanvasDefinition[]>;
+	private readonly opener = new CanvasDefinitionOpener();
+
+	constructor(
+		@IFocusedSessionHostService private readonly focusedSessionHostService: IFocusedSessionHostService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@ICanvasService private readonly canvasService: ICanvasService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IProgressService private readonly progressService: IProgressService,
+		@ILogService logService: ILogService,
+	) {
+		super();
+		this.owner = derivedOpts<ICanvasOwner | undefined>({ owner: this, equalsFn: (a, b) => a === b || (!!a && !!b && isCanvasOwner(a, b)) }, reader => {
+			const session = focusedSessionHostService.focusedHost.read(reader).session.read(reader);
+			const chat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
+			return session && chat ? { providerId: session.providerId, session: session.resource, chat: chat.resource } : undefined;
+		});
+		this.supportsCanvases = derived(this, reader => {
+			const session = focusedSessionHostService.focusedHost.read(reader).session.read(reader);
+			return !!session && !!focusedSessionHostService.focusedHost.read(reader).chat.read(reader)
+				&& canvasService.enabled.read(reader)
+				&& session.capabilities.read(reader).supportsCanvases === true;
+		});
+		this.availableCanvases = this._register(new CanvasDefinitionStore(reader => {
+			const session = focusedSessionHostService.focusedHost.read(reader).session.read(reader);
+			const chat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
+			if (!session || !chat || !this.supportsCanvases.read(reader)) {
+				return undefined;
+			}
+			if (chat.onDidChangeCanvasDefinitions) {
+				observableSignalFromEvent(reader.store, chat.onDidChangeCanvasDefinitions).read(reader);
+			}
+			return {
+				owner: { providerId: session.providerId, session: session.resource, chat: chat.resource },
+				listCanvases: () => sessionsManagementService.listCanvases(session, chat),
+			};
+		}, '[SessionCanvasRegistryService]', logService)).definitions;
+	}
+
+	async openCanvas(canvas: ISessionCanvasDefinition): Promise<void> {
+		const session = this.focusedSessionHostService.focusedHost.get().session.get();
+		if (!session || !this.canvasService.enabled.get() || session.capabilities.get().supportsCanvases !== true) {
+			return;
+		}
+		const chat = this.focusedSessionHostService.focusedHost.get().chat.get();
+		if (!chat) {
+			return;
+		}
+		await openCanvasForUser(this.progressService, this.notificationService, canvas.displayName || canvas.canvasId, async options => {
+			// A retry runs later, when the session may no longer present canvases.
+			if (this.canvasService.enabled.get() && session.capabilities.get().supportsCanvases === true) {
+				await this.openCanvasIn(session, chat, canvas, options);
 			}
 		});
-		presentation.modelPromise = { source, value };
-		return value.then(model => ({ model, reused: false }));
 	}
 
-	private async _waitForWorkingSetRestore(): Promise<boolean> {
-		while (this.editorWorkingSetService.restoreState.get().restoring) {
-			this._restoreSettled ??= new DeferredPromise<boolean>();
-			if (!await this._restoreSettled.p) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private _openInput(key: string, input: SessionCanvasInput, restoreFallback = false): Promise<void> {
-		const pending = this._opening.get(input);
-		if (pending) {
-			if (!restoreFallback && pending.restoreFallback) {
-				return pending.value.then(() => this._openInput(key, input, false));
-			}
-			return pending.value;
-		}
-		const opening = this._doOpenInput(key, input, restoreFallback).finally(() => this._opening.delete(input));
-		this._opening.set(input, { value: opening, restoreFallback });
-		return opening;
-	}
-
-	private async _doOpenInput(key: string, input: SessionCanvasInput, restoreFallback: boolean): Promise<void> {
-		const presentation = this._getOrCreatePresentation(input.reference, input.canvas.get());
-		const suppression = restoreFallback ? this.layoutService.suppressEditorPartAutoVisibility() : undefined;
-		try {
-			const options: IEditorOptions = restoreFallback
-				? {
-					pinned: true,
-					preserveFocus: true,
-					inactive: !presentation.restoreActive,
-					activation: EditorActivation.PRESERVE,
-				}
-				: { pinned: true, revealIfOpened: true, preserveFocus: false };
-			const group = restoreFallback ? this.editorGroupsService.mainPart.activeGroup.id : undefined;
-			const pane = await this.editorService.openEditor(input, options, group);
-			const opened = pane || this.editorService.findEditors(input.resource).some(identifier => !identifier.editor.isDisposed() && identifier.editor.matches(input));
-			if (!opened) {
-				throw new Error('Canvas editor failed to open');
-			}
-			if (this._inputs.get(key) !== input || input.isDisposed() || this._presentations.get(key) !== presentation) {
-				return;
-			}
-			presentation.admitted = true;
-			presentation.opened = true;
-			presentation.restoreActive = false;
-			input.setSerializationId(presentation.serializationId);
-			this._presentationsChanged.trigger(undefined);
-			if (!this.isActiveOwner(input.reference)) {
-				await this._closeInput(key, input, true);
-			}
-		} catch (error) {
-			if (this._inputs.get(key) === input && this._presentations.get(key) === presentation) {
-				this._deletePresentation(key);
-				if (this.enabled.get() && !input.isDisposed()) {
-					this._rememberDismissed(key, input.reference);
-				}
-			}
-			throw error;
-		} finally {
-			suppression?.dispose();
-		}
-	}
-
-	private _getOrCreateInput(reference: ISessionCanvasReference, canvas: ISessionCanvas | undefined, membershipPending = false): SessionCanvasInput {
-		const key = getSessionCanvasReferenceKey(reference);
-		const presentation = this._getOrCreatePresentation(reference, membershipPending ? undefined : canvas);
-		let input = this._inputs.get(key);
-		if (input && !input.isDisposed()) {
-			return input;
-		}
-		input = new SessionCanvasInput(reference, canvas, membershipPending);
-		if (presentation.admitted) {
-			input.setSerializationId(presentation.serializationId);
-		}
-		this._inputs.set(key, input);
-		const lifetime = new DisposableStore();
-		this._inputLifetimes.set(key, lifetime);
-		lifetime.add(this.editorWorkingSetService.registerEditorToRetain(input));
-		lifetime.add(Event.once(input.onWillDispose)(() => {
-			const isCurrentInput = this._inputs.get(key) === input;
-			const workingSetSuspension = this._workingSetSuspensions.delete(input);
-			const programmaticClose = this._programmaticCloses.delete(input);
-			if (isCurrentInput) {
-				if (workingSetSuspension) {
-					const presentation = this._presentations.get(key);
-					if (presentation?.admitted) {
-						presentation.opened = false;
-						this._presentationsChanged.trigger(undefined);
-					}
-				} else if (!programmaticClose) {
-					this._rememberDismissed(key, reference);
-					this._deletePresentation(key);
-				}
-			}
-			if (isCurrentInput) {
-				this._inputs.deleteAndLeak(key);
-			}
-			if (this._inputLifetimes.get(key) === lifetime) {
-				this._inputLifetimes.deleteAndLeak(key);
-			}
-			lifetime.dispose();
-		}));
-		return input;
-	}
-
-	private _getOrCreatePresentation(reference: ISessionCanvasReference, canvas?: ISessionCanvas): ICanvasPresentation {
-		const key = getSessionCanvasReferenceKey(reference);
-		let presentation = this._presentations.get(key);
-		if (presentation) {
-			if (canvas) {
-				this._setPresentationCanvas(presentation, canvas);
-			}
-			return presentation;
-		}
-		presentation = {
-			reference,
-			serializationId: generateUuid(),
-			admitted: false,
-			opened: false,
-			restoreActive: false,
-			canvas,
-			model: undefined,
-			modelSource: undefined,
-			modelPromise: undefined,
-			modelDisposeListener: undefined,
-			modelGeneration: 0,
-		};
-		this._presentations.set(key, presentation);
-		this._presentationsBySerializationId.set(presentation.serializationId, presentation);
-		return presentation;
-	}
-
-	private _markPresentedCanvasesForSuspension(): void {
-		for (const [key, input] of this._inputs) {
-			const presentation = this._presentations.get(key);
-			if (presentation) {
-				presentation.restoreActive = presentation.opened && this.editorService.activeEditor === input;
-			}
-			this._workingSetSuspensions.add(input);
-		}
-	}
-
-	private _reconcileRestoredPresentations(owner: ISessionEditorWorkingSetOwner | undefined): void {
-		if (!owner) {
-			return;
-		}
-		let changed = false;
-		for (const [key, presentation] of this._presentations) {
-			if (!presentation.opened || !editorWorkingSetOwnerIncludes(owner, presentation.reference.session, presentation.reference.chat)) {
-				continue;
-			}
-			const input = this._inputs.get(key);
-			const opened = !!input && this.editorService.findEditors(input.resource).some(identifier => identifier.editor === input && !input.isDisposed());
-			if (!opened) {
-				presentation.opened = false;
-				changed = true;
-			}
-		}
-		if (changed) {
-			this._presentationsChanged.trigger(undefined);
-		}
-	}
-
-	private _reconcilePresentations(session: IActiveSession, reader: IReader): void {
-		for (const [key, presentation] of this._presentations) {
-			if (!ownsSession(presentation.reference, session)) {
-				continue;
-			}
-			const lookup = this._lookupCanvas(presentation.reference, session, reader);
-			const input = this._inputs.get(key);
-			if (!lookup.known || lookup.canvas?.instanceId === undefined) {
-				input?.setCanvas(presentation.canvas && { ...presentation.canvas, source: undefined }, true);
-				continue;
-			}
-			if (!lookup.canvas) {
-				this._deleteDismissed(key);
-				if (input) {
-					void this._closeInput(key, input).catch(error => this.logService.error('[SessionCanvasService] Failed to close removed canvas', error));
-				} else {
-					this._deletePresentation(key);
-				}
-				continue;
-			}
-			this._setPresentationCanvas(presentation, lookup.canvas);
-			input?.setCanvas(lookup.canvas, false);
-		}
-	}
-
-	private _lookupCanvas(reference: ISessionCanvasReference, session: IActiveSession, reader?: IReader): ICanvasLookup {
-		const activeChat = session.activeChat.read(reader);
-		const chat = isEqual(activeChat.resource, reference.chat)
-			? activeChat
-			: session.chats.read(reader).find(candidate => isEqual(candidate.resource, reference.chat));
-		if (!chat) {
-			return { known: false, canvas: undefined };
-		}
-		const canvases = chat.canvases?.read(reader);
-		if (canvases === undefined) {
-			return { known: false, canvas: undefined };
-		}
-		return {
-			known: true,
-			canvas: canvases.find(candidate => isEqual(candidate.resource, reference.canvas)),
-		};
-	}
-
-	private _removeSession(session: ISession): void {
-		this._removePresentations(reference => ownsSession(reference, session));
-	}
-
-	private _removePresentations(owns: (reference: ISessionCanvasReference) => boolean): void {
-		for (const [key, presentation] of this._presentations) {
-			if (owns(presentation.reference)) {
-				this._deletePresentation(key);
-			}
-		}
-		for (const [key, dismissed] of this._dismissed) {
-			if (owns(dismissed)) {
-				this._deleteDismissed(key);
-			}
-		}
-		for (const [key, input] of this._inputs) {
-			if (owns(input.reference)) {
-				void this._closeInput(key, input).catch(error => this.logService.error('[SessionCanvasService] Failed to close canvas', error));
-			}
-		}
-	}
-
-	private async _closeInput(key: string, input: SessionCanvasInput, suspend = false): Promise<void> {
-		if (this._programmaticCloses.has(input) || this._inputs.get(key) !== input) {
-			return;
-		}
-		this._workingSetSuspensions.delete(input);
-		this._programmaticCloses.add(input);
-		const lifetime = this._inputLifetimes.get(key);
-		if (this._inputs.get(key) === input) {
-			this._inputs.deleteAndLeak(key);
-			if (lifetime) {
-				this._inputLifetimes.deleteAndLeak(key);
-			}
-			this._deleteDismissed(key);
-			const presentation = this._presentations.get(key);
-			if (suspend && presentation?.admitted) {
-				presentation.opened = false;
-				this._presentationsChanged.trigger(undefined);
-			} else {
-				this._deletePresentation(key);
-			}
-		}
-		try {
-			await this.editorService.closeEditors(
-				this.editorService.findEditors(input.resource).filter(identifier => identifier.editor === input),
-				{ preserveFocus: true },
-			);
-		} finally {
-			if (!input.isDisposed()) {
-				input.dispose();
-			}
-			lifetime?.dispose();
-			this._programmaticCloses.delete(input);
-		}
-	}
-
-	private _removePresentation(presentation: ICanvasPresentation): void {
-		const key = getSessionCanvasReferenceKey(presentation.reference);
-		const input = this._inputs.get(key);
-		this._deleteDismissed(key);
-		if (input) {
-			void this._closeInput(key, input).catch(error => this.logService.error('[SessionCanvasService] Failed to close invalid canvas', error));
-		} else {
-			this._deletePresentation(key);
-		}
-	}
-
-	private _deletePresentation(key: string): void {
-		const presentation = this._presentations.get(key);
-		if (!presentation) {
-			return;
-		}
-		this._presentations.delete(key);
-		if (this._presentationsBySerializationId.get(presentation.serializationId) === presentation) {
-			this._presentationsBySerializationId.delete(presentation.serializationId);
-		}
-		this._disposePresentationModel(presentation);
-		this._presentationsChanged.trigger(undefined);
-	}
-
-	private _setPresentationCanvas(presentation: ICanvasPresentation, canvas: ISessionCanvas): void {
-		const disposeModel = !canvas.source || presentation.modelSource && !isEqual(presentation.modelSource, canvas.source);
-		presentation.canvas = canvas;
-		if (disposeModel) {
-			this._disposePresentationModel(presentation);
-		}
-	}
-
-	private _disposePresentationModel(presentation: ICanvasPresentation): void {
-		presentation.modelGeneration++;
-		presentation.modelPromise = undefined;
-		presentation.modelDisposeListener?.dispose();
-		presentation.modelDisposeListener = undefined;
-		const model = presentation.model;
-		presentation.model = undefined;
-		presentation.modelSource = undefined;
-		model?.dispose();
-	}
-
-	private _rememberDismissed(key: string, reference: ISessionCanvasReference): void {
-		this._dismissed.delete(key);
-		this._dismissed.set(key, reference);
-		this._dismissedChanged.trigger(undefined);
-	}
-
-	private _deleteDismissed(key: string): void {
-		if (this._dismissed.delete(key)) {
-			this._dismissedChanged.trigger(undefined);
-		}
+	private openCanvasIn(session: ISession, chat: IChat, canvas: ISessionCanvasDefinition, options?: ICanvasOpenOptions): Promise<void> {
+		const owner: ICanvasOwner = { providerId: session.providerId, session: session.resource, chat: chat.resource };
+		return this.opener.open(owner, canvas, chat.canvases?.get() ?? [], instanceId => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId, options));
 	}
 }
 
-function ownsSession(reference: ISessionCanvasReference, session: ISession): boolean {
-	return session.providerId === reference.providerId && isEqual(session.resource, reference.session);
-}
-
-function ownsChat(reference: ISessionCanvasReference, session: ISession, chat: IChat): boolean {
-	return ownsSession(reference, session) && isEqual(chat.resource, reference.chat);
+function ownsSession(owner: ICanvasOwner, session: ISession): boolean {
+	return owner.providerId === session.providerId && isEqual(owner.session, session.resource);
 }

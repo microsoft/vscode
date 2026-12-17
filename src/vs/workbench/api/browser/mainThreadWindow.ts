@@ -69,6 +69,8 @@ export class MainThreadWindow implements MainThreadWindowShape {
 			openExternal: true,
 			allowTunneling: options.allowTunneling,
 			allowContributedOpeners: options.allowContributedOpeners,
+			openToSide: options.openToSide,
+			openInModal: options.openInModal,
 		});
 	}
 

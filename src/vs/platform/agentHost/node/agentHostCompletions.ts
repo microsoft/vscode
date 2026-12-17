@@ -8,6 +8,8 @@ import { Disposable, IDisposable, toDisposable } from '../../../base/common/life
 import { ILogService } from '../../log/common/log.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { CompletionItem, CompletionItemKind, CompletionsParams, CompletionsResult } from '../common/state/protocol/commands.js';
+import { isAhpChatChannel, type Customization, type URI as ProtocolURI } from '../common/state/sessionState.js';
+import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 
 export const IAgentHostCompletions = createDecorator<IAgentHostCompletions>('agentHostCompletions');
 
@@ -53,7 +55,33 @@ export interface IAgentHostCompletionItemProvider {
 	 * Throwing or rejecting fails this provider only; other providers'
 	 * results are still returned by {@link IAgentHostCompletions.completions}.
 	 */
-	provideCompletionItems(params: CompletionsParams, token: CancellationToken): Promise<readonly CompletionItem[]>;
+	provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, token: CancellationToken): Promise<readonly CompletionItem[]>;
+}
+
+/** What the host knows about a completion request beyond its parameters. */
+export interface IAgentHostCompletionContext {
+	/**
+	 * The session that owns the requested channel, from recorded state: the recorded owner when the
+	 * channel is a chat, else the channel itself. Providers use this, not `params.channel`, for
+	 * session lookups. `undefined` when the channel is a chat the host does not know.
+	 */
+	readonly session: ProtocolURI | undefined;
+
+	/**
+	 * The chat the request is for, from recorded state: the requested channel
+	 * when it is a chat, else the default chat of the session it names (for
+	 * older clients or clients without a known chat). `undefined` when the host
+	 * knows neither.
+	 */
+	readonly chat: ProtocolURI | undefined;
+
+	/**
+	 * The customizations the host last published for the session that owns
+	 * the requested channel. Providers on the keystroke path read these
+	 * instead of resolving the session's customizations again, which can wait
+	 * on the agent runtime. `undefined` when the host has published none yet.
+	 */
+	readonly customizations?: readonly Customization[];
 }
 
 /**
@@ -92,6 +120,7 @@ export class AgentHostCompletions extends Disposable implements IAgentHostComple
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 	) {
 		super();
 	}
@@ -118,8 +147,18 @@ export class AgentHostCompletions extends Disposable implements IAgentHostComple
 		if (matching.length === 0) {
 			return { items: [] };
 		}
+		const session = isAhpChatChannel(params.channel)
+			? this._stateManager.getChatOwner(params.channel)
+			: params.channel;
+		const context: IAgentHostCompletionContext = {
+			session,
+			chat: isAhpChatChannel(params.channel)
+				? (session !== undefined ? params.channel : undefined)
+				: this._stateManager.getDefaultChat(params.channel),
+			customizations: session !== undefined ? this._stateManager.getSessionState(session)?.customizations : undefined,
+		};
 		const settled = await Promise.allSettled(
-			matching.map(p => p.provideCompletionItems(params, token)),
+			matching.map(p => p.provideCompletionItems(params, context, token)),
 		);
 		const items: CompletionItem[] = [];
 		for (let i = 0; i < settled.length; i++) {
