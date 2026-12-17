@@ -15,7 +15,7 @@ import { DetailsPosition } from '../../workbench/contrib/sessions/common/session
 import { DockedAuxiliaryBarController } from './dockedAuxiliaryBarController.js';
 import { DesktopMainEditorPart } from './parts/desktopEditorPart.js';
 import { EDITOR_PART_DEFAULT_WIDTH, EDITOR_PART_MINIMUM_WIDTH } from '../../workbench/browser/parts/sessions/editorPartSizing.js';
-import { Workbench, ISideBarResizeContext } from './workbench.js';
+import { Workbench, ISideBarResizeContext, SidePaneWidth } from './workbench.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
 /**
@@ -300,6 +300,53 @@ export class DesktopWorkbench extends Workbench {
 	private _getUserSidePaneChatShare(): number | undefined {
 		const share = this._savedPartSizes.sidePaneChatShare;
 		return typeof share === 'number' && share > 0 && share < 1 ? share : undefined;
+	}
+
+	override getSidePaneWidth(): SidePaneWidth | undefined {
+		const widths = this._sidePaneWidths();
+		if (!widths) {
+			return undefined;
+		}
+		return this.workbenchGrid.getViewSize(this.editorPartView).width * 2 >= widths.total ? 'wide' : 'narrow';
+	}
+
+	override setSidePaneWidth(width: SidePaneWidth): void {
+		const widths = this._sidePaneWidths();
+		if (!widths) {
+			return;
+		}
+		const editorWidth = width === 'wide' ? widths.wide : widths.narrow;
+		const height = this.workbenchGrid.getViewSize(this.editorPartView).height;
+		this._runWithEditorVisibilitySyncSuspended(() => {
+			this.workbenchGrid.resizeView(this.editorPartView, { width: editorWidth, height });
+		});
+		this._editorDefaultSize = undefined;
+		if (this._isRevealedSidePaneSized()) {
+			// Like dragging the boundary, choosing a width is remembered for later openings.
+			this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: (widths.total - editorWidth) / widths.total };
+		}
+		this._trackRevealedSidePaneWidth();
+		this._layoutDockedAuxBar();
+	}
+
+	/**
+	 * The two widths of a side pane showing editor content, which mirror each other: a narrow side pane gets the width of
+	 * the chat beside a wide one. That is the smaller share of their width that the user last set, else 30% of it and at least 420px.
+	 */
+	private _sidePaneWidths(): { readonly total: number; readonly wide: number; readonly narrow: number } | undefined {
+		if (!this.workbenchGrid || !this.partVisibility.editor || !this.partVisibility.sessions || this.partVisibility.customViewGrid || this.isEditorMaximized()) {
+			return undefined;
+		}
+		const total = this.workbenchGrid.getViewSize(this.sessionsPartView).width + this.workbenchGrid.getViewSize(this.editorPartView).width;
+		const userChatShare = this._getUserSidePaneChatShare();
+		const userNarrowWidth = userChatShare !== undefined ? Math.round(total * Math.min(userChatShare, 1 - userChatShare)) : undefined;
+		const narrow = userNarrowWidth !== undefined && userNarrowWidth * 2 < total
+			? userNarrowWidth
+			: Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
+		if (narrow * 2 >= total || narrow < this._minimumPartWidthForActivation(this.editorPartView) || narrow < this._minimumPartWidthForActivation(this.sessionsPartView)) {
+			return undefined;
+		}
+		return { total, wide: total - narrow, narrow };
 	}
 
 	/** Whether the side pane shows editor content beside the chat without the Sessions list, as sized when it opens. */

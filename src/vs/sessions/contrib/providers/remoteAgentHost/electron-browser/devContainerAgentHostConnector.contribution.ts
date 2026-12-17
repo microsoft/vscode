@@ -45,6 +45,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ITelemetryService, TelemetryLevel } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { Extensions, IOutputChannelRegistry, IOutputService } from '../../../../../workbench/services/output/common/output.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
@@ -649,6 +650,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 		this._mainService = ProxyChannel.toService<IDevContainerAgentHostMainService>(
@@ -900,6 +902,16 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				const stateVolume = resolveDevContainerStateVolume(this._configurationService, stateVolumeTreatment, DevContainerStateVolumeAssignmentTimeoutMs);
 				({ enabled: persistUserState, source: stateVolumeSource } = await (reconnect ? stateVolume : raceCancellationError(stateVolume, token)));
 				connectionIds.set(config.connectionId, persistUserState);
+				// Connecting can run the folder's lifecycle commands on its host, e.g., initializeCommand. Checked right before every
+				// connection, including relay reconnects, since the folder's trust can be revoked after its sessions started.
+				// Environments have no folder, they start from a fixed image.
+				if (!environment) {
+					const trust = this._workspaceTrustManagementService.getUriTrustInfo(workspaceUri);
+					// Cancelling meanwhile must not start the container; relay reconnects outlive the initial connection's token.
+					if (!(await (reconnect ? trust : raceCancellationError(trust, token))).trusted) {
+						throw new NonReconnectableTransportError(localize('devContainerAgentHost.untrustedFolder', "Cannot connect to the Dev Container of '{0}' because its folder is not trusted.", basename(workspaceUri)));
+					}
+				}
 				// Docker is omitted for hosts that predate other engines.
 				const connected = await mainService.connect({ ...config, ...(persistUserState ? { persistUserState } : {}), ...(engine !== 'docker' ? { engine } : {}) });
 				report(true, false);

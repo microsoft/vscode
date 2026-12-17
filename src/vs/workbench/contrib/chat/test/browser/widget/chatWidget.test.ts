@@ -424,6 +424,7 @@ suite('ChatWidget', () => {
 			_viewModel: viewModel,
 			...(lockedAgent ? { _lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ' } } : {}),
 			_appliedInputPlaceholder: false,
+			_isLoading: observableValue('isLoading', false),
 			optimisticInputProgress: constObservable(undefined),
 			inputPartDisposable: { value: inputPart },
 			configurationService: new TestConfigurationService(),
@@ -437,6 +438,7 @@ suite('ChatWidget', () => {
 			viewModelDisposables: store.add(new DisposableStore()),
 			logService: new NullLogService(),
 			_onDidChangeViewModel: store.add(new Emitter<IChatWidgetViewModelChangeEvent>()),
+			_gettingStartedTip: { value: undefined },
 			updateSessionStateIndicator: () => { },
 			clearGettingStartedTip: () => { },
 			updateWorkingProgressBorder: () => { },
@@ -500,6 +502,33 @@ suite('ChatWidget', () => {
 		const harness = createRespondentWidget(true);
 		harness.widget.setModel(undefined);
 		assert.deepStrictEqual(harness.listViewModelsOnRefresh, [undefined]);
+	});
+
+	test('shows the incoming agent placeholder while switching chats before the model binds', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		const copilot = URI.parse('agent-host-copilotcli:/next');
+		const cloud = URI.parse('cloud:/other');
+		Object.assign(widget, {
+			chatSessionsService: upcastPartial<IChatSessionsService>({
+				getChatSessionContribution: type => type === copilot.scheme
+					? upcastPartial<ResolvedChatSessionsExtensionPoint>({ name: 'copilot', displayName: 'Copilot' })
+					: upcastPartial<ResolvedChatSessionsExtensionPoint>({ inputPlaceholder: 'Chat with Copilot Cloud' }),
+			}),
+		});
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		const before = editorPlaceholders.at(-1);
+		widget.setModel(undefined);
+		widget.setLoading(true, copilot);
+		const during = editorPlaceholders.at(-1);
+		widget.setLoading(true, copilot, { label: 'Claude', icon: Codicon.claude, modelSessionType: undefined });
+		const peer = editorPlaceholders.at(-1);
+		widget.setLoading(true, cloud);
+		const other = editorPlaceholders.at(-1);
+		widget.setLoading(false);
+
+		assert.deepStrictEqual({ before, during, peer, other, failed: editorPlaceholders.at(-1) }, {
+			before: 'Chat with Copilot', during: 'Chat with Copilot', peer: 'Chat with Claude', other: 'Chat with Copilot Cloud', failed: undefined,
+		});
 	});
 
 	test('presents a chat answered by another agent with that agent, and restores its session type\'s presentation', () => {
@@ -3745,6 +3774,37 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
+	test('a slash command VS Code runs itself is not the input\'s submit, so its takes wait for the next one', async () => {
+		const fixture = createSubmissionWidget(undefined, '/models');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing(draft.id);
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		fixture.parts.push(new ChatRequestSlashCommandPart(new OffsetRange(0, 7), new Range(1, 1, 1, 8), { command: 'models', detail: 'Open models', locations: [ChatAgentLocation.Chat] }));
+		await fixture.widget.acceptInput();
+		fixture.parts.length = 0;
+		fixture.parsedInput.text = 'Run the tests';
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual(fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options?.fromInput, options?.metadata]), [['/models', false, undefined], ['Run the tests', true, draft.requestMetadata]]);
+	});
+
+	test('a steer the input no longer holds by the time it sends drops out of the send, not the send', async () => {
+		const fixture = createSubmissionWidget(undefined, 'Run tests now');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing(draft.id);
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		// Next Action Prediction turns off while a handler holds the submission.
+		fixture.chatSubmitRequestHandlerService.tryHandle.callsFake(async () => {
+			drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
+			return { outcome: ChatSubmitRequestOutcome.Continue };
+		});
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual(fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options?.metadata]), [['Run tests now', undefined]]);
+	});
+
 	test('invoking a Unicode prompt attaches its original file URI', async () => {
 		// allow-any-unicode-next-line
 		const name = '龩胤𬭳獫㰜〒６0D狛龫龨截茎疄盷㓝㏄ΩFe佨勵)エ㈱㑺惊龬㈨γ8傐𬨎';
@@ -3835,7 +3895,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	});
 
-	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
+	test('a rejected edit keeps its draft, and so does replacing the composer, until the next send', async () => {
 		const fixture = createSubmissionWidget(undefined, '');
 		const drafts = store.add(new ChatSuggestedRequestService());
 		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
@@ -3857,7 +3917,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual({
 			retained, editing: drafts.editingSuggestedRequest(draft.session),
 			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata, options.fromInput]),
-		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', undefined, true]] });
+		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', draft.requestMetadata, true]] });
 	});
 
 	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {

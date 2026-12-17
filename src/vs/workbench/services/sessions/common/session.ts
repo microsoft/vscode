@@ -5,6 +5,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { arrayEquals } from '../../../../base/common/equals.js';
+import { Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -1011,6 +1012,8 @@ export interface IChat {
 	readonly customizations?: IObservable<readonly ISessionChatCustomization[]>;
 	/** Server-published live canvases owned by this chat; undefined while membership is unknown. */
 	readonly canvases?: IObservable<readonly ISessionCanvas[] | undefined>;
+	/** Fires when the chat's registered canvas definitions may have changed, including when no canvas is open. */
+	readonly onDidChangeCanvasDefinitions?: Event<void>;
 	/** Keep canvas channels observed while this chat's session is inactive. Dispose when the external presentation closes. */
 	observeCanvases?(): IDisposable;
 	/** Keep {@link changesets} and their changes observed while no window shows this chat's session. Dispose when the external presentation, such as a Changes editor of the chat, closes. */

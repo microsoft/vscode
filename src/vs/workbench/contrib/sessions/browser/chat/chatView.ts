@@ -1109,7 +1109,10 @@ export class ChatView extends AbstractChatView {
 	 * consumer reading {@link isLoadingTranscript} can never disagree with what the widget shows.
 	 */
 	private _setLoading(isLoading: boolean): void {
-		this._widget.setLoading(isLoading);
+		const resource = isLoading ? this._currentChatResource : undefined;
+		const session = this._currentSessionObs.get();
+		const respondent = resource && session ? getChatRespondent(session, resource, this.sessionsProvidersService, undefined) : undefined;
+		this._widget.setLoading(isLoading, resource, respondent);
 		this.isLoadingTranscript.set(isLoading, undefined);
 	}
 

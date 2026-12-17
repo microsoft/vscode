@@ -689,6 +689,21 @@ suite('ChatService', () => {
 		]);
 	});
 
+	test('a direct submission has added its request, of the sent words, by the time it is accepted', async () => {
+		// Next Action Prediction links a composer send to its turn by this request.
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const atAccept: { readonly text?: string; readonly lastRequest?: string; readonly id?: string }[] = [];
+		testDisposables.add(service.onDidAcceptRequest(event => {
+			const lastRequest = service.getSession(event.chatSessionResource)?.lastRequest;
+			atAccept.push({ text: event.text, lastRequest: lastRequest?.message.text, id: lastRequest?.id });
+		}));
+		const sent = await service.sendRequest(model.sessionResource, 'Run the tests', { fromInput: true });
+		ChatSendResult.assertSent(sent);
+		await sent.data.responseCompletePromise;
+		assert.deepStrictEqual(atAccept, [{ text: 'Run the tests', lastRequest: 'Run the tests', id: model.getRequests()[0].id }]);
+	});
+
 	test('acceptance exposes the Agent Host origin of delegated submissions', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
