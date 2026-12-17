@@ -1127,8 +1127,6 @@ function applyConnectionInteractivity(interactivity: ChatInteractivity, readOnly
 		: interactivity;
 }
 
-const emptyCanvasReferences: NonNullable<ChatState['canvases']> = [];
-
 /** Per-chat views derived from the session's parsed output stream and metadata. */
 interface IChatOutputObs {
 	readonly lastTurnChanges: IObservable<readonly ISessionTurnFileChange[]>;
@@ -3500,11 +3498,14 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 				? observableFromEvent(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => subscription.value)
 				: constObservable(null);
 		});
-		const canvases = derived(this, reader => {
+		const canvases = derivedOpts<ChatState['canvases']>({
+			owner: this,
+			equalsFn: (a, b) => a === b || (!!a && !!b && arrayEquals(a, b, (first, second) => first.resource === second.resource)),
+		}, reader => {
 			const chatState = chatStateObs.read(reader).read(reader);
-			return !chatState || chatState instanceof Error ? undefined : chatState.canvases ?? emptyCanvasReferences;
+			return !chatState || chatState instanceof Error ? undefined : chatState.canvases ?? [];
 		});
-		const canvasStates = mapObservableArrayCached(this, canvases.map(references => references ?? emptyCanvasReferences), canvas => {
+		const canvasStates = mapObservableArrayCached(this, canvases.map(references => references ?? []), canvas => {
 			const resource = URI.parse(canvas.resource);
 			const stateObs = createActiveSessionSubscriptionObs<CanvasState>(
 				this._options, subscribed, StateComponents.Canvas, constObservable(resource),
