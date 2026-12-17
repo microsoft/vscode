@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-oEcqbZP+dKu4tos++MnToUo7/+xDtjdKLmde2eOmVhA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-7d1ixhuZbkLAMCDy8oq5BYVdnE+m4lCLXXHGWuGxr6Y=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -760,7 +760,7 @@
 					return;
 				}
 				lastPosition = { x: event.screenX, y: event.screenY };
-				pendingEvent = { screenX: event.screenX, screenY: event.screenY };
+				pendingEvent = { screenX: event.screenX, screenY: event.screenY, buttons: event.buttons };
 				if (scheduled) {
 					return;
 				}
@@ -775,6 +775,7 @@
 					hostMessaging.postMessage('did-mouse-move', {
 						screenX: event.screenX,
 						screenY: event.screenY,
+						buttons: event.buttons,
 					});
 				});
 			};

@@ -11,10 +11,14 @@ import { createDecorator } from '../../platform/instantiation/common/instantiati
 
 export const ILayoutEdgeTabsService = createDecorator<ILayoutEdgeTabsService>('sessionsLayoutEdgeTabsService');
 
-/** A position of the pointer in screen coordinates, as content that runs in a frame of its own reports it. */
-export interface IScreenPosition {
+/**
+ * The pointer as content that runs in a frame of its own reports it: its position in screen coordinates, and whether a
+ * mouse button is held.
+ */
+export interface IEmbeddedContentPointer {
 	readonly screenX: number;
 	readonly screenY: number;
+	readonly pressed: boolean;
 }
 
 /**
@@ -35,10 +39,10 @@ export interface ILayoutEdgeTabsService {
 	keepClearOf(element: HTMLElement): IDisposable;
 
 	/** Fires as the pointer moves over content in the main window that reports no pointer events to it, such as a webview. */
-	readonly onDidMovePointerOverEmbeddedContent: Event<IScreenPosition>;
+	readonly onDidMovePointerOverEmbeddedContent: Event<IEmbeddedContentPointer>;
 
 	/** Reports that the pointer moved over content in the main window that reports no pointer events to it. */
-	movePointerOverEmbeddedContent(position: IScreenPosition): void;
+	movePointerOverEmbeddedContent(pointer: IEmbeddedContentPointer): void;
 }
 
 export class LayoutEdgeTabsService extends Disposable implements ILayoutEdgeTabsService {
@@ -47,8 +51,8 @@ export class LayoutEdgeTabsService extends Disposable implements ILayoutEdgeTabs
 	private readonly _keptClear = observableValue<ReadonlySet<HTMLElement>>(this, new Set());
 	readonly keptClear: IObservable<ReadonlySet<HTMLElement>> = this._keptClear;
 
-	private readonly _onDidMovePointerOverEmbeddedContent = this._register(new Emitter<IScreenPosition>());
-	readonly onDidMovePointerOverEmbeddedContent: Event<IScreenPosition> = this._onDidMovePointerOverEmbeddedContent.event;
+	private readonly _onDidMovePointerOverEmbeddedContent = this._register(new Emitter<IEmbeddedContentPointer>());
+	readonly onDidMovePointerOverEmbeddedContent: Event<IEmbeddedContentPointer> = this._onDidMovePointerOverEmbeddedContent.event;
 
 	keepClearOf(element: HTMLElement): IDisposable {
 		this._keptClear.set(new Set([...this._keptClear.get(), element]), undefined);
@@ -59,8 +63,8 @@ export class LayoutEdgeTabsService extends Disposable implements ILayoutEdgeTabs
 		});
 	}
 
-	movePointerOverEmbeddedContent(position: IScreenPosition): void {
-		this._onDidMovePointerOverEmbeddedContent.fire(position);
+	movePointerOverEmbeddedContent(pointer: IEmbeddedContentPointer): void {
+		this._onDidMovePointerOverEmbeddedContent.fire(pointer);
 	}
 }
 

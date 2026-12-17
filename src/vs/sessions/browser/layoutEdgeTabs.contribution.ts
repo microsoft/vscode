@@ -257,6 +257,8 @@ export class LayoutEdgeTabs extends Disposable {
 	private tabToReveal: HTMLElement | undefined;
 	/** The last position of the pointer in the window, in client coordinates, or undefined while it is elsewhere. */
 	private pointer: { readonly x: number; readonly y: number } | undefined;
+	/** Whether a mouse button is held at {@link pointer}, such as while dragging a sash, which shows no tab until released. */
+	private pointerPressed = false;
 	/** Whether {@link pointer} comes from content that reports the pointer itself, such as a webview. */
 	private pointerFromEmbeddedContent = false;
 	/** Treats the pointer as gone after it moved onto a frame that has not reported it since. */
@@ -351,12 +353,21 @@ export class LayoutEdgeTabs extends Disposable {
 		this._register(addDisposableListener(targetWindow, EventType.POINTER_MOVE, (e: PointerEvent) => this.trackPointer(clientPosition(e), { pressed: e.pointerType === 'mouse' && e.buttons !== 0 }), true));
 		// Touch and pens cannot hover, so pressing near a boundary shows its tab right away.
 		this._register(addDisposableListener(targetWindow, EventType.POINTER_DOWN, (e: PointerEvent) => this.trackPointer(clientPosition(e), e.pointerType === 'mouse' ? { pressed: true } : { immediately: true }), true));
+		this._register(addDisposableListener(targetWindow, EventType.POINTER_UP, (e: PointerEvent) => {
+			if (e.pointerType === 'mouse') {
+				this.trackPointer(clientPosition(e), { pressed: e.buttons !== 0 });
+			}
+		}, true));
 		// The window gets no pointer moves while the pointer is outside it, over a native view such as the integrated
 		// browser, or over a frame such as a webview, so a tab shown before would stay. Webviews report the pointer's
 		// screen position instead, so that the area around a tab works over a webview beside it too. A frame gets a moment
 		// to report the pointer before it counts as gone, and the window may only tell about a webview once the pointer
 		// is over it already.
 		this._register(addDisposableListener(targetWindow, 'pointerout', (e: PointerEvent) => {
+			// A touch also ends this way, which would hide the tab that it showed; the next press elsewhere hides it.
+			if (e.pointerType === 'touch') {
+				return;
+			}
 			const to = e.relatedTarget;
 			if (!to) {
 				this.trackPointer(undefined, {});
@@ -365,10 +376,10 @@ export class LayoutEdgeTabs extends Disposable {
 				this.updateRevealedTab({});
 			}
 		}, true));
-		this._register(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, screenY }) => {
+		this._register(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, screenY, pressed }) => {
 			if (this.screenOrigin) {
 				const zoom = getZoomFactor(targetWindow);
-				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, {}, true);
+				this.trackPointer({ x: (screenX - this.screenOrigin.x) / zoom, y: (screenY - this.screenOrigin.y) / zoom }, { pressed }, true);
 			}
 		}));
 
@@ -508,11 +519,12 @@ export class LayoutEdgeTabs extends Disposable {
 		});
 	}
 
-	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, options: { readonly pressed?: boolean; readonly immediately?: boolean }, fromEmbeddedContent = false): void {
+	private trackPointer(pointer: { readonly x: number; readonly y: number } | undefined, { pressed = false, immediately = false }: { readonly pressed?: boolean; readonly immediately?: boolean }, fromEmbeddedContent = false): void {
 		this.pointerOntoFrame.clear();
 		this.pointerFromEmbeddedContent = fromEmbeddedContent;
 		this.pointer = pointer;
-		this.updateRevealedTab(options);
+		this.pointerPressed = pressed;
+		this.updateRevealedTab({ immediately });
 	}
 
 	/**
@@ -521,7 +533,7 @@ export class LayoutEdgeTabs extends Disposable {
 	 * pressed mouse button, such as for dragging a scrollbar or selecting text, does not show a tab, nor does the pointer
 	 * that moved onto a frame which has not reported it yet.
 	 */
-	private updateRevealedTab({ pressed = false, immediately = false }: { readonly pressed?: boolean; readonly immediately?: boolean }): void {
+	private updateRevealedTab({ immediately = false }: { readonly immediately?: boolean }): void {
 		const pointer = this.pointer;
 		const onSashOrNearTab = (zones: IRevealZones | undefined) => !!pointer && !!zones && (contains(zones.sash, pointer) || contains(zones.tab, pointer, LayoutEdgeTabs.HOVER_MARGIN));
 		for (const tab of [this.leftTab, this.rightTab]) {
@@ -530,7 +542,7 @@ export class LayoutEdgeTabs extends Disposable {
 			}
 		}
 		let toReveal = [this.leftTab, this.rightTab].find(tab => onSashOrNearTab(this.revealZones.get(tab)));
-		if (toReveal?.classList.contains('revealed') || (pressed && !immediately) || this.pointerOntoFrame.value) {
+		if (toReveal?.classList.contains('revealed') || (this.pointerPressed && !immediately) || this.pointerOntoFrame.value) {
 			toReveal = undefined;
 		}
 		if (toReveal === this.tabToReveal && !immediately) {

@@ -315,7 +315,7 @@ suite('Sessions - Layout edge tabs', () => {
 		// The window's client area starts at 100px, 50px on the screen.
 		const movePointer = (x: number, y: number) => mainWindow.document.body.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, screenX: x + 100, screenY: y + 50, pointerType: 'mouse', bubbles: true }));
 		const pointerOntoTheFrame = () => mainWindow.document.body.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: frame, pointerType: 'mouse', bubbles: true }));
-		const reportFromTheWebview = (x: number, y: number) => layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: x + 100, screenY: y + 50 });
+		const reportFromTheWebview = (x: number, y: number, pressed = false) => layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: x + 100, screenY: y + 50, pressed });
 
 		// The tab spans 693px to 707px across and 332px to 372px down.
 		movePointer(700, 350);
@@ -330,6 +330,9 @@ suite('Sessions - Layout edge tabs', () => {
 		const toldLate = shown();
 		reportFromTheWebview(900, 100);
 		const awayFromTheTab = shown();
+		// Such as while selecting text in the webview.
+		reportFromTheWebview(725, 360, true);
+		const nearTheTabWithAButtonHeld = shown();
 		reportFromTheWebview(725, 360);
 		const backNearTheTab = shown();
 		movePointer(700, 350);
@@ -337,18 +340,19 @@ suite('Sessions - Layout edge tabs', () => {
 		const ontoAFrameThatDoesNotReport = shown();
 		await timeout(LayoutEdgeTabs.FRAME_REPORT_GRACE * 2);
 
-		assert.deepStrictEqual({ ontoTheWebview, nearTheTab, toldLate, awayFromTheTab, backNearTheTab, ontoAFrameThatDoesNotReport, afterAWhile: shown() }, {
+		assert.deepStrictEqual({ ontoTheWebview, nearTheTab, toldLate, awayFromTheTab, nearTheTabWithAButtonHeld, backNearTheTab, ontoAFrameThatDoesNotReport, afterAWhile: shown() }, {
 			ontoTheWebview: 'right',
 			nearTheTab: 'right',
 			toldLate: 'right',
 			awayFromTheTab: 'none',
+			nearTheTabWithAButtonHeld: 'none',
 			backNearTheTab: 'right',
 			ontoAFrameThatDoesNotReport: 'right',
 			afterAWhile: 'none',
 		});
 	}));
 
-	test('shows a tab after the hover delay of the sashes unless the pointer leaves first, or right away when a touch presses near it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('shows a tab after the hover delay of the sashes unless the pointer leaves first, or right away when a touch presses near it, until a touch presses elsewhere', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { container, configurationService, leftTab, rightTab } = createTabs();
 		await configurationService.setUserConfiguration('workbench.sash.hoverDelay', 300);
 		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
@@ -369,8 +373,32 @@ suite('Sessions - Layout edge tabs', () => {
 		await timeout(300);
 		const intoAWebviewBeforeTheDelay = shown();
 		point('pointerdown', 'touch', 700);
+		const touch = shown();
+		// The touch ends with a pointerout without a related target.
+		point('pointerout', 'touch', 700);
+		const touchEnded = shown();
+		point('pointerdown', 'touch', 500);
 
-		assert.deepStrictEqual({ atFirst, before, after, intoAWebviewBeforeTheDelay, touch: shown() }, { atFirst: 'none', before: 'none', after: 'left', intoAWebviewBeforeTheDelay: 'none', touch: 'right' });
+		assert.deepStrictEqual({ atFirst, before, after, intoAWebviewBeforeTheDelay, touch, touchEnded, touchElsewhere: shown() }, { atFirst: 'none', before: 'none', after: 'left', intoAWebviewBeforeTheDelay: 'none', touch: 'right', touchEnded: 'right', touchElsewhere: 'none' });
+	}));
+
+	test('shows no tab while a mouse button is held, also when the layout changes, until it is released', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { tabs, configurationService, leftTab, rightTab } = createTabs();
+		await configurationService.setUserConfiguration('workbench.sash.hoverDelay', 300);
+		const shown = () => [leftTab, rightTab].filter(tab => tab.classList.contains('revealed')).map(tab => tab === leftTab ? 'left' : 'right').join() || 'none';
+		const point = (type: string, buttons: number) => mainWindow.document.body.dispatchEvent(new PointerEvent(type, { clientX: 700, clientY: 300, buttons, pointerType: 'mouse', bubbles: true }));
+
+		// Pressing on the side pane sash before the delay is up, such as to drag it, and holding still while the layout changes.
+		point('pointermove', 0);
+		await timeout(100);
+		point('pointerdown', 1);
+		tabs.layout();
+		await timeout(400);
+		const whileHeld = shown();
+		point('pointerup', 0);
+		await timeout(400);
+
+		assert.deepStrictEqual({ whileHeld, released: shown() }, { whileHeld: 'none', released: 'right' });
 	}));
 
 	test('runs the layout command of each segment', async () => {

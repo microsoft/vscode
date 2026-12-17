@@ -133,7 +133,7 @@ suite('Webview shell messaging', () => {
 			ignoredFrames: 0,
 			messages: [101, 102].map(screenX => ({
 				channel: 'did-mouse-move',
-				data: { screenX, screenY: 50 }
+				data: { screenX, screenY: 50, buttons: 1 }
 			})),
 			shellCapture: true,
 			contentCapture: true,

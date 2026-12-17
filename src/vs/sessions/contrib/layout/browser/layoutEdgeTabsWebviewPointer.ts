@@ -43,7 +43,7 @@ export class LayoutEdgeTabsWebviewPointerContribution extends Disposable impleme
 				if (e instanceof mainWindow.CustomEvent) {
 					const detail: Partial<WebviewMouseActivity> | null | undefined = e.detail;
 					if (typeof detail?.screenX === 'number' && Number.isFinite(detail.screenX) && typeof detail.screenY === 'number' && Number.isFinite(detail.screenY)) {
-						layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: detail.screenX, screenY: detail.screenY });
+						layoutEdgeTabsService.movePointerOverEmbeddedContent({ screenX: detail.screenX, screenY: detail.screenY, pressed: typeof detail.buttons === 'number' && detail.buttons !== 0 });
 					}
 				}
 			}));

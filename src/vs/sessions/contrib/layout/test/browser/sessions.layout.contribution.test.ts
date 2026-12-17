@@ -83,9 +83,9 @@ suite('Sessions chat layout configuration', () => {
 		const configuration = new TestConfigurationService();
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const layoutEdgeTabsService = store.add(new LayoutEdgeTabsService());
-		const forwarded: number[] = [];
-		store.add(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX }) => forwarded.push(screenX)));
-		const reportFromAWebview = (screenX: number) => mainWindow.dispatchEvent(new mainWindow.CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY: 0 } }));
+		const forwarded: string[] = [];
+		store.add(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX, pressed }) => forwarded.push(`${screenX}${pressed ? ' pressed' : ''}`)));
+		const reportFromAWebview = (screenX: number, buttons?: number) => mainWindow.dispatchEvent(new mainWindow.CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY: 0, buttons } }));
 		const setEnabled = async (enabled: boolean) => {
 			await configuration.setUserConfiguration(SESSIONS_LAYOUT_EDGE_TABS_SETTING, enabled);
 			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSIONS_LAYOUT_EDGE_TABS_SETTING }));
@@ -97,10 +97,12 @@ suite('Sessions chat layout configuration', () => {
 		reportFromAWebview(1);
 		await setEnabled(true);
 		reportFromAWebview(2);
+		// Such as while selecting text in the webview.
+		reportFromAWebview(3, 1);
 		await setEnabled(false);
-		reportFromAWebview(3);
+		reportFromAWebview(4);
 
-		assert.deepStrictEqual(forwarded, [2]);
+		assert.deepStrictEqual(forwarded, ['2', '3 pressed']);
 	});
 
 	test('registers left, right, top, and bottom positions within the editor side panel', () => {
