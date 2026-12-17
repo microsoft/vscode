@@ -22,7 +22,7 @@ import { GroupModelChangeKind } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IGroupModelChangeEvent } from '../../../../common/editor/editorGroupModel.js';
 import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
-import { IEditorGroupsService, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { IAuxiliaryEditorPart, IEditorGroupsService, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
 import { IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { CloseEditorAction, UnpinEditorAction } from '../../../../browser/parts/editor/editorActions.js';
@@ -356,6 +356,71 @@ suite('Files - OpenEditorsView', () => {
 			assert.strictEqual(released.length, 2);
 			released.forEach(label => label.click());
 			assert.strictEqual(run.callCount, 0);
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('closed editors in unannounced groups of a restored floating window do not query decorations', async () => {
+		const configurationService = new TestConfigurationService({
+			files: {},
+			explorer: { decorations: { colors: true, badges: true }, openEditors: { sortOrder: 'editorOrder' } }
+		});
+		const modelChanged = store.add(new Emitter<IGroupModelChangeEvent>());
+		const terminal = store.add(new TestEditorInput(URI.parse('vscode-terminal:/test/1'), 'testEditor'));
+		const file = store.add(new TestEditorInput(URI.file('/surviving.txt'), 'testEditor'));
+		const mainGroup = new class extends TestEditorGroupView {
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+		}(1);
+		mainGroup.editors = [file];
+		mainGroup.count = 1;
+		mainGroup.activeEditor = file;
+		// Restored groups other than the active one are never announced through onDidAddGroup.
+		const floatingGroup = new class extends TestEditorGroupView {
+			override readonly onDidModelChange = modelChanged.event;
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+		}(2);
+		floatingGroup.editors = [terminal];
+		floatingGroup.count = 1;
+		const floatingActiveGroup = new class extends TestEditorGroupView {
+			override contains(editor: EditorInput): boolean {
+				return this.editors.includes(editor);
+			}
+		}(3);
+		const groupAdded = store.add(new Emitter<IEditorGroup>());
+		const auxiliaryPartCreated = store.add(new Emitter<IAuxiliaryEditorPart>());
+		const groupsService = new class extends TestEditorGroupsService {
+			override readonly onDidAddGroup = groupAdded.event;
+			override readonly onDidCreateAuxiliaryEditorPart = auxiliaryPartCreated.event;
+		}([mainGroup]);
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			const { view, decorations } = createView([mainGroup], configurationService, groupsService);
+			view.setVisible(true);
+			const list = Reflect.get(view, 'list') as WorkbenchList<OpenEditor | IEditorGroup>;
+			list.layout(200, 400);
+			await clock.runAllAsync();
+
+			// Like EditorParts, announce only the active group, then the part.
+			groupsService.groups = [mainGroup, floatingGroup, floatingActiveGroup];
+			groupAdded.fire(floatingActiveGroup);
+			auxiliaryPartCreated.fire({ groups: [floatingGroup, floatingActiveGroup] } as unknown as IAuxiliaryEditorPart);
+			await clock.runAllAsync();
+			const cache = Reflect.get(decorations, '_data') as { get(resource: URI): object | undefined };
+			assert.ok(cache.get(terminal.resource));
+
+			decorations.clearCachedDecorations(terminal.resource);
+			floatingGroup.editors = [];
+			floatingGroup.count = 0;
+			modelChanged.fire({ kind: GroupModelChangeKind.EDITOR_CLOSE, editor: terminal });
+			await clock.tickAsync(100);
+			assert.strictEqual(cache.get(terminal.resource), undefined);
+			await clock.runAllAsync();
+			assert.strictEqual(cache.get(terminal.resource), undefined);
 		} finally {
 			clock.restore();
 		}

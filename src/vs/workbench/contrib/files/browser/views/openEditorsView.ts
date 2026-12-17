@@ -197,6 +197,14 @@ export class OpenEditorsView extends ViewPane {
 			addGroupListener(group);
 			updateWholeList();
 		}));
+		// A floating window restored from state only announces its active group.
+		this._register(this.editorGroupService.onDidCreateAuxiliaryEditorPart(part => {
+			const unknownGroups = part.groups.filter(group => !groupDisposables.has(group.id));
+			if (unknownGroups.length) {
+				unknownGroups.forEach(group => addGroupListener(group));
+				updateWholeList();
+			}
+		}));
 		this._register(this.editorGroupService.onDidMoveGroup(() => updateWholeList()));
 		this._register(this.editorGroupService.onDidChangeActiveGroup(() => this.focusActiveEditor()));
 		this._register(this.editorGroupService.onDidRemoveGroup(group => {
@@ -264,7 +272,7 @@ export class OpenEditorsView extends ViewPane {
 		this.dnd = new OpenEditorsDragAndDrop(this.sortOrder, this.instantiationService, this.editorGroupService);
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
-		this.editorRenderer = new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService, group => this.editorGroupService.getGroup(group.id) === group);
+		this.editorRenderer = new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService, group => this.editorGroupService.parts.some(part => part.getGroup(group.id) === group));
 		this.list = this.instantiationService.createInstance(WorkbenchList, 'OpenEditors', container, delegate, [
 			new EditorGroupRenderer(this.keybindingService, this.instantiationService),
 			this.editorRenderer
