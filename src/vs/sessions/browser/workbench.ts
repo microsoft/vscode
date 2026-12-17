@@ -256,12 +256,12 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	/**
 	 * Which of its two stops the side pane is nearer. At the panel stop, it is as wide as its Details when it shows only
 	 * Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share of their width that
-	 * the user last dragged it to there, else 30%, and at least 420px. Undefined while the side pane is closed or
+	 * the user last set while it is less than half, else 30% and at least 420px. Undefined while the side pane is closed or
 	 * maximized, or the two stops are too close.
 	 */
 	getSidePaneWidth(): SidePaneWidth | undefined;
 
-	/** Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes. */
+	/** Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes, remembering the choice like a drag. */
 	setSidePaneWidth(width: SidePaneWidth): void;
 
 	/**
