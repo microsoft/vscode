@@ -60,7 +60,7 @@ import { createFakeDetachedTerminal } from '../../../../contrib/terminal/test/br
 import { ChatPetWidget } from '../../../../contrib/chat/browser/widget/chatPetWidget.js';
 import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../../../contrib/chat/browser/planReviewFeedback/planReviewFeedbackService.js';
 import { AgentEditorCommentsBridge, IAgentEditorCommentsBridge } from '../../../../services/agentEditorComments/common/agentEditorComments.js';
-import type { IChatRequestVariableEntry } from '../../../../contrib/chat/common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../../../contrib/chat/common/attachments/chatVariableEntries.js';
 import { IAutostartResult, IMcpService } from '../../../../contrib/mcp/common/mcpTypes.js';
 
 // Load the bundled xterm module before the fixture's virtual clock starts.
@@ -2615,6 +2615,7 @@ async function renderInlineAttachmentPills(context: ComponentFixtureContext, cha
 				new ChatRequestTextPart(new OffsetRange(21, text.length), new Range(1, 22, 1, text.length + 1), text.slice(21)),
 			],
 			variables: [
+				toPromptFileVariableEntry(URI.file('/repo/.github/prompts/explain.prompt.md'), PromptFileVariableKind.PromptFile, undefined, true),
 				{ kind: 'file', id: 'file:///repo/src/index.ts', name: 'index.ts', value: URI.file('/repo/src/index.ts') },
 				{ kind: 'image', id: 'pasted-image', name: 'Pasted Image', value: imageBytes, mimeType: 'image/png', isPasted: true },
 			],
