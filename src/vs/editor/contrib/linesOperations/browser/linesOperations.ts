@@ -1095,12 +1095,12 @@ export class TransposeAction extends EditorAction {
 				// The cursor is at the end of current line and current line is not empty
 				// then we transpose the character before the cursor and the line break if there is any following line.
 				const deleteSelection = new Range(cursor.lineNumber, Math.max(1, cursor.column - 1), cursor.lineNumber + 1, 1);
-				const chars = model.getValueInRange(deleteSelection).split('').reverse().join('');
+				const chars = [...model.getValueInRange(deleteSelection)].reverse().join('');
 
 				commands.push(new ReplaceCommand(new Selection(cursor.lineNumber, Math.max(1, cursor.column - 1), cursor.lineNumber + 1, 1), chars));
 			} else {
 				const deleteSelection = new Range(cursor.lineNumber, Math.max(1, cursor.column - 1), cursor.lineNumber, cursor.column + 1);
-				const chars = model.getValueInRange(deleteSelection).split('').reverse().join('');
+				const chars = [...model.getValueInRange(deleteSelection)].reverse().join('');
 				commands.push(new ReplaceCommandThatPreservesSelection(deleteSelection, chars,
 					new Selection(cursor.lineNumber, cursor.column + 1, cursor.lineNumber, cursor.column + 1)));
 			}

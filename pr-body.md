@@ -1,32 +1,26 @@
-Closes #353257
+Closes #353256
 
 ## Summary
 
-Fixes the relative time display bug where times like "59 min 45 sec" show as "60 mins ago" instead of properly rolling over to "1 hr ago".
+Fixes the bug where indented lines starting with `#` are incorrectly dropped from squash/merge messages and commit templates.
 
 ## Problem
 
-The `fromNow()` function in `src/vs/base/common/date.ts` used `Math.round()` for computing relative time values. This caused premature rounding:
-- 59 min 45 sec = 3585 seconds → 3585/60 = 59.75 → rounds to 60 → shows "60 mins" but should be "1 hr"
-- 23 hr 40 min → rounds to 24 hrs → should be "1 day"
+The `stripCommitMessageComments` function in `extensions/git/src/git.ts` used the regex `/^\s*#/` to filter comment lines. This incorrectly treats lines like `  # indented note` as comments and removes them.
+
+Git only treats lines that START with `#` (no leading whitespace) as comments. Indented lines like `  # my note` should be preserved.
 
 ## Solution
 
-Changed all time unit calculations from `Math.round()` to `Math.floor()`:
-- minutes: `Math.floor(seconds / 60)`
-- hours: `Math.floor(seconds / 3600)`
-- days: `Math.floor(seconds / 86400)`
-- weeks: `Math.floor(seconds / 604800)`
-- months: `Math.floor(seconds / 2592000)`
-- years: `Math.floor(seconds / 31536000)`
-
-This ensures values only roll over to the next unit when they actually cross the full threshold.
+Changed the regex from `/^\s*#/` to `/^#/` to match Git's behavior:
+- `/^#/` - matches lines starting with `#` (no whitespace prefix)
+- Preserves indented lines like `  # my note`
 
 ## Testing
 
-| Time | Before | After |
-|------|--------|-------|
-| 59 min 45 sec | 60 mins | 59 mins |
-| 23 hr 40 min | 24 hrs | 23 hrs |
-| 6 days 18 hr | 7 days | 6 days |
-| 350 days | 12 mos | 11 mos |
+| Input | Before (Bug) | After (Fixed) |
+|-------|--------------|---------------|
+| `Line 1` | Line 1 | Line 1 |
+| `# comment` | (removed) | (removed) |
+| `  # indented note` | (removed) | `  # indented note` |
+| `Line 2` | Line 2 | Line 2 |
