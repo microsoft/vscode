@@ -211,8 +211,7 @@ export class DisassemblyView extends EditorPane {
 		const delegate = new class implements ITableVirtualDelegate<IDisassembledInstructionEntry> {
 			headerRowHeight: number = 0; // No header
 			getHeight(row: IDisassembledInstructionEntry): number {
-				const hasSymbol = !!row.instruction.symbol;
-				const symbolLines = hasSymbol ? 1 : 0;
+				const symbolLines = row.instruction.symbol ? 1 : 0;
 
 				if (thisOM.isSourceCodeRender && row.showSourceLocation && row.instruction.location?.path && row.instruction.line) {
 					// instruction line + source lines + optional symbol label
@@ -823,7 +822,12 @@ class InstructionRenderer extends Disposable implements ITableRenderer<IDisassem
 		templateData.currentElement.element = element;
 		const instruction = element.instruction;
 		templateData.sourcecode.innerText = '';
-		const hasSymbol = !!instruction.symbol;
+		if (instruction.symbol) {
+			const label = append(templateData.sourcecode, $('span', undefined, `${instruction.symbol}:`));
+			label.style.color = asCssVariable(textLinkForeground);
+			label.style.fontWeight = 'bold';
+			templateData.sourcecode.append('\n');
+		}
 		const sb = new StringBuilder(1000);
 
 		if (this._disassemblyView.isSourceCodeRender && element.showSourceLocation && instruction.location?.path && instruction.line !== undefined) {
@@ -857,17 +861,9 @@ class InstructionRenderer extends Disposable implements ITableRenderer<IDisassem
 						break;
 					}
 
-					templateData.sourcecode.innerText = '';
-					this._renderSymbolLabel(templateData.sourcecode, instruction.symbol);
-					templateData.sourcecode.appendChild(document.createTextNode(sourceSB.build()));
+					templateData.sourcecode.append(sourceSB.build());
 				}
 			}
-		}
-
-		// Show symbol label even when source code rendering is disabled
-		if (hasSymbol && !templateData.sourcecode.innerText && templateData.sourcecode.childElementCount === 0) {
-			templateData.sourcecode.innerText = '';
-			this._renderSymbolLabel(templateData.sourcecode, instruction.symbol);
 		}
 
 		let spacesToAppend = 10;
@@ -946,18 +942,6 @@ class InstructionRenderer extends Disposable implements ITableRenderer<IDisassem
 				}
 			});
 		}
-	}
-
-	private _renderSymbolLabel(container: HTMLElement, symbol: string | undefined): void {
-		if (!symbol) {
-			return;
-		}
-		const symbolSpan = document.createElement('span');
-		symbolSpan.style.color = asCssVariable(textLinkForeground);
-		symbolSpan.style.fontWeight = 'bold';
-		symbolSpan.textContent = symbol + ':';
-		container.appendChild(symbolSpan);
-		container.appendChild(document.createTextNode('\n'));
 	}
 
 	private getUriFromSource(instruction: DebugProtocol.DisassembledInstruction): URI {
