@@ -341,7 +341,12 @@ suite('AgentHostModelSourceRegistrar', () => {
 			failedGroups: new Set(),
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event, onDidChangeVendors.event);
-		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const inspected = super.inspect<T>(key);
+				return key === ModelGatewaysSettingId ? { ...inspected, policyValue: this.getValue<T>('test.gatewayPolicy') } : inspected;
+			}
+		}({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
 		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
@@ -1000,6 +1005,31 @@ suite('AgentHostModelSourceRegistrar', () => {
 			setClientByokEnabled(false);
 			await assert.rejects(registrar.connectGateway(connection, gateway));
 			assert.deepStrictEqual([auth.requests, connection.actions], [[], []]);
+		});
+
+		test('policy provisions complete gateways without enabling automatic forwarding or retaining obsolete approvals', async () => {
+			const { registrar, configurationService, connection, modelSources } = createRegistrar({ enabled: false, microsoft: microsoft() });
+			const policy = async (value: unknown) => {
+				await configurationService.setUserConfiguration('test.gatewayPolicy', value);
+				configurationService.onDidChangeConfigurationEmitter.fire({
+					source: ConfigurationTarget.DEFAULT, affectedKeys: new Set([ModelGatewaysSettingId]),
+					change: { keys: [ModelGatewaysSettingId], overrides: [] }, affectsConfiguration: key => key === ModelGatewaysSettingId,
+				});
+				return registrar.getGateways().map(gateway => gateway.name);
+			};
+			await configurationService.setUserConfiguration(ModelGatewaysSettingId, [{ ...config, name: 'Personal' }]);
+			const managed = await policy([config]);
+			const [gateway] = registrar.getGateways();
+			await registrar.connectGateway(connection, gateway);
+			await timeout(0);
+			const disabled = await policy([]);
+			await assert.rejects(registrar.connectGateway(connection, gateway));
+			await assert.rejects(policy([{ ...config, models: undefined }]));
+			const restored = await policy(undefined);
+			assert.deepStrictEqual({ managed, disabled, restored, actions: connection.actions.map(action => action.type), sources: modelSources() }, {
+				managed: ['Enterprise'], disabled: [], restored: ['Personal'],
+				actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved], sources: [],
+			});
 		});
 
 		test('a failed silent renewal preserves the model and never switches accounts', () => runWithFakedTimers({ startTime: 0 }, async () => {

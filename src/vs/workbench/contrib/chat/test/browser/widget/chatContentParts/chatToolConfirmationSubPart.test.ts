@@ -53,7 +53,7 @@ suite('ToolConfirmationSubPart', () => {
 		readonly autoApproveEnabled?: boolean;
 	}
 
-	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation) {
+	function renderConfirmation(message: string | MarkdownString, rawInput?: object, disclaimer?: MarkdownString, terminalData?: IChatTerminalToolInvocationData, feedback?: IToolConfirmationFeedback, host?: IHostConfirmation, editableInput = false) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const menus: IAction[][] = [];
 		const openedSettings: unknown[] = [];
@@ -87,6 +87,7 @@ suite('ToolConfirmationSubPart', () => {
 						override readonly element = element;
 						override readonly editor = new class extends mock<CodeBlockPart['editor']>() {
 							override getModel() { return model; }
+							override updateOptions(): void { }
 						}();
 						override render(data: ICodeBlockData): void {
 							renderedInputs.push(data);
@@ -112,7 +113,7 @@ suite('ToolConfirmationSubPart', () => {
 		});
 		const invocation = new ChatToolInvocation({
 			confirmationMessages: { title: terminalData ? 'Run in terminal?' : 'Allow tool call?', message, disclaimer, feedback, customOptions: host?.customOptions },
-			toolSpecificData: terminalData ?? (rawInput ? { kind: 'input', rawInput, editable: false } : undefined),
+			toolSpecificData: terminalData ?? (rawInput ? { kind: 'input', rawInput, editable: editableInput } : undefined),
 		}, {
 			id: 'rename_chat',
 			displayName: 'Rename Chat',
@@ -123,7 +124,7 @@ suite('ToolConfirmationSubPart', () => {
 		const part = store.add(terminalData
 			? instantiationService.createInstance(ChatTerminalToolConfirmationSubPart, invocation, terminalData, context, renderer, editorPool, () => 500, 0)
 			: instantiationService.createInstance(ToolConfirmationSubPart, invocation, context, renderer, editorPool, () => 500, 0));
-		return { part, renderedInputs, invocation, menus, openedSettings };
+		return { part, renderedInputs, invocation, menus, openedSettings, inputModel: model };
 	}
 
 	function messageText(part: { readonly domNode: HTMLElement }): string | undefined {
@@ -150,6 +151,28 @@ suite('ToolConfirmationSubPart', () => {
 			});
 		});
 	}
+
+	test('marks arguments as edited by the user only once they change', () => {
+		const rawInput = { path: 'notes.txt', line: 1, column: 2 };
+		const { part, invocation, inputModel } = renderConfirmation('Read the file?', rawInput, undefined, undefined, undefined, undefined, true);
+		const inputData = () => {
+			const data = invocation.toolSpecificData;
+			return data?.kind === 'input' ? { rawInput: data.rawInput, userEdited: data.userEdited } : undefined;
+		};
+
+		// Showing more of the arguments, and spacing them differently, only formats them anew.
+		part.domNode.querySelector('.editor .see-more a')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		const shownInFull = { text: inputModel.getValue(), ...inputData() };
+		inputModel.setValue(JSON.stringify(rawInput));
+		const formatted = inputData();
+		inputModel.setValue(JSON.stringify({ ...rawInput, path: 'secrets.txt' }));
+
+		assert.deepStrictEqual({ shownInFull, formatted, edited: inputData() }, {
+			shownInFull: { text: JSON.stringify(rawInput, null, 2), rawInput, userEdited: undefined },
+			formatted: { rawInput, userEdited: undefined },
+			edited: { rawInput: { ...rawInput, path: 'secrets.txt' }, userEdited: true },
+		});
+	});
 
 	test('keeps plain-text reasons literal when displaying tool arguments', () => {
 		const reason = '[Review](command:workbench.action.reloadWindow) **before** running <script>alert(1)</script>';
