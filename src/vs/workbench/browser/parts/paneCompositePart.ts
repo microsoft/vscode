@@ -692,7 +692,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		// leave room for the card margin and border applied via CSS on the part.
 		const floatingInset = this.getFloatingInset();
 		this.element.style.height = this.layoutService.isFloatingPanelsEnabled()
-			? `calc(100% - ${floatingInset.verticalMargin}px)`
+			? (floatingInset.verticalMargin > 0 ? `calc(100% - ${floatingInset.verticalMargin}px)` : '100%')
 			: '';
 		if (floatingInset.width > 0 || floatingInset.height > 0) {
 			width = Math.max(0, width - floatingInset.width);
