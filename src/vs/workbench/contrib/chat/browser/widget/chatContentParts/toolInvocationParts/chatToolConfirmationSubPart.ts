@@ -9,6 +9,7 @@ import { RunOnceScheduler } from '../../../../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { count } from '../../../../../../../base/common/strings.js';
+import { equals } from '../../../../../../../base/common/objects.js';
 import { isEmptyObject } from '../../../../../../../base/common/types.js';
 import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { ElementSizeObserver } from '../../../../../../../editor/browser/config/elementSizeObserver.js';
@@ -273,7 +274,12 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				if (isEditable) {
 					this._register(model.onDidChangeContent(e => {
 						try {
-							inputData.rawInput = JSON.parse(model.getValue());
+							const rawInput = JSON.parse(model.getValue());
+							// Showing more of the input only formats it anew
+							if (!equals(rawInput, inputData.rawInput)) {
+								inputData.userEdited = true;
+							}
+							inputData.rawInput = rawInput;
 						} catch {
 							// ignore
 						}
