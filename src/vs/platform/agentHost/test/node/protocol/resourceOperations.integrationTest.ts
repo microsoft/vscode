@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { mkdtempSync, realpathSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
+import { realpath } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
@@ -34,7 +35,7 @@ suite('Protocol WebSocket - Resource Operations', function () {
 
 	setup(async function () {
 		this.timeout(getAgentHostE2ETestTimeout(10_000, 30_000));
-		testDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'agent-host-resource-')));
+		testDirectory = mkdtempSync(join(tmpdir(), 'agent-host-resource-'));
 		client = new TestProtocolClient(server.port);
 		await client.connect();
 		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: `resource-client-${++clientCounter}` });
@@ -186,7 +187,7 @@ suite('Protocol WebSocket - Resource Operations', function () {
 			hasMtime: typeof result.mtime === 'string',
 			hasEtag: typeof result.etag === 'string',
 		}, {
-			uri: file,
+			uri: URI.file(await realpath(URI.parse(file).fsPath)).toString(),
 			type: ResourceType.File,
 			size: 5,
 			hasMtime: true,
