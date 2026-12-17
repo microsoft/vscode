@@ -744,6 +744,26 @@ suite('DynamicAuthProvider', () => {
 			});
 		}));
 
+		test('the wait after a failed refresh doubles with every failure, up to 5 minutes', () => runWithFakedTimers({ startTime: 60 * 1000, maxTaskCount: 1000 }, async () => {
+			const application = createApplication([expiredToken]);
+			const start = Date.now();
+			const requestsAfterSeconds: number[] = [];
+			const window = createProvider({
+				...servers.nonMicrosoft, resource, application, fetcher: async () => {
+					requestsAfterSeconds.push((Date.now() - start) / 1000);
+					throw new TypeError('fetch failed');
+				}
+			});
+
+			// Something asks for the session every 30 seconds, for 18 minutes
+			for (let lookup = 0; lookup <= 36; lookup++) {
+				await window.getSessions(['read'], silent);
+				await timeout(30 * 1000);
+			}
+
+			assert.deepStrictEqual({ requestsAfterSeconds, stored: application.tokens.length }, { requestsAfterSeconds: [0, 30, 90, 210, 450, 750, 1050], stored: 1 });
+		}));
+
 		test('a refresh that fails for one session does not delay the refresh of another session', async () => {
 			const application = createApplication([expiredToken, { ...expiredToken, access_token: accessToken(10), scope: 'write', refresh_token: 'refresh-write' }]);
 			const refreshTokensUsed: string[] = [];
