@@ -100,7 +100,8 @@ suite('SessionCanvasService', () => {
 			source: URI.parse('https://example.test/preview'),
 		};
 		const canvases = observableValue<readonly ISessionCanvas[] | undefined>('canvases', initialCanvases ?? [canvas]);
-		const chat = upcastPartial<IChat>({ resource: chatResource, canvases });
+		const canvasDefinitionsChanged = store.add(new Emitter<void>());
+		const chat = upcastPartial<IChat>({ resource: chatResource, canvases, onDidChangeCanvasDefinitions: canvasDefinitionsChanged.event });
 		const activeChat = observableValue<IChat>('activeChat', chat);
 		const chats = observableValue<readonly IChat[]>('chats', [chat]);
 		const capabilities = observableValue<ISessionCapabilities>('capabilities', { supportsCanvases: true, supportsMultipleChats: false });
@@ -227,7 +228,7 @@ suite('SessionCanvasService', () => {
 			activeCustomView.set(reference ? upcastPartial<ICustomViewDescriptor>({ id: PINNED_CANVAS_PAGE_ID }) : undefined, tx);
 			pinnedCanvases.show(reference);
 		});
-		return { activeChat, activeCustomView, activeSession, canvas, canvasService, canvases, chat, chatDeleted, chats, closeSettled, contextService, definition, definitionOpens, draftDiscarded, draftReplaced, editorWorkingSetService, isArchived, opened, openOptions, openSettled, pinnedCanvases, session, sessionChanges, get closeCount() { return closeCount; }, setAcquireNetworkHandler, setCanvasesEnabled, setCloseEditorsHandler, setCreateBrowserModelHandler, setFindEditorsHandler, setOpenEditorHandler, showPinnedCanvasPage };
+		return { activeChat, activeCustomView, activeSession, canvas, canvasDefinitionsChanged, canvasService, canvases, chat, chatDeleted, chats, closeSettled, contextService, definition, definitionOpens, draftDiscarded, draftReplaced, editorWorkingSetService, isArchived, opened, openOptions, openSettled, pinnedCanvases, session, sessionChanges, get closeCount() { return closeCount; }, setAcquireNetworkHandler, setCanvasesEnabled, setCloseEditorsHandler, setCreateBrowserModelHandler, setFindEditorsHandler, setOpenEditorHandler, showPinnedCanvasPage };
 	}
 
 	function owner(session: ITestSessionWithChat, chatResource?: URI): ISessionEditorWorkingSetOwner {
@@ -286,17 +287,22 @@ suite('SessionCanvasService', () => {
 		await context.definitionProvider.openCanvas(definitions[0], 'preview-instance');
 		const beforeChange = changeCount;
 		harness.canvases.set([], undefined);
+		const afterMembershipChange = changeCount - beforeChange;
+		harness.canvasDefinitionsChanged.fire();
+		const afterRegistrySignal = changeCount - beforeChange;
 
 		assert.deepStrictEqual({
 			frontendSessionResource: harness.contextService.getFrontendSessionResource(context.owner)?.toString(),
 			definitions,
 			definitionOpens: harness.definitionOpens,
-			definitionsChanged: changeCount > beforeChange,
+			afterMembershipChange,
+			afterRegistrySignal,
 		}, {
 			frontendSessionResource: harness.session.resource.toString(),
 			definitions: [harness.definition],
 			definitionOpens: [{ canvas: harness.definition, instanceId: 'preview-instance' }],
-			definitionsChanged: true,
+			afterMembershipChange: 0,
+			afterRegistrySignal: 1,
 		});
 	});
 

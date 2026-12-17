@@ -87,6 +87,8 @@ export const CONTEXT_DEBUG_EXTENSION_AVAILABLE = new RawContextKey<boolean>('deb
 export const CONTEXT_DEBUG_PROTOCOL_VARIABLE_MENU_CONTEXT = new RawContextKey<string>('debugProtocolVariableMenuContext', undefined, { type: 'string', description: nls.localize('debugProtocolVariableMenuContext', "Represents the context the debug adapter sets on the focused variable in the VARIABLES view.") });
 export const CONTEXT_SET_VARIABLE_SUPPORTED = new RawContextKey<boolean>('debugSetVariableSupported', false, { type: 'boolean', description: nls.localize('debugSetVariableSupported', "True when the focused session supports 'setVariable' request.") });
 export const CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED = new RawContextKey<boolean>('debugSetDataBreakpointAddressSupported', false, { type: 'boolean', description: nls.localize('debugSetDataBreakpointAddressSupported', "True when the focused session supports 'getBreakpointInfo' request on an address.") });
+export const CONTEXT_VALUE_FORMATTING_SUPPORTED = new RawContextKey<boolean>('debugValueFormattingSupported', false, { type: 'boolean', description: nls.localize('debugValueFormattingSupported', "True when the focused session supports value formatting options.") });
+export const CONTEXT_VALUE_FORMAT_HEX = new RawContextKey<boolean>('debugValueFormatHex', false, { type: 'boolean', description: nls.localize('debugValueFormatHex', "True when debug values are requested in hexadecimal format.") });
 export const CONTEXT_SET_EXPRESSION_SUPPORTED = new RawContextKey<boolean>('debugSetExpressionSupported', false, { type: 'boolean', description: nls.localize('debugSetExpressionSupported', "True when the focused session supports 'setExpression' request.") });
 export const CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED = new RawContextKey<boolean>('breakWhenValueChangesSupported', false, { type: 'boolean', description: nls.localize('breakWhenValueChangesSupported', "True when the focused session supports to break when value changes.") });
 export const CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED = new RawContextKey<boolean>('breakWhenValueIsAccessedSupported', false, { type: 'boolean', description: nls.localize('breakWhenValueIsAccessedSupported', "True when the focused breakpoint supports to break when value is accessed.") });
@@ -146,6 +148,7 @@ export interface IRawModelUpdate {
 	sessionId: string;
 	threads: DebugProtocol.Thread[];
 	stoppedDetails?: IRawStoppedDetails;
+	stoppedThreadIds?: number[];
 }
 
 export interface IRawStoppedDetails {
@@ -743,7 +746,11 @@ export interface IViewModel extends ITreeElement {
 	getVisualizedExpression(expression: IExpression): IExpression | string | undefined;
 	getSelectedExpression(): { expression: IExpression; settingWatch: boolean } | undefined;
 	setSelectedExpression(expression: IExpression | undefined, settingWatch: boolean): void;
-	updateViews(): void;
+	updateViews(invalidateAllScopes?: boolean): void;
+
+	/** Returns the format in which debug adapters should render values, if any. */
+	readonly valueFormat: DebugProtocol.ValueFormat | undefined;
+	toggleHexValueFormat(): void;
 
 	isMultiSessionView(): boolean;
 
@@ -757,7 +764,7 @@ export interface IViewModel extends ITreeElement {
 	 * rendered as `original` to the `replacement`.
 	 */
 	readonly onDidChangeVisualization: Event<{ original: IExpression; replacement: IExpression }>;
-	readonly onWillUpdateViews: Event<void>;
+	readonly onWillUpdateViews: Event<boolean>;
 
 	evaluateLazyExpression(expression: IExpressionContainer): void;
 }
