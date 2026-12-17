@@ -39,12 +39,7 @@ function withSmartSplice(fn: (options: IIndexTreeModelSpliceOptions<number, any>
 
 suite('IndexTreeModel', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	const disposables = new DisposableStore();
-	teardown(() => {
-		disposables.clear();
-	});
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('ctor', () => {
 		const list: ITreeNode<number>[] = [];
@@ -467,6 +462,36 @@ suite('IndexTreeModel', () => {
 		assert.deepStrictEqual(toArray(list), [1, 11, 2]);
 
 		disposable.dispose();
+	});
+
+	test('auto-expands a deep chain of single visible children up to the first branch (#233056)', () => {
+		const depth = 10000;
+		const model = new IndexTreeModel<number>('test', -1, { autoExpandSingleChildren: true, filter: { filter: element => element !== -2 } });
+		let chain: ITreeElement<number> = {
+			element: depth,
+			collapsed: true,
+			children: [{ element: depth + 1, collapsed: true }, { element: depth + 2, collapsed: true }]
+		};
+		for (let level = depth - 1; level > 0; level--) {
+			chain = { element: level, collapsed: true, children: [chain] };
+		}
+
+		const list: ITreeNode<number>[] = [];
+		disposables.add(bindListToModel(list, model));
+		model.splice([0], 0, [{ element: 0, collapsed: true, children: [{ element: -2 }, chain] }, { element: depth + 3 }]);
+		const changed = model.setCollapsed([0], false);
+
+		assert.deepStrictEqual({ changed, count: list.length, last: list.slice(-4).map(node => [node.element, node.collapsed]) }, {
+			changed: true,
+			count: depth + 4,
+			last: [[depth, false], [depth + 1, true], [depth + 2, true], [depth + 3, false]]
+		});
+
+		model.setCollapsed([0], true, true);
+		model.setCollapsed([0, 1], false);
+		assert.deepStrictEqual({ visible: toArray(list), grandchildCollapsed: model.isCollapsed([0, 1, 0]) }, {
+			visible: [0, depth + 3], grandchildCollapsed: false
+		});
 	});
 
 	test('setCollapsible', () => {
@@ -965,6 +990,7 @@ suite('IndexTreeModel', () => {
 
 		disposable.dispose();
 	});
+
 	test('deeply nested elements do not overflow the call stack (#233056)', () => {
 		const depth = 20000;
 		const deepChain = (level: number): ITreeElement<number> => ({
@@ -975,7 +1001,7 @@ suite('IndexTreeModel', () => {
 
 		const list: ITreeNode<number>[] = [];
 		const model = new IndexTreeModel<number>('test', -1, { filter: { filter: () => TreeVisibility.Visible } });
-		const disposable = bindListToModel(list, model);
+		disposables.add(bindListToModel(list, model));
 		const deepest = Array.from({ length: depth }, () => 0);
 		const counts = () => ({ rendered: list.length, last: list.at(-1)?.element, lastDepth: list.at(-1)?.depth });
 		const result: Record<string, unknown> = {};
@@ -1011,8 +1037,6 @@ suite('IndexTreeModel', () => {
 			expandRecursively: { rendered: depth, last: depth - 1, lastDepth: depth, lastElementAncestor: depth - 1, listIndex: depth - 1 },
 			delete: { rendered: 0, last: undefined, lastDepth: undefined, deleted: depth },
 		});
-
-		disposable.dispose();
 	});
 
 	test('uses the original next method for the whole child iterator at every depth', () => {

@@ -934,6 +934,24 @@ suite('AsyncDataTree', function () {
 		});
 	});
 
+	test('autoExpandSingleChildren loads a deep chain on expansion (#233056)', async () => {
+		const depth = 10000;
+		const leaf: Element = { id: 'leaf' };
+		let branch = leaf;
+		for (let i = depth - 1; i > 0; i--) {
+			branch = { id: String(i), children: [branch] };
+		}
+
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', document.createElement('div'), new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			autoExpandSingleChildren: true
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [branch] });
+		await tree.expand(branch);
+		assert.strictEqual(tree.getNode(leaf).depth, depth);
+	});
+
 	test('autoExpandSingleChildren expands single children that are not compressed', async () => {
 		const container = document.createElement('div');
 

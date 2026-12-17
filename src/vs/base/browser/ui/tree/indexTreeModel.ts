@@ -386,24 +386,18 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 
 		const result = this._setListNodeCollapseState(node, listIndex, revealed, update);
 
-		if (node !== this.root && this.autoExpandSingleChildren && result && !isCollapsibleStateUpdate(update) && node.collapsible && !node.collapsed && !update.recursive) {
-			let onlyVisibleChildIndex = -1;
-
-			for (let i = 0; i < node.children.length; i++) {
-				const child = node.children[i];
-
-				if (child.visible) {
-					if (onlyVisibleChildIndex > -1) {
-						onlyVisibleChildIndex = -1;
-						break;
-					} else {
-						onlyVisibleChildIndex = i;
-					}
+		if (result && this.autoExpandSingleChildren && node !== this.root && !isCollapsibleStateUpdate(update) && !update.collapsed && !update.recursive) {
+			let parent = node;
+			let childListIndex = listIndex + 1;
+			while (parent.visibleChildrenCount === 1) {
+				const child = parent.children.find(child => child.visible);
+				if (!child || !this._setListNodeCollapseState(child, childListIndex, revealed, update)) {
+					break;
 				}
-			}
 
-			if (onlyVisibleChildIndex > -1) {
-				this._setCollapseState([...location, onlyVisibleChildIndex], update);
+				// The only visible child immediately follows its expanded parent in the list.
+				parent = child;
+				childListIndex++;
 			}
 		}
 
