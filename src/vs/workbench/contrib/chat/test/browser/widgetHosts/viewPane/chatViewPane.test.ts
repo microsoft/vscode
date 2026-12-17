@@ -43,7 +43,7 @@ import { AgentSessionsFilter } from '../../../../browser/agentSessions/agentSess
 import { MenuWorkbenchToolBar } from '../../../../../../../platform/actions/browser/toolbar.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { AgentSessionsViewerOrientation } from '../../../../browser/agentSessions/agentSessions.js';
-import { IWorkbenchLayoutService, Position } from '../../../../../../services/layout/browser/layoutService.js';
+import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts, Position } from '../../../../../../services/layout/browser/layoutService.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../../common/views.js';
 
 function createChatViewHost(instantiationService: TestInstantiationService): ChatViewHostService {
@@ -526,14 +526,16 @@ suite('ChatViewPane sessions refresh', () => {
 	});
 });
 
-suite('ChatViewPane title actions', () => {
+suite('ChatViewPane layout and title actions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('the sessions list fits its title actions by width only in the secondary side bar\'s title, and the title redraws as the view merges, unmerges or moves', () => {
+	function createHost() {
 		const containerLocationChanged = store.add(new Emitter<{ viewContainer: object }>());
+		const partVisibilityChanged = store.add(new Emitter<IPartVisibilityChangeEvent>());
 		const container = {};
 		let location = ViewContainerLocation.AuxiliaryBar;
 		const rendered: string[] = [];
+		const layouts: ViewContainerLocation[] = [];
 		const host: ChatViewPane & { updateActions(): void } = Object.assign(Object.create(ChatViewPane.prototype), {
 			id: 'chat',
 			_headerVisible: false,
@@ -543,15 +545,27 @@ suite('ChatViewPane title actions', () => {
 			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
 			chatAgentService: { onDidChangeAgents: Event.None },
 			chatSessionsService: { onDidCommitSession: Event.None },
-			configurationService: { onDidChangeConfiguration: Event.None },
-			layoutService: { onDidChangePanelPosition: Event.None, onDidChangePartVisibility: Event.None },
+			configurationService: new TestConfigurationService(),
+			layoutService: {
+				onDidChangePanelPosition: Event.None,
+				onDidChangePartVisibility: partVisibilityChanged.event,
+				getSideBarPosition: () => Position.LEFT,
+				getPanelPosition: () => Position.BOTTOM,
+			},
+			paneCompositeService: {
+				getPartId: (location: ViewContainerLocation) => ({
+					[ViewContainerLocation.Sidebar]: Parts.SIDEBAR_PART,
+					[ViewContainerLocation.Panel]: Parts.PANEL_PART,
+					[ViewContainerLocation.AuxiliaryBar]: Parts.AUXILIARYBAR_PART,
+				})[location],
+			},
 			viewDescriptorService: {
 				onDidChangeContainerLocation: containerLocationChanged.event,
 				getViewContainerByViewId: () => container,
 				getViewLocationById: () => location,
 			},
 			updateContextKeys: () => { },
-			updateViewPaneClasses: () => { },
+			relayout: () => layouts.push(location),
 			registerSessionsListTitle: () => { },
 			sessionsControl: { createActionViewItem: (_action: IAction, _options: unknown, titleFitsWidths: boolean) => ({ titleFitsWidths }) },
 			updateActions: () => rendered.push((host.createActionViewItem(toAction({ id: 'newChat', label: 'New', run: () => { } })) as unknown as { titleFitsWidths: boolean }).titleFitsWidths ? 'split' : 'stock'),
@@ -562,7 +576,23 @@ suite('ChatViewPane title actions', () => {
 			containerLocationChanged.fire({ viewContainer: container });
 		};
 		(Reflect.get(ChatViewPane.prototype, 'registerListeners') as (this: ChatViewPane) => void).call(host);
+		return { host, rendered, setHeaderVisible, move, partVisibilityChanged, layouts };
+	}
 
+	test('only visibility changes of the part currently hosting Chat request a relayout', () => {
+		const { move, partVisibilityChanged, layouts } = createHost();
+		partVisibilityChanged.fire({ partId: Parts.SIDEBAR_PART, visible: false });
+		partVisibilityChanged.fire({ partId: Parts.STATUSBAR_PART, visible: true });
+		partVisibilityChanged.fire({ partId: Parts.AUXILIARYBAR_PART, visible: true });
+		move(ViewContainerLocation.Panel);
+		partVisibilityChanged.fire({ partId: Parts.AUXILIARYBAR_PART, visible: true });
+		partVisibilityChanged.fire({ partId: Parts.PANEL_PART, visible: true });
+
+		assert.deepStrictEqual(layouts, [ViewContainerLocation.AuxiliaryBar, ViewContainerLocation.Panel, ViewContainerLocation.Panel]);
+	});
+
+	test('the sessions list fits its title actions by width only in the secondary side bar\'s title, and the title redraws as the view merges, unmerges or moves', () => {
+		const { host, rendered, setHeaderVisible, move } = createHost();
 		host.updateActions(); // merged in the secondary side bar
 		setHeaderVisible(true); // unmerged: the view's own header
 		setHeaderVisible(true); // unchanged: no redraw

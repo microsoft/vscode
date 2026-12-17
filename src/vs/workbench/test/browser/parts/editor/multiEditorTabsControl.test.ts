@@ -20,7 +20,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDnd.js';
 import { ITreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDndService.js';
 import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
-import { Action } from '../../../../../base/common/actions.js';
+import { Action, IAction } from '../../../../../base/common/actions.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -44,10 +44,57 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../services/notebook/common/notebookDocumentService.js';
 import { createEditorPart, TestFileEditorInput, TestHostService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { IEditorTransferVeto } from '../../../../browser/parts/editor/editorTransferVeto.js';
+import { SPLIT_EDITOR } from '../../../../browser/parts/editor/editorCommands.js';
 import { IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { IAuxiliaryEditorPart, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
+import { ActionViewItem, IActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { IActionViewItem } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import '../../../../contrib/modernUI/browser/media/tabs.css';
 import '../../../../contrib/modernUI/browser/connectedEditorTabs.js';
+
+/**
+ * Renders a picker like the kernel picker of notebooks: an action of its own instead of the
+ * one it was created for, and a label next to its icon.
+ */
+class PickerTestActionViewItem extends ActionViewItem {
+
+	constructor(actualAction: IAction, options: IActionViewItemOptions) {
+		const action = new Action('fakeAction', undefined, 'codicon codicon-server-environment', true, event => actualAction.run(event));
+		super(undefined, action, { ...options, label: false, icon: true });
+		this._register(action);
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		container.style.display = 'flex';
+		const label = $('span.picker-test-label');
+		label.style.width = '100px';
+		label.textContent = 'Python 3.12 (.venv)';
+		container.appendChild(label);
+	}
+}
+
+class PickerTestEditorPane extends EditorPane {
+
+	constructor(
+		group: IEditorGroup,
+		private readonly testInput: EditorInput,
+		@ITelemetryService telemetryService: ITelemetryService,
+		@IThemeService themeService: IThemeService,
+		@IStorageService storageService: IStorageService,
+	) {
+		super('test.pickerEditor', group, telemetryService, themeService, storageService);
+	}
+
+	override get input(): EditorInput { return this.testInput; }
+	protected createEditor(): void { }
+	layout(): void { }
+
+	override getActionViewItem(action: IAction, options: IActionViewItemOptions): IActionViewItem | undefined {
+		return action.id === 'test.picker' ? new PickerTestActionViewItem(action, options) : undefined;
+	}
+}
 
 suite('MultiEditorTabsControl', () => {
 
@@ -68,6 +115,8 @@ suite('MultiEditorTabsControl', () => {
 	let editorPartsView: IEditorPartsView;
 	let addMenuVisible: boolean;
 	let addMenuChange: Emitter<void>;
+	let editorActions: Action[];
+	let activeEditorPane: PickerTestEditorPane | undefined;
 	/** What drags of tabs out of the window did: the editors that moved, the windows created, the vetoes shown. */
 	let newWindowTransfers: string[];
 
@@ -75,6 +124,8 @@ suite('MultiEditorTabsControl', () => {
 		disposables = new DisposableStore();
 		partOptions = { ...DEFAULT_EDITOR_PART_OPTIONS };
 		newWindowTransfers = [];
+		editorActions = [];
+		activeEditorPane = undefined;
 		addMenuVisible = true;
 		addMenuChange = disposables.add(new Emitter<void>());
 
@@ -102,7 +153,7 @@ suite('MultiEditorTabsControl', () => {
 			override get count() { return model.count; }
 			override get stickyCount() { return model.stickyCount; }
 			override get activeEditor() { return model.activeEditor; }
-			override get activeEditorPane() { return undefined; }
+			override get activeEditorPane() { return activeEditorPane; }
 			override get selectedEditors() { return model.selectedEditors; }
 			override get ariaLabel() { return 'Editor Group 1'; }
 			override get groupsView(): IEditorGroupsView { return groupsView; }
@@ -113,7 +164,7 @@ suite('MultiEditorTabsControl', () => {
 			override isPinned(editorOrIndex: EditorInput | number) { return model.isPinned(editorOrIndex); }
 			override isSticky(editorOrIndex: EditorInput | number) { return model.isSticky(editorOrIndex); }
 			override isSelected(editorOrIndex: EditorInput | number) { return model.isSelected(editorOrIndex); }
-			override createEditorActions() { return { actions: { primary: [], secondary: [] }, onDidChange: Event.None }; }
+			override createEditorActions() { return { actions: { primary: editorActions, secondary: [] }, onDidChange: Event.None }; }
 			override relayout() { }
 			override readonly onDidActiveEditorChange = Event.None;
 			override get disposed() { return false; }
@@ -877,6 +928,65 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, beforeToolbar: true, closeClickable: true, noAddTab: true })));
+	});
+
+	test('editor actions fill up to half the title width and overflow the rest, keeping core navigation actions', async () => {
+		editorActions = [
+			...Array.from({ length: 12 }, (_, i) => disposables.add(new Action(`test.editorAction${i + 1}`, `Action ${i + 1}`, 'codicon codicon-star'))),
+			disposables.add(new Action(SPLIT_EDITOR, 'Split Editor', 'codicon codicon-split-horizontal'))
+		];
+		control.dispose();
+		reset(container);
+		control = createControl();
+		control.updateEditorActions();
+
+		const results = [];
+		for (const width of [1500, 400, 1500]) {
+			control.layout({ container: new Dimension(width, 35), available: new Dimension(width, 300) });
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			results.push({ width, shown: Array.from(container.querySelectorAll<HTMLElement>('.editor-actions .action-label')).map(label => label.getAttribute('aria-label')) });
+		}
+
+		const all = [...Array.from({ length: 12 }, (_, i) => `Action ${i + 1}`), 'Split Editor'];
+		assert.deepStrictEqual(results, [
+			{ width: 1500, shown: all },
+			{ width: 400, shown: [...all.slice(0, 7), 'Split Editor', 'More Actions...'] },
+			{ width: 1500, shown: all },
+		]);
+	});
+
+	test('a picker with its own action and a label keeps its place and counts its width in the title share', async () => {
+		const picker = disposables.add(new Action('test.picker', 'Select Kernel', 'codicon codicon-server-environment'));
+		editorActions = [
+			picker,
+			...Array.from({ length: 12 }, (_, i) => disposables.add(new Action(`test.editorAction${i + 1}`, `Action ${i + 1}`, 'codicon codicon-star'))),
+			disposables.add(new Action(SPLIT_EDITOR, 'Split Editor', 'codicon codicon-split-horizontal'))
+		];
+		activeEditorPane = disposables.add(instantiationService.createInstance(PickerTestEditorPane, groupView, model.activeEditor!));
+		control.dispose();
+		reset(container);
+		control = createControl();
+		control.updateEditorActions();
+
+		const results = [];
+		for (const width of [1500, 500, 1500]) {
+			control.layout({ container: new Dimension(width, 35), available: new Dimension(width, 300) });
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			const items = Array.from(container.querySelectorAll<HTMLElement>('.editor-actions .action-item'));
+			const itemsWidth = items.reduce((total, item) => total + item.getBoundingClientRect().width + 4 /* margin */, 0);
+			results.push({
+				width,
+				withinTitleShare: itemsWidth <= Math.max(9 * 26, width / 2),
+				shown: items.map(item => item.querySelector('.picker-test-label')?.textContent ?? item.querySelector('.action-label')?.getAttribute('aria-label')),
+			});
+		}
+
+		const all = ['Python 3.12 (.venv)', ...Array.from({ length: 12 }, (_, i) => `Action ${i + 1}`), 'Split Editor'];
+		assert.deepStrictEqual(results, [
+			{ width: 1500, withinTitleShare: true, shown: all },
+			{ width: 500, withinTitleShare: true, shown: [...all.slice(0, 3), 'Split Editor', 'More Actions...'] },
+			{ width: 1500, withinTitleShare: true, shown: all },
+		]);
 	});
 
 	test('modern editor headers retain an opaque backing during narrow and wide layouts', async () => {

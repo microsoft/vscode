@@ -484,8 +484,8 @@ export interface ISessionDatabase extends IDisposable {
 
 	// ---- Metadata (session-global unless a turn is specified) -------------
 
-	/** Reads a key across own turns, keyed by host and provider event ids, after previously submitted writes. */
-	getTurnMetadata(key: string): Promise<Map<string, string>>;
+	/** After previously submitted writes, reads a key across own turns, optionally limited to a matching host or provider event id. */
+	getTurnMetadata(key: string, turnOrEventId?: string): Promise<Map<string, string>>;
 
 	/**
 	 * Read a metadata value by key in the given turn, or session-global when omitted.

@@ -15,7 +15,7 @@ import { chatReducer } from '../../../common/state/protocol/reducers.js';
 import { ChatOriginKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolResultContentType, TurnState, type ChatState } from '../../../common/state/sessionState.js';
 import { ActiveClientToolSet } from '../../../node/activeClientState.js';
 import { CODEX_COMMAND_OUTPUT_INLINE_CHAR_LIMIT } from '../../../node/codex/codexTerminalOutput.js';
-import type { ThreadItem } from '../../../node/codex/protocol/generated/v2/ThreadItem.js';
+import type { ThreadItem } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 /** Extracts the content of a Markdown response part emitted by a mapper action. */
 function markdownPartContent(action: SessionAction | ChatAction | undefined): string | undefined {

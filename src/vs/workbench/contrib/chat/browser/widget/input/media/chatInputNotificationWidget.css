@@ -78,15 +78,14 @@
 	flex: 1;
 }
 
-/* Markdown-rendered title/description: keep the text inline (no block <p> margins). */
+/* Keep titles inline and preserve paragraph breaks in descriptions without adding margins. */
 .chat-input-notification-widget .chat-input-notification-title-markdown,
-.chat-input-notification-widget .chat-input-notification-description-markdown {
+.chat-input-notification-widget .chat-input-notification-title-markdown > p {
 	display: inline;
 }
 
 .chat-input-notification-widget .chat-input-notification-title-markdown > p,
 .chat-input-notification-widget .chat-input-notification-description-markdown > p {
-	display: inline;
 	margin: 0;
 }
 
