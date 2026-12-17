@@ -364,6 +364,14 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		 */
 		readOnly?: boolean;
 	};
+
+	/**
+	 * When `true`, a named workbench layout can define the value of this setting
+	 * for the window in which the layout is active. Only workbench presentation
+	 * settings that take effect without a reload should opt in. Settings
+	 * contributed by extensions cannot opt in.
+	 */
+	layoutOverridable?: boolean;
 }
 
 export interface IExtensionInfo {
@@ -1122,7 +1130,7 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 		let defaultValue = undefined;
 		let defaultSource = undefined;
 		if (configurationdefaultOverride
-			&& (!property.disallowConfigurationDefault || !configurationdefaultOverride.source) // Prevent overriding the default value if the property is disallowed to be overridden by configuration defaults from extensions
+			&& (!property.disallowConfigurationDefault || !configurationdefaultOverride.source || configurationdefaultOverride.source === 'experiments') // Prevent overriding the default value if the property is disallowed to be overridden by configuration defaults from extensions
 		) {
 			defaultValue = configurationdefaultOverride.value;
 			defaultSource = configurationdefaultOverride.source;

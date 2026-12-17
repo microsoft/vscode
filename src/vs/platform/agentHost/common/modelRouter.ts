@@ -549,22 +549,6 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	return result + text.slice(position);
 }
 
-/** The text of a router file with `switching` set to `true` or `false`, added before its routes when the file has none. The rest of the file, comments included, is kept. */
-export function withModelRouterSwitching(content: string, switching: ModelRouterSwitching): string {
-	// Offsets are into the text the parser reads, which is without a byte order mark.
-	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
-	const root = parse(content.slice(start), []);
-	const properties = root?.type === 'map' ? root.properties : [];
-	const replace = (from: number, to: number, text: string) => `${content.slice(0, start + from)}${text}${content.slice(start + to)}`;
-	const existing = properties.find(property => property.key.value === 'switching');
-	if (existing) {
-		// A value that already says so is kept as it is written, earlier wording included.
-		return readSwitching(scalar(existing.value)) === switching ? content : replace(existing.value.startOffset, existing.value.endOffset, switchingText(switching));
-	}
-	const routes = properties.find(property => property.key.value === 'routes');
-	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switchingText(switching)}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
-}
-
 /**
  * Text as a YAML value, quoted unless plain YAML reads it back unchanged. With `blockIndent`, several lines are
  * written as a `|` block, when a block keeps them as they are: one that starts or ends a line with white space does not.
@@ -841,19 +825,6 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 		diagnostics,
 		name,
 	};
-}
-
-/**
- * A route's `when` with `request` as one more of the example requests it ends with, in the words a route's
- * examples are written in: `<when> Examples: "…"; "…"`.
- */
-export function withModelRouteExample(when: string, request: string): string {
-	const text = when.trim();
-	const example = JSON.stringify(request);
-	if (/Examples: "(?:[^"\\]|\\.)*"(?:; "(?:[^"\\]|\\.)*")*$/.test(text)) {
-		return `${text}; ${example}`;
-	}
-	return text ? `${text} Examples: ${example}` : `Examples: ${example}`;
 }
 
 /** The size of the router text sent with each decision, measured as the runtime measures requests. */
@@ -1506,6 +1477,7 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 		return {
 			...(route.name ? { name: route.name } : {}),
 			model: model.name,
+			modelId: model.id,
 			...(route.when ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
 			...(contextTokens ? { contextTokens } : {}),

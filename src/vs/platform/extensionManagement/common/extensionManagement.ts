@@ -47,7 +47,6 @@ export function TargetPlatformToString(targetPlatform: TargetPlatform) {
 
 		case TargetPlatform.LINUX_X64: return 'Linux 64 bit';
 		case TargetPlatform.LINUX_ARM64: return 'Linux ARM 64';
-		case TargetPlatform.LINUX_ARMHF: return 'Linux ARM';
 
 		case TargetPlatform.ALPINE_X64: return 'Alpine Linux 64 bit';
 		case TargetPlatform.ALPINE_ARM64: return 'Alpine ARM 64';
@@ -70,7 +69,6 @@ export function toTargetPlatform(targetPlatform: string): TargetPlatform {
 
 		case TargetPlatform.LINUX_X64: return TargetPlatform.LINUX_X64;
 		case TargetPlatform.LINUX_ARM64: return TargetPlatform.LINUX_ARM64;
-		case TargetPlatform.LINUX_ARMHF: return TargetPlatform.LINUX_ARMHF;
 
 		case TargetPlatform.ALPINE_X64: return TargetPlatform.ALPINE_X64;
 		case TargetPlatform.ALPINE_ARM64: return TargetPlatform.ALPINE_ARM64;
@@ -102,9 +100,6 @@ export function getTargetPlatform(platform: Platform | 'alpine', arch: string | 
 			}
 			if (arch === 'arm64') {
 				return TargetPlatform.LINUX_ARM64;
-			}
-			if (arch === 'arm') {
-				return TargetPlatform.LINUX_ARMHF;
 			}
 			return TargetPlatform.UNKNOWN;
 
@@ -805,7 +800,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration)
 								items: {
 									type: 'string',
 								},
-								description: localize('extensions.allow.version.description', "Allow or disallow specific versions of the extension. To specifcy a platform specific version, use the format `platform@1.2.3`, e.g. `win32-x64@1.2.3`. Supported platforms are `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `linux-armhf`, `alpine-x64`, `alpine-arm64`, `darwin-x64`, `darwin-arm64`"),
+								description: localize('extensions.allow.version.description', "Allow or disallow specific versions of the extension. To specifcy a platform specific version, use the format `platform@1.2.3`, e.g. `win32-x64@1.2.3`. Supported platforms are `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `alpine-x64`, `alpine-arm64`, `darwin-x64`, `darwin-arm64`"),
 							},
 						]
 					},

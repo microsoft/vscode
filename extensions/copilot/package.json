@@ -2,7 +2,7 @@
   "name": "copilot-chat",
   "displayName": "GitHub Copilot",
   "description": "AI chat features powered by Copilot",
-  "version": "0.79.0",
+  "version": "0.80.0",
   "build": "1",
   "completionsCoreVersion": "1.378.1799",
   "internalLargeStorageAriaKey": "ec712b3202c5462fb6877acae7f1f9d7-c19ad55e-3e3c-4f99-984b-827f6d95bd9e-6917",
@@ -22,7 +22,7 @@
   "icon": "assets/copilot.png",
   "pricing": "Trial",
   "engines": {
-    "vscode": "^1.151.0",
+    "vscode": "^1.152.0",
     "npm": ">=9.0.0",
     "node": ">=22.14.0"
   },
@@ -5099,20 +5099,6 @@
           "group": "4_recommendations@0"
         }
       ],
-      "testing/item/result": [
-        {
-          "command": "github.copilot.tests.fixTestFailure.fromInline",
-          "when": "testResultState == failed && !testResultOutdated",
-          "group": "inline@2"
-        }
-      ],
-      "testing/item/context": [
-        {
-          "command": "github.copilot.tests.fixTestFailure.fromInline",
-          "when": "testResultState == failed && !testResultOutdated",
-          "group": "inline@2"
-        }
-      ],
       "commandPalette": [
         {
           "command": "github.copilot.open.walkthrough",
@@ -5592,13 +5578,6 @@
           "when": "scmProvider == git && chatSetupCompleted"
         }
       ],
-      "testing/message/context": [
-        {
-          "command": "github.copilot.tests.fixTestFailure",
-          "when": "testing.testItemHasUri",
-          "group": "inline@1"
-        }
-      ],
       "issue/reporter": [
         {
           "command": "github.copilot.report"
@@ -5851,7 +5830,7 @@
         "id": "copilotWelcome",
         "title": "%github.copilot.walkthrough.title%",
         "description": "%github.copilot.walkthrough.description%",
-        "when": "!isWeb",
+        "when": "!isWeb && !config.chat.levelUp.enabled",
         "steps": [
           {
             "id": "copilot.setup.signIn",
@@ -6334,7 +6313,7 @@
     "lru-cache": "^11.1.0",
     "markdown-it": "^14.3.3",
     "minimatch": "^10.2.6",
-    "undici": "^7.30.2",
+    "undici": "^7.30.5",
     "vscode-tas-client": "^0.3.3",
     "web-tree-sitter": "^0.23.0"
   },

@@ -13,7 +13,7 @@ import { derived, type IObservable, observableSignal, observableSignalFromEvent,
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -83,6 +83,8 @@ export interface IAgentHostAutomationBoundaryMapper {
 	readonly onDidChangeSessionResolution?: Event<void>;
 	providerForSessionScheme?(scheme: string): string;
 	providerForResourceScheme?(scheme: string): string | undefined;
+	/** Ensures this profile's `sandboxBySource` entry is synced on the host and returns its opaque source ID. */
+	resolveSandboxSource?(): Promise<string | undefined> | string | undefined;
 }
 
 /**
@@ -199,12 +201,14 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	}
 
 	canRunAutomation(automationId: string): boolean {
-		return this._operationAvailable(automationId, AutomationOperation.Run);
+		return this._operationAvailable(automationId, AutomationOperation.Run)
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canUpdateAutomation(automationId: string): boolean {
 		const automation = this.getAutomation(automationId);
-		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat');
+		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat')
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canDeleteAutomation(automationId: string): boolean {
@@ -619,6 +623,8 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 				? { readOnlyReason: localize('agentHostAutomation.customSchedule', "This automation uses a schedule that cannot be edited in VS Code.") } : {}),
 			...(hostConversation && (!conversation || !this.supportsExistingChatAutomation.get())
 				? { readOnlyReason: localize('agentHostAutomation.conversationUnavailable', "The scheduled chat's original conversation is unavailable on this provider.") } : {}),
+			...(this._continuesUnavailableChat(state.definition)
+				? { readOnlyReason: localize('agentHostAutomation.continueChatUnavailable', "This automation continues its previous chat, which is unavailable on this connection.") } : {}),
 			target,
 			sessionTemplate: hostConversation ? undefined : projectAutomationSessionTemplate(state.definition, modelId),
 			enabled: state.definition.enabled,
@@ -703,6 +709,16 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			&& this._findAutomationEntry(id)?.operations.includes(operation) === true;
 	}
 
+	/** Whether the automation continues an existing chat, which this connection's host does not offer (for example, over a relay). */
+	private _continuesUnavailableChat(definition: AutomationDefinition | undefined): boolean {
+		const kind = definition?.target?.kind;
+		if (kind !== AutomationTargetKind.PreviousSession && kind !== AutomationTargetKind.Chat) {
+			return false;
+		}
+		const targets = this._connection.initializeResult.get()?.automations?.targets;
+		return kind === AutomationTargetKind.PreviousSession ? !targets?.previousSession : !targets?.chat;
+	}
+
 	private _requireOperation(id: string, operation: AutomationOperation): AutomationEntry {
 		const automation = this._findAutomationEntry(id);
 		if (this._store.isDisposed || this.catalogueState.get() !== 'ready' || !automation?.operations.includes(operation)) {
@@ -725,6 +741,16 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		try {
 			if (scope) {
 				await this._captureCustomizations(definition, scope, undefined, customizationIds);
+			}
+			if (!descriptor.conversation && definition.session.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+				try {
+					const sandboxSource = await this._boundaryMapper?.resolveSandboxSource?.();
+					if (sandboxSource && definition.session.config?.[SessionConfigKey.SandboxSource] === undefined) {
+						definition.session.config = { ...definition.session.config, [SessionConfigKey.SandboxSource]: sandboxSource };
+					}
+				} catch (error) {
+					this._logService.warn(`[AgentHostAutomationStore] Failed to resolve sandbox source for Automation ${resource}`, error);
+				}
 			}
 			const state = await this._dispatchAndWait(
 				{ type: ActionType.AutomationCreateRequested, resource, definition },
