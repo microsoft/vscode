@@ -494,7 +494,7 @@ const DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX = 'vscode.dynamicAuthProvider/';
 const REFRESH_REQUEST_TIMEOUT = 30 * 1000;
 
 /**
- * How long to wait after a refresh that failed before the same token is refreshed again.
+ * How long a window waits after a refresh that failed before it starts another one.
  */
 const REFRESH_RETRY_DELAY = 30 * 1000;
 
@@ -528,6 +528,12 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	 * changes it holds this lock meanwhile, so that no two windows change it at the same time.
 	 */
 	private readonly _lock: ExtensionLock;
+
+	/**
+	 * When a refresh last failed without the server rejecting it, in milliseconds since the epoch.
+	 * The server may be unreachable, so this window starts no refresh for {@link REFRESH_RETRY_DELAY}.
+	 */
+	private _lastFailedRefresh = Number.NEGATIVE_INFINITY;
 
 	protected readonly _createFlows: Array<{
 		label: string;
@@ -650,14 +656,18 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	}
 
 	/**
-	 * @returns The sessions with the given scopes whose token it is time to refresh, each with that token.
+	 * @returns The sessions with the given scopes whose token has expired or is about to, each with
+	 * that token. None while this window waits after a refresh that failed.
 	 */
 	private _getSessionsToRefresh(sortedScopes: readonly string[]): { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] {
 		const now = Date.now();
+		if (Math.abs(now - this._lastFailedRefresh) < REFRESH_RETRY_DELAY) {
+			return [];
+		}
 		const expiring: { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] = [];
 		for (const session of this._getSessionsWithScopes(sortedScopes)) {
 			const token = this._tokenStore.getToken(session);
-			if (token && isRefreshDue(token, now)) {
+			if (token && isTokenExpiring(token, now)) {
 				expiring.push({ session, token });
 			}
 		}
@@ -668,8 +678,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	 * Runs while this window holds the lock of this provider.
 	 *
 	 * A session ends when it has no refresh token, or when the server rejects the refresh for good.
-	 * After any other failure, for example when the server cannot be reached, the token stays stored
-	 * and is refreshed again later.
+	 * After any other failure, for example when the server cannot be reached, nothing is stored: the
+	 * token stays as it is, and is refreshed again later.
 	 *
 	 * @param lockToken Is cancelled when this window loses the lock, or when its extension host shuts down.
 	 * @returns Whether a session could not be refreshed because the server does not know the client id.
@@ -680,9 +690,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		// let a refresh token work only once, so this window must not use the one it knew before it waited.
 		await this._tokenStore.reload(this._clientId);
 
-		const added: IAuthorizationToken[] = [];
-		const removed: IAuthorizationToken[] = [];
-		const failed: IAuthorizationToken[] = [];
+		const newTokens: IAuthorizationToken[] = [];
+		const removedTokens: IAuthorizationToken[] = [];
 		let isClientInvalid = false;
 		let isLockLost = false;
 		for (const { session, token } of this._getSessionsToRefresh(sortedScopes)) {
@@ -695,48 +704,39 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 			if (!token.refresh_token) {
 				// No refresh token available, cannot refresh
 				this._logger.warn(`No refresh token available for scopes ${session.scopes.join(' ')}. Throwing away token.`);
-				removed.push(token);
+				removedTokens.push(token);
 				continue;
 			}
 			try {
-				added.push(await this._refreshToken(token.refresh_token, session.scopes, scopeStr));
-				removed.push(token);
+				const newToken = await this.exchangeRefreshTokenForToken(token.refresh_token, session.scopes);
+				// TODO@TylerLeonhardt: When the core scope handling doesn't care about order, this check should be
+				// updated to not care about order
+				if (newToken.scope !== scopeStr) {
+					this._logger.warn(`Token scopes '${newToken.scope}' do not match requested scopes '${scopeStr}'. Overwriting token with what was requested...`);
+					newToken.scope = scopeStr;
+				}
+				this._logger.info(`Successfully created a new token for scopes ${session.scopes.join(' ')}.`);
+				newTokens.push(newToken);
+				removedTokens.push(token);
 			} catch (err) {
 				this._logger.error(`Failed to refresh token: ${err}`);
 				if (err instanceof RefreshRejectedError) {
 					isClientInvalid ||= err.error === AuthorizationErrorType.InvalidClient;
-					removed.push(token);
+					removedTokens.push(token);
 				} else {
-					// The refresh token may still work. Every window reads when the refresh failed, and waits before the next one.
-					failed.push({ ...token, refresh_failed_at: Date.now() });
+					// The refresh token may still work
+					this._lastFailedRefresh = Date.now();
 				}
 			}
 		}
 		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first.
-		// The new tokens are also stored when this window lost the lock during the last request. If the
-		// refresh token works only once, they are the only ones that work.
-		// A failure is only recorded while this window holds the lock. Without the lock, another window
-		// may change the stored tokens at the same moment, and a failure is not worth overwriting its change.
-		await this._tokenStore.update(this._clientId, { added, removed, changed: lockToken.isCancellationRequested ? [] : failed });
+		// The tokens are also stored when this window lost the lock during the last request. If the
+		// refresh token works only once, the new tokens are the only ones that work.
+		await this._tokenStore.update(this._clientId, { added: newTokens, removed: removedTokens });
 		if (isLockLost) {
 			throw new CancellationError();
 		}
 		return isClientInvalid;
-	}
-
-	/**
-	 * @returns The token that the server gives for the refresh token, for the requested scopes.
-	 */
-	private async _refreshToken(refreshToken: string, scopes: readonly string[], scopeStr: string): Promise<IAuthorizationToken> {
-		const newToken = await this.exchangeRefreshTokenForToken(refreshToken, scopes);
-		// TODO@TylerLeonhardt: When the core scope handling doesn't care about order, this check should be
-		// updated to not care about order
-		if (newToken.scope !== scopeStr) {
-			this._logger.warn(`Token scopes '${newToken.scope}' do not match requested scopes '${scopeStr}'. Overwriting token with what was requested...`);
-			newToken.scope = scopeStr;
-		}
-		this._logger.info(`Successfully created a new token for scopes ${scopes.join(' ')}.`);
-		return newToken;
 	}
 
 	private async _recoverFromInvalidClient(allowClientRegistration: boolean): Promise<void> {
@@ -1145,11 +1145,6 @@ export type IAuthorizationToken = IAuthorizationTokenResponse & {
 	 * The time when the token was created, in milliseconds since the epoch.
 	 */
 	created_at: number;
-	/**
-	 * The time when the last refresh of this token failed, in milliseconds since the epoch. It is
-	 * set when the failure says nothing about the refresh token, so the refresh is tried again later.
-	 */
-	refresh_failed_at?: number;
 };
 
 /**
@@ -1161,50 +1156,6 @@ function isTokenExpiring(token: IAuthorizationToken, now: number): boolean {
 
 function isTokenExpired(token: IAuthorizationToken, now: number): boolean {
 	return !!token.expires_in && now >= token.created_at + token.expires_in * 1000;
-}
-
-/**
- * @returns Whether it is time to refresh the token: it has expired or is about to, and the last
- * refresh that failed, if any, is at least {@link REFRESH_RETRY_DELAY} ago.
- */
-function isRefreshDue(token: IAuthorizationToken, now: number): boolean {
-	if (!isTokenExpiring(token, now)) {
-		return false;
-	}
-	if (token.refresh_failed_at === undefined) {
-		return true;
-	}
-	// Only a failure within the last REFRESH_RETRY_DELAY delays the refresh. A failure that is
-	// later than now does not: the clock was set back, and the delay cannot be measured.
-	const sinceFailure = now - token.refresh_failed_at;
-	return !(sinceFailure >= 0 && sinceFailure < REFRESH_RETRY_DELAY);
-}
-
-/**
- * @param added Tokens to add. A token with the same access token is replaced.
- * @param changed Tokens that replace the token with the same access token. A token that is not
- * in `tokens` is not added.
- * @returns The tokens with the change applied.
- */
-function applyTokenChange(tokens: readonly IAuthorizationToken[], added: readonly IAuthorizationToken[], removed: readonly IAuthorizationToken[], changed: readonly IAuthorizationToken[]): IAuthorizationToken[] {
-	const isRemoved = new Set(removed.map(token => token.access_token));
-	const result = tokens.filter(token => !isRemoved.has(token.access_token));
-	const indexOf = (token: IAuthorizationToken) => result.findIndex(t => t.access_token === token.access_token);
-	for (const token of added) {
-		const index = indexOf(token);
-		if (index === -1) {
-			result.push(token);
-		} else {
-			result[index] = token;
-		}
-	}
-	for (const token of changed) {
-		const index = indexOf(token);
-		if (index !== -1) {
-			result[index] = token;
-		}
-	}
-	return result;
 }
 
 /**
@@ -1277,17 +1228,27 @@ export class TokenStore implements Disposable {
 	/**
 	 * Applies the change to the tokens that are stored for the client id right now, and stores the
 	 * result. The caller makes sure that no other window changes the stored tokens meanwhile.
-	 *
-	 * @param change.added Tokens to store. A stored token with the same access token is replaced.
-	 * @param change.changed Tokens that replace the stored token with the same access token. A
-	 * token that is not stored is not added.
 	 */
-	async update(clientId: string, { added, removed, changed = [] }: { added: IAuthorizationToken[]; removed: IAuthorizationToken[]; changed?: IAuthorizationToken[] }): Promise<void> {
-		if (!added.length && !removed.length && !changed.length) {
+	async update(clientId: string, { added, removed }: { added: IAuthorizationToken[]; removed: IAuthorizationToken[] }): Promise<void> {
+		if (!added.length && !removed.length) {
 			return;
 		}
-		this._logger.trace(`Updating tokens: added ${added.length}, removed ${removed.length}, changed ${changed.length}`);
-		const currentTokens = applyTokenChange(await this._getStoredTokens(clientId), added, removed, changed);
+		this._logger.trace(`Updating tokens: added ${added.length}, removed ${removed.length}`);
+		const currentTokens = [...await this._getStoredTokens(clientId)];
+		for (const token of removed) {
+			const index = currentTokens.findIndex(t => t.access_token === token.access_token);
+			if (index !== -1) {
+				currentTokens.splice(index, 1);
+			}
+		}
+		for (const token of added) {
+			const index = currentTokens.findIndex(t => t.access_token === token.access_token);
+			if (index === -1) {
+				currentTokens.push(token);
+			} else {
+				currentTokens[index] = token;
+			}
+		}
 		try {
 			await this._proxy.$setSessionsForDynamicAuthProvider(this._providerId, clientId, currentTokens);
 		} catch (error) {

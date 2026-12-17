@@ -61,24 +61,6 @@ suite('TokenStore', () => {
 			[[], ['menu:read', 'orders:create'], ['read', 'write']]
 		);
 	});
-
-	test('a changed token replaces the stored token with the same access token, and is not added when it is not stored', async () => {
-		let stored: IAuthorizationToken[] = [{ access_token: 'stored', token_type: 'Bearer', created_at: 0 }];
-		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
-			override $getSessionsForDynamicAuthProvider = async () => stored;
-			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, _clientId: string, tokens: IAuthorizationToken[]): Promise<void> => { stored = tokens; };
-		}();
-		const store = disposables.add(new TokenStore('provider', proxy, stored, new NullLogger()));
-
-		await store.update('client', {
-			added: [], removed: [], changed: [
-				{ access_token: 'stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 },
-				{ access_token: 'not stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 },
-			]
-		});
-
-		assert.deepStrictEqual(stored, [{ access_token: 'stored', token_type: 'Bearer', created_at: 0, refresh_failed_at: 5 }]);
-	});
 });
 
 suite('DynamicAuthProvider', () => {
@@ -656,45 +638,6 @@ suite('DynamicAuthProvider', () => {
 			});
 		}
 
-		for (const other of ['does nothing', 'refreshes', 'removes the session'] as const) {
-			test(`a window that loses the lock during a refresh request that then fails stores nothing (another window ${other})`, async () => {
-				const application = createApplication([expiredToken]);
-				const server = new RotatingServer();
-				const sent = new DeferredPromise<void>();
-				const failure = new DeferredPromise<void>();
-				// The request of the first window never reaches the server, and fails late
-				const failsLate: typeof fetch = async () => {
-					sent.complete();
-					await failure.p;
-					throw new TypeError('fetch failed');
-				};
-				const remote = createRemoteTestExtensionLocks(application.lockQueue);
-				const first = createProvider({ ...servers.nonMicrosoft, resource, application, extensionLocks: remote.extensionLocks, fetcher: failsLate });
-				const second = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
-				const [session] = await second.getSessions(undefined, {});
-
-				const refreshed = first.getSessions(['read'], silent);
-				await sent.p;
-				remote.loseConnection();
-				if (other === 'refreshes') {
-					await second.getSessions(['read'], silent);
-				} else if (other === 'removes the session') {
-					await second.removeSession(session.id);
-				}
-				const storedMeanwhile = application.tokens;
-				failure.complete();
-				await refreshed;
-
-				assert.deepStrictEqual({
-					storedMeanwhile: storedMeanwhile.map(token => token.refresh_token),
-					isUnchanged: application.tokens === storedMeanwhile,
-				}, {
-					storedMeanwhile: { 'does nothing': ['refresh-0'], 'refreshes': ['refresh-1'], 'removes the session': [] }[other],
-					isUnchanged: true,
-				});
-			});
-		}
-
 		test('a window that loses the lock before it uses a refresh token does not use it', async () => {
 			const application = createApplication([expiredToken]);
 			const server = new RotatingServer();
@@ -752,21 +695,22 @@ suite('DynamicAuthProvider', () => {
 			test(`a refresh that fails: ${name}`, () => runWithFakedTimers({}, async () => {
 				const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: 3600, refresh_token: 'refresh-0', created_at: Date.now() };
 				const application = createApplication([token]);
+				const stored = application.tokens;
 				const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher });
 
 				await timeout(3500 * 1000); // the token expires in 100 seconds: it still works, and it is time to refresh it
 				const whileStillValid = (await window.getSessions(['read'], silent)).length;
-				const storedWhileStillValid = application.tokens.length;
 				await timeout(200 * 1000); // the token has expired
 				const afterExpiry = (await window.getSessions(['read'], silent)).length;
 
-				assert.deepStrictEqual({ whileStillValid, storedWhileStillValid, afterExpiry, storedAfterExpiry: application.tokens.length }, name.endsWith('invalid_grant')
-					? { whileStillValid: 0, storedWhileStillValid: 0, afterExpiry: 0, storedAfterExpiry: 0 }
-					: { whileStillValid: 1, storedWhileStillValid: 1, afterExpiry: 0, storedAfterExpiry: 1 });
+				// Only a refresh that the server rejects changes what is stored
+				assert.deepStrictEqual({ whileStillValid, afterExpiry, stored: application.tokens.length, isStoredUnchanged: application.tokens === stored }, name.endsWith('invalid_grant')
+					? { whileStillValid: 0, afterExpiry: 0, stored: 0, isStoredUnchanged: false }
+					: { whileStillValid: 1, afterExpiry: 0, stored: 1, isStoredUnchanged: true });
 			}));
 		}
 
-		test('after a refresh that failed, no window asks the server again for 30 seconds, and the session is back once the server answers', () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
+		test('after a refresh that failed, a window does not ask the server again for 30 seconds, and the session is back once the server answers', () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
 			const application = createApplication([expiredToken]);
 			const server = new RotatingServer();
 			let isReachable = false;
@@ -778,8 +722,9 @@ suite('DynamicAuthProvider', () => {
 				}
 				return server.fetcher(input, init);
 			};
-			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher }));
-			const getAccessTokens = async () => (await Promise.all(windows.map(window => window.getSessions(['read'], silent)))).map(sessions => sessions.map(session => session.accessToken).join());
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher });
+			// Two lookups at the same time: the second one waits for the lock while the first one refreshes
+			const getAccessTokens = async () => (await Promise.all([1, 2].map(() => window.getSessions(['read'], silent)))).map(sessions => sessions.map(session => session.accessToken).join());
 
 			const whileNotReachable = await getAccessTokens();
 			isReachable = true;
@@ -792,23 +737,12 @@ suite('DynamicAuthProvider', () => {
 			assert.deepStrictEqual({ whileNotReachable, after29Seconds, requestsAfter29Seconds, after30Seconds, requests, storedRefreshTokens: application.tokens.map(token => token.refresh_token) }, {
 				whileNotReachable: ['', ''],
 				after29Seconds: ['', ''],
-				// The second window read that the refresh failed a moment ago, and did not ask the server
 				requestsAfter29Seconds: 1,
 				after30Seconds: [accessToken(1), accessToken(1)],
 				requests: 2,
 				storedRefreshTokens: ['refresh-1'],
 			});
 		}));
-
-		test('a token whose refresh failed at a time later than now is refreshed at once: the clock was set back', async () => {
-			const application = createApplication([{ ...expiredToken, refresh_failed_at: Date.now() + 3600 * 1000 }]);
-			const server = new RotatingServer();
-			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
-
-			const sessions = await window.getSessions(['read'], silent);
-
-			assert.deepStrictEqual(sessions.map(session => session.accessToken), [accessToken(1)]);
-		});
 
 		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
 			const application = createApplication([
