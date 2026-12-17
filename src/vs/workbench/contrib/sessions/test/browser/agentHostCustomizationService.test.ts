@@ -90,11 +90,21 @@ suite('AgentHostCustomizationService', () => {
 			override readonly sessionId = `${provider.id}:session-1`;
 			override readonly mode = constObservable(undefined);
 		};
+		const otherSessionResource = URI.parse('agent-host-copilot:///session-2');
+		const otherSession = new class extends mock<ISession>() {
+			override readonly resource = otherSessionResource;
+			override readonly providerId = provider.id;
+			override readonly sessionId = `${provider.id}:session-2`;
+			override readonly mode = constObservable(undefined);
+		};
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
 		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = onDidChangeSessions.event;
 			override readonly automationSession = constObservable<ISession | undefined>(automationDraft ? session : undefined);
 			override getSession(resource: URI): ISession | undefined {
+				if (isEqual(resource, otherSessionResource)) {
+					return otherSession;
+				}
 				return !automationDraft && resource.toString() === sessionResource.toString() ? session : undefined;
 			}
 			override getSessionForChatResource(resource: URI) {
@@ -121,7 +131,7 @@ suite('AgentHostCustomizationService', () => {
 			}(),
 			new TestNotificationService(),
 		));
-		return { service, sessionResource, session, shown, onDidChangeSessions };
+		return { service, sessionResource, session, otherSession, shown, onDidChangeSessions };
 	}
 
 	test('customization readiness waits for the Agents provider snapshot and honors cancellation and failure', async () => {
@@ -392,9 +402,12 @@ suite('AgentHostCustomizationService', () => {
 					super.deregisterLogger(idOrResource);
 				}
 			});
-			const { service, sessionResource, session, onDidChangeSessions } = createSut(provider, undefined, false, loggerService);
+			const { service, sessionResource, session, otherSession, onDidChangeSessions } = createSut(provider, undefined, false, loggerService);
 			const [listed] = service.getMcpServers(sessionResource);
 			await service.showMcpServerLog(sessionResource, listed.id);
+			// Another session with the same server, which only service disposal releases too.
+			const [otherListed] = service.getMcpServers(otherSession.resource);
+			await service.showMcpServerLog(otherSession.resource, otherListed.id);
 			switch (end) {
 				case 'service disposal':
 					service.dispose();
@@ -409,14 +422,18 @@ suite('AgentHostCustomizationService', () => {
 			// A later change of the customizations of every session does not track the released session again.
 			customizationsChanged.fire();
 
+			const disposed = end === 'service disposal';
 			assert.deepStrictEqual({ operations, loggers }, {
+				// The sessions share the server's log channel subscription, which ends with the last of them.
 				operations: [
 					'subscribe:other-logs://tenant/server/info',
-					'unsubscribe:other-logs://tenant/server/info',
+					...(disposed ? ['unsubscribe:other-logs://tenant/server/info'] : []),
 				],
 				loggers: [
 					`register:${listed.logOutputChannelId}`,
+					`register:${otherListed.logOutputChannelId}`,
 					`deregister:${listed.logOutputChannelId}`,
+					...(disposed ? [`deregister:${otherListed.logOutputChannelId}`] : []),
 				],
 			});
 		});

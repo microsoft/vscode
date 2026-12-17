@@ -5271,6 +5271,16 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._abandonNewSession(sessionId, 'discarded');
 	}
 
+	override dispose(): void {
+		if (!this._store.isDisposed) {
+			// Drafts go away with the provider: report them while the emitter is still alive.
+			for (const newSession of this._newSessions.values()) {
+				this._onDidDeleteNewSession.fire(newSession.session);
+			}
+		}
+		super.dispose();
+	}
+
 	/** Deletes the unsent draft `sessionId`, if any, and reports it: see {@link onDidDeleteNewSession}. */
 	private _abandonNewSession(sessionId: string, reason: 'discarded' | 'sendFailed', newSession = this._newSessions.get(sessionId)): void {
 		if (!newSession || this._newSessions.get(sessionId) !== newSession) {

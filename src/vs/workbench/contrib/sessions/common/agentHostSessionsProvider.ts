@@ -547,11 +547,7 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	/** Session whose customization snapshot changed, or void for a provider-wide change. */
 	readonly onDidChangeCustomizations: Event<ISession | void>;
 
-	/**
-	 * Fires with an unsent draft once it is deleted, whatever deletes it: a composer or Automation draft that is discarded
-	 * or replaced, a send that fails, or a connection that drops. A draft that graduates into the session it committed is
-	 * reported as a replaced session instead.
-	 */
+	/** Fires when an unsent draft is deleted without graduating, also as the provider goes away; graduation is reported as a replaced session. */
 	readonly onDidDeleteNewSession: Event<ISession>;
 
 	/**

@@ -3819,6 +3819,38 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(deleted, [discarded, cleared, dropped]);
 	});
 
+	test('reports the unsent drafts it holds as it is disposed, once', () => {
+		const provider = createProvider(disposables, connection, { isWebPlatform: true });
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+
+		provider.dispose();
+		provider.dispose();
+
+		assert.deepStrictEqual(deleted, [draft.sessionId]);
+	});
+
+	test('does not report a draft that graduates into the session it committed as deleted', async () => {
+		const host = createEagerCopilotConnection();
+		const provider = createProvider(disposables, host, {
+			sessionSchemeAlias: { ui: 'copilot', backend: 'ahp-session' },
+			sendRequest: async resource => {
+				const backend = provider.getBackendSessionResource(`${provider.id}:${resource.toString()}`)!;
+				host.addSession(createSession(AgentSession.id(backend), { session: backend, provider: 'copilot', summary: 'Sent conversation' }));
+				return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		provider.setAuthenticationPending(false);
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), 'copilot');
+
+		const committed = await provider.sendRequest(draft.sessionId, draft.resource, { query: 'Hello' });
+
+		assert.deepStrictEqual({ deleted, committed: committed.resource.toString() }, { deleted: [], committed: draft.resource.toString() });
+	});
+
 	test('createNewSession clears session config when resolving config is unavailable', async () => {
 		connection.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, connection, { isWebPlatform: true });
