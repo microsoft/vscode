@@ -79,10 +79,7 @@ export class ChatGoalBannerWidget extends Disposable {
 	}
 
 	setLoading(): void {
-		if (dom.isActiveElement(this._textEl)) {
-			this._focusInput();
-		}
-		this._resetGoalHover();
+		this._resetGoalHover(this._textEl);
 		this._textEl.textContent = localize('chat.goalBanner.loading', "Determining goal…");
 		this._textEl.classList.add('loading');
 		this._show();
@@ -94,6 +91,10 @@ export class ChatGoalBannerWidget extends Disposable {
 			this.clear();
 			return;
 		}
+		// A hover prepared over the loading placeholder can outlive the pointer.
+		if (this._textEl.classList.contains('loading') && !this._textEl.matches(':hover')) {
+			this._goalHover.hide();
+		}
 		this._textEl.textContent = trimmed;
 		this._textEl.classList.remove('loading');
 		this._textEl.tabIndex = 0;
@@ -102,19 +103,20 @@ export class ChatGoalBannerWidget extends Disposable {
 	}
 
 	clear(): void {
-		if (dom.isAncestorOfActiveElement(this.domNode)) {
-			this._focusInput();
-		}
+		this._dismissHover.hide();
+		this._resetGoalHover(this.domNode);
 		this._textEl.textContent = '';
 		this._textEl.classList.remove('loading');
-		this._resetGoalHover();
-		this._dismissHover.hide();
 		this._setVisible(false);
 	}
 
-	private _resetGoalHover(): void {
-		this._textEl.removeAttribute('tabindex');
+	private _resetGoalHover(focusScope: HTMLElement): void {
+		// Hiding a focused hover returns focus to its target.
 		this._goalHover.hide();
+		if (dom.isAncestorOfActiveElement(focusScope)) {
+			this._focusInput();
+		}
+		this._textEl.removeAttribute('tabindex');
 		this._goalHover.update(undefined);
 	}
 
