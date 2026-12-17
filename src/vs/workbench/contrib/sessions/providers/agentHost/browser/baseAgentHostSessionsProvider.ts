@@ -59,7 +59,7 @@ import { getSessionPullRequestUrl, KNOWN_MODE_VALUES, omitAutomationSessionTempl
 import { parseUpstreamBranchName } from '../../../../../../platform/agentHost/common/agentHostGitService.js';
 import { isGitObjectId } from '../../../../../../platform/git/common/gitObjectId.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
-import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentFilesLocationsSettingId, ChatAgentSkillsLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { migrateLegacyAutopilotConfig } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId, toAgentHostChatHarness } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
@@ -5567,7 +5567,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._register(recentWorkspacesService.onDidRemoveRecentWorkspaces(
 			workspaceUris => this._forgetWorkspaceIsolations(workspaceUris)));
 		this._register(this._baseConfigurationService.onDidChangeConfiguration(event => {
-			if (!event.affectsConfiguration(ChatHookFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentFilesLocationsSettingId)) {
+			if (!event.affectsConfiguration(ChatHookFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentSkillsLocationsSettingId)) {
 				return;
 			}
 			for (const newSession of this._newSessions.values()) {
@@ -6974,7 +6974,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			const overrides = { resource: folder.root };
 			const hookLocations = this._baseConfigurationService.getValue<unknown>(ChatHookFilesLocationsSettingId, overrides);
 			const agentLocations = this._baseConfigurationService.getValue<unknown>(ChatAgentFilesLocationsSettingId, overrides);
-			return getChatSensitiveEditLocations(hookLocations, agentLocations);
+			const skillLocations = this._baseConfigurationService.getValue<unknown>(ChatAgentSkillsLocationsSettingId, overrides);
+			return getChatSensitiveEditLocations(hookLocations, agentLocations, skillLocations);
 		}));
 	}
 
