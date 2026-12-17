@@ -1,20 +1,6 @@
 ---
 title: "Shape"
 kind: "foundation"
-order: 11
-presentation: "foundations"
-specimens:
-  contexts:
-    - kind: "control"
-      label: "Control"
-      token: "cornerRadius.small"
-    - kind: "contained"
-      label: "Contained surface"
-      token: "cornerRadius.medium"
-    - kind: "overlay"
-      label: "Overlay"
-      token: "cornerRadius.large"
-tokenDomain: true
 ---
 
 # Shape
@@ -23,8 +9,6 @@ Shape gives each element a recognizable form and tells people how elements relat
 
 This topic owns shape relationships and their geometry. [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts) owns values, [design-token CSS guidance](../../../instructions/design-tokens.instructions.md) owns token usage, and [rounded-surface geometry](../../ux-css-layout/SKILL.md#rounded-surface-geometry) owns CSS clipping and overlay mechanics.
 
-<a id="shape-roles"></a>
-<a id="shape-guidance"></a>
 ## Round by surface role
 
 Most elements use one of four forms:
@@ -48,14 +32,12 @@ Then classify the relationship with neighboring curves:
 
 Skip rounding where a corner meets a window or screen edge, or where it would open an awkward gap against an adjacent square element.
 
-<a id="shape-scale"></a>
 ## Corner scale
 
 Use registered defaults from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). Keep derived offsets exact with token-based arithmetic; rounding them to another token changes the gap.
 
 A horizontal pill needs a radius of at least half its height, so its ends stay fully round at any width. A circle needs equal width and height.
 
-<a id="shape-nesting"></a>
 ## Derive nested corners from the anchor
 
 Name the two reference edges and measure their inset, including any border between them. For equal horizontal and vertical inset `d`, circular radii are concentric when `r = R - d` while `d < R`: their centers coincide because `d + r = R`. The same relationship works outward: a focus ring offset `o` outside a control of radius `R` uses `R + o`.
@@ -71,14 +53,12 @@ Concentric corners need equal horizontal and vertical insets. When the insets di
 - The [composer](../../../../src/vs/workbench/contrib/chat/browser/widget/media/chat.css) clip shapes its editor paint, while its circular send control keeps its own form.
 - A [dialog's](../../../../src/vs/base/browser/ui/dialog/dialog.css) buttons keep the [control radius](../../../../src/vs/base/browser/ui/button/button.css).
 
-<a id="shape-stroke"></a>
 ## Strokes follow the curve
 
 A stroke is part of the shape's outline, so its curve shares the fill's geometry. Measure a stroked corner from the stroke's center line: a corner of radius `R` with stroke thickness `s` follows `R - s/2`.
 
 An outline reads as one continuous line. Where a curve meets a straight edge, both share the same end point and direction, so the line flows through the join at an even thickness and color. When several parts form one shape, the outline traces the whole shape; edges shared inside it are not part of the outline.
 
-<a id="shape-connected"></a>
 ## Attached shapes
 
 An attached shape grows out of another surface, such as a selected tab joined to its content or a beak joined to its callout body. Its outline is one continuous line that leaves the joined surface, turns, and returns to it.
@@ -97,7 +77,6 @@ When the side has no room (`L < 0`), adjust the size or fit of the shape. The sa
 
 The [editor tab fixtures](../../../../src/vs/workbench/test/browser/componentFixtures/editor/tabs.fixture.ts) show one attached shape across density, wrapping, and clipping.
 
-<a id="shape-optical"></a>
 ## Optical details
 
 For a square icon of width `I` in a pill of height `H`, centering its box on the end-cap center requires `padding = (H - I) / 2`. Equal inline/block padding works only for equal icon and content-box dimensions. Judge text and asymmetric glyphs optically.

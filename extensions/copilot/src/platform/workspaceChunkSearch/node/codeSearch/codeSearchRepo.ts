@@ -416,6 +416,13 @@ export class GithubCodeSearchRepo extends BaseRemoteCodeSearchRepo {
 
 			this.updateState({ status: CodeSearchRepoStatus.NotYetIndexed });
 
+			if (triggerSuccess.err.type === 'not-authorized') {
+				const guidance = l10n.t("Remote indexing was denied. An organization or enterprise policy may be blocking indexing. Ask your administrator to check your Copilot access and policies.");
+				return Result.error({
+					id: 'indexing-not-authorized',
+					userMessage: triggerSuccess.err.message ? l10n.t("{0}\n\n{1}", triggerSuccess.err.message, guidance) : guidance,
+				});
+			}
 			return Result.error(TriggerRemoteIndexingError.errorTriggeringIndexing(this.remoteInfo.repoId));
 		}
 

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { constObservable } from '../../../../base/common/observable.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -23,7 +24,8 @@ import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common
 import { toAgentWorkspaceContinuationMessageMeta } from '../../common/meta/agentWorkspaceContinuationMeta.js';
 import { ActionEnvelope, ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { ChangesetFileStatus, ChangesetStatus, ChatOriginKind, FileEditKind, MessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, type ISessionFileDiff, type ISessionGitState } from '../../common/state/sessionState.js';
+import { ChangesetFileStatus, ChangesetOperationTargetKind, ChangesetStatus, ChatOriginKind, FileEditKind, MessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, type ISessionFileDiff, type ISessionGitState } from '../../common/state/sessionState.js';
+import { AgentHostAcceptChangesOperationHandler } from '../../node/agentHostAcceptChangesOperationHandler.js';
 import { AgentHostChangesetService } from '../../node/agentHostChangesetService.js';
 import { AgentHostChangesetSubscriptionService } from '../../node/agentHostChangesetSubscriptionService.js';
 import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
@@ -405,12 +407,13 @@ suite.skip('AgentHostChangesetService', () => {
 				diff: { added: 1, removed: 0 },
 			}];
 			const computeCalls: { workingDirectory: string; sessionUri: string; baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ workingDirectory: wd.toString(), sessionUri: opts.sessionUri, baseBranch: opts.baseBranch });
 					return gitDiffs;
 				},
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -482,12 +485,13 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computeCalls: { baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (_wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ baseBranch: opts.baseBranch });
 					return [];
 				},
-			} as unknown as IAgentHostGitService;
+			};
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
 			const sessionStr = sessionUri.toString();
@@ -517,12 +521,13 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computeCalls: { baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (_wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ baseBranch: opts.baseBranch });
 					return [];
 				},
-			} as unknown as IAgentHostGitService;
+			};
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
 			const sessionStr = sessionUri.toString();
@@ -551,9 +556,10 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => undefined,
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -612,9 +618,10 @@ suite.skip('AgentHostChangesetService', () => {
 				{ after: { uri: 'file:///wd/a.ts', content: { uri: 'file:///wd/a.ts' } }, diff: { added: 1, removed: 0 } },
 				{ after: { uri: 'file:///wd/b.ts', content: { uri: 'file:///wd/b.ts' } }, diff: { added: 2, removed: 1 } },
 			];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => gitDiffs,
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -687,9 +694,10 @@ suite.skip('AgentHostChangesetService', () => {
 		});
 
 		test('git throws: state goes Error with original message', async () => {
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => { throw new Error('git command failed'); },
-			} as unknown as IAgentHostGitService;
+			};
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), createNullSessionDataService(), stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -728,10 +736,10 @@ suite.skip('AgentHostChangesetService', () => {
 		function createDeferringService(subscriptions: Iterable<string> = []): { service: AgentHostChangesetService; localStateManager: AgentHostStateManager; computes: string[]; subscriptions: Set<string> } {
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computes: string[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => { computes.push('session'); return []; },
-				computeUncommittedFileDiffs: async () => { computes.push('uncommitted'); return []; },
-			} as unknown as IAgentHostGitService;
+			};
 			const subscriptionService = createSubscriptionService(...subscriptions);
 			const service = disposables.add(new TestAgentHostChangesetService(
 				localStateManager,
@@ -1496,6 +1504,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		git: IAgentHostGitService;
 		checkpoint: IAgentHostCheckpointService;
 		db?: ISessionDatabase;
+		diffService?: TestDiffComputeService;
 		log?: RecordingLogService;
 		telemetry?: ITelemetryService;
 		review?: IAgentHostReviewService;
@@ -1517,7 +1526,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		// The production diff-count worker runs an ESM module in a raw
 		// worker_thread, which the unit-test harness cannot load, so substitute
 		// the shared synchronous in-process computer via the factory seam.
-		const diffService = new TestDiffComputeService();
+		const diffService = options.diffService ?? new TestDiffComputeService();
 		class TestableChangesetService extends TestAgentHostChangesetService {
 			protected override _createDiffComputeService() {
 				return diffService;
@@ -1680,13 +1689,14 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 	}
 
 	/** A Git service that counts its calls by method, whose Branch diff and fingerprint are controlled by the test. */
-	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void> }): { git: IAgentHostGitService; calls: string[] } {
+	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void>; /** Paths a diff returns, read when it starts; `/repo/a.ts` by default. */ files?: readonly string[] }): { git: IAgentHostGitService; calls: string[] } {
 		const calls: string[] = [];
 		const target = createNoopGitService();
 		target.getRepositoryRoot = async workingDirectory => workingDirectory;
 		target.getBranchDiffFingerprint = async () => state.fingerprint;
 		let diffs = 0;
 		target.computeSessionFileDiffs = async () => {
+			const files = state.files ?? ['/repo/a.ts'];
 			if (++diffs === 1) {
 				void state.diffStarted?.complete();
 				await state.holdFirstDiff;
@@ -1694,7 +1704,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			if (state.failDiff) {
 				throw new Error('diff failed');
 			}
-			return [gitDiff('/repo/a.ts')];
+			return files.map(file => gitDiff(file));
 		};
 		const git = new Proxy(target, {
 			get: (instance, property: keyof IAgentHostGitService) => {
@@ -1705,7 +1715,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		return { git, calls };
 	}
 
-	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
+	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; baseBranchChanged?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
 		svc.refreshBranchChangeset(owner, options);
 		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(owner, getWorkingDirectoryScopeId(options?.workingDirectories ?? ['file:///repo'])), 'branch');
 	}
@@ -1806,6 +1816,69 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		const forced = diffs();
 
 		assert.deepStrictEqual({ unchanged, changed, settled, forced }, { unchanged: 1, changed: 2, settled: 2, forced: 3 });
+	});
+
+	/** Records the status and content changes of `changeset`, content as the paths of its files. */
+	function recordChangesetEvents(stateManager: AgentHostStateManager, changeset: string): string[] {
+		const events: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.channel !== changeset) {
+				return;
+			}
+			if (envelope.action.type === ActionType.ChangesetStatusChanged) {
+				events.push(`status:${envelope.action.status}`);
+			} else if (envelope.action.type === ActionType.ChangesetContentChanged) {
+				events.push(`content:${envelope.action.files.map(file => URI.parse(file.id).path).join(',')}`);
+			}
+		}));
+		return events;
+	}
+
+	test('a base branch change reports the branch changeset computing at once, keeping its files, until the files against the new base are computed', async () => {
+		const state = { fingerprint: 'main' as string | undefined, files: ['/repo/a.ts'] };
+		const { git } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		const filesOf = () => stateManager.getChangesetState(changesetUri)?.files.map(file => URI.parse(file.id).path);
+		await refreshBranch(svc, sessionStr);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		state.fingerprint = 'feature';
+		state.files = ['/repo/b.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		const atOnce = { status: stateManager.getChangesetState(changesetUri)?.status, files: filesOf() };
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ atOnce, events, files: filesOf() }, {
+			atOnce: { status: ChangesetStatus.Computing, files: ['/repo/a.ts'] },
+			events: [`status:${ChangesetStatus.Computing}`, 'content:/repo/b.ts', `status:${ChangesetStatus.Ready}`],
+			files: ['/repo/b.ts'],
+		});
+	});
+
+	test('a branch diff in flight when the base branch changes publishes nothing before the files against the new base', async () => {
+		const release = new DeferredPromise<void>();
+		const diffStarted = new DeferredPromise<void>();
+		const state = { fingerprint: 'main' as string | undefined, holdFirstDiff: release.p, diffStarted, files: ['/repo/old-base.ts'] };
+		const { git, calls } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		svc.restoreStaticChangeset(sessionStr, 'branch', [gitDiff('/repo/a.ts')]);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		// E.g. a file change, whose diff against the old base is in flight when the user picks the new base.
+		svc.refreshBranchChangeset(sessionStr);
+		await diffStarted.p;
+		state.fingerprint = 'feature';
+		state.files = ['/repo/new-base.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		await release.complete();
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ diffs: calls.filter(call => call === 'computeSessionFileDiffs').length, events }, {
+			diffs: 2,
+			events: [`status:${ChangesetStatus.Recomputing}`, `status:${ChangesetStatus.Computing}`, 'content:/repo/new-base.ts', `status:${ChangesetStatus.Ready}`],
+		});
 	});
 
 	test('a multi-folder branch refresh diffs only the repositories whose working tree changed, unless forced', async () => {
@@ -2879,6 +2952,58 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			],
 			unsubscribedChat: undefined,
 		});
+	});
+
+	test('keeping 100 files does not recompute the other Working Set diffs', async () => {
+		const db = new TestSessionDatabase();
+		const fileCount = 100;
+		for (let i = 0; i < fileCount; i++) {
+			db.addEdit({
+				turnId: 'turn-1', toolCallId: `tc-${i}`, filePath: `/repo/file-${i}.txt`, kind: FileEditKind.Edit,
+				addedLines: undefined, removedLines: undefined, beforeContent: encodeString('before'), afterContent: encodeString('after'),
+			});
+		}
+		const workingSet = buildWorkingSetChangesetUri(sessionStr);
+		const diffService = new TestDiffComputeService();
+		const { svc, stateManager, log } = build({ workingDirectories: ['file:///repo'], git: createNoopGitService(), checkpoint: NULL_CHECKPOINT_SERVICE, db, diffService, subscriptions: [workingSet] });
+		const handler = new AgentHostAcceptChangesOperationHandler(log, stateManager, svc, diffService);
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		const shownFiles = stateManager.getChangesetState(workingSet)!.files;
+		const remainingCounts: (number | undefined)[] = [];
+		for (const file of shownFiles) {
+			await handler.invoke({
+				channel: workingSet,
+				operationId: AgentHostAcceptChangesOperationHandler.OPERATION_ACCEPT_CHANGES,
+				target: { kind: ChangesetOperationTargetKind.Resource, resource: file.id, nonce: file.nonce },
+			}, CancellationToken.None);
+			await waitForChangesetReady(stateManager, workingSet);
+			remainingCounts.push(stateManager.getChangesetState(workingSet)?.files.length);
+		}
+
+		assert.deepStrictEqual({ remainingCounts, diffComputations: diffService.callCount }, {
+			remainingCounts: Array.from({ length: fileCount }, (_, i) => fileCount - i - 1),
+			diffComputations: fileCount,
+		});
+	});
+
+	test('a queued Working Set acceptance refresh does not swallow a full refresh', async () => {
+		const db = new TestSessionDatabase();
+		const acceptedPath = '/repo/accepted.txt';
+		db.addEdit({ turnId: 'turn-1', toolCallId: 'tc1', filePath: acceptedPath, kind: FileEditKind.Edit, addedLines: undefined, removedLines: undefined, beforeContent: encodeString('before'), afterContent: encodeString('after') });
+		const workingSet = buildWorkingSetChangesetUri(sessionStr);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git: createNoopGitService(), checkpoint: NULL_CHECKPOINT_SERVICE, db, subscriptions: [workingSet] });
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		db.addEdit(createFileEditAcceptRecord('turn-1', acceptedPath, encodeString('after')));
+		svc.onFileEditsAccepted(buildDefaultChatUri(sessionStr), URI.file(acceptedPath));
+		db.addEdit({ turnId: 'turn-2', toolCallId: 'tc2', filePath: '/repo/new.txt', kind: FileEditKind.Create, addedLines: undefined, removedLines: undefined, afterContent: encodeString('new') });
+		svc.refreshWorkingSetChangeset(sessionStr);
+		await waitForChangesetReady(stateManager, workingSet);
+
+		assert.deepStrictEqual(stateManager.getChangesetState(workingSet)?.files.map(file => file.id), [URI.file('/repo/new.txt').toString()]);
 	});
 
 	test('a subscribed Working Set follows each edit while a turn runs, publishing file nonces and marking the ones an agent is writing', async () => {
@@ -4872,6 +4997,32 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 				files: stateManager.getChangesetState(originalBranchChangeset)?.files,
 				replacementState: stateManager.getChangesetState(branchChangeset(stateManager)),
 			}, { changes: oldSummary, persisted: oldSummary, files: [], replacementState: undefined });
+		});
+
+		test('switching to worktree isolation during a branch diff publishes its counts even when the turn end reuses it', async () => {
+			const diffStarted = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const { git, calls } = createCountingBranchGitService({ fingerprint: 'tree-1', diffStarted, holdFirstDiff: release.p });
+			const workingDirectories = ['file:///repo'];
+			const { svc, stateManager } = build({ workingDirectories, isolation: 'folder', git, checkpoint: NULL_CHECKPOINT_SERVICE });
+			const owner = buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(workingDirectories));
+
+			svc.refreshBranchChangeset(sessionStr);
+			await diffStarted.p;
+			stateManager.dispatchServerAction(sessionStr, { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.Isolation]: 'worktree' } });
+			await release.complete();
+			await svc.whenStaticComputed(owner, 'branch');
+			const beforeTurnEnd = stateManager.getSessionSummary(sessionStr)?.changes;
+			svc.onTurnComplete(buildDefaultChatUri(sessionStr), 'turn-1');
+			await svc.whenStaticComputed(owner, 'branch');
+			await svc.whenStaticComputed(sessionStr, 'session');
+
+			const expected = { additions: 1, deletions: 0, files: 1 };
+			assert.deepStrictEqual({
+				beforeTurnEnd,
+				afterTurnEnd: stateManager.getSessionSummary(sessionStr)?.changes,
+				diffs: calls.filter(call => call === 'computeSessionFileDiffs').length,
+			}, { beforeTurnEnd: expected, afterTurnEnd: expected, diffs: 1 });
 		});
 
 		for (const transition of ['restored', 'changed', 'roundtrip']) {

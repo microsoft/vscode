@@ -28,7 +28,6 @@ import { ThemeIcon } from '../../../base/common/themables.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
 import { ICommandActionTitle } from '../../../platform/action/common/action.js';
-import { mainWindow } from '../../../base/browser/window.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { TitlebarStyle } from '../../../platform/window/common/window.js';
 import { IPreferencesService } from '../../services/preferences/common/preferences.js';
@@ -180,7 +179,8 @@ MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, {
 	group: '1_workbench_layout',
 	when: ContextKeyExpr.and(
 		IsAuxiliaryWindowContext.negate(),
-		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu')
+		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu'),
+		ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 	)
 });
 
@@ -423,7 +423,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 0
 		}
@@ -442,7 +443,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 2
 		}
@@ -478,13 +480,9 @@ export class ToggleStatusbarVisibilityAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): Promise<void> {
-		const layoutService = accessor.get(IWorkbenchLayoutService);
 		const configurationService = accessor.get(IConfigurationService);
-
-		const visibility = layoutService.isVisible(Parts.STATUSBAR_PART, mainWindow);
-		const newVisibilityValue = !visibility;
-
-		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
+		const visible = configurationService.getValue<boolean>(ToggleStatusbarVisibilityAction.statusbarVisibleKey);
+		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, !visible);
 	}
 }
 
@@ -1501,7 +1499,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar.negate()
+						EditorActionsInTitleBar.negate(),
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: 'navigation'
 				},
@@ -1510,7 +1509,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar
+						EditorActionsInTitleBar,
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: '1_layout'
 				}

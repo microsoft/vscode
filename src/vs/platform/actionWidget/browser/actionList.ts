@@ -26,6 +26,7 @@ import { ResolvedKeybinding } from '../../../base/common/keybindings.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { AnchorPosition, layout as layoutAlongAxis, LayoutAnchorPosition } from '../../../base/common/layout.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { IObservable } from '../../../base/common/observable.js';
 import { OS } from '../../../base/common/platform.js';
 import { ScrollbarVisibility } from '../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
@@ -131,6 +132,8 @@ export interface IActionListItemInlineToggle {
 	readonly label: string;
 	/** Current checked state of the switch. */
 	readonly checked: boolean;
+	/** Live checked state for the standalone row's accessible name, if it can change in place. */
+	readonly checkedObservable?: IObservable<boolean>;
 	/** Invoked when the user flips the switch. */
 	readonly onChange: (checked: boolean) => void | Promise<void>;
 	/** Optional accessible/hover title for the switch. Defaults to {@link label}. */
@@ -764,6 +767,17 @@ export type IActionListCloseAnimation = IContextViewCloseAnimation;
  */
 export interface IActionListOptions {
 	/**
+	 * Visible heading for presentations that show one, such as the phone
+	 * action sheet. The desktop popup does not render it.
+	 */
+	readonly title?: string;
+
+	/**
+	 * Short explanation shown under {@link title} where it is rendered.
+	 */
+	readonly description?: string;
+
+	/**
 	 * When true, shows a filter input.
 	 */
 	readonly showFilter?: boolean;
@@ -1192,6 +1206,31 @@ export class ActionListWidget<T> extends Disposable {
 			accessibilityProvider: {
 				getAriaLabel: element => {
 					if (element.kind === ActionListItemKind.Action) {
+						const withSubmenuHint = (label: string) => element.submenuActions?.length
+							? localize('actionList.submenuHint', "{0}, use right arrow to access options", label)
+							: label;
+						const standaloneToggle = element.standaloneToggle;
+						if (standaloneToggle) {
+							let name = stripNewlines(standaloneToggle.label);
+							if (element.badge) {
+								name = element.badgeBeforeLabel
+									? stripNewlines(element.badge) + ', ' + name
+									: name + ', ' + stripNewlines(element.badge);
+							}
+							const getLabel = (checked: boolean) => {
+								let label = checked
+									? localize('actionList.standaloneToggle.on', "{0}, on", name)
+									: localize('actionList.standaloneToggle.off', "{0}, off", name);
+								if (standaloneToggle.disabled && standaloneToggle.title) {
+									label = localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(standaloneToggle.title));
+								}
+								if (element.ariaDescription) {
+									label = label + ', ' + stripNewlines(element.ariaDescription);
+								}
+								return withSubmenuHint(label);
+							};
+							return standaloneToggle.checkedObservable?.map(getLabel) ?? getLabel(standaloneToggle.checked);
+						}
 						let label = element.label ? stripNewlines(element?.label) : '';
 						if (element.badge) {
 							label = element.badgeBeforeLabel
@@ -1219,23 +1258,13 @@ export class ActionListWidget<T> extends Disposable {
 						if (element.group?.title) {
 							label = label + ', ' + element.group.title;
 						}
-						const toggleConfig = element.standaloneToggle ?? element.inlineToggle;
+						const toggleConfig = element.inlineToggle;
 						if (toggleConfig) {
-							label = element.standaloneToggle
-								? (toggleConfig.checked
-									? localize('actionList.standaloneToggle.on', "{0}, on", toggleConfig.label)
-									: localize('actionList.standaloneToggle.off', "{0}, off", toggleConfig.label))
-								: label + ', ' + (toggleConfig.checked
-									? localize('actionList.inlineToggle.on', "{0}, on", toggleConfig.label)
-									: localize('actionList.inlineToggle.off', "{0}, off", toggleConfig.label));
+							label = label + ', ' + (toggleConfig.checked
+								? localize('actionList.inlineToggle.on', "{0}, on", toggleConfig.label)
+								: localize('actionList.inlineToggle.off', "{0}, off", toggleConfig.label));
 						}
-						if (element.standaloneToggle?.disabled && element.standaloneToggle.title) {
-							label = localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(element.standaloneToggle.title));
-						}
-						if (element.submenuActions?.length) {
-							label = localize('actionList.submenuHint', "{0}, use right arrow to access options", label);
-						}
-						return label;
+						return withSubmenuHint(label);
 					}
 					return null;
 				},
@@ -3649,6 +3678,11 @@ export class ActionList<T> extends Disposable {
 		return this._widgetClassName;
 	}
 
+	get viewportMaxHeight(): number {
+		const height = dom.getWindow(this.domNode).innerHeight;
+		return this._useFullHeight ? height : Math.floor(height * 0.6);
+	}
+
 	/**
 	 * Returns the resolved anchor position after the first layout.
 	 * Used by the context view delegate to lock the dropdown direction.
@@ -3793,7 +3827,9 @@ export class ActionList<T> extends Disposable {
 		const maxVisibleItemsHeight = this._widget.computeMaxVisibleItemsHeight();
 		const listHeight = this._fixedContentHeight ?? Math.min(this._widget.computeListHeight(), maxVisibleItemsHeight);
 
-		const filterHeight = this._widget.filterContainer ? 36 : 0;
+		// A filter mounted in the tab bar replaces the tabs instead of taking a row from the list.
+		const filter = this._widget.filterContainer;
+		const filterHeight = filter && filter.parentElement === this.domNode.parentElement ? 36 : 0;
 		const footerHeight = this._widget.footerContainer ? this._widget.footerContainer.offsetHeight || 32 : 0;
 		const headerHeight = this._widget.headerContainer && !this._widget.headerContainer.hidden ? this._widget.headerContainer.offsetHeight || 36 : 0;
 		const chromeHeight = filterHeight + footerHeight + headerHeight;
@@ -3802,6 +3838,7 @@ export class ActionList<T> extends Disposable {
 		const popupChromeHeight = this._getPopupChromeHeight?.(this.domNode);
 		const outerChromeHeight = popupChromeHeight === undefined ? this.computeActionWidgetVerticalChromeHeight() : Math.max(0, popupChromeHeight - chromeHeight);
 		const targetWindow = dom.getWindow(this.domNode);
+		const viewportMaxHeight = this.viewportMaxHeight;
 		let availableHeight;
 
 		if (this.hasDynamicHeight() || this._anchorPosition !== undefined || this._preferredAnchorPosition !== undefined) {
@@ -3820,7 +3857,6 @@ export class ActionList<T> extends Disposable {
 					this._showAbove = this._anchorPosition === AnchorPosition.ABOVE;
 				} else if (this._preferredAnchorPosition !== undefined) {
 					const preferAbove = this._preferredAnchorPosition === AnchorPosition.ABOVE;
-					const viewportMaxHeight = this._useFullHeight ? viewportHeight : Math.floor(viewportHeight * 0.6);
 					const desiredHeight = Math.min(chromeHeight + fullHeight, viewportMaxHeight) + outerChromeHeight;
 					// Reflect above preferences so both directions use the same flip policy.
 					const placement = layoutAlongAxis(viewportHeight - bottomGap, desiredHeight, {
@@ -3843,7 +3879,6 @@ export class ActionList<T> extends Disposable {
 			availableHeight = widgetTop > 0 ? windowHeight - widgetTop - padding : windowHeight * 0.7;
 		}
 
-		const viewportMaxHeight = this._useFullHeight ? targetWindow.innerHeight : Math.floor(targetWindow.innerHeight * 0.6);
 		const actionLineHeight = this._widget.lineHeight;
 		if (this._anchorPosition !== undefined || this._preferredAnchorPosition !== undefined) {
 			// ContextView measures integer offsetHeight. Rounding up a fractional fit

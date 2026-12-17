@@ -14,9 +14,9 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { WorkbenchMode, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
+import { toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
@@ -27,7 +27,6 @@ import { getInboxWorkspaceOptions, SessionsListFilters } from '../../../browser/
 import { buildTestSession, getTestWorkspaceFile } from '../../common/testSessionBuilder.js';
 import { SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
 import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
-import { IOpenNewSessionOptions, IOpenNewSessionResult, ISessionsService } from '../../../browser/sessionsService.js';
 
 suite('SessionsWindowScopeController', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -43,7 +42,15 @@ suite('SessionsWindowScopeController', () => {
 		// Like the workbench workspace, each mode keeps its own scope
 		const scopes = new Map<WorkbenchMode, URI | undefined>([[WorkbenchMode.Editor, folder], [WorkbenchMode.Agents, folder]]);
 		const scopeWrites: string[] = [];
-		const state = kind === 'folder' ? WorkbenchState.FOLDER : kind === 'multiRoot' ? WorkbenchState.WORKSPACE : WorkbenchState.EMPTY;
+		let state = kind === 'folder' ? WorkbenchState.FOLDER : kind === 'multiRoot' ? WorkbenchState.WORKSPACE : WorkbenchState.EMPTY;
+		let shownFolders: URI[] = [];
+		const onDidChangeWorkbenchState = store.add(new Emitter<WorkbenchState>());
+		/** Like the window showing another workspace than its own, here its first folder alone, which its own workspace stays. */
+		const showFirstFolder = () => {
+			state = WorkbenchState.FOLDER;
+			shownFolders = windowFolders.slice(0, 1);
+			onDidChangeWorkbenchState.fire(state);
+		};
 		const agentsMode = { isActive: restoredInMode, onWillChange: store.add(new Emitter<IAgentsModeWillChangeEvent>()), onDidChange: store.add(new Emitter<boolean>()) };
 		let controller: SessionsWindowScopeController;
 		let openedFilters: SessionsListFilters | undefined;
@@ -65,11 +72,11 @@ suite('SessionsWindowScopeController', () => {
 		};
 		const workspace = new class extends mock<IWorkbenchWorkspaceContextService>() {
 			override onDidChangeWorkspaceFolders = Event.None;
-			override onDidChangeWorkbenchState = Event.None;
+			override onDidChangeWorkbenchState = onDidChangeWorkbenchState.event;
 			override onDidChangeWorkbenchMode = onDidChangeWorkbenchMode.event;
 			override getWorkbenchMode() { return kind === 'agents' || agentsMode.isActive ? WorkbenchMode.Agents : WorkbenchMode.Editor; }
 			override getWorkbenchState() { return state; }
-			override getWorkspace() { return { id: 'repo', uri: folder, folders: [] }; }
+			override getWorkspace() { return { id: 'repo', uri: folder, folders: shownFolders.map(uri => toWorkspaceFolder(uri)) }; }
 			override getWorkbenchScope() { return scopes.get(this.getWorkbenchMode()); }
 			override setWorkbenchScope(value: URI | undefined) { scopeWrites.push(`${this.getWorkbenchMode()}:${value?.path}`); scopes.set(this.getWorkbenchMode(), value); }
 			override resetWorkbenchScope() { scopeWrites.push(`${this.getWorkbenchMode()}:reset`); scopes.set(this.getWorkbenchMode(), folder); }
@@ -86,10 +93,8 @@ suite('SessionsWindowScopeController', () => {
 		const storage = store.add(new InMemoryStorageService());
 		const logService = store.add(new NullLogService());
 		const sessionWorkspaces = new TestSessionWorkspacesService();
-		const newSessions: string[] = [];
-		const sessionsService = upcastPartial<ISessionsService>({ openNewSession: async (options?: IOpenNewSessionOptions) => { newSessions.push(`${options?.folderUri?.path}`); return upcastPartial<IOpenNewSessionResult>({}); } });
 		// Each Sessions view of the window creates its own controller
-		const createController = () => store.add(new SessionsWindowScopeController(workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage, sessionWorkspaces, sessionsService));
+		const createController = () => store.add(new SessionsWindowScopeController(workspace, configuration, identity, contextKeyService, chatEntitlementService, agentsModeService, storage, sessionWorkspaces));
 		if (openViewOnEnter) {
 			store.add(configuration.onDidChangeConfiguration(e => {
 				if (agentsMode.isActive && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled)) {
@@ -100,7 +105,7 @@ suite('SessionsWindowScopeController', () => {
 			controller = createController();
 		}
 		const filters = () => store.add(new SessionsListFilters(storage, logService, configuration, identity));
-		return { get controller() { return controller; }, get openedFilters() { return openedFilters; }, createController, workspace, configuration, filters, sentiment, setAgentsMode, openView, scopeWrites, newSessions };
+		return { get controller() { return controller; }, get openedFilters() { return openedFilters; }, createController, workspace, configuration, filters, sentiment, setAgentsMode, openView, showFirstFolder, scopeWrites, storage };
 	}
 
 	test('a Sessions view opened after a folder window entered Agents mode starts on the window folder, not the stored pick', () => {
@@ -152,9 +157,9 @@ suite('SessionsWindowScopeController', () => {
 			folder: run('folder', [app]),
 			empty: run('empty', []),
 		}, {
-			// Its own workspace file, which scopes the window to its default folder
+			// Its own workspace file, which scopes the window to that file, as a workspace window's scope is
 			workspace: {
-				entered: { pick: 'team (workspace)', scope: '/work/app', fixed: true },
+				entered: { pick: 'team (workspace)', scope: '/work/team.code-workspace', fixed: true },
 				left: { pick: 'other', scope: '/work/repo', fixed: false },
 			},
 			folder: {
@@ -367,30 +372,26 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
-	test('a window with folders in Agents mode is scoped to its folder, or to all workspaces as the user switches to them', () => {
+	test('a window with folders in Agents mode is scoped to its folder', () => {
 		const run = (windowFolders: URI[]) => {
 			const { controller, workspace, filters, setAgentsMode } = createScope({ kind: windowFolders.length ? 'folder' : 'empty', windowFolders });
 			controller.setScopeBarFilters(filters());
-			const state = () => ({ offered: controller.offersWorkspaceToggle.get(), fixed: controller.scopePickFixed.get(), scope: workspace.getWorkbenchScope()?.path });
+			const state = () => ({ fixed: controller.scopePickFixed.get(), scope: workspace.getWorkbenchScope()?.path });
 			const before = state();
 			setAgentsMode(true);
 			const entered = state();
-			controller.setShowAllWorkspaces(controller.offersWorkspaceToggle.get());
-			const all = state();
-			controller.setShowAllWorkspaces(false);
-			const own = state();
 			setAgentsMode(false);
-			return { before, entered, all, own, left: state() };
+			return { before, entered, left: state() };
 		};
-		const notScoped = { offered: false, fixed: false, scope: '/work/repo' };
+		const notScoped = { fixed: false, scope: '/work/repo' };
 		assert.deepStrictEqual({ folder: run([URI.file('/work/app')]), empty: run([]) }, {
-			folder: { before: notScoped, entered: { offered: true, fixed: true, scope: '/work/app' }, all: { offered: true, fixed: true, scope: undefined }, own: { offered: true, fixed: true, scope: '/work/app' }, left: notScoped },
-			// An empty window has no folder of its own to switch from
-			empty: { before: notScoped, entered: notScoped, all: notScoped, own: notScoped, left: notScoped },
+			folder: { before: notScoped, entered: { fixed: true, scope: '/work/app' }, left: notScoped },
+			// An empty window has no folder of its own to be scoped to
+			empty: { before: notScoped, entered: notScoped, left: notScoped },
 		});
 	});
 
-	test('a multi-root window in Agents mode lists the sessions of its own workspace file and the chats without a workspace only, all as the user switches to all workspaces, and its own again after', () => {
+	test('a multi-root window in Agents mode lists the sessions of its own workspace file and the chats without a workspace only', () => {
 		const sessions = [
 			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
 			buildTestSession({ id: 'chat', title: 'chat', isQuickChat: true }).session,
@@ -403,15 +404,29 @@ suite('SessionsWindowScopeController', () => {
 		controller.setScopeBarFilters(bar);
 		const state = () => ({ listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId), scope: workspace.getWorkbenchScope()?.path });
 		setAgentsMode(true);
-		const own = state();
-		controller.setShowAllWorkspaces(true);
-		const all = state();
-		controller.setShowAllWorkspaces(false);
 
-		assert.deepStrictEqual({ own, all, ownAgain: state() }, {
-			own: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
-			all: { listed: ['team', 'chat', 'folder', 'other'], scope: undefined },
-			ownAgain: { listed: ['team', 'chat'], scope: '/home/user/projects/app' },
+		assert.deepStrictEqual(state(), { listed: ['team', 'chat'], scope: '/home/user/AgentsWorkspaces/team.code-workspace' });
+	});
+
+	test('a multi-root window in Agents mode keeps listing the sessions of its own workspace file only, and keeps its scope, when it shows its first folder alone', () => {
+		const sessions = [
+			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
+			buildTestSession({ id: 'chat', title: 'chat', isQuickChat: true }).session,
+			// Of the first folder alone, and of another workspace file that shares the folder
+			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
+			buildTestSession({ id: 'other', title: 'other', workspace: 'app', workspaceFile: 'other' }).session,
+		];
+		const { controller, filters, setAgentsMode, showFirstFolder, workspace } = createScope({ kind: 'multiRoot', windowFolders: [URI.file('/home/user/projects/app'), URI.file('/home/user/projects/tools')], windowWorkspaceFile: getTestWorkspaceFile('team') });
+		const bar = filters();
+		controller.setScopeBarFilters(bar);
+		const state = () => ({ listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId), scope: workspace.getWorkbenchScope()?.path });
+		setAgentsMode(true);
+		const before = state();
+		showFirstFolder();
+
+		assert.deepStrictEqual({ before, after: state() }, {
+			before: { listed: ['team', 'chat'], scope: '/home/user/AgentsWorkspaces/team.code-workspace' },
+			after: { listed: ['team', 'chat'], scope: '/home/user/AgentsWorkspaces/team.code-workspace' },
 		});
 	});
 
@@ -439,34 +454,39 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
-	test('going back to the window\'s own folder from All Workspaces clears a shown session of another workspace, starting a new session in the folder, and keeps one of the folder', async () => {
-		const run = async (workspace: string) => {
-			const { controller, filters, setAgentsMode, newSessions } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
-			controller.setScopeBarFilters(filters());
-			setAgentsMode(true);
-			const shown = buildTestSession({ id: workspace, title: workspace, workspace }).session;
-			controller.setShowAllWorkspaces(true, shown);
-			const whileShowingAll = [...newSessions];
-			controller.setShowAllWorkspaces(false, shown);
-			await Promise.resolve();
-			return { whileShowingAll, newSessions };
-		};
-		assert.deepStrictEqual({ otherWorkspace: await run('other'), ownFolder: await run('app') }, {
-			otherWorkspace: { whileShowingAll: [], newSessions: ['/home/user/projects/app'] },
-			ownFolder: { whileShowingAll: [], newSessions: [] },
+	test('nothing widens a folder window in Agents mode beyond its own folder: picking All Workspaces, or an environment that would reset the workspace', () => {
+		const sessions = ['app', 'other'].map(workspace => buildTestSession({ id: workspace, title: workspace, workspace }).session);
+		const { controller, workspace, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
+		const bar = filters();
+		controller.setScopeBarFilters(bar);
+		setAgentsMode(true);
+		const state = () => ({ listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId), scope: workspace.getWorkbenchScope()?.path });
+		bar.setInboxWorkspace(undefined);
+		const allWorkspaces = state();
+		const environmentReset = bar.setInboxEnvironment({ id: 'remote-host', label: 'Remote' });
+
+		assert.deepStrictEqual({ allWorkspaces, environmentReset, afterEnvironment: state() }, {
+			allWorkspaces: { listed: ['app'], scope: '/home/user/projects/app' },
+			environmentReset: false,
+			afterEnvironment: { listed: ['app'], scope: '/home/user/projects/app' },
 		});
 	});
 
-	test('a Sessions view opened later in the window starts on All Workspaces when the user switched to it', () => {
-		const { controller, createController, workspace, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/work/app')] });
-		controller.setScopeBarFilters(filters());
-		setAgentsMode(true);
-		controller.setShowAllWorkspaces(true);
+	test('a folder window in Agents mode stays on its own folder when it remembered showing all workspaces, and forgets that', () => {
+		const sessions = ['app', 'other'].map(workspace => buildTestSession({ id: workspace, title: workspace, workspace }).session);
+		const { controller, createController, workspace, filters, setAgentsMode, storage } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
 		controller.dispose();
+		// What the window stored as the user switched to All Workspaces, before it stopped offering that
+		storage.store('sessions.agentsModeShowAllWorkspaces', true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		const later = createController();
 		const bar = filters();
 		later.setScopeBarFilters(bar);
-		assert.deepStrictEqual({ showAll: later.showAllWorkspaces.get(), picked: bar.inboxScope.workspace, scope: workspace.getWorkbenchScope()?.path }, { showAll: true, picked: undefined, scope: undefined });
+		setAgentsMode(true);
+		assert.deepStrictEqual({
+			listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId),
+			scope: workspace.getWorkbenchScope()?.path,
+			stored: storage.getBoolean('sessions.agentsModeShowAllWorkspaces', StorageScope.WORKSPACE),
+		}, { listed: ['app'], scope: '/home/user/projects/app', stored: undefined });
 	});
 
 	test('the bar offers the window\'s own folders while the pick scopes the window, also before they have sessions', () => {

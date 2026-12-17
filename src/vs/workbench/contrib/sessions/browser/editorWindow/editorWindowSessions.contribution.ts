@@ -37,11 +37,13 @@ import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories, WorkspaceFol
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
 import { SessionWorkspacesContextKeys } from '../sessionWorkspacesContextKeys.js';
 import { SessionWorkspacesService } from '../sessionWorkspacesService.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
+import { SessionsWindowChatsContribution } from '../views/sessionsWindowChats.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService, EditorWindowSideChatPlacementService } from './editorWindowNullServices.js';
+import { EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService, EditorWindowSideChatPlacementService } from './editorWindowNullServices.js';
+import { EditorWindowAgentFeedbackService } from '../agentFeedback/editorWindowAgentFeedbackService.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
 import { ISessionsChatViewStateService, SessionsChatViewStateService } from '../chat/chatViewStateService.js';
 import { ISessionsChatBackgroundService, SessionsChatBackgroundService } from '../chatBackgroundService.js';
@@ -56,11 +58,14 @@ import { EditorWindowSessionsHostLayout } from './editorWindowSessionsHostLayout
 import { IFocusedSessionHostService, ISessionHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { GitHubService, IGitHubService } from '../github/githubService.js';
 import '../sessionAttentionService.js';
+import '../sessionInboxPrioritiesActions.js';
 import '../workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { FocusedSessionHostService, SessionHostService } from '../sessionHostService.js';
 import { ISessionWorktreeCleanupService, SessionWorktreeCleanupService } from '../sessionInputBanners/sessionWorktreeCleanupService.js';
 import { SessionWorktreeCleanupEditor } from '../sessionInputBanners/sessionWorktreeCleanupEditor.js';
 import { ISessionsListModelService, SessionsListModelService } from '../sessionsListModelService.js';
+import { ISessionInboxDecisionsService } from '../../common/sessionInboxDecisions.js';
+import { SessionInboxDecisionsService } from '../sessionInboxDecisionsService.js';
 import { ISessionsListUndoService, SessionsListUndoService } from '../sessionsListUndoService.js';
 import { ISessionDraftsService, SessionDraftsService } from '../sessionDraftsService.js';
 import { IScheduledChatsService, ScheduledChatsService } from '../scheduledChatsService.js';
@@ -114,6 +119,8 @@ registerWorkbenchContribution2(EditorWindowAutomationToolsContribution.ID, Edito
 registerWorkbenchContribution2(EditorWindowWorktreeCleanup.ID, EditorWindowWorktreeCleanup, { editorTypeId: SessionWorktreeCleanupEditor.ID });
 // Mounts the focused chat's folders while the window is in Agents mode; does nothing in other editor windows
 registerWorkbenchContribution2(WorkspaceFolderManagementContribution.ID, WorkspaceFolderManagementContribution, WorkbenchPhase.AfterRestored);
+// Remembers the chats the window starts in Agents mode, which its sessions list shows by default
+registerWorkbenchContribution2(SessionsWindowChatsContribution.ID, SessionsWindowChatsContribution, WorkbenchPhase.AfterRestored);
 // Saves the editor history when the window enters Agents mode and restores it when it leaves; starts with the workbench,
 // before anything can switch the mode
 registerWorkbenchContribution2(AgentsModeEditorHistoryContribution.ID, AgentsModeEditorHistoryContribution, WorkbenchPhase.BlockStartup);
@@ -141,6 +148,7 @@ registerEditorWindowSessionsSingleton(IAgentsWindowExtensionSuggestionsService, 
 registerEditorWindowSessionsSingleton(ICustomViewService, EditorWindowCustomViewService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IPinnedCanvasService, EditorWindowPinnedCanvasService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISideChatPlacementService, EditorWindowSideChatPlacementService, InstantiationType.Delayed);
+// Agent feedback on the changes of the chat the window shows, while its experimental setting is on
 registerEditorWindowSessionsSingleton(IAgentFeedbackService, EditorWindowAgentFeedbackService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IAquariumService, EditorWindowAquariumService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ICodeReviewService, EditorWindowCodeReviewService, InstantiationType.Delayed);
@@ -155,6 +163,7 @@ registerEditorWindowSessionsSingleton(IWorkspaceFolderLabelService, SessionsWork
 // The sessions UI that a feature hosts in an editor window, such as a sessions list or the chat part: its hosts, its
 // composers' drafts and scheduled requests, and the changes of its sessions, as the Agents window has them
 registerEditorWindowSessionsSingleton(ISessionsListModelService, SessionsListModelService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(ISessionInboxDecisionsService, SessionInboxDecisionsService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsListUndoService, SessionsListUndoService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionHostService, SessionHostService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IFocusedSessionHostService, FocusedSessionHostService, InstantiationType.Delayed);

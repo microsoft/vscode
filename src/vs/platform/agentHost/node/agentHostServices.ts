@@ -85,6 +85,7 @@ import { AgentHostWorktreeCleanupService, IAgentHostWorktreeCleanupService } fro
 import { AgentHostWorktreeDiskUsageService, IAgentHostWorktreeDiskUsageService } from './worktreeDiskUsage.js';
 import { AgentHostPullRequestResolver, IAgentHostPullRequestResolver } from './shared/pullRequestResolver.js';
 import { AgentBranchNameGenerator, IAgentBranchNameGenerator } from './shared/agentBranchNameGenerator.js';
+import { CopilotUtilityModelService, ICopilotUtilityModelService } from './shared/copilotUtilityModelService.js';
 import { AgentHostTurnService, IAgentHostTurnService } from './agentHostTurnService.js';
 import { IDevContainerAgentHostMainService } from '../common/devContainerAgentHost.js';
 import { RemoteDevContainerAgentHostService } from './devContainerAgentHostService.js';
@@ -99,6 +100,7 @@ export interface IAgentHostCoreServiceInputs {
 	readonly fetchFn: typeof globalThis.fetch;
 	readonly gitHubServiceOptions: Omit<GitHubServiceOptions, 'credentialProvider'>;
 	readonly copilotApiService?: ICopilotApiService;
+	readonly copilotUtilityModelService?: ICopilotUtilityModelService;
 	readonly hostLaunchKind?: AgentHostLaunchKind;
 	readonly startupMarks?: AgentHostStartupMarks;
 }
@@ -151,6 +153,7 @@ export function registerAgentHostCoreServices(services: ServiceCollection, input
 	services.set(IAgentHostToolCallTracker, new SyncDescriptor(AgentHostToolCallTracker));
 	services.set(IAgentHostProviderService, new SyncDescriptor(AgentHostProviderService));
 	services.set(IAgentHostChatInputService, new SyncDescriptor(AgentHostChatInputService));
+	services.set(ICopilotUtilityModelService, inputs.copilotUtilityModelService ?? new SyncDescriptor(CopilotUtilityModelService));
 	services.set(IAgentBranchNameGenerator, new SyncDescriptor(AgentBranchNameGenerator));
 	services.set(IAgentHostPullRequestResolver, new SyncDescriptor(AgentHostPullRequestResolver));
 	services.set(IAgentHostWorktreeIsolation, new SyncDescriptor(WorktreeIsolation));

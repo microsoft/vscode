@@ -24,6 +24,14 @@ export const SessionItemOrganizeMenuGroup = '2_organize';
 export const SessionSectionToolbarMenuId = new MenuId('SessionSectionToolbar');
 export const SessionGroupToolbarMenuId = new MenuId('SessionGroupToolbar');
 export const NEW_SESSION_FOR_WORKSPACE_ACTION_ID = 'sessionsView.sectionNewSession';
+export const NEW_SESSION_IN_GROUP_ACTION_ID = 'sessionsView.newSessionInGroup';
+export const RENAME_SESSION_GROUP_ACTION_ID = 'sessions.renameGroupAction';
+/**
+ * The focused group's shortcuts for {@link NEW_SESSION_IN_GROUP_ACTION_ID} and {@link RENAME_SESSION_GROUP_ACTION_ID}.
+ * They are separate commands so that, while the appearance setting is off, the group actions have no keybinding to show.
+ */
+export const NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID = 'sessionsView.newSessionInFocusedGroup';
+export const RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID = 'sessions.renameFocusedGroup';
 /** Starts a new session like a repository section's most recent session in one environment. Arguments: the section and the environment id. */
 export const NEW_SESSION_IN_ENVIRONMENT_ACTION_ID = 'sessionsView.sectionNewSessionInEnvironment';
 
@@ -63,6 +71,7 @@ export const SessionChatItemIsStandaloneContext = new RawContextKey<boolean>('se
 export const SessionChatItemCanMoveUpContext = new RawContextKey<boolean>('sessionChatItem.canMoveUp', false);
 export const SessionChatItemCanMoveDownContext = new RawContextKey<boolean>('sessionChatItem.canMoveDown', false);
 export const SessionsListFocusedChatItemContext = new RawContextKey<boolean>('sessionsList.focusedChatItem', false);
+export const SessionsListFocusedGroupContext = new RawContextKey<boolean>('sessionsList.focusedGroup', false);
 /** Whether the focused session item currently belongs to a user group. */
 export const SessionItemInGroupContext = new RawContextKey<boolean>('sessionItem.inGroup', false);
 export const SessionItemInExternalSectionContext = new RawContextKey<boolean>('sessionItem.inExternalSection', false);
@@ -132,6 +141,11 @@ export interface ISessionSection {
 	readonly workspaceFile?: URI;
 	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
 }
 
 /** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */
@@ -142,6 +156,8 @@ export interface ISessionSectionWorkspace {
 	readonly color?: string;
 	/** Whether the workspaces service knows the workspace, which it can edit and remove, rather than only its folder. */
 	readonly known: boolean;
+	/** Whether {@link uri} is a session's default folder rather than a `.code-workspace` file: unknown, it shows as a folder. */
+	readonly folder?: true;
 }
 
 /** A GitHub repository that sessions work in, whichever environment they run in. */
@@ -188,25 +204,18 @@ export interface ISessionShowMore {
 	readonly remainingCount: number;
 }
 
-/**
- * The {@link ISessionShowMore.stateId} of the row at the end of the list that switches an Agents-mode window between its
- * own workspace, whose name is its {@link ISessionShowMore.sectionLabel}, and all workspaces.
- */
-export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
-
-/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
-export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
-	return element.mode === 'less'
-		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
-		: localize('showAllWorkspaces', "Show All Workspaces");
-}
-
-/** Synthetic muted row shown when a section is empty. */
+/** Synthetic row shown when a section is empty, or a notification that invites an action. */
 export interface ISessionPlaceholder {
 	readonly placeholder: true;
 	readonly sectionId: string;
+	/** Tells it apart from another placeholder in the same section, such as the section's empty state. */
+	readonly id?: string;
 	readonly label: string;
 	readonly hover?: string;
+	readonly notification?: {
+		readonly action: { readonly id: string; readonly label: string };
+		readonly dismiss: { readonly id: string; readonly label: string };
+	};
 }
 
 export class SessionChatItem {

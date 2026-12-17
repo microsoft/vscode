@@ -1269,6 +1269,56 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
+	test('offers a switch for the plugins this client forwards that changes the level deciding their activation', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const changes: string[] = [];
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override setCustomizationEnablement(_session: URI, customizationId: string, _current: unknown, kind: CustomizationEnablementKind, enabled: boolean | null): void {
+				changes.push(`host ${customizationId} ${kind}=${enabled}`);
+			}
+			override getCustomizations(): readonly Customization[] {
+				return [
+					{ type: CustomizationType.Plugin, id: 'own', uri: URI.file('/plugins/own').toString(), name: 'Own', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }], children: [] },
+					// Enabled globally by the client, and disabled for the session by the host.
+					{ type: CustomizationType.Plugin, id: 'overridden', uri: URI.file('/plugins/overridden').toString(), name: 'Overridden', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }, { kind: CustomizationEnablementKind.Global, enabled: true }], children: [] },
+					{ type: CustomizationType.Plugin, id: 'managed', uri: URI.file('/plugins/managed').toString(), name: 'Managed', clientId: 'vscode', children: [] },
+					{ type: CustomizationType.Plugin, id: 'foreign', uri: URI.file('/plugins/foreign').toString(), name: 'Foreign', clientId: 'other-window', children: [] },
+				];
+			}
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: createAgentHostResourceUriMapper('local') }, undefined, undefined, fileService,
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		provider.setClientPluginEnablement(pluginUri => ({
+			...(pluginUri.path === '/plugins/managed' ? { organizationRequiredEnabled: true } : {}),
+			setEnabled: async enabled => { changes.push(`client ${pluginUri.path}=${enabled}`); },
+		}));
+
+		const items = (await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/session'), CancellationToken.None)).filter(item => item.type === 'plugin');
+		await items.find(item => item.name === 'Own')!.actions![0].run();
+		await items.find(item => item.name === 'Overridden')!.actions![0].run();
+
+		assert.deepStrictEqual({
+			items: items.map(item => ({
+				name: item.name,
+				enabled: item.enabled,
+				organizationControl: item.organizationControl,
+				actions: item.actions?.map(action => ({ id: action.id, checked: action.checked, scope: action.scope })),
+			})),
+			changes,
+		}, {
+			items: [
+				{ name: 'Own', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.global', checked: false, scope: 'global' }] },
+				// The host disables the plugin for the session, so the switch changes the session decision.
+				{ name: 'Overridden', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.session', checked: false, scope: undefined }] },
+				{ name: 'Managed', enabled: true, organizationControl: { requiredEnabled: true }, actions: [{ id: 'agentPlugin.client.disable.global', checked: true, scope: 'global' }] },
+				{ name: 'Foreign', enabled: true, organizationControl: undefined, actions: [] },
+			],
+			changes: ['client /plugins/own=true', 'host overridden session=true'],
+		});
+	});
+
 	test('shows host plugin status without scanning when published children are absent', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		const pluginUri = URI.file('/plugins/sample');
@@ -1295,6 +1345,48 @@ suite('AgentCustomizationItemProvider', () => {
 		assert.deepStrictEqual({ loading: project(loading), error: project(error) }, {
 			loading: [{ name: 'Sample Plugin', status: 'loading', statusMessage: undefined }],
 			error: [{ name: 'Sample Plugin', status: 'error', statusMessage: 'Plugin sync failed' }],
+		});
+	});
+
+	test('keeps showing the contents a plugin last loaded while the host reloads it', async () => {
+		const pluginUri = URI.file('/plugins/sample');
+		const skill = (name: string) => ({ type: CustomizationType.Skill, id: name, uri: URI.joinPath(pluginUri, 'skills', name, 'SKILL.md').toString(), name } as const);
+		const plugin: PluginCustomization = {
+			type: CustomizationType.Plugin, id: 'sample', uri: pluginUri.toString(), name: 'Sample Plugin', clientId: 'vscode',
+			load: { kind: CustomizationLoadStatus.Loaded }, children: [skill('commit'), skill('review')],
+			enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }],
+		};
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override getCustomizations(sessionResource: URI): readonly Customization[] {
+				return sessionResource.path === '/session' ? [plugin] : [];
+			}
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: agentHostConnectionKinds[0].resourceUris }, undefined, undefined, createInMemoryFileService(disposables, Schemas.file),
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		const session = URI.parse('agent-host-copilot:/session');
+		const provide = async () => (await provider.provideChatSessionCustomizations(session, CancellationToken.None)).map(({ name, status, enabled }) => `${name}: ${status}${enabled === false ? ', disabled' : ''}`);
+
+		const loaded = await provide();
+		// Other callers, such as slash command completions, ask for other sessions in between.
+		await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/other-session'), CancellationToken.None);
+		// The host publishes a reloaded plugin, here re-enabled, without its contents until it has parsed them.
+		plugin.enablement = undefined;
+		plugin.load = { kind: CustomizationLoadStatus.Loading };
+		plugin.children = undefined;
+		const reloading = await provide();
+		// The host can publish the plugin as loading again before it finishes.
+		const stillReloading = await provide();
+		plugin.load = { kind: CustomizationLoadStatus.Loaded };
+		plugin.children = [skill('review')];
+		const reloaded = await provide();
+
+		assert.deepStrictEqual({ loaded, reloading, stillReloading, reloaded }, {
+			loaded: ['Sample Plugin: loaded, disabled', 'commit: loaded, disabled', 'review: loaded, disabled'],
+			reloading: ['Sample Plugin: loading', 'commit: loading', 'review: loading'],
+			stillReloading: ['Sample Plugin: loading', 'commit: loading', 'review: loading'],
+			reloaded: ['Sample Plugin: loaded', 'review: loaded'],
 		});
 	});
 

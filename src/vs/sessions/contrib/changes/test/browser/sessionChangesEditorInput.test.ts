@@ -853,6 +853,29 @@ suite('SessionChangesEditorInput', () => {
 		});
 	}
 
+	test('while the documents of other changes resolve, such as of another changeset or base branch, it keeps its diffs and its header stats, with its progress until they settle', async () => {
+		const { editor, activeSession, summary, changes, createInput, settleViewModel, resolveDocuments, presentation } = createSwitchingEditor();
+		activeSession.set(URI.parse('agent-host-copilotcli:/switching'), undefined);
+		summary.set({ files: 1, additions: 1, deletions: 0 }, undefined);
+		changes.set([createFileChange(1)], undefined);
+		const input = createInput('switching', true);
+		const opened = editor.setInput(input, undefined, {}, CancellationToken.None);
+		await settleViewModel('switching');
+		await opened;
+		editor.setVisible(true);
+		resolveDocuments('switching', true, 1);
+		const whileResolving = await presentation();
+		resolveDocuments('switching', false, 1);
+		const settled = await presentation();
+		editor.clearInput();
+
+		const shown = { shown: 'switching', placeholderHidden: false, emptyState: false, headerStats: '1 File +1 -0', headerAriaLabel: 'Branch Changes, 1 file, 1 additions, 0 deletions', disposed: [] };
+		assert.deepStrictEqual({ whileResolving, settled }, {
+			whileResolving: { progress: true, ...shown },
+			settled: { progress: false, ...shown },
+		});
+	});
+
 	test('while the session of its input initializes, with its changes not loading, it shows its progress and its header no stats, also once it shows what it resolved meanwhile', async () => {
 		const { editor, activeSession, sessionLoading, summary, createInput, settleViewModel, presentation } = createSwitchingEditor();
 		activeSession.set(URI.parse('agent-host-copilotcli:/initializing'), undefined);
