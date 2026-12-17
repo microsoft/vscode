@@ -9002,15 +9002,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}, { remembered: undefined, nextDraft: 'worktree' });
 	});
 
-	test('loads branches once per selected workspace draft, not on configuration changes', async () => {
+	test('refreshes branches on picker opens, not on configuration changes', async () => {
 		const provider = createProvider(disposables, agentHost);
 		agentHost.branchCompletionItems = Array.from({ length: 30 }, (_, index) => ({
 			value: `branch-${index}`,
 			label: `branch-${index}`,
 		}));
 		const first = provider.createNewSession(URI.file('/project-one'), provider.sessionTypes[0].id);
-		const firstBranches = await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 		await waitForSessionConfig(provider, first, () => !provider.isSessionConfigResolving(first.sessionId, first.mainChat.get().resource).get());
+		const requestsBeforeFirstPicker = agentHost.branchCompletionRequests.length;
+		const firstBranches = await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 		await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 
@@ -9019,42 +9020,82 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const secondBranches = await provider.getSessionConfigCompletions(second.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
+			requestsBeforeFirstPicker,
 			firstBranches: firstBranches.length,
 			disposedBranches: await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch),
 			secondBranches: secondBranches.length,
 			requests: agentHost.branchCompletionRequests.map(request => ({ workingDirectory: request.workingDirectory?.toString(), property: request.property, query: request.query })),
 		}, {
+			requestsBeforeFirstPicker: 0,
 			firstBranches: 30,
 			disposedBranches: [],
 			secondBranches: 30,
 			requests: [
+				{ workingDirectory: URI.file('/project-one').toString(), property: SessionConfigKey.Branch, query: undefined },
 				{ workingDirectory: URI.file('/project-one').toString(), property: SessionConfigKey.Branch, query: undefined },
 				{ workingDirectory: URI.file('/project-two').toString(), property: SessionConfigKey.Branch, query: undefined },
 			],
 		});
 	});
 
-	test('an empty branch list is requested again on the next picker open, then cached', async () => {
+	test('requests branch creation details using optional metadata without losing completion descriptions', async () => {
 		const provider = createProvider(disposables, agentHost);
-		agentHost.branchCompletionItems = [];
+		const workspace = URI.file('/project');
+		const session = provider.createNewSession(workspace, provider.sessionTypes[0].id);
+		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+		agentHost.branchCompletionRequests.length = 0;
+		agentHost.branchCompletionItems = [{ value: 'HEAD', label: 'HEAD (main, abc1234)', description: 'Author, abc1234, commit subject' }];
+		const sources = await provider.getBranchCreationSources(session.sessionId);
+		assert.deepStrictEqual({
+			sources,
+			requests: agentHost.branchCompletionRequests.map(request => ({
+				provider: request.provider, directory: request.workingDirectory?.toString(), property: request.property, _meta: request._meta,
+			})),
+		}, {
+			sources: agentHost.branchCompletionItems,
+			requests: [{
+				provider: session.sessionType, directory: workspace.toString(), property: SessionConfigKey.Branch, _meta: { 'vscode.branchCreationSources': true },
+			}],
+		});
+	});
+
+	test('branch additions and deletions are reflected on subsequent picker opens', async () => {
+		const provider = createProvider(disposables, agentHost);
+		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }, { value: 'old', label: 'old' }];
 		const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
 		const first = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }, { value: 'feature', label: 'feature' }];
 		const second = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 		const requestsAfterSecond = agentHost.branchCompletionRequests.length;
+		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }];
 		const third = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
-			first,
+			first: first.map(item => item.value),
 			second: second.map(item => item.value),
 			third: third.map(item => item.value),
 			requestsAfterThird: agentHost.branchCompletionRequests.length - requestsAfterSecond,
 		}, {
-			first: [],
+			first: ['main', 'old'],
 			second: ['main', 'feature'],
-			third: ['main', 'feature'],
-			requestsAfterThird: 0,
+			third: ['main'],
+			requestsAfterThird: 1,
 		});
+	});
+
+	test('concurrent branch requests share an in-flight load', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const barrier = agentHost.branchCompletionBarrier = new DeferredPromise<void>();
+		const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
+		const first = provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
+		const second = provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
+		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+		barrier.complete();
+		const results = await Promise.all([first, second]);
+		assert.deepStrictEqual({
+			results: results.map(items => items.map(item => item.value)),
+			requestCount: agentHost.branchCompletionRequests.length,
+		}, { results: [['main'], ['main']], requestCount: 1 });
 	});
 
 	test('failed branch loading reports the error and is requested again on the next picker open', async () => {
@@ -9084,18 +9125,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const barrier = agentHost.branchCompletionBarrier = new DeferredPromise<void>();
 		const first = provider.createNewSession(URI.file('/project-one'), provider.sessionTypes[0].id);
 		await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
+		const inFlight = provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
+		await timeout(0);
+		const requestsBeforeDiscard = agentHost.branchCompletionRequests.length;
 		provider.deleteNewSession(first.sessionId);
 		const second = provider.createNewSession(URI.file('/project-two'), provider.sessionTypes[0].id);
 		barrier.complete();
+		await inFlight;
+		agentHost.branchCompletionItems = [{ value: 'new-branch', label: 'new-branch' }];
 		const secondBranches = await provider.getSessionConfigCompletions(second.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
+			requestsBeforeDiscard,
 			first: await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch),
 			second: secondBranches,
 			requestCount: agentHost.branchCompletionRequests.length,
 		}, {
+			requestsBeforeDiscard: 1,
 			first: [],
-			second: [{ value: 'main', label: 'main' }],
+			second: [{ value: 'new-branch', label: 'new-branch' }],
 			requestCount: 2,
 		});
 	});
@@ -9218,6 +9266,31 @@ suite('LocalAgentHostSessionsProvider', () => {
 			workspaceB: 'folder',
 		});
 	});
+
+	for (const [name, options] of [
+		['an Automation with a template', { automationConfiguration: { sessionTemplate: { config: { mode: 'plan' } } } }],
+		['an Automation draft without a template', { isAutomationDraft: true }],
+	] as const) {
+		test(`starting ${name} does not change the workspace isolation preference`, async () => {
+			const provider = createProvider(disposables, agentHost, undefined, {
+				configurationService: new TestConfigurationService({ [USE_WORKTREE_SETTING]: true }),
+				openSession: true,
+				sendRequest: async resource => {
+					agentHost.addSession(createSession(AgentSession.id(resource)));
+					return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
+				},
+			});
+			const workspace = URI.file('/project');
+			const automation = provider.createNewSession(workspace, provider.sessionTypes[0].id, options);
+			await provider.whenSessionConfigResolved(automation.sessionId, CancellationToken.None);
+			await provider.setSessionConfigValue(automation.sessionId, automation.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+			const chat = await provider.createNewChat(automation.sessionId);
+			await provider.sendRequest(automation.sessionId, chat.resource, { query: 'automated' });
+
+			const next = provider.createNewSession(workspace, provider.sessionTypes[0].id);
+			assert.strictEqual((await provider.whenSessionConfigResolved(next.sessionId, CancellationToken.None)).values.isolation, 'worktree');
+		});
+	}
 
 	test('quick chats and automation drafts do not consult the initial worktree setting', () => {
 		const configurationService = new TestConfigurationService({ [USE_WORKTREE_SETTING]: false });
@@ -10438,37 +10511,83 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	});
 
-	test('creates the backend session from a pull request without remembering it', async () => {
+	test('creates the backend session for a pull request without remembering it, with the pull request unless its host takes a draft\'s pull request with the first request', async () => {
 		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		// A host that may only accept the pull request when the session is created, although its schema lets the draft set it
 		agentHost.resolveSessionConfigHandler = request => ({
-			schema: createVSCodeSessionConfigSchema(),
+			schema: createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } }),
 			values: { [SessionConfigKey.Isolation]: 'worktree', ...(request.config?.[SessionConfigKey.PullRequestUrl] ? { [SessionConfigKey.PullRequestUrl]: request.config[SessionConfigKey.PullRequestUrl] } : {}) },
 		});
 		const storageService = disposables.add(new InMemoryStorageService());
-		let sends = 0;
+		const sent: unknown[] = [];
 		const provider = createProvider(disposables, agentHost, undefined, {
 			storageService,
-			sendRequest: async resource => {
-				sends++;
+			sendRequest: async (resource, _message, options) => {
+				sent.push(options?.agentHostSessionConfig?.[SessionConfigKey.PullRequestUrl]);
 				agentHost.addSession(createSession(AgentSession.id(resource)));
 				return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
 			},
 		});
 		const management = createManagementService(disposables, provider);
-
-		const session = await management.createAndSendNewChatRequest(URI.file('/home/user/project'), { query: 'Initialize', background: true }, {
+		const start = () => management.createAndSendNewChatRequest(URI.file('/home/user/project'), { query: 'Initialize', background: true }, {
 			providerId: provider.id, sessionTypeId: provider.sessionTypes[0].id, pullRequestUrl,
 		});
 
+		const atCreation = await start();
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, 'vscode.checkoutPullRequest': true } }, undefined);
+		const withFirstRequest = await start();
+
 		assert.deepStrictEqual({
-			launched: !!session,
-			sends,
+			launched: [!!atCreation, !!withFirstRequest],
+			sent,
+			// A host keeps what the session was created with, so a draft that can change the pull request sends it only then
 			creation: agentHost.createSessionConfigs.map(created => created.config?.[SessionConfigKey.PullRequestUrl]),
 			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
 		}, {
-			launched: true,
-			sends: 1,
-			creation: [pullRequestUrl],
+			launched: [true, true],
+			sent: [pullRequestUrl, pullRequestUrl],
+			creation: [pullRequestUrl, undefined],
+			remembered: {},
+		});
+	});
+
+	test('a draft picks a pull request without remembering it, and picking an isolation or base branch replaces it', async () => {
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const schema = createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } });
+		agentHost.resolveSessionConfigHandler = request => {
+			// As the host does, a pull request is always checked out into a worktree
+			const pickedPullRequest = request.config?.[SessionConfigKey.PullRequestUrl];
+			return {
+				schema,
+				values: {
+					[SessionConfigKey.Isolation]: pickedPullRequest ? 'worktree' : request.config?.[SessionConfigKey.Isolation] ?? 'worktree',
+					[SessionConfigKey.Branch]: request.config?.[SessionConfigKey.Branch] ?? 'main',
+					...(pickedPullRequest ? { [SessionConfigKey.PullRequestUrl]: pickedPullRequest } : {}),
+				},
+			};
+		};
+		const storageService = disposables.add(new InMemoryStorageService());
+		const provider = createProvider(disposables, agentHost, undefined, { storageService });
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, config => config?.values[SessionConfigKey.Branch] === 'main');
+		const chat = session.mainChat.get().resource;
+
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
+		const picked = provider.getCreateSessionConfig(session.sessionId)?.[SessionConfigKey.PullRequestUrl];
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.Branch, 'dev');
+		const afterBranch = provider.getCreateSessionConfig(session.sessionId);
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
+		await provider.setIsolationMode(session.sessionId, 'workspace');
+
+		assert.deepStrictEqual({
+			picked,
+			afterBranch,
+			afterIsolation: provider.getCreateSessionConfig(session.sessionId),
+			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
+		}, {
+			picked: pullRequestUrl,
+			afterBranch: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'dev' },
+			afterIsolation: { [SessionConfigKey.Isolation]: 'folder', [SessionConfigKey.Branch]: 'main' },
 			remembered: {},
 		});
 	});
@@ -20742,6 +20861,54 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}
 
 		setup(() => setAgentWorkingDirectories(true));
+
+		test('remembers the isolation sent after adding and removing a folder from a draft', async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { mode: 'interactive', isolation: 'folder' } };
+			const sent: (IChatSendRequestOptions | undefined)[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				configurationService: new TestConfigurationService({ [USE_WORKTREE_SETTING]: false }),
+				openSession: true,
+				sendRequest: async (resource, _query, options) => {
+					sent.push(options);
+					agentHost.addSession(createSession(AgentSession.id(resource)));
+					return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
+				},
+			});
+			const create = async (previous?: ISession, folders?: URI[]) => {
+				const draft = provider.createNewSession(api, provider.sessionTypes[0].id, {
+					folders, draftConfiguration: previous && provider.getDraftSessionConfiguration(previous.sessionId),
+				});
+				if (previous) {
+					provider.deleteNewSession(previous.sessionId);
+				}
+				await provider.whenSessionConfigResolved(draft.sessionId, CancellationToken.None);
+				return draft;
+			};
+			const send = async (draft: ISession) => {
+				const chat = await provider.createNewChat(draft.sessionId);
+				await provider.sendRequest(draft.sessionId, chat.resource, { query: 'hello' });
+			};
+
+			await send(await create());
+			const draft = await create();
+			await provider.setSessionConfigValue(draft.sessionId, draft.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
+			const src = URI.joinPath(api, 'src');
+			const added = await create(draft, [api, src]);
+			const addedFolders = added.workspace.get()?.folders.map(folder => folder.root.path);
+			const removed = await create(added);
+			const remainingFolders = removed.workspace.get()?.folders.map(folder => folder.root.path);
+			await send(removed);
+
+			const next = await create();
+			assert.deepStrictEqual({
+				addedFolders, remainingFolders,
+				sent: sent.map(request => request?.agentHostSessionConfig?.isolation),
+				next: provider.getSessionConfig(next.sessionId, next.mainChat.get().resource)?.values.isolation,
+			}, {
+				addedFolders: [api.path, src.path], remainingFolders: [api.path],
+				sent: ['folder', 'worktree'], next: 'worktree',
+			});
+		});
 
 		test('creates a draft in all its folders, with its workspace configuration', async () => {
 			const provider = createProvider(disposables, agentHost);

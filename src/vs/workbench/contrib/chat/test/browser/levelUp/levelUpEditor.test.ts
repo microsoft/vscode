@@ -17,7 +17,8 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -25,7 +26,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
-import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
@@ -36,11 +37,12 @@ import { LevelUpEditor } from '../../../browser/levelUp/levelUpEditor.js';
 import { LevelUpEditorInput } from '../../../browser/levelUp/levelUpEditorInput.js';
 import { getLevelUpOpenSource } from '../../../browser/levelUp/levelUpTelemetry.js';
 
-/** Records the Level Up events. */
-class LevelUpTelemetryService extends NullTelemetryServiceShape {
+/** Records the Level Up events, and the experiment triggers in `triggers`. */
+class LevelUpTelemetryService extends TestExperimentTriggerTelemetryService {
 	readonly events: [string, unknown][] = [];
 
 	override publicLog2(eventName?: string, data?: object): void {
+		super.publicLog2(eventName, data);
 		if (eventName?.startsWith('levelUp')) {
 			this.events.push([eventName, data]);
 		}
@@ -50,7 +52,13 @@ class LevelUpTelemetryService extends NullTelemetryServiceShape {
 suite('Level Up editor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createEditor(width: number, options: { connectors?: boolean; workspaceFiles?: Record<string, string>; connectorLogos?: Record<string, string>; connected?: readonly string[] } = {}) {
+	/**
+	 * @param options.grouping The grouping that an experiment assigns.
+	 * @param options.userGrouping The grouping that the user set.
+	 * @param options.computerUse The window's local Agent Host: whether the Computer Use setting is on, and what the host
+	 * publishes about Computer Use.
+	 */
+	async function createEditor(width: number, options: { connectors?: boolean; workspaceFiles?: Record<string, string>; connectorLogos?: Record<string, string>; connected?: readonly string[]; grouping?: string; userGrouping?: string; computerUse?: { enabled?: boolean; availability?: string } } = {}) {
 		const parent = mainWindow.document.createElement('div');
 		mainWindow.document.body.appendChild(parent);
 		store.add(toDisposable(() => parent.remove()));
@@ -63,10 +71,19 @@ suite('Level Up editor', () => {
 			await fileService.writeFile(URI.joinPath(workspaceFolder, file), VSBuffer.fromString(content));
 		}
 
-		const configuration = new TestConfigurationService({
+		const userSettings: Record<string, unknown> = options.userGrouping ? { 'chat.levelUp.grouping': options.userGrouping } : {};
+		const configuration = new TestExperimentConfigurationService({
 			chat: { checkpoints: { enabled: true }, agent: { enabled: false }, customizations: { copilotConnectors: { enabled: !!options.connectors } } },
 			workbench: { browser: { enableChatTools: true } },
-		});
+			...(options.grouping ? { 'chat.levelUp.grouping': options.grouping } : {}),
+			...(options.computerUse?.enabled ? { 'chat.agentHost.computerUse.enabled': true } : {}),
+		}, userSettings);
+		/** Removes the grouping that the user set, so the one that the experiment assigns applies. */
+		const removeUserGrouping = async () => {
+			delete userSettings['chat.levelUp.grouping'];
+			await configuration.setUserConfiguration('chat.levelUp.grouping', options.grouping);
+			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === 'chat.levelUp.grouping', affectedKeys: new Set(['chat.levelUp.grouping']), change: { keys: ['chat.levelUp.grouping'], overrides: [] }, source: ConfigurationTarget.USER });
+		};
 		const commands: unknown[][] = [];
 		const illustrations: string[] = [];
 		const telemetryService = new LevelUpTelemetryService();
@@ -118,6 +135,12 @@ suite('Level Up editor', () => {
 			}
 		}();
 
+		const contextKeyService = store.add(new ContextKeyService(configuration));
+		if (options.computerUse) {
+			contextKeyService.createKey('agentHostEnabled', true);
+			contextKeyService.createKey('remoteName', '');
+		}
+		const computerUseAvailability = contextKeyService.createKey('chatComputerUseAvailability', options.computerUse?.availability ?? '');
 		const editor = store.add(new LevelUpEditor(
 			new class extends mock<IEditorGroup>() { override windowId = mainWindow.vscodeWindowId; }(),
 			telemetryService,
@@ -125,7 +148,8 @@ suite('Level Up editor', () => {
 			store.add(new TestStorageService()),
 			webviewService,
 			commandService,
-			store.add(new ContextKeyService(configuration)),
+			contextKeyService,
+			configuration,
 			instantiationService,
 			fileService,
 			new TestContextService(testWorkspace(workspaceFolder)),
@@ -137,10 +161,10 @@ suite('Level Up editor', () => {
 
 		const click = (selector: string, text?: string) => [...parent.querySelectorAll<HTMLElement>(selector)].find(element => text === undefined || element.textContent === text)!.click();
 		const snapshot = () => ({
-			levels: [...parent.querySelectorAll('.level-up-section')].map(section => {
+			groups: [...parent.querySelectorAll('.level-up-section')].map(section => {
 				const toggle = section.querySelector('.level-up-section-toggle');
 				return {
-					level: section.querySelector('.level-up-section-label')?.textContent,
+					group: section.querySelector('.level-up-section-label')?.textContent,
 					...(toggle ? { expanded: toggle.getAttribute('aria-expanded') === 'true' && section.classList.contains('expanded') } : {}),
 					topics: [...section.querySelectorAll('.level-up-topic-button')].map(button => button.textContent + (button.getAttribute('aria-current') ? ' (selected)' : '')),
 				};
@@ -163,7 +187,7 @@ suite('Level Up editor', () => {
 		});
 		/** Posts a message from the webview of the animation, as its script does. */
 		const postFromWebview = (message: unknown) => onDidReceiveMessage.fire({ message });
-		return { parent, commands, illustrations, telemetry: telemetryService.events, click, snapshot, connectConnector, whenRendered, postFromWebview };
+		return { parent, commands, illustrations, telemetry: telemetryService.events, triggers: telemetryService.triggers, click, snapshot, connectConnector, whenRendered, postFromWebview, computerUseAvailability, removeUserGrouping };
 	}
 
 	test('lists the topics that apply by level, and runs the actions of the selected topic', async () => {
@@ -177,18 +201,18 @@ suite('Level Up editor', () => {
 
 		assert.deepStrictEqual({ before, commands, after: snapshot(), illustrations: illustrations.map(html => /aria-label="([^"]*)"/.exec(html)?.[1].replace(/&quot;/g, '"')) }, {
 			before: {
-				levels: [
-					{ level: 'Beginner', topics: ['Checkpoints (selected)', 'Queue and Steer', 'Chat Editors'] },
-					{ level: 'Intermediate', topics: ['Instructions', 'Skills', ...browser] },
+				groups: [
+					{ group: 'Beginner', topics: ['Checkpoints (selected)', 'Queue and Steer', 'Chat Editors'] },
+					{ group: 'Intermediate', topics: ['Instructions', 'Skills', ...browser] },
 				],
 				title: 'Undo agent changes with checkpoints',
 				actions: [],
 			},
 			commands: [['workbench.action.chat.open', { mode: 'agent', query: 'Create an instruction file that ensures that ', isPartialQuery: true }]],
 			after: {
-				levels: [
-					{ level: 'Beginner', topics: ['Checkpoints', 'Queue and Steer', 'Chat Editors'] },
-					{ level: 'Intermediate', topics: ['Instructions (selected)', 'Skills', ...browser] },
+				groups: [
+					{ group: 'Beginner', topics: ['Checkpoints', 'Queue and Steer', 'Chat Editors'] },
+					{ group: 'Intermediate', topics: ['Instructions (selected)', 'Skills', ...browser] },
 				],
 				title: 'Teach the agent your project\'s rules',
 				actions: ['Create Instructions', 'Show my instructions'],
@@ -202,7 +226,7 @@ suite('Level Up editor', () => {
 
 	test('when narrow, shows the topics of one level at a time', async () => {
 		const { click, snapshot } = await createEditor(600);
-		const expanded = () => snapshot().levels.map(level => `${level.level}: ${level.expanded}`);
+		const expanded = () => snapshot().groups.map(group => `${group.group}: ${group.expanded}`);
 
 		const initially = expanded();
 		click('.level-up-section-toggle', 'Intermediate');
@@ -216,6 +240,117 @@ suite('Level Up editor', () => {
 			afterOpeningIntermediate: ['Beginner: false', 'Intermediate: true'],
 			afterNext: ['Beginner: false', 'Intermediate: true'],
 			title: 'Teach the agent your project\'s rules',
+		});
+	});
+
+	test('groups the topics as an experiment assigns, and goes through them in that order, after the trigger in every arm', async () => {
+		// The integrated browser is only on desktop
+		// The integrated browser and Computer Use are only on desktop
+		const browser = isWeb ? [] : ['Browser'];
+		const computerUse = isWeb ? [] : ['Computer Use'];
+		const automate = [...browser, ...computerUse];
+		const grouped = async (options: { grouping?: string; userGrouping?: string }) => {
+			const { parent, triggers, click, snapshot } = await createEditor(1000, { ...options, computerUse: {} });
+			click('.level-up-topic-button', 'Chat Editors');
+			const marker = (element: Element | null) => {
+				const pips = [...element?.querySelectorAll('.level-up-pip') ?? []].map(pip => pip.classList.contains('reached') ? '●' : '○').join('');
+				return pips || [...element?.querySelector('.level-up-group-icon')?.classList ?? []].find(name => name.startsWith('codicon-'));
+			};
+			return {
+				subtitle: parent.querySelector('.level-up-nav-subtitle')?.textContent,
+				groups: snapshot().groups.map(({ group, topics }) => `${group}: ${topics.join(', ')}`),
+				eyebrow: `${marker(parent.querySelector('.level-up-eyebrow'))} ${parent.querySelector('.level-up-eyebrow')?.textContent}`,
+				footer: [...parent.querySelectorAll('.level-up-footer .monaco-button')].map(button => button.textContent),
+				triggers,
+			};
+		};
+
+		assert.deepStrictEqual({
+			level: await grouped({}),
+			goal: await grouped({ grouping: 'goal' }),
+			stage: await grouped({ grouping: 'stage' }),
+			// The experiment can't change what users see who chose a grouping themselves
+			userGoal: (await grouped({ grouping: 'stage', userGrouping: 'goal' })).triggers,
+		}, {
+			level: {
+				subtitle: 'Techniques for working with agents, from beginner to advanced.',
+				groups: ['Beginner: Checkpoints, Queue and Steer, Chat Editors (selected)', `Intermediate: ${['Instructions', 'Skills', ...browser].join(', ')}`, ...computerUse.map(topic => `Advanced: ${topic}`)],
+				eyebrow: '●○○ Beginner',
+				footer: ['Previous: Queue and Steer', 'Next: Instructions'],
+				triggers: ['config.chat.levelUp.grouping'],
+			},
+			goal: {
+				subtitle: 'Techniques for working with agents, by what they help you do.',
+				groups: ['Stay in Control: Checkpoints, Queue and Steer', 'Customize Your Agent: Instructions, Skills', 'Work in Parallel: Chat Editors (selected)', ...(automate.length ? [`Automate Your Work: ${automate.join(', ')}`] : [])],
+				eyebrow: 'codicon-split-horizontal Work in Parallel',
+				footer: ['Previous: Skills', ...automate.slice(0, 1).map(topic => `Next: ${topic}`)],
+				triggers: ['config.chat.levelUp.grouping'],
+			},
+			stage: {
+				subtitle: 'Techniques for working with agents, from quick wins to working at scale.',
+				groups: [`Quick Wins: ${['Checkpoints', 'Queue and Steer', 'Chat Editors (selected)', ...browser].join(', ')}`, 'Make It Yours: Instructions, Skills', ...computerUse.map(topic => `Scale Up: ${topic}`)],
+				eyebrow: '●○○ Quick Wins',
+				footer: ['Previous: Queue and Steer', `Next: ${browser[0] ?? 'Instructions'}`],
+				triggers: ['config.chat.levelUp.grouping'],
+			},
+			userGoal: [],
+		});
+	});
+
+	// Computer Use needs a local Agent Host, which the web doesn't have
+	(isWeb ? test.skip : test)('offers to enable Computer Use only when the organization allows it, then to turn it on, and keeps the animation when the buttons change', async () => {
+		/** The buttons of the Computer Use topic, or `hidden` when it doesn't show. */
+		const buttons = async (computerUse?: { enabled?: boolean; availability?: string }) => {
+			const { click, snapshot } = await createEditor(1000, { computerUse });
+			if (!snapshot().groups.some(group => group.topics.includes('Computer Use'))) {
+				return 'hidden';
+			}
+			click('.level-up-topic-button', 'Computer Use');
+			return snapshot().actions;
+		};
+		const disabled = await createEditor(1000, { computerUse: { availability: 'disabled' } });
+		disabled.click('.level-up-topic-button', 'Computer Use');
+		disabled.click('.level-up-actions .monaco-button');
+		const turningOn = await createEditor(1000, { computerUse: { enabled: true, availability: 'off' } });
+		turningOn.click('.level-up-topic-button', 'Computer Use');
+		turningOn.click('.level-up-actions .monaco-button');
+		const animations = turningOn.illustrations.length;
+		turningOn.computerUseAvailability.set('on');
+
+		assert.deepStrictEqual({
+			noLocalAgentHost: await buttons(),
+			disabled: await buttons({ availability: 'disabled' }),
+			// Without the host's word that the organization allows it, the topic doesn't offer to enable it
+			disabledPolicyUnknown: await buttons({}),
+			disabledAndBlocked: await buttons({ availability: 'blocked' }),
+			downloading: await buttons({ enabled: true, availability: 'notInstalled' }),
+			off: await buttons({ enabled: true, availability: 'off' }),
+			on: await buttons({ enabled: true, availability: 'on' }),
+			blocked: await buttons({ enabled: true, availability: 'blocked' }),
+			enable: disabled.commands,
+			turnOn: { commands: turningOn.commands, then: turningOn.snapshot().actions, animationRestarted: turningOn.illustrations.length !== animations },
+		}, {
+			noLocalAgentHost: 'hidden',
+			disabled: ['Enable Computer Use'],
+			disabledPolicyUnknown: [],
+			disabledAndBlocked: 'hidden',
+			downloading: [],
+			off: ['Turn On Computer Use'],
+			on: [],
+			blocked: 'hidden',
+			enable: [['workbench.action.chat.enableComputerUse']],
+			turnOn: { commands: [['workbench.action.chat.turnOnComputerUse']], then: [], animationRestarted: false },
+		});
+	});
+
+	test('logs the experiment trigger when removing the user\'s grouping shows the assigned one', async () => {
+		const { triggers, snapshot, removeUserGrouping } = await createEditor(1000, { grouping: 'stage', userGrouping: 'goal' });
+		const before = { triggers: [...triggers], firstGroup: snapshot().groups[0]?.group };
+		await removeUserGrouping();
+
+		assert.deepStrictEqual({ before, after: { triggers, firstGroup: snapshot().groups[0]?.group } }, {
+			before: { triggers: [], firstGroup: 'Stay in Control' },
+			after: { triggers: ['config.chat.levelUp.grouping'], firstGroup: 'Quick Wins' },
 		});
 	});
 

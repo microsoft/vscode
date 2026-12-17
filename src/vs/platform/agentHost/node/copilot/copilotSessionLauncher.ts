@@ -28,7 +28,7 @@ import { AGENT_HOST_FILE_SCHEME } from '../../common/agentPluginManager.js';
 import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { getByokLmSelectionModelId, isByokLmAgentModelId, resolveByokLmEnablement, type IByokLmModelInfo } from '../../common/agentHostByokLm.js';
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../common/localModel.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema, type AgentHostMcpServers, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema, type AgentHostMcpServers, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
@@ -181,13 +181,15 @@ const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_thr
  * takes precedence over a static feature flag, so it can only be turned on through the assignment.
  */
 const COMPACTION_AT_RUN_END_EXP_FLAG = 'copilot_cli_compaction_at_run_end';
+/** The runtime's ExP flag for Next Action Prediction: its rollout and its one remote switch, which wins over the static flag. */
+const NEXT_ACTION_PREDICTION_EXP_FLAG = 'copilot_cli_next_action_prediction';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
  * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean, nextActionPredictionRollout: unknown): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
 	const promptCacheArm = typeof adaptivePromptCacheVariant === 'string' ? adaptivePromptCacheVariant.trim() : '';
 	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
@@ -195,6 +197,7 @@ function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVari
 		...(promptCacheArm ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: promptCacheArm } : {}),
 		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
 		...(compactionAtRunEnd ? { [COMPACTION_AT_RUN_END_EXP_FLAG]: true } : {}),
+		...(nextActionPredictionRollout === 'on' || nextActionPredictionRollout === 'off' ? { [NEXT_ACTION_PREDICTION_EXP_FLAG]: nextActionPredictionRollout === 'on' } : {}),
 	};
 	const hasParameters = Object.keys(parameters).length > 0;
 	if (!context && !hasParameters) {
@@ -527,6 +530,8 @@ interface ICopilotSessionLaunchBase {
 	readonly activeClientToolSet: ActiveClientToolSet;
 	readonly shellManager: ShellManager | undefined;
 	readonly githubCredentials: CopilotGitHubSessionCredentials;
+	/** Whether `/copilot_internal/user` reports the GitHub account of {@link githubCredentials} as internal, once it answers. */
+	readonly internalAccount?: () => Promise<boolean>;
 	/** The Microsoft account the session signs in with instead of {@link githubCredentials}; the SDK takes no such credential when opening a session. */
 	readonly accountContext?: Extract<CopilotAccountContext, { kind: 'ready' }>;
 	/** Receives launch stage timing for the turn that triggered this launch, if any. */
@@ -1717,6 +1722,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
 		const indexedSearchEnabled = plan.workspace?.kind !== 'virtual' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
+		const nextActionPredictionStaffFlag = this._configurationService.getRootValue(platformRootSchema, AgentHostNextActionPredictionEnabledConfigKey) === true && await plan.internalAccount?.() === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1750,6 +1756,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			// Hands /review off to the runtime's built-in `code-review:main` agent. Always explicit, so the
 			// runtime's own rollout cannot change /review in VS Code without the VS Code setting.
 			CODE_REVIEW_PLUGIN: codeReviewAgentEnabled,
+			// Next Action Prediction's runtime flag is on only for staff, and an SDK host never applies staff mode, so the VS Code
+			// setting turns it on for an internal account. Left out otherwise, so a user's own runtime opt-in still applies.
+			// The runtime's ExP value still wins over it.
+			...(nextActionPredictionStaffFlag ? { NEXT_ACTION_PREDICTION: true } : {}),
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
 			// Sends recent user messages to CAPI so HydraFusion scores short follow-ups in context. The runtime
@@ -2061,6 +2071,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCacheVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CompactionAtRunEnd) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.NextActionPredictionRollout),
 				),
 			},
 			github: {

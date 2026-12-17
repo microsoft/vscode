@@ -524,6 +524,13 @@ export interface IEditorPart extends IEditorGroupsContainer {
 	readonly onDidScroll: Event<void>;
 
 	/**
+	 * An event that fires before a group gets maximized (`true`) or before
+	 * the maximized group gets restored (`false`), while the groups still
+	 * have their previous layout.
+	 */
+	readonly onWillChangeGroupMaximized: Event<boolean>;
+
+	/**
 	 * An event for when the editor part is disposed.
 	 */
 	readonly onWillDispose: Event<void>;
@@ -1200,6 +1207,8 @@ export interface IEditorGroup {
 
 	/**
 	 * Move editors from this group either within this group or to another group.
+	 * Editors moved to another group without an explicit `index` keep the order
+	 * in which they are given, each placed right after the previous one.
 	 *
 	 * @returns whether all editors were moved or not.
 	 */
@@ -1213,7 +1222,9 @@ export interface IEditorGroup {
 	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions): void;
 
 	/**
-	 * Copy editors from this group to another group.
+	 * Copy editors from this group to another group. Editors without an explicit
+	 * `index` keep the order in which they are given, each placed right after the
+	 * previous one.
 	 *
 	 * Note: It is currently not supported to show the same editor more than once in the same group.
 	 */

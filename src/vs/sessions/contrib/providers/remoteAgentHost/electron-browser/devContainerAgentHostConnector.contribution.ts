@@ -26,10 +26,10 @@ import { AhpJsonlLogger } from '../../../../../platform/agentHost/common/ahpJson
 import { AgentHostClientProxy } from '../../../../../platform/agentHost/browser/agentHostClientProxy.js';
 import { AgentHostClientForwarding } from '../../../../../platform/agentHost/browser/agentHostClientForwarding.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
-import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName, isDevContainerEngine } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerCliInstallStep, DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName, isDevContainerEngine } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { findDevContainerSample } from '../../../../../platform/agentHost/common/devContainerSamples.js';
 import { devContainerEnvironmentImage, findDevContainerEnvironment, isLocalDevContainerEnvironment } from '../../../../../platform/agentHost/common/devContainerEnvironments.js';
-import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions, getNewDevContainerEngines, isNewDevContainerEngineAvailable, isNewDevContainerEngineEnabled } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions, getDevContainerConfigurationUris, getNewDevContainerEngines, isNewDevContainerEngineAvailable, isNewDevContainerEngineEnabled } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ReconnectingRelayTransport, type IRelayConnectionHandle, type IRelayMessage } from '../../../../../platform/agentHost/common/relayTransport.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError } from '../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -37,6 +37,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IRequestService } from '../../../../../platform/request/common/request.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -195,6 +196,7 @@ type DevContainerConnectEvent = {
 	failureCause: DevContainerConnectFailureCause | undefined;
 	failureConfigCause: DevContainerConnectConfigFailureCause | undefined;
 	engineErrorCode: string | undefined;
+	failureCliInstallStep: DevContainerCliInstallStep | undefined;
 	durationMs: number;
 };
 
@@ -218,14 +220,12 @@ type DevContainerConnectClassification = {
 	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon (Docker not running, recognized in the Dev Container CLI or container engine output, or WSLc not working, see engineErrorCode), config (see failureConfigCause), lifecycle, feature, disk (no space left), memory (out of memory), credentials (Docker credential helper), network, registry (image pull denied, not found or rate limited), platform (image architecture), gpu, port (already allocated), nameConflict (container name in use), runtime (other OCI runtime error), noContainer (expected container not found), build (other image build error) or compose (other Docker Compose up error), all recognized in the Dev Container CLI or container engine output, noResult (the Dev Container CLI exited without a result), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
 	failureConfigCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For a failed attempt with failureCause config, the fixed identifier of the configuration error that the Dev Container CLI reported: configNotFound (devcontainer.json not found), configInvalid (devcontainer.json lacks an image, Dockerfile or Docker Compose file, or is not a JSON object), noConfig (no devcontainer.json and no workspace), composeNoWorkspace (Docker Compose without a workspace folder), dockerfileNotFound, serviceNotFound (Docker Compose service not found), composeConfig (docker compose config failed), noImage (no image information), buildKit (--platform or --push without BuildKit), secrets (secrets file unreadable) or envVarName (a variable without an environment variable name).' };
 	engineErrorCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For a WSLc attempt that failed for an otherwise unknown reason and whose check afterwards found WSLc not working (failureCause daemon): the fixed error code that WSLc printed, e.g., WSLC_E_SESSION_NOT_FOUND, E_UNEXPECTED, a code with its context such as Wsl/Service/ERROR_TIMEOUT or an HRESULT such as 0x80070005; unknown if it printed none, or timeout if it did not answer.' };
+	failureCliInstallStep: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For a failed attempt with failureCause cliInstall, the fixed identifier of the step of installing the VS Code CLI in the container that failed: prepare (creating its directory), download (downloading it in the container with curl or wget), localDownload (downloading it outside the container after that failed), upload (copying that download into the container), extract or verify (running it). Not set for hosts that predate it.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds. For the initial connection, reaching the host and selecting the container engine only count when they failed.' };
 };
 
 async function hasDevContainerConfiguration(workspaceUri: URI, fileService: IFileService): Promise<boolean> {
-	const configurations = await Promise.all([
-		fileService.exists(URI.joinPath(workspaceUri, '.devcontainer', 'devcontainer.json')),
-		fileService.exists(URI.joinPath(workspaceUri, '.devcontainer.json')),
-	]);
+	const configurations = await Promise.all(getDevContainerConfigurationUris(workspaceUri).map(uri => fileService.exists(uri)));
 	return configurations.some(exists => exists);
 }
 
@@ -881,6 +881,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				failureCause: success || cancelled ? undefined : failures.get(config.connectionId)?.cause ?? 'other',
 				failureConfigCause: success || cancelled ? undefined : failures.get(config.connectionId)?.configCause,
 				engineErrorCode: success || cancelled ? undefined : failures.get(config.connectionId)?.engineErrorCode,
+				failureCliInstallStep: success || cancelled ? undefined : failures.get(config.connectionId)?.cliInstallStep,
 				durationMs: stopWatch.elapsed(),
 			});
 			try {
@@ -1100,6 +1101,7 @@ class DevContainerAgentHostConnectorContribution extends Disposable implements I
 		@ILogService logService: ILogService,
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IHostService hostService: IHostService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
 		super();
 		const connector = this._register(instantiationService.createInstance(DevContainerAgentHostConnector));
@@ -1111,6 +1113,7 @@ class DevContainerAgentHostConnectorContribution extends Disposable implements I
 			}
 		}));
 		const createDevContainer = instantiationService.createInstance(CreateDevContainerTool);
+		this._register(createDevContainer.bindHostAvailableContext(contextKeyService));
 		this._register(toolsService.registerTool(createDevContainer.getToolData(), createDevContainer));
 		void reportDevContainerEnvironment(
 			recentWorkspacesService,
@@ -1188,8 +1191,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[DevContainerIdleTimeoutSettingId]: {
 			type: 'integer',
-			description: localize('chat.agentHost.devContainer.idleTimeout', "Number of seconds with no Agent Host sessions actively working, waiting for input, or holding unsent drafts before automatically stopping a Dev Container. Set to 0 to disable automatic shutdown. Archiving or deleting sessions can still remove the container."),
-			default: 300,
+			description: localize('chat.agentHost.devContainer.idleTimeout', "Number of seconds with no Agent Host sessions actively working, waiting for input, or holding unsent drafts before automatically stopping a Dev Container. Typing in or switching to one of its sessions restarts the countdown. Set to 0 to disable automatic shutdown. Archiving or deleting sessions can still remove the container."),
+			default: 900,
 			minimum: 0,
 			scope: ConfigurationScope.APPLICATION,
 			experiment: { mode: 'auto' },

@@ -20,7 +20,7 @@ suite('CopyButton', () => {
 	setup(() => {
 		container = append(document.body, $('div'));
 		store.add(toDisposable(() => container.remove()));
-		clock = sinon.useFakeTimers();
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 	});
 
 	teardown(() => sinon.restore());
@@ -134,7 +134,7 @@ suite('CopyFeedback', () => {
 	teardown(() => sinon.restore());
 
 	test('repeated successes restart the feedback interval independently for each control', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const firstStates: boolean[] = [];
 		const secondStates: boolean[] = [];
 		const first = store.add(new CopyFeedback(copied => firstStates.push(copied)));
@@ -158,7 +158,7 @@ suite('CopyFeedback', () => {
 	});
 
 	test('disposal cancels pending feedback and ignores subsequent successes', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const states: boolean[] = [];
 		const feedback = store.add(new CopyFeedback(copied => states.push(copied)));
 		feedback.show();
@@ -170,7 +170,7 @@ suite('CopyFeedback', () => {
 	});
 
 	test('clearing feedback cancels its reset and permits subsequent success', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const states: boolean[] = [];
 		const feedback = store.add(new CopyFeedback(copied => states.push(copied)));
 		feedback.show();

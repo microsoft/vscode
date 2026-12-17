@@ -80,10 +80,15 @@ steps:
         vscodePlatform: darwin
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-    - template: ../../common/dictation-runtime-produce.yml@self
-      parameters:
-        vscodePlatform: darwin
-        VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+    # Both Universal slices need the stamp, but only arm64 downloads and publishes a payload.
+    - ${{ if eq(parameters.VSCODE_ARCH, 'x64') }}:
+      - script: node build/dictation-runtime/produce.ts --vscode-platform=darwin --arch=x64
+        displayName: "Dictation runtime: stamp metadata"
+    - ${{ else }}:
+      - template: ../../common/dictation-runtime-produce.yml@self
+        parameters:
+          vscodePlatform: darwin
+          VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
   - template: ../../common/mixin-vscode-capi.yml@self
 

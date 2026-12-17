@@ -1013,6 +1013,14 @@ class FindWidget<T, TFilterData> extends Disposable {
 		this.findInput.clearMessage();
 	}
 
+	/**
+	 * Keeps the input's validation message anchored to the input when the
+	 * widget moves with the tree without being resized.
+	 */
+	layout(): void {
+		this.findInput.inputBox.layout();
+	}
+
 	override async dispose(): Promise<void> {
 		this.elements.root.classList.add('disabled');
 		await timeout(300);
@@ -1077,6 +1085,10 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 	isOpened(): boolean {
 		return !!this.widget;
+	}
+
+	layout(): void {
+		this.widget?.layout();
 	}
 
 	open(initialPattern?: string): void {
@@ -1432,6 +1444,7 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 	private readonly maxWidgetViewRatio = 0.4;
 
 	private readonly _widget: StickyScrollWidget<T, TFilterData, TRef>;
+	private layoutWidth: number | undefined;
 
 	private paddingTop: number;
 
@@ -1761,6 +1774,27 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 			if (this.stickyScrollMaxItemCount !== validatedOptions.stickyScrollMaxItemCount) {
 				this.stickyScrollMaxItemCount = validatedOptions.stickyScrollMaxItemCount;
 				this.update();
+			}
+		}
+	}
+
+	layout(width: number): void {
+		// Trees with custom source ranges (e.g. chat) manage their sticky layout separately.
+		if (width === this.layoutWidth || !this.tree.options.supportDynamicHeights || this.tree.options.stickyScrollNodeSourceRangeProvider) {
+			return;
+		}
+		this.layoutWidth = width;
+
+		// List layout remeasures visible rows, but an off-screen ancestor may have been
+		// excluded from the sticky widget because it was too tall at the previous width.
+		const firstVisibleNode = this.getNodeAtHeight(0);
+		if (!firstVisibleNode) {
+			return;
+		}
+
+		for (let node = this.getParentNode(firstVisibleNode); node && node.depth > 0; node = this.getParentNode(node)) {
+			if (node.depth <= this.stickyScrollMaxItemCount && this.treeDelegate.hasDynamicHeight?.(node)) {
+				this.view.updateElementHeight(this.getNodeIndex(node), undefined);
 			}
 		}
 	}
@@ -3116,6 +3150,10 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	layout(height?: number, width?: number): void {
 		this.view.layout(height, width);
+		if (width !== undefined) {
+			this.stickyScrollController?.layout(width);
+		}
+		this.findController?.layout();
 	}
 
 	withScrollAnchorAtBottom(fn: () => void): void {
@@ -3137,6 +3175,9 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container { background-color: ${stickyScrollBackground}; }`);
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row { background-color: ${stickyScrollBackground}; }`);
 		}
+
+		// Keep hovered sticky rows opaque by inheriting the sticky container background, overriding the list's per-instance hover color, which can be translucent and reveal the rows underneath. The hover color is layered on top in tree.css.
+		content.push(`.monaco-list${suffix}:not(.drop-target):not(.dragging) .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row.monaco-list-row:hover { background-color: inherit; }`);
 
 		// Sticky Scroll Border
 		if (styles.treeStickyScrollBorder) {

@@ -4,7 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { execFile } from 'child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { promisify } from 'util';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { join } from '../../../../base/common/path.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -17,6 +23,7 @@ import {
 	buildAgentRelayCommand,
 	buildCLIDownloadUrl,
 	buildCleanupOldCLIsCommand,
+	buildDownloadCommand,
 	buildFindFallbackCLICommand,
 	cliVersionSupportsClientForwarding,
 	filterLiveAgentHostEndpoints,
@@ -41,6 +48,8 @@ import {
 	type ISshExec,
 } from '../../node/sshRemoteAgentHostHelpers.js';
 import { ensureRemoteAgentHostCliInstalled } from '../../node/remoteAgentHostCliInstaller.js';
+
+const execFileAsync = promisify(execFile);
 
 suite('SSH Remote Agent Host Helpers', () => {
 
@@ -269,8 +278,8 @@ suite('SSH Remote Agent Host Helpers', () => {
 			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'arm64'), { os: 'linux', arch: 'arm64' });
 		});
 
-		test('detects Linux armhf', () => {
-			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'armv7l'), { os: 'linux', arch: 'armhf' });
+		test('rejects Linux armhf', () => {
+			assert.strictEqual(resolveRemotePlatform('Linux', 'armv7l'), undefined);
 		});
 
 		test('detects musl Linux x64 as Alpine', () => {
@@ -281,7 +290,7 @@ suite('SSH Remote Agent Host Helpers', () => {
 			assert.deepStrictEqual(resolveRemotePlatform('Linux', 'aarch64', 'musl\n'), { os: 'alpine', arch: 'arm64' });
 		});
 
-		test('rejects musl Linux armhf because no Alpine CLI artifact exists', () => {
+		test('rejects musl Linux armhf', () => {
 			assert.strictEqual(resolveRemotePlatform('Linux', 'armv7l', 'musl'), undefined);
 		});
 
@@ -854,5 +863,46 @@ suite('SSH Remote Agent Host Helpers', () => {
 				hangingRead: message,
 			});
 		}));
+	});
+});
+
+(isLinux ? suite : suite.skip)('buildDownloadCommand shell', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+	const url = 'https://example.invalid/cli?a=1&b=2';
+	let root: string;
+
+	setup(async () => {
+		root = await mkdtemp(join(tmpdir(), 'vscode-cli-download-'));
+	});
+
+	teardown(async () => {
+		await rm(root, { recursive: true, force: true });
+	});
+
+	/** Runs the command with only the given fake downloaders on the PATH, which write the tool and URL to the file. */
+	async function download(tools: readonly ('curl' | 'wget')[]): Promise<{ file?: string; code?: number; stderr?: string }> {
+		const bin = join(root, tools.join('-') || 'none');
+		await mkdir(bin);
+		for (const tool of tools) {
+			// `curl -fsSL <url> -o <file>` and `wget -q -O <file> <url>`
+			await writeFile(join(bin, tool), tool === 'curl' ? '#!/bin/sh\nprintf "curl %s" "$2" > "$4"\n' : '#!/bin/sh\nprintf "wget %s" "$4" > "$3"\n', { mode: 0o755 });
+		}
+		const file = join(bin, 'archive with space.tar.gz');
+		try {
+			await execFileAsync('/bin/sh', ['-c', buildDownloadCommand(url, shellEscape(file))], { env: { PATH: bin } });
+			return { file: await readFile(file, 'utf8') };
+		} catch (error) {
+			const { code, stderr } = error as { code?: number; stderr?: string };
+			return { code, stderr };
+		}
+	}
+
+	test('downloads with curl, or with wget where only that is available', async () => {
+		assert.deepStrictEqual(await Promise.all([download(['curl']), download(['wget']), download(['curl', 'wget']), download([])]), [
+			{ file: `curl ${url}` },
+			{ file: `wget ${url}` },
+			{ file: `curl ${url}` },
+			{ code: 127, stderr: 'Neither curl nor wget is available to download the VS Code CLI.\n' },
+		]);
 	});
 });

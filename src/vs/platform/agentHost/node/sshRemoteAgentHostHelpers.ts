@@ -182,13 +182,7 @@ export function resolveRemotePlatform(unameS: string, unameM: string, libc = '')
 		arch = 'x64';
 	} else if (machine === 'aarch64' || machine === 'arm64') {
 		arch = 'arm64';
-	} else if (machine === 'armv7l') {
-		arch = 'armhf';
 	} else {
-		return undefined;
-	}
-
-	if (platformOs === 'alpine' && arch === 'armhf') {
 		return undefined;
 	}
 
@@ -213,6 +207,15 @@ export function buildCLIDownloadUrl(os: string, arch: string, quality: string, c
 		return `${base}/commit:${c}/${artifact}/${quality}`;
 	}
 	return `${base}/latest/${artifact}/${quality}`;
+}
+
+/**
+ * Shell command that downloads a URL to a file with `curl`, or with `wget` where only that is available, e.g., in
+ * Alpine images. The file is a shell word, such as a path under `~` or a quoted variable.
+ */
+export function buildDownloadCommand(url: string, file: string): string {
+	const escapedUrl = shellEscape(url);
+	return `if command -v curl >/dev/null 2>&1; then curl -fsSL ${escapedUrl} -o ${file}; elif command -v wget >/dev/null 2>&1; then wget -q -O ${file} ${escapedUrl}; else echo 'Neither curl nor wget is available to download the VS Code CLI.' >&2; exit 127; fi`;
 }
 
 /**

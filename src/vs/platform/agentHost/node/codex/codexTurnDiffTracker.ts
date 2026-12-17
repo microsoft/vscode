@@ -6,7 +6,7 @@
 import { DeferredPromise } from '../../../../base/common/async.js';
 import type { IDisposable } from '../../../../base/common/lifecycle.js';
 import type { ICodexTurnDiffCapture, ICodexTurnDiffSnapshot } from './codexTurnDiff.js';
-import type { TurnDiffUpdatedNotification } from './protocol/generated/v2/TurnDiffUpdatedNotification.js';
+import type { TurnDiffUpdatedNotification } from './protocol/generated/codexProtocol.js';
 
 interface INativeTurn {
 	readonly ready: DeferredPromise<void>;

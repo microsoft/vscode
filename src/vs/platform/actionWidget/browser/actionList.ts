@@ -3678,6 +3678,11 @@ export class ActionList<T> extends Disposable {
 		return this._widgetClassName;
 	}
 
+	get viewportMaxHeight(): number {
+		const height = dom.getWindow(this.domNode).innerHeight;
+		return this._useFullHeight ? height : Math.floor(height * 0.6);
+	}
+
 	/**
 	 * Returns the resolved anchor position after the first layout.
 	 * Used by the context view delegate to lock the dropdown direction.
@@ -3822,7 +3827,9 @@ export class ActionList<T> extends Disposable {
 		const maxVisibleItemsHeight = this._widget.computeMaxVisibleItemsHeight();
 		const listHeight = this._fixedContentHeight ?? Math.min(this._widget.computeListHeight(), maxVisibleItemsHeight);
 
-		const filterHeight = this._widget.filterContainer ? 36 : 0;
+		// A filter mounted in the tab bar replaces the tabs instead of taking a row from the list.
+		const filter = this._widget.filterContainer;
+		const filterHeight = filter && filter.parentElement === this.domNode.parentElement ? 36 : 0;
 		const footerHeight = this._widget.footerContainer ? this._widget.footerContainer.offsetHeight || 32 : 0;
 		const headerHeight = this._widget.headerContainer && !this._widget.headerContainer.hidden ? this._widget.headerContainer.offsetHeight || 36 : 0;
 		const chromeHeight = filterHeight + footerHeight + headerHeight;
@@ -3831,6 +3838,7 @@ export class ActionList<T> extends Disposable {
 		const popupChromeHeight = this._getPopupChromeHeight?.(this.domNode);
 		const outerChromeHeight = popupChromeHeight === undefined ? this.computeActionWidgetVerticalChromeHeight() : Math.max(0, popupChromeHeight - chromeHeight);
 		const targetWindow = dom.getWindow(this.domNode);
+		const viewportMaxHeight = this.viewportMaxHeight;
 		let availableHeight;
 
 		if (this.hasDynamicHeight() || this._anchorPosition !== undefined || this._preferredAnchorPosition !== undefined) {
@@ -3849,7 +3857,6 @@ export class ActionList<T> extends Disposable {
 					this._showAbove = this._anchorPosition === AnchorPosition.ABOVE;
 				} else if (this._preferredAnchorPosition !== undefined) {
 					const preferAbove = this._preferredAnchorPosition === AnchorPosition.ABOVE;
-					const viewportMaxHeight = this._useFullHeight ? viewportHeight : Math.floor(viewportHeight * 0.6);
 					const desiredHeight = Math.min(chromeHeight + fullHeight, viewportMaxHeight) + outerChromeHeight;
 					// Reflect above preferences so both directions use the same flip policy.
 					const placement = layoutAlongAxis(viewportHeight - bottomGap, desiredHeight, {
@@ -3872,7 +3879,6 @@ export class ActionList<T> extends Disposable {
 			availableHeight = widgetTop > 0 ? windowHeight - widgetTop - padding : windowHeight * 0.7;
 		}
 
-		const viewportMaxHeight = this._useFullHeight ? targetWindow.innerHeight : Math.floor(targetWindow.innerHeight * 0.6);
 		const actionLineHeight = this._widget.lineHeight;
 		if (this._anchorPosition !== undefined || this._preferredAnchorPosition !== undefined) {
 			// ContextView measures integer offsetHeight. Rounding up a fractional fit

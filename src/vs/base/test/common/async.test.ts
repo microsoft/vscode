@@ -689,6 +689,54 @@ suite('Async', () => {
 		});
 	});
 
+	suite('SharedExclusiveSequencer', () => {
+		test('runs shared tasks together and exclusive tasks alone, in queue order', async () => {
+			const sequencer = new async.SharedExclusiveSequencer();
+			const events: string[] = [];
+			const gates = new Map<string, async.DeferredPromise<void>>();
+			const queue = (name: string, exclusive: boolean, fail = false) => {
+				const gate = new async.DeferredPromise<void>();
+				gates.set(name, gate);
+				const task = async () => {
+					events.push(`start ${name}`);
+					await gate.p;
+					events.push(`end ${name}`);
+					if (fail) {
+						throw new Error(name);
+					}
+				};
+				return (exclusive ? sequencer.queueExclusive(task) : sequencer.queueShared(task)).catch(() => events.push(`failed ${name}`));
+			};
+			const settle = () => async.timeout(0);
+
+			const all = [
+				queue('shared1', false),
+				queue('shared2', false),
+				queue('exclusive1', true, true),
+				queue('shared3', false),
+				queue('exclusive2', true),
+			];
+			await settle();
+			const whileSharedRun = [...events];
+			for (const name of ['shared2', 'shared1', 'exclusive1', 'shared3', 'exclusive2']) {
+				gates.get(name)!.complete();
+				await settle();
+			}
+			await Promise.all(all);
+
+			assert.deepStrictEqual({ whileSharedRun, events }, {
+				whileSharedRun: ['start shared1', 'start shared2'],
+				events: [
+					'start shared1', 'start shared2',
+					'end shared2', 'end shared1',
+					'start exclusive1', 'end exclusive1', 'failed exclusive1',
+					'start shared3', 'end shared3',
+					'start exclusive2', 'end exclusive2',
+				],
+			});
+		});
+	});
+
 	suite('Limiter', () => {
 		test('assert degree of paralellism', function () {
 			let activePromises = 0;
@@ -1306,7 +1354,7 @@ suite('Async', () => {
 
 	suite('ProcessTimeRunOnceScheduler', () => {
 		test('does not count wall-clock jumps', () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
 			const calls: boolean[] = [];
 			const scheduler = store.add(new async.ProcessTimeRunOnceScheduler(() => calls.push(true), 3000));
 

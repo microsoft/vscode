@@ -503,6 +503,8 @@ export const PANEL_BORDER = registerColor('panel.border', {
 	hcLight: contrastBorder
 }, localize('panelBorder', "Panel border color to separate the panel from the editor. Panels are shown below the editor area and contain views like output and integrated terminal."));
 
+export const PANEL_FOREGROUND = registerColor('panel.foreground', null, localize('panelForeground', "Panel foreground color. Panels are shown below the editor area and contain views like output and integrated terminal."));
+
 export const PANEL_TITLE_BORDER = registerColor('panelTitle.border', {
 	dark: null,
 	light: null,
@@ -578,15 +580,15 @@ export const BROWSER_BORDER = registerColor('browser.border', TAB_BORDER, locali
 export const PROFILE_BADGE_BACKGROUND = registerColor('profileBadge.background', {
 	dark: '#4D4D4D',
 	light: '#C4C4C4',
-	hcDark: Color.white,
-	hcLight: Color.black
+	hcDark: ACTIVITY_BAR_BADGE_BACKGROUND,
+	hcLight: ACTIVITY_BAR_BADGE_BACKGROUND
 }, localize('profileBadgeBackground', "Profile badge background color. The profile badge shows on top of the settings gear icon in the activity bar."));
 
 export const PROFILE_BADGE_FOREGROUND = registerColor('profileBadge.foreground', {
 	dark: Color.white,
 	light: '#333333',
-	hcDark: Color.black,
-	hcLight: Color.white
+	hcDark: ACTIVITY_BAR_BADGE_FOREGROUND,
+	hcLight: ACTIVITY_BAR_BADGE_FOREGROUND
 }, localize('profileBadgeForeground', "Profile badge foreground color. The profile badge shows on top of the settings gear icon in the activity bar."));
 
 
