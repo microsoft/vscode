@@ -205,6 +205,8 @@ suite('Sessions - Layout telemetry', () => {
 		resizeWindow({ width: 1000, height: 600 });
 		await timeout(delay - 1);
 		const whileResizing = events.length;
+		// A layout at the same size, such as when a part shows, does not delay the report.
+		resizeWindow({ width: 1000, height: 600 });
 		await timeout(2);
 		resizeWindow({ width: 1400, height: 800 });
 		await timeout(delay + 1);

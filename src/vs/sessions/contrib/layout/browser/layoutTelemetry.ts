@@ -114,7 +114,7 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 
 	private reportAdjustedWindowSize(): void {
 		const { width, height } = this.layoutService.mainContainerDimension;
-		let adjusted = false;
+		let last = { width, height };
 		const report = this.windowSize.add(new RunOnceScheduler(() => {
 			this.telemetryService.publicLog2<WindowSizeAdjustedEvent, WindowSizeAdjustedClassification>('vscodeAgents.layout/windowSizeAdjusted', {
 				...this.getSizes(),
@@ -122,9 +122,10 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 			});
 			this.windowSize.clear();
 		}, LayoutTelemetryContribution.WINDOW_SIZE_SETTLE_DELAY));
+		// Layouts at an unchanged size, such as when a part shows or hides, neither adjust the window nor delay the report.
 		this.windowSize.add(this.layoutService.onDidLayoutMainContainer(dimension => {
-			adjusted ||= dimension.width !== width || dimension.height !== height;
-			if (adjusted) {
+			if (dimension.width !== last.width || dimension.height !== last.height) {
+				last = { width: dimension.width, height: dimension.height };
 				report.schedule();
 			}
 		}));
