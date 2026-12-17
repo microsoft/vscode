@@ -922,8 +922,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._inlineAttachments?.project()?.text ?? this._inputEditor.getValue();
 	}
 
-	setHistoryKey(historyKey: string | undefined): void {
-		this.history.setHistoryKey(historyKey);
+	setHistoryKey(historyKey: string | undefined, additionalHistoryKey?: string): void {
+		this.history.setHistoryKey(historyKey, additionalHistoryKey);
 	}
 
 	readonly dnd: ChatDragAndDrop;
@@ -3057,6 +3057,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	hasVisibleTodos(): boolean {
 		return this._chatInputTodoListWidget.value?.hasTodos() ?? false;
+	}
+
+	/** Capture the input before it is cleared so a host can commit it to history after accepting the send. */
+	prepareHistoryEntry(): () => void {
+		return this.history.prepareAppend(this._getFilteredEntry(this.getCurrentInputState()));
 	}
 
 	/**
