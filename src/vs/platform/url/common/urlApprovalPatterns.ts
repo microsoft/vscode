@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { matchesSomeScheme, Schemas } from '../../../base/common/network.js';
 import { URI } from '../../../base/common/uri.js';
 import { isURLSafeForTrust, normalizeURLForTrust, normalizeURLPattern, serializeURLPattern } from './trustedDomains.js';
 import { testUrlMatchesGlob } from './urlGlob.js';
@@ -125,13 +126,21 @@ export function isUrlApproved(
 	approvedUrls: Record<string, boolean | IUrlApprovalSettings>,
 	checkRequest: boolean
 ): boolean {
+	if (matchesSomeScheme(url, Schemas.file)) {
+		return false;
+	}
+
+	const webUrl = matchesSomeScheme(url, Schemas.http, Schemas.https);
 	const normalizedUrl = normalizeSafeURL(url);
 	if (!normalizedUrl) {
-		const settings = approvedUrls['*'];
+		const settings = webUrl ? approvedUrls['*'] : undefined;
 		return settings === undefined ? false : getUrlApprovalValue(settings, checkRequest) ?? false;
 	}
 
 	for (const [pattern, settings] of Object.entries(approvedUrls)) {
+		if (pattern === '*' && !webUrl) {
+			continue;
+		}
 		// Check if URL matches this pattern
 		if (testUrlMatchesGlob(normalizedUrl, normalizeURLPattern(pattern))) {
 			const value = getUrlApprovalValue(settings, checkRequest);

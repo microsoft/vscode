@@ -66,8 +66,8 @@ suite('Permission rules', () => {
 	test('URL request decisions convert to sorted and deduplicated WebFetch permissions', () => {
 		const cases: { approvals: Record<string, boolean | IUrlApprovalSettings>; allow: string[]; ask: string[] }[] = [
 			{ approvals: {}, allow: [], ask: [] },
-			{ approvals: { '*': true }, allow: ['WebFetch'], ask: [] },
-			{ approvals: { '*': { approveRequest: true, approveResponse: false } }, allow: ['WebFetch'], ask: [] },
+			{ approvals: { '*': true }, allow: ['WebFetch(http://*)', 'WebFetch(https://*)'], ask: [] },
+			{ approvals: { '*': { approveRequest: true, approveResponse: false } }, allow: ['WebFetch(http://*)', 'WebFetch(https://*)'], ask: [] },
 			{
 				approvals: { 'https://peet.io': true, 'HTTPS://peet.io': true, 'peet.io': true, 'http://example.com': { approveRequest: true }, 'https://*.example.com': true },
 				allow: ['WebFetch(*.example.com)', 'WebFetch(http://example.com)', 'WebFetch(peet.io)'], ask: [],
@@ -90,6 +90,23 @@ suite('Permission rules', () => {
 			},
 		];
 		assert.deepStrictEqual(cases.map(({ approvals }) => urlApprovalsToWebFetchRules(approvals)), cases.map(({ allow, ask }) => ({ allow, ask })));
+	});
+
+	test('mirrored wildcard URL approvals match only HTTP(S) requests', () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
+		const cases: [string | undefined, boolean][] = [
+			['http://fixture.invalid/page', true],
+			['https://fixture.invalid/page', true],
+			['file:///project/notes', false],
+			['FiLe:///project/notes', false],
+			['vscode-remote://fixture.invalid/project/notes', false],
+			[undefined, false],
+		];
+		assert.deepStrictEqual(cases.map(([url]) => [url, rules.some(rule => matchesPermissionRule(rule, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context))]), cases);
 	});
 
 	test('identifies WebFetch rules independently of their specifier', () => {
@@ -348,6 +365,20 @@ suite('Permission rules', () => {
 			['https://example.com/docs/*', undefined, false],
 		];
 		assert.deepStrictEqual(cases.map(([pattern, url]) => [pattern, url, matchesPermissionRule(`WebFetch(${pattern})`, { kind: AgentPermissionKind.Url, toolName: 'fetch', url }, context)]), cases);
+	});
+
+	test('case-variant file schemes cannot match explicit WebFetch approvals', () => {
+		const urls = [
+			'file://fixture.invalid/notes',
+			'File://fixture.invalid/notes',
+			'FILE://fixture.invalid/notes',
+			'https://fixture.invalid/notes',
+		];
+		assert.deepStrictEqual(urls.map(url => matchesPermissionRule(`WebFetch(${url})`, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context)), [false, false, false, true]);
 	});
 
 	test('Read and Edit resolve Claude path anchors and glob patterns', () => {

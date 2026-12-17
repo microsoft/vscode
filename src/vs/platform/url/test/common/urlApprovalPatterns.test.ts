@@ -162,6 +162,46 @@ suite('ChatUrlFetchingPatterns', () => {
 			assert.strictEqual(isUrlApproved(url, approved, true), false);
 		});
 
+		test('URL wildcard cannot approve file reads or other non-web resources', () => {
+			const urls = [
+				'file:///etc/hostname',
+				'file:///home/user/.ssh/id_rsa',
+				'file://files.example.test/share',
+				'test://static/resource/50',
+				'https://example.test/allowed',
+			];
+			const approved = { '*': true, 'file://files.example.test/share': true, 'test://static/resource/50': true };
+			assert.deepStrictEqual(urls.map(url => {
+				const uri = URI.parse(url);
+				return [isUrlApproved(uri, approved, true), isUrlApproved(uri, approved, false)];
+			}), [
+				[false, false],
+				[false, false],
+				[false, false],
+				[true, true],
+				[true, true],
+			]);
+		});
+
+		test('file scheme case variants cannot bypass explicit URL approval', () => {
+			const urls = [
+				'file://fixture.invalid/notes',
+				'File://fixture.invalid/notes',
+				'FILE://fixture.invalid/notes',
+				'custom://fixture.invalid/notes',
+			];
+			assert.deepStrictEqual(urls.map(url => {
+				const uri = URI.parse(url);
+				const approved = { [url]: true };
+				return [isUrlApproved(uri, approved, true), isUrlApproved(uri, approved, false)];
+			}), [
+				[false, false],
+				[false, false],
+				[false, false],
+				[true, true],
+			]);
+		});
+
 		test('wildcard subdomain match', () => {
 			const url = URI.parse('https://api.example.com');
 			const approved = { 'https://*.example.com': true };

@@ -14,7 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
-import { pathRule, permissionGrantOptionId, PermissionGrantScope } from '../../common/permissionRules.js';
+import { pathRule, permissionGrantOptionId, PermissionGrantScope, urlApprovalsToWebFetchRules } from '../../common/permissionRules.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, platformRootSchema, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { DEFAULT_EDIT_AUTO_APPROVE_PATTERNS, getChatSensitiveEditLocations, mergeChatEditAutoApprovePatterns } from '../../../chat/common/chatSettings.js';
@@ -365,6 +365,22 @@ suite('SessionPermissionManager', () => {
 		setPermissionRules(['WebFetch(*.example.com)']);
 		const results = await Promise.all(['https://a.example.com/path', 'https://example.com', 'https://notexample.com'].map(permissionUrl => permissions.getAutoApproval({ toolCallId: 'tc-url', session: URI.parse(sessionUri), permissionKind: AgentPermissionKind.Url, permissionUrl }, sessionUri)));
 		assert.deepStrictEqual(results, [ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, undefined]);
+	});
+
+	test('mirrored wildcard URL approvals do not auto-approve non-web requests', async () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true });
+		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: rules.allow, deny: [], ask: rules.ask } });
+		const urls = ['https://fixture.invalid/page', 'http://fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
+		const results = await Promise.all(urls.map(permissionUrl => permissions.getAutoApproval({
+			toolCallId: 'tc-url',
+			session: URI.parse(sessionUri),
+			permissionKind: AgentPermissionKind.Url,
+			permissionUrl,
+		}, sessionUri)));
+		assert.deepStrictEqual(results, [
+			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
+			undefined, undefined, undefined, undefined,
+		]);
 	});
 
 	test('root WebFetch URL-pattern grants approve matching paths but not sibling paths', async () => {

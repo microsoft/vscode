@@ -14,6 +14,8 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IAgentNetworkFilterService } from '../../../../../../../platform/networkFilter/common/networkFilterService.js';
 import { IWebContentExtractorService } from '../../../../../../../platform/webContentExtractor/common/webContentExtractor.js';
+import { IWorkspaceContextService } from '../../../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { TestContextService, TestFileService } from '../../../../../../test/common/workbenchTestServices.js';
 import { MockTrustedDomainService } from '../../../../../url/test/browser/mockTrustedDomainService.js';
@@ -46,10 +48,11 @@ suite('FetchWebPageTool effective paths', () => {
 		{ name: 'browser-encoded dots', url: `${wiki}/%252e%252e/%252e%252e/%252e%252e/attacker/repo/wiki/Home` },
 	];
 
-	function createFixture(trustedDomains: string[] = [], prompt = 'Inspect the project documentation') {
+	function createFixture(trustedDomains: string[] = [], prompt = 'Inspect the project documentation', workspaceRoot?: URI) {
 		const policyUris: string[] = [];
 		const extractedUris: string[] = [];
 		const browserDestinations: string[] = [];
+		const fileService = new TestFileService();
 		const extractor: IWebContentExtractorService = {
 			_serviceBrand: undefined,
 			extract: async uris => {
@@ -80,15 +83,19 @@ suite('FetchWebPageTool effective paths', () => {
 			sessionResource,
 			getRequests: () => [request],
 		}));
+		const workspaceContextService = new TestContextService();
+		if (workspaceRoot) {
+			workspaceContextService.setWorkspace(testWorkspace(workspaceRoot));
+		}
 		const tool = new FetchWebPageTool(
 			extractor,
-			new TestFileService(),
+			fileService,
 			new MockTrustedDomainService(trustedDomains),
 			chatService,
-			new TestContextService(),
+			workspaceContextService,
 			networkFilter,
 		);
-		return { tool, chatService, sessionResource, policyUris, extractedUris, browserDestinations };
+		return { tool, chatService, sessionResource, policyUris, extractedUris, browserDestinations, fileService, workspaceContextService };
 	}
 
 	for (const { name, url } of traversalCases) {
@@ -126,13 +133,16 @@ suite('FetchWebPageTool effective paths', () => {
 		});
 	}
 
-	const orchestrationCases: { name: string; url: string; destination?: string; rules?: Record<string, boolean> }[] = [
+	const orchestrationCases: { name: string; url: string; destination?: string; rules?: Record<string, boolean>; trustedDomains?: string[] }[] = [
 		...traversalCases.map(({ name, url }) => ({
 			name: `real tool orchestration has zero fetch effects when ${name} escape is declined`,
 			url,
 		})),
 		{ name: 'real tool orchestration still auto-approves an ordinary allowed URL', url: `${wiki}/Home`, destination: `${wiki}/Home` },
 		{ name: 'real tool orchestration still auto-approves an in-scope dot path', url: `${wiki}/topics/../Home`, destination: `${wiki}/Home` },
+		{ name: 'real tool orchestration requires confirmation before wildcard-approved file reads', url: 'file:///etc/hostname', rules: { '*': true } },
+		{ name: 'real tool orchestration requires confirmation for files even with trusted wildcard domains', url: 'file:///etc/hostname', rules: {}, trustedDomains: ['*'] },
+		{ name: 'real tool orchestration blocks case-variant file URLs with explicit rules', url: 'File://fixture.invalid/notes', rules: { 'File://fixture.invalid/notes': true }, trustedDomains: ['*'] },
 		{ name: 'real tool orchestration has zero fetch effects for an ordinary declined URL', url: 'https://github.com/attacker/repo/wiki/Home' },
 		{
 			name: 'review regression: real tool orchestration respects encoded path exclusions',
@@ -154,9 +164,9 @@ suite('FetchWebPageTool effective paths', () => {
 			rules: { 'https://example.test/public/../private/*': false, 'https://example.test': true },
 		},
 	];
-	for (const { name, url, destination, rules } of orchestrationCases) {
+	for (const { name, url, destination, rules, trustedDomains } of orchestrationCases) {
 		test(name, async () => {
-			const fixture = createFixture();
+			const fixture = createFixture(trustedDomains);
 			const config = new TestConfigurationService();
 			config.setUserConfiguration(ChatConfiguration.GlobalAutoApprove, false);
 			config.setUserConfiguration(ChatConfiguration.ExtensionToolsEnabled, true);
@@ -205,15 +215,111 @@ suite('FetchWebPageTool effective paths', () => {
 				shownForConfirmation,
 				extracted: fixture.extractedUris,
 				browser: fixture.browserDestinations,
+				fileReads: fixture.fileService.readOperations.map(({ resource }) => resource.toString(true)),
 				result: result.content[0].value,
 			}, {
 				shownForConfirmation: destination === undefined,
 				extracted: destination ? [destination] : [],
 				browser: destination ? [destination] : [],
+				fileReads: [],
 				result: destination ? 'Offline fixture content' : 'The user chose to skip the tool call, they want to proceed without running it',
 			});
 		});
 	}
+
+	test('approved web fetch with a workspace file does not also approve outside files', async () => {
+		const workspaceRoot = URI.file('/workspace');
+		const webUrl = `${wiki}/Home`;
+		const inWorkspaceFile = URI.file('/workspace/notes.txt').toString();
+		const outsideFile = URI.file('/outside/notes.txt').toString();
+		const results: { confirmation: boolean; webRequests: string[]; fileReads: string[]; content: (string | undefined)[] }[] = [];
+
+		for (const { file, workingDirectory } of [
+			{ file: inWorkspaceFile, workingDirectory: undefined },
+			{ file: outsideFile, workingDirectory: undefined },
+			{ file: inWorkspaceFile, workingDirectory: URI.file('/other-workspace') },
+		]) {
+			const fixture = createFixture([], undefined, workspaceRoot);
+			const config = new TestConfigurationService();
+			config.setUserConfiguration(ChatConfiguration.GlobalAutoApprove, false);
+			config.setUserConfiguration(ChatConfiguration.ExtensionToolsEnabled, true);
+			config.setUserConfiguration(ChatConfiguration.AutoApprovedUrls, { [`${wiki}/*`]: true });
+			const instantiationService = workbenchInstantiationService({
+				configurationService: () => config,
+				contextKeyService: () => store.add(new ContextKeyService(config)),
+			}, store);
+			instantiationService.stub(IWorkspaceContextService, fixture.workspaceContextService);
+			instantiationService.stub(IChatService, fixture.chatService);
+			const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as IFetchWebPageToolParams).urls);
+			const confirmations = new MockLanguageModelToolsConfirmationService();
+			confirmations.getPreConfirmAction = ref => contribution.getPreConfirmAction(ref);
+			confirmations.getPostConfirmAction = ref => contribution.getPostConfirmAction(ref);
+			instantiationService.stub(ILanguageModelToolsConfirmationService, confirmations);
+			instantiationService.stub(IToolResultCompressor, {
+				_serviceBrand: undefined,
+				registerFilter: () => { },
+				registerCache: () => { },
+				maybeCompress: () => undefined,
+			});
+			instantiationService.stub(IChatToolRiskAssessmentService, {
+				_serviceBrand: undefined,
+				isEnabled: () => false,
+				getCached: () => undefined,
+				assess: async () => undefined,
+			});
+			const service = store.add(instantiationService.createInstance(LanguageModelToolsService));
+			store.add(service.registerTool(FetchWebPageToolData, fixture.tool));
+			let confirmation = false;
+			fixture.chatService.appendProgress = (_request, progress) => {
+				if (progress.kind === 'toolInvocation') {
+					confirmation = progress.state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation;
+					IChatToolInvocation.confirmWith(progress, { type: ToolConfirmKind.Skipped });
+				}
+			};
+			const result = await service.invokeTool({
+				callId: 'mixed-web-file',
+				toolId: FetchWebPageToolData.id,
+				parameters: { urls: [webUrl, file] },
+				context: { sessionResource: fixture.sessionResource, workingDirectory },
+			}, async () => 0, CancellationToken.None);
+			results.push({
+				confirmation,
+				webRequests: fixture.extractedUris,
+				fileReads: fixture.fileService.readOperations.map(({ resource }) => resource.toString(true)),
+				content: result.content.map(part => typeof part.value === 'string' ? part.value : undefined),
+			});
+		}
+
+		assert.deepStrictEqual(results, [
+			{ confirmation: false, webRequests: [webUrl], fileReads: [inWorkspaceFile], content: ['Offline fixture content', 'Hello Html'] },
+			{ confirmation: true, webRequests: [], fileReads: [], content: ['The user chose to skip the tool call, they want to proceed without running it'] },
+			{ confirmation: true, webRequests: [], fileReads: [], content: ['The user chose to skip the tool call, they want to proceed without running it'] },
+		]);
+	});
+
+	test('fetch confirmation retains the working directory used to prepare a mixed request', async () => {
+		const workingDirectory = URI.file('/workspace');
+		const fixture = createFixture([], undefined, workingDirectory);
+		const prepared = await fixture.tool.prepareToolInvocation({
+			parameters: { urls: [URI.file('/workspace/notes.txt').toString(), 'https://example.test/docs'] },
+			toolCallId: 'prepared-mixed-fetch',
+			chatSessionResource: undefined,
+			workingDirectory,
+		}, CancellationToken.None);
+		const snapshot = Reflect.get(prepared?.confirmationMessages ?? {}, 'workingDirectory');
+
+		assert.deepStrictEqual({
+			snapshot: URI.isUri(snapshot) ? snapshot.toString() : undefined,
+			title: prepared?.confirmationMessages?.title,
+			fileReads: fixture.fileService.readOperations.length,
+			webRequests: fixture.extractedUris,
+		}, {
+			snapshot: workingDirectory.toString(),
+			title: 'Fetch web page?',
+			fileReads: 0,
+			webRequests: [],
+		});
+	});
 
 	test('review regression: confirmation actions handle leading authority separators', async () => {
 		const urls = ['https://example.test/valid', String.raw`https://\\evil.example/collect`];

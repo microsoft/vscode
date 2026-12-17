@@ -13,7 +13,9 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInputOptions, IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, QuickInputHideReason } from '../../../../../../../platform/quickinput/common/quickInput.js';
 import { extractUrlPatterns, IUrlApprovalSettings } from '../../../../../../../platform/url/common/urlApprovalPatterns.js';
+import { IWorkspaceContextService } from '../../../../../../../platform/workspace/common/workspace.js';
 import { IPreferencesService } from '../../../../../../services/preferences/common/preferences.js';
+import { TestContextService } from '../../../../../../test/common/workbenchTestServices.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { ChatUrlFetchingConfirmationContribution } from '../../../../common/tools/builtinTools/chatUrlFetchingConfirmation.js';
@@ -34,6 +36,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		sinon.stub(configurationService, 'updateValue').callsFake((key, value) => configurationService.setUserConfiguration(key, value));
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		instantiationService.stub(IQuickInputService, {});
 		instantiationService.stub(IPreferencesService, {});
 		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
@@ -70,6 +73,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		sinon.stub(configurationService, 'updateValue').callsFake(async (_key, value) => { userValue = value as Record<string, unknown>; });
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		instantiationService.stub(IQuickInputService, {});
 		instantiationService.stub(IPreferencesService, {});
 		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
@@ -116,6 +120,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 			sinon.stub(configurationService, 'inspect').callsFake(() => ({ userValue, workspaceValue, workspaceFolderValue }));
 			const instantiationService = store.add(new TestInstantiationService());
 			instantiationService.stub(IConfigurationService, configurationService);
+			instantiationService.stub(IWorkspaceContextService, new TestContextService());
 			instantiationService.stub(IQuickInputService, {});
 			instantiationService.stub(IPreferencesService, {});
 			const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
@@ -162,6 +167,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		});
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		instantiationService.stub(IQuickInputService, {});
 		instantiationService.stub(IPreferencesService, {});
 		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
@@ -192,6 +198,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		};
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		instantiationService.stub(IQuickInputService, { createQuickTree: <T extends IQuickTreeItem>() => quickTree as IQuickTree<T> });
 		instantiationService.stub(IPreferencesService, {});
 		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => ['https://unapproved.example/page']);
@@ -214,12 +221,131 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		sinon.stub(configurationService, 'updateValue').callsFake(async (_key: string, value: unknown, target?: unknown) => { writes.push({ value, target }); });
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		instantiationService.stub(IQuickInputService, {});
 		instantiationService.stub(IPreferencesService, {});
 		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => [url]);
 		await contribution.getPreConfirmActions({ toolId: 'fetch', source: ToolDataSource.Internal, parameters: {} })[0].select();
 
 		assert.deepStrictEqual(writes, [{ value: { [pattern]: true }, target: ConfigurationTarget.USER_REMOTE }]);
+	});
+
+	test('file URL rules cannot be selected as working auto-approvals', async () => {
+		const fileUrl = URI.file('/workspace/private.txt').toString();
+		const webUrl = 'https://example.test/docs';
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.AutoApprovedUrls]: { [fileUrl]: true, [webUrl]: true } });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		let inputOptions: IInputOptions | undefined;
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, { input: async options => { inputOptions = options; return undefined; } });
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const storedFileRule = contribution.getManageActions().find(item => item.label === fileUrl)!;
+		await contribution.getManageActions().find(item => item.label === 'Add URL Pattern...')!.onDidOpen!();
+		const ref = (url: string) => ({ toolId: 'fetch', source: ToolDataSource.Internal, parameters: { urls: [url] } });
+
+		assert.deepStrictEqual({
+			fileRule: {
+				checked: storedFileRule.checked,
+				pickable: storedFileRule.pickable,
+				description: storedFileRule.description,
+				ariaLabel: storedFileRule.ariaLabel,
+				deleteButton: storedFileRule.buttons?.[0]?.tooltip,
+			},
+			fileActions: contribution.getPreConfirmActions(ref(fileUrl)).map(action => action.label),
+			fileResponseActions: contribution.getPostConfirmActions(ref(fileUrl)).map(action => action.label),
+			webActions: contribution.getPreConfirmActions(ref(webUrl)).map(action => action.label),
+			validation: await Promise.all([fileUrl, 'FILE:///tmp/plan.md', webUrl].map(value => inputOptions?.validateInput?.(value))),
+		}, {
+			fileRule: {
+				checked: false,
+				pickable: false,
+				description: 'File URL rules in this setting are ignored',
+				ariaLabel: `${fileUrl}. File URL rules in this setting are ignored`,
+				deleteButton: 'Delete',
+			},
+			fileActions: [],
+			fileResponseActions: [],
+			webActions: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
+			validation: ['File URLs cannot be approved by this setting.', 'File URLs cannot be approved by this setting.', undefined],
+		});
+	});
+
+	test('case-variant file URLs cannot be pre-approved or offered URL approval actions', () => {
+		const fileUrl = 'File://fixture.invalid/notes';
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.AutoApprovedUrls]: { [fileUrl]: true } });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const ref = { toolId: 'fetch', source: ToolDataSource.Internal, parameters: { urls: [fileUrl] } };
+
+		assert.deepStrictEqual({
+			request: contribution.getPreConfirmAction(ref),
+			response: contribution.getPostConfirmAction(ref),
+			requestActions: contribution.getPreConfirmActions(ref).map(action => action.label),
+			responseActions: contribution.getPostConfirmActions(ref).map(action => action.label),
+		}, { request: undefined, response: undefined, requestActions: [], responseActions: [] });
+	});
+
+	test('URL approval actions allow web URLs alongside workspace files, but not outside files', () => {
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.AutoApprovedUrls]: {} });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const workingDirectory = URI.file('/workspace');
+		const webUrl = 'https://example.test/docs';
+		const ref = (file: URI) => ({
+			toolId: 'fetch',
+			source: ToolDataSource.Internal,
+			parameters: { urls: [webUrl, file.toString()] },
+			workingDirectory,
+		});
+
+		assert.deepStrictEqual({
+			workspaceFile: contribution.getPreConfirmActions(ref(URI.file('/workspace/notes.txt'))).map(action => action.label),
+			outsideFile: contribution.getPreConfirmActions(ref(URI.file('/outside/notes.txt'))).map(action => action.label),
+			outsideFileResponse: contribution.getPostConfirmActions(ref(URI.file('/outside/notes.txt'))).map(action => action.label),
+		}, {
+			workspaceFile: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
+			outsideFile: [],
+			outsideFileResponse: [],
+		});
+	});
+
+	test('URL approval actions handle an in-workspace file before a web URL', () => {
+		const configurationService = new TestConfigurationService({ [ChatConfiguration.AutoApprovedUrls]: {} });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const workingDirectory = URI.file('/workspace');
+		const ref = {
+			toolId: 'fetch',
+			source: ToolDataSource.Internal,
+			parameters: { urls: [URI.file('/workspace/notes.txt').toString(), 'https://example.test/docs'] },
+			workingDirectory,
+		};
+
+		assert.deepStrictEqual({
+			request: contribution.getPreConfirmActions(ref).map(action => action.label),
+			response: contribution.getPostConfirmActions(ref).map(action => action.label),
+		}, {
+			request: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
+			response: ['Allow responses from example.test/docs', 'Allow responses from example.test', 'Allow requests to...'],
+		});
 	});
 
 	test('adding an existing default URL pattern preserves response approval', async () => {
@@ -236,6 +362,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		sinon.stub(configurationService, 'inspect').callsFake(() => ({ defaultValue, userValue }));
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		const inputs = Object.keys(defaultValue);
 		instantiationService.stub(IQuickInputService, { input: async () => inputs.shift() });
 		instantiationService.stub(IPreferencesService, {});
@@ -264,6 +391,7 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		const update = sinon.stub(configurationService, 'updateValue').callsFake((key, value) => configurationService.setUserConfiguration(key, value));
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
 		const inputs = [' example.com ', 'existing.example', 'boolean.example', 'blocked.example', undefined, '   '];
 		let inputOptions: IInputOptions | undefined;
 		instantiationService.stub(IQuickInputService, {

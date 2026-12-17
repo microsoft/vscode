@@ -56,7 +56,7 @@ export function webFetchRuleToUrlPattern(rule: string): string | undefined {
 
 /**
  * Converts request decisions into sorted, deduplicated WebFetch permissions.
- * Host ask rules override allows, failing closed where VS Code's first-match ordering would differ.
+ * Wildcard allows cover HTTP(S) only; host ask rules override allows when VS Code's first-match ordering would differ.
  */
 export function urlApprovalsToWebFetchRules(approvals: Record<string, boolean | IUrlApprovalSettings>): { readonly allow: string[]; readonly ask: string[] } {
 	const allow = new Set<string>();
@@ -66,7 +66,12 @@ export function urlApprovalsToWebFetchRules(approvals: Record<string, boolean | 
 		if (approved !== true && approved !== false) {
 			continue;
 		}
-		(approved ? allow : ask).add(pattern === '*' ? 'WebFetch' : webFetchRule(pattern.replace(/^https:\/\//i, '')));
+		if (pattern === '*' && approved) {
+			allow.add(webFetchRule(`${Schemas.http}://*`));
+			allow.add(webFetchRule(`${Schemas.https}://*`));
+		} else {
+			(approved ? allow : ask).add(pattern === '*' ? 'WebFetch' : webFetchRule(pattern.replace(/^https:\/\//i, '')));
+		}
 	}
 	return { allow: [...allow].sort(), ask: [...ask].sort() };
 }

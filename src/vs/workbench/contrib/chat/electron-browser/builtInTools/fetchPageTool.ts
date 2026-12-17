@@ -8,6 +8,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
+import { matchesScheme, Schemas } from '../../../../../base/common/network.js';
 import { extname } from '../../../../../base/common/path.js';
 import { normalizePath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -259,7 +260,7 @@ export class FetchWebPageTool implements IToolImpl {
 		}
 
 		const result: IPreparedToolInvocation = { invocationMessage, pastTenseMessage };
-		const allDomainsTrusted = Iterable.every(urlsNeedingConfirmation, u => this._trustedDomainService.isValid(u));
+		const allDomainsTrusted = Iterable.every(urlsNeedingConfirmation, u => !matchesScheme(u, Schemas.file) && this._trustedDomainService.isValid(u));
 		let confirmationTitle: string | undefined;
 		let confirmationMessage: string | MarkdownString | undefined;
 
@@ -283,6 +284,7 @@ export class FetchWebPageTool implements IToolImpl {
 			message: confirmationMessage,
 			confirmResults: urlsNeedingConfirmation.size > 0,
 			allowAutoConfirm: true,
+			workingDirectory: context.workingDirectory,
 			disclaimer: new MarkdownString('$(info) ' + localize('fetchWebPage.confirmationMessage.plural', 'Web content may contain malicious code or attempt prompt injection attacks.'), { supportThemeIcons: true }),
 			confirmationNotNeededReason
 		};

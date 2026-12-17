@@ -6,16 +6,20 @@
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
+import { matchesScheme, Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
+import { normalizePath } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { IQuickInputButton, IQuickInputService, IQuickTreeItem } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { extractUrlPatterns, getPatternLabel, isUrlApproved, IUrlApprovalSettings } from '../../../../../../platform/url/common/urlApprovalPatterns.js';
+import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
 import { ConfirmedReason, ToolConfirmKind } from '../../chatService/chatService.js';
 import { ChatConfiguration } from '../../constants.js';
+import { WorkingDirectory } from '../../workingDirectory.js';
 import {
 	ILanguageModelToolConfirmationActions,
 	ILanguageModelToolConfirmationContribution,
@@ -35,7 +39,8 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		private readonly _getURLS: (parameters: unknown) => string[] | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
-		@IPreferencesService private readonly _preferencesService: IPreferencesService
+		@IPreferencesService private readonly _preferencesService: IPreferencesService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService
 	) { }
 
 	getPreConfirmAction(ref: ILanguageModelToolConfirmationRef): ConfirmedReason | undefined {
@@ -53,18 +58,23 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		}
 
 		const approvedUrls = this._getApprovedUrls();
+		const workingDir = new WorkingDirectory(this._workspaceContextService, ref.workingDirectory);
+		let hasUrlApproval = false;
 
-		// Check if all URLs are approved
 		const allApproved = urls.every(url => {
 			try {
 				const uri = URI.parse(url);
+				if (matchesScheme(uri, Schemas.file) && workingDir.getFolder(normalizePath(uri))) {
+					return true;
+				}
+				hasUrlApproval = true;
 				return isUrlApproved(uri, approvedUrls, checkRequest);
 			} catch {
 				return false;
 			}
 		});
 
-		if (allApproved) {
+		if (allApproved && hasUrlApproval) {
 			return {
 				type: ToolConfirmKind.Setting,
 				id: ChatConfiguration.AutoApprovedUrls
@@ -91,17 +101,24 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		//remove query strings
 		const urlsWithoutQuery = urls.map(u => u.split('?')[0]);
 
-		const actions: ILanguageModelToolConfirmationActions[] = [];
-
 		// Get unique URLs (may have duplicates)
 		const uniqueUrls = Array.from(new Set(urlsWithoutQuery)).map(u => URI.parse(u));
+		const workingDir = new WorkingDirectory(this._workspaceContextService, ref.workingDirectory);
+		if (uniqueUrls.some(uri => matchesScheme(uri, Schemas.file) && !workingDir.getFolder(normalizePath(uri)))) {
+			return [];
+		}
+		const approvableUrls = uniqueUrls.filter(uri => !matchesScheme(uri, Schemas.file));
+		if (approvableUrls.length === 0) {
+			return [];
+		}
 
 		// For each URL, get its patterns
-		const urlPatterns = new ResourceMap<string[]>(uniqueUrls.map(u => [u, extractUrlPatterns(u)] as const));
+		const urlPatterns = new ResourceMap<string[]>(approvableUrls.map(u => [u, extractUrlPatterns(u)] as const));
+		const actions: ILanguageModelToolConfirmationActions[] = [];
 
 		// If only one URL, show quick actions for specific patterns
 		if (urlPatterns.size === 1) {
-			const uri = uniqueUrls[0];
+			const uri = approvableUrls[0];
 			const patterns = urlPatterns.get(uri)!;
 
 			// Show top 2 most relevant patterns as quick actions
@@ -271,9 +288,12 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 
 		for (const [pattern, settings] of Object.entries(approvedUrls)) {
 			const label = pattern;
+			const isFilePattern = isFileUrlPattern(pattern);
 			let description: string;
 
-			if (typeof settings === 'boolean') {
+			if (isFilePattern) {
+				description = localize('fileUrlApprovalUnavailable', "File URL rules in this setting are ignored");
+			} else if (typeof settings === 'boolean') {
 				description = settings
 					? localize('approveAll', "Approve all")
 					: localize('denyAll', "Deny all");
@@ -294,9 +314,11 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 				id: `url/${pattern}`,
 				label,
 				description,
+				ariaLabel: isFilePattern ? localize('fileUrlApprovalUnavailable.aria', "{0}. File URL rules in this setting are ignored", pattern) : undefined,
 				buttons: [trashButton],
 				// The checkbox controls fetching without asking; response approval is kept as is.
-				checked: getUrlApproval(settings).request,
+				checked: isFilePattern ? false : getUrlApproval(settings).request,
+				pickable: isFilePattern ? false : undefined,
 				onDidChangeChecked: checked => this._updateApprovals((approvals, target) => {
 					const defaultSettings = this._getDefaultApprovedUrls()[pattern];
 					const next = { request: checked, response: getUrlApproval(this._getApprovedUrls()[pattern] ?? settings).response };
@@ -333,7 +355,9 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 			onDidOpen: async () => {
 				const pattern = (await this._quickInputService.input({
 					prompt: localize('addUrlPatternPrompt', "Enter a domain or URL pattern to fetch without approval, e.g. example.com or https://example.com/docs/*"),
-					validateInput: async value => value.trim() ? undefined : localize('urlPatternRequired', "Enter a domain or URL pattern.")
+					validateInput: async value => !value.trim()
+						? localize('urlPatternRequired', "Enter a domain or URL pattern.")
+						: isFileUrlPattern(value.trim()) ? localize('fileUrlPatternNotAllowed', "File URLs cannot be approved by this setting.") : undefined
 				}))?.trim();
 				if (!pattern) {
 					return;
@@ -423,6 +447,10 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		update(approvals, target);
 		return this._configurationService.updateValue(ChatConfiguration.AutoApprovedUrls, approvals, target);
 	}
+}
+
+function isFileUrlPattern(pattern: string): boolean {
+	return /^file:/i.test(pattern);
 }
 
 function getUrlApproval(settings: boolean | IUrlApprovalSettings): { readonly request: boolean; readonly response: boolean } {
