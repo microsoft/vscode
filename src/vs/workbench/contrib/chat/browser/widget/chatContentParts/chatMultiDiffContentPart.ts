@@ -21,6 +21,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { FileKind } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { IResourceLabel, ResourceLabels } from '../../../../../browser/labels.js';
@@ -64,6 +65,7 @@ export class ChatMultiDiffContentPart extends Disposable implements IChatContent
 		@IThemeService private readonly themeService: IThemeService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ILabelService private readonly labelService: ILabelService,
 	) {
 		super();
 
@@ -191,7 +193,7 @@ export class ChatMultiDiffContentPart extends Disposable implements IChatContent
 				mouseSupport: !this.readOnly,
 				alwaysConsumeMouseWheel: false,
 				accessibilityProvider: {
-					getAriaLabel: (element: IChatMultiDiffItem) => element.uri.path,
+					getAriaLabel: (element: IChatMultiDiffItem) => this.labelService.getUriLabel(element.uri),
 					getWidgetAriaLabel: () => localize('chatMultiDiffList', "File Changes")
 				}
 			}
@@ -313,10 +315,7 @@ class ChatMultiDiffListRenderer implements IListRenderer<IChatMultiDiffItem, ICh
 	}
 
 	renderElement(element: IChatMultiDiffItem, _index: number, templateData: IChatMultiDiffItemTemplate): void {
-		templateData.label.setFile(element.uri, {
-			fileKind: FileKind.FILE,
-			title: element.uri.path
-		});
+		templateData.label.setFile(element.uri, { fileKind: FileKind.FILE });
 
 		const labelElement = templateData.label.element;
 		templateData.changesElement?.remove();

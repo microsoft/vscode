@@ -21,6 +21,7 @@ import { IEditorOptions } from '../../../../../../platform/editor/common/editor.
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { DEFAULT_LABELS_CONTAINER, IResourceLabel, ResourceLabels } from '../../../../../browser/labels.js';
@@ -289,6 +290,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 		@IThemeService private readonly themeService: IThemeService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ILabelService private readonly labelService: ILabelService,
 	) {
 		super();
 		this._pool = this._register(new ResourcePool(() => this.listFactory(), { maxIdleSize: 2 }));
@@ -437,16 +439,17 @@ export class ChangesSummaryFileListPool extends Disposable {
 			{
 				alwaysConsumeMouseWheel: false,
 				identityProvider: { getId: diff => getComparisonKey(diff.modifiedURI) },
-				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => diff.modifiedURI.path },
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => this.labelService.getUriLabel(diff.modifiedURI) },
 				accessibilityProvider: {
 					getWidgetAriaLabel: () => this.options?.ariaLabel ?? localize('chat.fileChanges.list', "Changed files"),
 					getAriaLabel: diff => {
+						const label = this.labelService.getUriLabel(diff.modifiedURI);
 						const lineCounts = getChatFileChangeLineCounts(diff.added, diff.removed);
 						return diff.isDeleted
-							? localize('chat.fileChanges.deletedFile', "{0}, deleted, {1}", diff.modifiedURI.path, lineCounts)
+							? localize('chat.fileChanges.deletedFile', "{0}, deleted, {1}", label, lineCounts)
 							: diff.isCreated
-								? localize('chat.fileChanges.createdFile', "{0}, added, {1}", diff.modifiedURI.path, lineCounts)
-								: localize('chat.fileChanges.modifiedFile', "{0}, {1}", diff.modifiedURI.path, lineCounts);
+								? localize('chat.fileChanges.createdFile', "{0}, added, {1}", label, lineCounts)
+								: localize('chat.fileChanges.modifiedFile', "{0}, {1}", label, lineCounts);
 					},
 				},
 			}
@@ -573,10 +576,7 @@ class CollapsibleChangesSummaryListRenderer implements IListRenderer<IEditSessio
 		templateData.elementDisposables.clear();
 		templateData.element = data;
 		const label = templateData.label;
-		label.setFile(data.modifiedURI, {
-			fileKind: FileKind.FILE,
-			title: data.modifiedURI.path
-		});
+		label.setFile(data.modifiedURI, { fileKind: FileKind.FILE });
 
 		templateData.changesElement?.remove();
 
