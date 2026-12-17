@@ -307,7 +307,8 @@ export class LayoutEdgeTabs extends Disposable {
 
 		const origin = this.container.getBoundingClientRect();
 		const position = this.configurationService.getValue<LayoutEdgeTabsPosition>(SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING);
-		// Chats in auxiliary windows register their controls too, measured in their own window's viewport.
+		// Chats in auxiliary windows register their controls too, measured in their own window's viewport. A control that
+		// `visibility` hides keeps its place, so that a tab does not move as hovering an inactive chat reveals the control.
 		const keptClear = [...this.layoutEdgeTabsService.keptClear.get()]
 			.filter(element => element.ownerDocument === this.container.ownerDocument)
 			.map(element => element.getBoundingClientRect())
