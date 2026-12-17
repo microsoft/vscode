@@ -1060,6 +1060,15 @@ suite('Debug - ANSI Handling', () => {
 		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => link.textContent), [path]);
 	});
 
+	test('issue #250942: path continues into a differently styled line and column, but not across whitespace', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		const path = isWindows ? 'C:/foo/bar.js' : '/Users/foo/bar.js';
+		const root = handleANSIOutput(`${path}\x1b[0m:1:7 and \x1b[1m${path}\x1b[0m (5 s)`, linkDetector, session.root, [], hoverBehavior);
+		hoverBehavior.store.dispose();
+
+		assert.deepStrictEqual([...root.querySelectorAll('a')].map(link => link.textContent), [`${path}:1:7`, path]);
+	});
+
 	test('Invalid codes treated as regular text', () => {
 
 		// Individual components of ANSI code start are printed

@@ -563,12 +563,17 @@ function appendStyledSegmentsToContainer(
 		});
 	};
 
-	const crossesSegments = (start: number, end: number) => starts.some(segmentStart => segmentStart > start && segmentStart < end);
+	const text = segments.map(segment => segment.text).join('');
+	// Paths may contain spaces, so a link only continues across a style change that is not next to whitespace,
+	// otherwise `\x1b[1m/foo/bar.js\x1b[0m (5 s)` would link `/foo/bar.js (5 s)`.
+	const crossesSegments = (start: number, end: number) => {
+		const crossed = starts.filter(segmentStart => segmentStart > start && segmentStart < end);
+		return crossed.length > 0 && crossed.every(segmentStart => !/\s/.test(text.substring(segmentStart - 1, segmentStart + 1)));
+	};
 	const links: LinkPart[] = [];
 	if (segments.length > 1) {
 		// Detect links one line at a time, so that a path is never joined with
 		// the text on the next line.
-		const text = segments.map(segment => segment.text).join('');
 		for (const line of text.matchAll(/[^\r\n]+/g)) {
 			for (const part of detectLinks(line[0])) {
 				const index = line.index + part.index;
