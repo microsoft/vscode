@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -955,5 +955,36 @@ suite('CanvasService', () => {
 			canvasGone: { opens: 1, open: [] },
 			serviceDisposed: { opens: 1, open: [] },
 		});
+	});
+
+	test('reopenableCanvases does not re-emit on unrelated context or sibling canvas updates, and emits when a dismissed canvas changes', async () => {
+		const harness = createHarness();
+		const sibling: ICanvas = { ...harness.canvas, resource: URI.parse('canvas:/sibling'), instanceId: 'sibling', title: 'Sibling' };
+		harness.canvases.set([harness.canvas, sibling], undefined);
+		await timeout(0);
+		harness.opened[0].dispose();
+
+		let notifications = 0;
+		let latestTitles: string[] = [];
+		store.add(autorun(reader => {
+			latestTitles = harness.service.reopenableCanvases.read(reader).map(target => target.canvas.title);
+			notifications++;
+		}));
+		assert.deepStrictEqual({ notifications, latestTitles }, { notifications: 1, latestTitles: ['Preview'] });
+
+		// Unrelated peer context added: dismissed canvas is unchanged.
+		const peerOwner: ICanvasOwner = { providerId: 'local', session: URI.parse('session:/peer'), chat: URI.parse('chat:/peer') };
+		harness.contexts.set([...harness.contexts.get(), { owner: peerOwner, canvases: observableValue('peerCanvases', []) }], undefined);
+		assert.strictEqual(notifications, 1);
+
+		// Sibling canvas updated while the dismissed canvas reference is unchanged.
+		harness.canvases.set([harness.canvas, { ...sibling, title: 'Sibling Updated' }], undefined);
+		await timeout(0);
+		assert.strictEqual(notifications, 1);
+
+		// Dismissed canvas itself updates -> must re-emit.
+		harness.canvases.set([{ ...harness.canvas, title: 'Preview Updated' }, sibling], undefined);
+		await timeout(0);
+		assert.deepStrictEqual({ notifications, latestTitles }, { notifications: 2, latestTitles: ['Preview Updated'] });
 	});
 });
