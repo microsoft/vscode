@@ -9,6 +9,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { Separator } from '../../../../../../base/common/actions.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -827,6 +828,41 @@ suite('ModelRoutersWidget', () => {
 		moreActions('broken').click();
 		await last;
 		assert.deepStrictEqual(menus, ['Daily Driver', 'broken']);
+	});
+
+	test('a router menu that waits on its file does not open over the page\'s More Actions opened after it', async () => {
+		const { container, fileService, onDidShowMenu, rowAction } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/broken.model-router.yaml');
+		await fileService.writeFile(file, VSBuffer.fromString('version: 1\n'));
+		const menus: string[][] = [];
+		store.add(onDidShowMenu(labels => menus.push(labels)));
+		rowAction('More Actions for broken').click();
+		container.querySelector<HTMLElement>('.management-modal-actions .management-modal-more-actions')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		// The file is read again after the menu asked for it, so the menu has had its file once this settles.
+		await fileService.readFile(file);
+		await timeout(0);
+		assert.deepStrictEqual(menus, [['Create from Your Recent Chats']]);
+	});
+
+	test('the focus stays where it is as the agent lists its models: on a button of what the page says in place of the table, and on the link to a router\'s file', () => {
+		const { container, openDetails, listModels, unlistModel } = createWidget();
+		const focused = () => {
+			const active = mainWindow.document.activeElement;
+			return active?.closest('.management-modal-collection-message') ? active.textContent : active?.closest('.management-modal-search') ? 'search' : (active as HTMLElement | null)?.dataset.focusKey;
+		};
+		openDetails('Daily Driver').querySelector<HTMLElement>('.model-router-details-facts a')!.focus();
+		// The details are drawn again, with another link.
+		listModels(model('claude-sonnet', 'Sonnet'));
+		const link = focused();
+		unlistModel('daily');
+		unlistModel('broken');
+		const emptyButton = container.querySelector<HTMLElement>('.management-modal-collection-message .monaco-button')!;
+		emptyButton.focus();
+		listModels(model('claude-sonnet-later', 'Sonnet Later'));
+		const kept = { focused: focused(), sameButton: container.querySelector('.management-modal-collection-message .monaco-button') === emptyButton };
+		// Its buttons go once there is a router to list.
+		listModels(model('model-router:team', 'Team', { modelRouterRoutes: [] }));
+		assert.deepStrictEqual({ link, kept, afterListing: focused() }, { link: 'file', kept: { focused: 'Create with Agent', sameButton: true }, afterListing: 'search' });
 	});
 
 	test('a router whose file does not read as a router has no Edit... on its menu, as the form can\'t show it', async () => {

@@ -186,8 +186,10 @@ export class ModelRoutersWidget extends Disposable {
 	private formFile: URI | undefined;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
 	private formRequest = 0;
-	/** Counts router menus asked for, so that one asked for later is not covered by one that had to read its file first. */
+	/** Counts the menus asked for, so that one asked for later is not covered by a router's that had to read its file first. */
 	private menuRequest = 0;
+	/** What the page says in place of the table, which is said again only when it changes: saying it anew takes the focus from its buttons. */
+	private message: 'empty' | 'noMatches' | undefined;
 
 	constructor(
 		private readonly host: IModelRoutersWidgetHost,
@@ -224,7 +226,8 @@ export class ModelRoutersWidget extends Disposable {
 				menuId: ModelRoutersToolbarMenu,
 				ariaLabel: localize('modelRouters.actions', "Custom Copilot Fusion Actions"),
 				menuOptions: { arg: this.getToolbarContext() },
-				actionViewItemProvider: createModelRoutersActionViewItem,
+				// The menu beside the buttons is asked for after any router menu that is still reading its file, which then does not open over it.
+				actionViewItemProvider: (action, options, scopedInstantiationService) => createModelRoutersActionViewItem(action, options, scopedInstantiationService, () => { this.menuRequest++; }),
 			},
 			table: {
 				ariaLabel: localize('modelRouters.listLabel', "Custom Copilot Fusions. Columns: Name, Models, Routes."),
@@ -336,9 +339,16 @@ export class ModelRoutersWidget extends Disposable {
 		const routers = this.viewModel.search(query);
 		this.modal.setRows(routers);
 		this.modal.setCollectionStatus(localize('modelRouters.found', "{0} found", routers.length));
-		if (routers.length) {
+		const message = routers.length ? undefined : query ? 'noMatches' : 'empty';
+		if (message === this.message) {
+			return;
+		}
+		this.message = message;
+		const focused = DOM.getActiveElement();
+		const hadFocus = DOM.isAncestor(focused, this.listPage);
+		if (message === undefined) {
 			this.modal.setCollectionMessage(undefined);
-		} else if (query) {
+		} else if (message === 'noMatches') {
 			this.modal.setCollectionMessage({
 				kind: 'noMatches',
 				title: this.getEmptyTitle(),
@@ -363,6 +373,10 @@ export class ModelRoutersWidget extends Disposable {
 					...(this.viewModel.canWriteFiles ? [toAction({ id: 'modelRouters.emptyCreateManually', label: localize('modelRouters.createManually', "Create Manually"), run: () => context.createManually() })] : []),
 				],
 			});
+		}
+		// A button of what the page said before can't keep the focus once it is gone.
+		if (hadFocus && !focused?.isConnected) {
+			this.modal.focus();
 		}
 	}
 
@@ -458,9 +472,14 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		if (item.file) {
 			DOM.append(facts, $('dt', undefined, localize('modelRouters.file', "File")));
-			store.add(this.instantiationService.createInstance(Link, DOM.append(facts, $('dd')), { label: this.labelService.getUriLabel(item.file), href: item.file.toString(), title: localize('modelRouters.openFileTitle', "Open {0}", basename(item.file)) }, {
+			const value = DOM.append(facts, $('dd'));
+			store.add(this.instantiationService.createInstance(Link, value, { label: this.labelService.getUriLabel(item.file), href: item.file.toString(), title: localize('modelRouters.openFileTitle', "Open {0}", basename(item.file)) }, {
 				opener: () => { this.openRouterFile(item).catch(onUnexpectedError); },
 			}));
+			// The link is all its cell holds.
+			if (DOM.isHTMLElement(value.firstElementChild)) {
+				this.modal.trackDetailsFocus('file', value.firstElementChild);
+			}
 		}
 	}
 
