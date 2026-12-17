@@ -12,13 +12,12 @@ import { COPY_ACTIVE_EDITOR_COMMAND_ID, MOVE_ACTIVE_EDITOR_COMMAND_ID, setup as 
 import { GroupDirection, GroupsOrder, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { createEditorPart, TestEditorInput, workbenchInstantiationService } from '../../workbenchTestServices.js';
 
+// Register the editor commands once while this file loads, like the workbench does at startup.
+registerEditorCommands();
+
 suite('Editor Commands', () => {
 
 	const disposables = new DisposableStore();
-
-	suiteSetup(() => {
-		registerEditorCommands();
-	});
 
 	teardown(() => {
 		disposables.clear();
