@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -15,11 +16,14 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { LayoutEdgeTabsService } from '../../../../browser/layoutEdgeTabsService.js';
 import { AgentWorkbenchLayout } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { SESSIONS_LAYOUT_SCOPE_SETTING, ChatLayoutPresentation } from '../../../../common/chatLayout.js';
 import { SessionsLayoutContribution, SessionsSidePaneLayoutContribution } from '../../browser/sessions.layout.contribution.js';
+import { LayoutEdgeTabsWebviewPointerContribution } from '../../browser/layoutEdgeTabsWebviewPointer.js';
 import { ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../../workbench/common/configuration.js';
-import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { webviewMouseActivityEvent } from '../../../../../workbench/contrib/webview/common/webview.js';
+import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 
 // Capture registration before configuration tests reset the shared registry.
 const registeredProperties = { ...Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties() };
@@ -73,6 +77,30 @@ suite('Sessions chat layout configuration', () => {
 			...layout, agentWorkbenchLayout: AgentWorkbenchLayout.Mobile,
 		})));
 		assert.deepStrictEqual(calls, ['right', false, 'autoHide:false', 'left', false, 'autoHide:false', 'bottom', true, 'autoHide:true']);
+	});
+
+	test('forwards the pointer that webviews report to the layout edge tabs only while they are enabled, on the desktop', async () => {
+		const configuration = new TestConfigurationService();
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const layoutEdgeTabsService = store.add(new LayoutEdgeTabsService());
+		const forwarded: number[] = [];
+		store.add(layoutEdgeTabsService.onDidMovePointerOverEmbeddedContent(({ screenX }) => forwarded.push(screenX)));
+		const reportFromAWebview = (screenX: number) => mainWindow.dispatchEvent(new mainWindow.CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY: 0 } }));
+		const setEnabled = async (enabled: boolean) => {
+			await configuration.setUserConfiguration(SESSIONS_LAYOUT_EDGE_TABS_SETTING, enabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSIONS_LAYOUT_EDGE_TABS_SETTING }));
+		};
+		for (const agentWorkbenchLayout of [AgentWorkbenchLayout.Desktop, AgentWorkbenchLayout.Mobile]) {
+			store.add(new LayoutEdgeTabsWebviewPointerContribution(layoutEdgeTabsService, upcastPartial<IAgentWorkbenchLayoutService>({ agentWorkbenchLayout }), configuration));
+		}
+
+		reportFromAWebview(1);
+		await setEnabled(true);
+		reportFromAWebview(2);
+		await setEnabled(false);
+		reportFromAWebview(3);
+
+		assert.deepStrictEqual(forwarded, [2]);
 	});
 
 	test('registers left, right, top, and bottom positions within the editor side panel', () => {
