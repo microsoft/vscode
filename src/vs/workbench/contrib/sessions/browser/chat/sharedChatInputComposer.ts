@@ -59,7 +59,7 @@ import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBa
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
 import { ISessionsProvidersService, observeDraftAttachmentCapabilities, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
 import { ChatInputCanScheduleContext, ChatInputSupportsBackgroundContext } from '../../common/contextkeys.js';
 import { ISessionInputPickerVisibility, SessionInputPickerVisibility } from '../../common/sessionPickerVisibility.js';
@@ -199,6 +199,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	private readonly _promptOptions: NewSessionPromptOptionsPresenter;
 
 	private _widget: ChatWidget | undefined;
+	private _useNewSessionHistory = false;
 	private _container: HTMLElement | undefined;
 	private _repositoryControlsContainer: HTMLElement | undefined;
 	private _repositoryControlsHome: HTMLElement | undefined;
@@ -407,9 +408,18 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			widget.setVisible(true);
 		}
 		widget.setInputPartMaxHeightOverride(COMPOSER_INPUT_MAX_HEIGHT);
-		// Scope the input history to the session like the session's chat view does, so a sent prompt is recalled there.
 		const scopedHistory = observableConfigValue(AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING, true, this.configurationService);
-		this._register(autorun(reader => widget.inputPart.setHistoryKey(scopedHistory.read(reader) !== false ? this.options.session.read(reader)?.sessionId : undefined)));
+		this._register(autorun(reader => {
+			const scoped = scopedHistory.read(reader) !== false;
+			const session = scoped ? this.options.session.read(reader) : undefined;
+			this._useNewSessionHistory = scoped && !isSessionCreated(session, reader);
+			if (this._useNewSessionHistory) {
+				// New Session recalls starting prompts across drafts, and each session recalls its own first prompt.
+				widget.inputPart.setHistoryKey('newSession', session?.sessionId);
+			} else {
+				widget.inputPart.setHistoryKey(session?.sessionId);
+			}
+		}));
 
 		this._register(widget.onDidFocus(() => this._onDidFocus.fire()));
 		this._register(widget.inputEditor.onDidChangeModelContent(() => {
@@ -1416,7 +1426,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			// Clear the input as a regular chat send does. The widget is bound to
 			// the draft's chat model, which the running session adopts once the
 			// host sends, so the draft must not carry the sent prompt.
-			await widget.input.acceptInput(true, true);
+			// Don't expose a rejected prompt to other drafts. The session's own history must be ready for migration.
+			const recordHistory = this._useNewSessionHistory ? widget.input.prepareHistoryEntry() : undefined;
+			await widget.input.acceptInput(!recordHistory, true);
 			this._modelRef.value?.object.inputModel.setState({ inputText: '', attachments: [] });
 			// The host can create another composer before the send completes. A host that keeps the input in a
 			// snapshot gets the cleared input from tracking it, and never the main composer's saved draft.
@@ -1434,6 +1446,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				restoreInput();
 				return false;
 			}
+			recordHistory?.();
 			sent = true;
 			return true;
 		} catch (error) {
