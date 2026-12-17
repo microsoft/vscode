@@ -15,9 +15,11 @@ import { IChatPhoneInputPresenter } from '../../../../../chat/browser/widget/inp
 import { ChatPetAchievementIds, didExplicitlySwitchChatPetModel } from '../../../../../chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
-import { ISessionChatSource } from '../../../../browser/sessionHost.js';
+import { ISessionChatSource } from '../../../../../../services/sessions/browser/sessionHost.js';
 import { AgentHostModePicker } from '../agentHostModePicker.js';
 import { createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
+import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
+import { autorun } from '../../../../../../../base/common/observable.js';
 
 /**
  * Phone-aware variant of {@link AgentHostModePicker}. On phone-layout
@@ -29,6 +31,7 @@ import { createChatPhoneInputSessionContext } from '../../../../browser/chatPhon
  * transitions.
  */
 export class MobileAgentHostModePicker extends AgentHostModePicker {
+	private _phoneSheetOpen = false;
 
 	constructor(
 		source: ISessionChatSource,
@@ -44,22 +47,27 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		@IPreferencesService preferencesService: IPreferencesService,
 	) {
 		super(source, actionWidgetService, sessionsProvidersService, telemetryService, hoverService, _chatPetService, instantiationService, configurationService, preferencesService);
+		this._register(autorun(reader => {
+			this._phonePresenter.supportsUnifiedConfiguration?.read(reader);
+			this._updateTrigger();
+		}));
+	}
+
+	protected override _isTriggerDisabled(): boolean {
+		return !this._phonePresenter.supportsUnifiedConfiguration?.get() && super._isTriggerDisabled();
 	}
 
 	protected override _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions?: IActionListOptions): boolean {
-		if (!anchor) {
-			return false;
-		}
-		// Guard applies to both the phone sheet and the desktop popover —
-		// either path can dispatch through `setSessionConfigValue`.
-		if (this._isCurrentlyResolvingConfig()) {
+		if (!anchor || this._phoneSheetOpen || this._isTriggerDisabled()) {
 			return false;
 		}
 		if (this._phonePresenter.enabled.get()) {
+			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',
+				initialSection: 'mode',
 				getSessionContext: () => createChatPhoneInputSessionContext(this._session.get(), this._chat.get()),
-				selectModel: modelIdentifier => {
+				selectModel: this._phonePresenter.supportsUnifiedConfiguration?.get() ? undefined : modelIdentifier => {
 					const chatResource = this._chat.get()?.resource;
 					const inputPart = chatResource ? this._chatWidgetService.getWidgetBySessionResource(chatResource)?.inputPart : undefined;
 					const previousModelIdentifier = inputPart?.selectedLanguageModel.get()?.identifier;
@@ -71,9 +79,12 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 				},
 			})
 				.finally(() => {
-					anchor.focus();
+					this._phoneSheetOpen = false;
+					if (anchor.isConnected) {
+						anchor.focus();
+					}
 					onHide?.();
-				});
+				}).catch(onUnexpectedError);
 			return true;
 		}
 		return super._showPicker(anchor, onHide, listOptions);

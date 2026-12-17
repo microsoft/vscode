@@ -5,12 +5,13 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { derived, IObservable, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { derived, IObservable, observableFromEvent, observableSignalFromEvent } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
-import { ISession } from '../common/session.js';
+import { ISession } from '../../../services/sessions/common/session.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
+import type { IChatAgentAttachmentCapabilities } from '../../chat/common/participants/chatAgents.js';
 
 export const ISessionsProvidersService = createDecorator<ISessionsProvidersService>('sessionsProvidersService');
 
@@ -35,7 +36,7 @@ export interface ISessionsProvidersService {
 	 */
 	getProviders(options?: { readonly includeSessionBackends?: boolean }): ISessionsProvider[];
 	/** Resolves both logical provider IDs and existing sessions' backend routing IDs. */
-	getProvider<T extends ISessionsProvider>(providerId: string): T | undefined;
+	getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined;
 }
 
 export function observeSessionSandboxToggle(session: IObservable<ISession | undefined>, chat: IObservable<URI | undefined>, providers: ISessionsProvidersService): IObservable<boolean> {
@@ -47,9 +48,23 @@ export function observeSessionSandboxToggle(session: IObservable<ISession | unde
 			return undefined;
 		}
 		providersChanged.read(reader);
-		return providers.getProvider(current.providerId)?.getSandboxToggleChecked?.(current, resource);
+		return providers.getProvider(current.providerId, current.sessionId)?.getSandboxToggleChecked?.(current, resource);
 	});
 	return derived(reader => checked.read(reader)?.read(reader) === true);
+}
+
+export function observeDraftAttachmentCapabilities(session: IObservable<ISession | undefined>, creationProviderId: IObservable<string | undefined> | undefined, providers: ISessionsProvidersService): IObservable<IChatAgentAttachmentCapabilities | undefined> {
+	const providersChanged = observableSignalFromEvent('draftAttachments.providers', providers.onDidChangeProviders);
+	const capabilities = derived(reader => {
+		const draft = session.read(reader);
+		const providerId = draft?.providerId ?? creationProviderId?.read(reader);
+		providersChanged.read(reader);
+		const provider = providerId ? providers.getProvider(providerId) : undefined;
+		return provider?.getDraftAttachmentCapabilities
+			? observableFromEvent(provider.onDidChangeCapabilities ?? Event.None, () => provider.getDraftAttachmentCapabilities?.(draft?.sessionId))
+			: undefined;
+	});
+	return derived(reader => capabilities.read(reader)?.read(reader));
 }
 
 export class SessionsProvidersService extends Disposable implements ISessionsProvidersService {
@@ -152,9 +167,10 @@ export class SessionsProvidersService extends Disposable implements ISessionsPro
 		return providers.sort((a, b) => a.order - b.order);
 	}
 
-	getProvider<T extends ISessionsProvider>(providerId: string): T | undefined {
+	getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
 		const entry = this._sessionBackends.get(providerId);
-		return (this._providers.get(providerId)
-			?? (entry && this._providers.has(entry.ownerProviderId) ? entry.backend : undefined)) as T | undefined;
+		const provider = this._providers.get(providerId)
+			?? (entry && this._providers.has(entry.ownerProviderId) ? entry.backend : undefined);
+		return (sessionId ? provider?.getSessionProvider?.(sessionId) ?? provider : provider) as T | undefined;
 	}
 }

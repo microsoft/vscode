@@ -6,16 +6,18 @@
 import { Event } from '../../../../base/common/event.js';
 import type { IAgentHostManagedWorktree, IAgentHostWorktreeCleanupStatus } from '../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
 
-import { IDisposable, IReference } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { IChatSessionItemArchiveState } from '../../chat/common/chatSessionsService.js';
 import { IArtifactModel } from '../../../../platform/artifactIntegrations/common/artifactIntegration.js';
-import { IObservable } from '../../../../base/common/observable.js';
+import { IObservable, IReader } from '../../../../base/common/observable.js';
+import { IExtUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IAutomationSessionTemplate } from '../../chat/common/automations/automation.js';
-import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionType, ISessionWorkspace, ISideChatSelection, type SessionCanvasDefinitionSnapshot } from './session.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions } from './sessionsProvider.js';
+import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionWorkspaceConfig, ISessionType, ISessionWorkspace, ISideChatSelection, isSessionCreated, type SessionCanvasDefinitionSnapshot } from '../../../services/sessions/common/session.js';
+import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IFolderBranchInfo, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, type ISessionReplacedEvent, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions, ISessionDraftConfiguration } from './sessionsProvider.js';
 
 export interface IManagedSessionWorktree extends IAgentHostManagedWorktree {
 	readonly providerId: string;
@@ -71,6 +73,12 @@ export interface IProviderSessionType {
 	readonly sessionType: ISessionType;
 }
 
+/** Options selecting the target provider and session type for {@link ISessionsManagementService.resolveFolderBranches}. */
+export interface IResolveFolderBranchesOptions {
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
+}
+
 /**
  * Options for {@link ISessionsManagementService.createNewSession}.
  */
@@ -91,6 +99,16 @@ export interface ICreateNewSessionOptions {
 	readonly metadata?: Record<string, unknown>;
 	/** Session that created this session, when it should be presented as a child. */
 	readonly createdBySession?: ISessionCreationReference;
+	/**
+	 * The workspace configuration (a `.code-workspace` file) to create the session in. Without {@link folders}, its default folder must be the folder the
+	 * session is created for. See {@link ISessionsProviderCreateSessionOptions.workspaceConfig}.
+	 */
+	readonly workspaceConfig?: ISessionWorkspaceConfig;
+	/**
+	 * The folders the session works in, the default folder first, which must be the folder the session is created for.
+	 * See {@link ISessionsProviderCreateSessionOptions.folders}.
+	 */
+	readonly folders?: readonly URI[];
 	/**
 	 * Optional model identifier to apply to the new session via
 	 * {@link ISessionsProvider.setModel}. If the provider throws, the
@@ -121,6 +139,8 @@ export interface ICreateNewSessionOptions {
 	readonly sessionTemplate?: IAutomationSessionTemplate;
 	/** Complete provider-owned Automation draft state. */
 	readonly automationConfiguration?: IAutomationSessionConfiguration;
+	/** Ordinary saved-draft choices, restored by providers implementing getDraftSessionConfiguration. */
+	readonly draftConfiguration?: ISessionDraftConfiguration;
 	/**
 	 * Optional worktree isolation mode (`worktree` or `workspace`) to apply
 	 * via {@link ISessionsProvider.setIsolationMode}. Skipped if the
@@ -156,6 +176,33 @@ export interface ICreateNewChatInSessionOptions extends ICreateNewChatOptions {
 	 * just-sent chat may still transiently report `Untitled`.
 	 */
 	readonly forceNew?: boolean;
+}
+
+/**
+ * The chat of `session` that `resource` names: one of its chats or its main chat, also by a former resource of the session
+ * (`previousIdentities`), which names its main chat, or with a fragment its chat of that fragment. Reads the session's chats
+ * through `reader`, so that a caller follows them.
+ */
+export function getSessionChatOfResource(session: ISession, resource: URI, extUri: IExtUri, reader?: IReader): IChat | undefined {
+	const chats = session.chats.read(reader);
+	const chat = chats.find(candidate => extUri.isEqual(candidate.resource, resource));
+	if (chat) {
+		return chat;
+	}
+	const mainChat = session.mainChat.read(reader);
+	if (extUri.isEqual(mainChat.resource, resource)) {
+		return mainChat;
+	}
+	if (session.previousIdentities?.some(previous => extUri.isEqual(previous.resource, resource.with({ fragment: '' })))) {
+		return resource.fragment ? chats.find(candidate => candidate.resource.fragment === resource.fragment) : mainChat;
+	}
+	return undefined;
+}
+
+/** A change of one session: see {@link ISessionsManagementService.onDidChangeSession}. */
+export interface ISessionChange {
+	readonly session: ISession;
+	readonly kind: 'added' | 'removed' | 'changed';
 }
 
 /**
@@ -200,61 +247,6 @@ export interface IChatDeletedEvent {
 }
 
 /**
- * The session as a host of the Agents window sees it: an {@link IActiveSession} without the chat selected for every place
- * that shows it, as the host shows a chat of its own.
- */
-export type IHostSession = Omit<IActiveSession, 'activeChat' | 'scopedChatResource'>;
-
-/** A chat a host shows, with its session. */
-export interface IShownChat {
-	readonly session: IHostSession;
-	readonly chat: IChat;
-}
-
-/**
- * An active session extends {@link ISession} with the currently focused chat.
- */
-export interface IActiveSession extends ISession {
-	/** A standalone chat pane; identity and provider ownership remain with the session. */
-	readonly scopedChatResource?: URI;
-
-	/** The currently active chat within this session. */
-	readonly activeChat: IObservable<IChat>;
-
-	readonly isCreated: IObservable<boolean>;
-
-	/** Whether this session is sticky in the sessions part's grid. */
-	readonly sticky: IObservable<boolean>;
-
-	/**
-	 * The chats shown as tabs in the tab strip ({@link ISession.chats} minus
-	 * closed ones). Read-only view state: closing/reopening is a view operation
-	 * driven through the sessions (view) service, like {@link sticky}.
-	 */
-	readonly openChats: IObservable<readonly IChat[]>;
-
-	/** The closed (hidden from the tab strip) but still reopenable chats. Deleted chats drop out. */
-	readonly closedChats: IObservable<readonly IChat[]>;
-
-	/** The most recently closed chat, or `undefined` if none. */
-	readonly lastClosedChat: IChat | undefined;
-
-	/**
-	 * The chats shown as tabs in the tab strip: {@link openChats} with subagent
-	 * (tool-origin) chats hidden by default, in the provider's order. A subagent
-	 * surfaces as a tab only once explicitly opened.
-	 */
-	readonly visibleChatTabs: IObservable<readonly IChat[]>;
-
-	/**
-	 * Whether the chat tab strip should be shown: the session has more than one
-	 * chat (counting closed, non-tool chats), or its single remaining chat has a
-	 * title that diverged from the session title.
-	 */
-	readonly shouldShowChatTabs: IObservable<boolean>;
-}
-
-/**
  * Sessions split into recently opened and other (never opened) groups, used to
  * populate the sessions picker.
  */
@@ -271,7 +263,69 @@ export interface IMarkSessionReadOptions {
 	readonly preserveExplicitUnread?: boolean;
 }
 
+/**
+ * Holds one new-session draft. The draft of the main window's composer is held by
+ * {@link ISessionsManagementService.defaultNewSessionSlot}; a composer elsewhere holds its own in an independent slot
+ * ({@link ISessionsManagementService.createNewSessionSlot}), so its drafts and sends never replace or clear another
+ * composer's draft.
+ */
+export interface INewSessionDraftSlot {
+	readonly id: string;
+	/** The draft this slot holds, or `undefined` when there is none. */
+	readonly newSession: IObservable<ISession | undefined>;
+	/**
+	 * Creates a draft for the folder and makes it this slot's draft, replacing (and deleting) the previous one. A previous
+	 * draft whose first request is being prepared is not deleted: the slot lets go of it, and its request goes on.
+	 */
+	createNewSession(folderUri: URI, options?: ICreateNewSessionOptions): ISession;
+	/** Creates a workspace-less draft and makes it this slot's draft, replacing the previous one as {@link createNewSession} does. */
+	createQuickChat(options?: ICreateNewSessionOptions): ISession;
+	/**
+	 * Discards this slot's draft; when `session` is given, only if it is that draft. A draft whose first request is being
+	 * prepared is not deleted: the slot lets go of it, and its request goes on.
+	 */
+	discardNewSession(session?: ISession): void;
+}
+
+/** Options for {@link ISessionsManagementService.createNewSessionSlot}. */
+export interface ICreateNewSessionSlotOptions {
+	/**
+	 * Asked when a foreground request of the slot ends without starting its session, while the slot is live and holds
+	 * no other draft: returning `true` makes the uncreated session the slot's draft again, so the user can retry it.
+	 * Otherwise the session is deleted. Without it, failed requests are never re-adopted.
+	 */
+	readonly readoptOnFailure?: (session: ISession) => boolean;
+}
+
+/** Fired by {@link ISessionsManagementService.onDidAcceptNewSessionRequest}. */
+export interface INewSessionRequestAcceptedEvent {
+	/** The accepted draft; for a foreground request, after its preparation replaced it. */
+	readonly session: ISession;
+	readonly owner: INewSessionDraftSlot;
+	readonly background: boolean;
+}
+
+/** Fired by {@link ISessionsManagementService.onDidDispatchNewSessionRequest}. */
+export interface INewSessionRequestDispatchedEvent {
+	/** The session the request was sent in, after its preparation replaced the accepted draft. */
+	readonly session: ISession;
+	readonly owner: INewSessionDraftSlot;
+}
+
+/** Fired by {@link ISessionsManagementService.onDidEndNewSessionRequest}. */
+export interface INewSessionRequestEndedEvent {
+	/** The request's session, with its final id. */
+	readonly session: ISession;
+	readonly owner: INewSessionDraftSlot;
+	readonly started: boolean;
+	/** Whether the session became its owner's draft again ({@link ICreateNewSessionSlotOptions.readoptOnFailure}). */
+	readonly readopted: boolean;
+	/** Why the request failed, when it failed. */
+	readonly error?: unknown;
+}
+
 export interface ISessionsManagementService {
+	configureNewSessionDraft(session: ISession, options: ICreateNewSessionOptions, token?: CancellationToken): Promise<void>;
 	readonly archivedSessionItems: IObservable<IChatSessionItemArchiveState>;
 	acquireArchivedSessionItems(): IDisposable;
 	readonly _serviceBrand: undefined;
@@ -279,9 +333,11 @@ export interface ISessionsManagementService {
 	// -- Sessions --
 
 	/**
-	 * Get all sessions from all registered providers.
+	 * The sessions the providers list, within their listing scope: without those a provider's listing scope hides, such as
+	 * the sessions of other folders in an editor window. `includeHidden` includes those sessions for cross-workspace maintenance.
 	 */
-	getSessions(): ISession[];
+	getSessions(options?: { readonly includeHidden?: boolean }): ISession[];
+
 
 	/**
 	 * Get new sessions whose first request is still being prepared or sent.
@@ -292,7 +348,7 @@ export interface ISessionsManagementService {
 	getInFlightNewSessionRequest(resource: URI): Pick<ISendRequestOptions, 'query' | 'attachedContext'> | undefined;
 
 	/**
-	 * Get a session by its resource URI.
+	 * Get a session by its resource URI, also a session outside a provider's listing scope.
 	 */
 	getSession(resource: URI): ISession | undefined;
 
@@ -303,12 +359,14 @@ export interface ISessionsManagementService {
 	 * than only being hidden from the list. Returns `resource` unchanged when
 	 * no provider claims it.
 	 */
-	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI>;
+	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason | 'automationHistory'): Promise<URI>;
 
 	/**
-	 * Get the session and chat that own the given chat resource URI.
+	 * Get the session and chat that own the given chat resource URI, also of a session outside a provider's listing scope.
+	 * Reads the chats of the sessions through `reader`, so that a caller follows a chat into the session whose chats load
+	 * with it.
 	 */
-	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined;
+	getSessionForChatResource(resource: URI, reader?: IReader): { session: ISession; chat: IChat } | undefined;
 
 	/**
 	 * Returns an opaque provider-owned target for reading a chat through the
@@ -374,15 +432,32 @@ export interface ISessionsManagementService {
 	 */
 	getRemoteHostLabel(workspace: ISessionWorkspace, providerId: string): string | undefined;
 
+	/** Whether a matching registered provider implements {@link ISessionsProvider.resolveFolderBranches} for `folderUri`. */
+	canResolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions): boolean;
+
+	/**
+	 * Resolves Git repository availability, current/default branch, and local branches for `folderUri`
+	 * through the matching provider, or `undefined` when no matching provider implements it.
+	 */
+	resolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions, token?: CancellationToken): Promise<IFolderBranchInfo | undefined>;
+
 	/**
 	 * Fires when available session types change (providers added/removed).
 	 */
 	readonly onDidChangeSessionTypes: Event<void>;
 
 	/**
-	 * Fires when sessions change across any provider.
+	 * Fires when sessions change across any provider, as they list them: see {@link getSessions}.
 	 */
 	readonly onDidChangeSessions: Event<ISessionsChangeEvent>;
+
+	/**
+	 * Fires with the sessions that are added, removed or change together, such as as a provider registers, each once, also
+	 * a session outside a provider's listing scope, which {@link getSession} and {@link getSessionForChatResource} still
+	 * find: for following a session, such as the one a chat editor shows, wherever it is listed. A session leaving or
+	 * entering a listing scope is no change of it. As a provider registers, its sessions are added.
+	 */
+	readonly onDidChangeSession: Event<readonly ISessionChange[]>;
 	/**
 	 * Fires when a brand-new session is started by this window via
 	 * {@link sendNewChatRequest}.
@@ -402,7 +477,7 @@ export interface ISessionsManagementService {
 	 */
 	readonly onDidSendRequest: Event<ISendRequestSentEvent>;
 
-	/** Fires after a session was successfully archived via {@link archiveSession}. */
+	/** Fires after a session was successfully archived via {@link archiveSession} or {@link archiveSessions}. */
 	readonly onDidArchiveSession: Event<ISession>;
 	/** Fires after a session was successfully unarchived via {@link unarchiveSession}. */
 	readonly onDidUnarchiveSession: Event<ISession>;
@@ -415,7 +490,7 @@ export interface ISessionsManagementService {
 	/** Fires after a session was successfully renamed via {@link renameSession}. */
 	readonly onDidRenameSession: Event<ISession>;
 	/** Fires after a provider replaced a session (e.g. a draft graduating into a committed session). */
-	readonly onDidReplaceSession: Event<{ readonly from: ISession; readonly to: ISession }>;
+	readonly onDidReplaceSession: Event<ISessionReplacedEvent>;
 	/** Fires when a provider moved a chat to another of its sessions (see `ISessionsProvider.onDidMoveChat`). */
 	readonly onDidMoveChat: Event<IChatMovedEvent>;
 	/** Fires when the user invokes a changeset operation of a session from any provider. */
@@ -425,13 +500,16 @@ export interface ISessionsManagementService {
 	 * {@link discardNewSession}: either the composer draft is abandoned without
 	 * sending, or {@link sendRequest} sends into an existing session in the foreground (which
 	 * discards any pending draft first). Sending the draft itself via
-	 * {@link sendNewChatRequest} clears it without firing this event.
+	 * {@link sendNewChatRequest} clears it without firing this event, as does discarding a
+	 * draft whose first request is being prepared, which its request keeps.
 	 */
 	readonly onDidDiscardNewSession: Event<ISession>;
 	/**
 	 * Fires when an in-progress draft is replaced before sending,
 	 * either by {@link createNewSession} or new-session preparation.
-	 * Draft graduation uses {@link onDidReplaceSession} instead.
+	 * Draft graduation uses {@link onDidReplaceSession} instead. A draft
+	 * whose first request is being prepared is not replaced by another draft:
+	 * its request keeps it.
 	 */
 	readonly onDidReplaceNewDraftSession: Event<{ readonly from: ISession; readonly to: ISession }>;
 
@@ -443,6 +521,44 @@ export interface ISessionsManagementService {
 	 * reactively (e.g. the view restores it into the composer slot).
 	 */
 	readonly newSession: IObservable<ISession | undefined>;
+
+	/** The slot of {@link newSession}: {@link createNewSession}, {@link createQuickChat} and {@link discardNewSession}. */
+	readonly defaultNewSessionSlot: INewSessionDraftSlot;
+
+	/**
+	 * Creates an independent new-session draft slot. Disposing it discards its draft, not requests it already sent,
+	 * also one whose preparation is under way.
+	 * Its drafts' replacements and discards fire {@link onDidReplaceNewDraftSession} and {@link onDidDiscardNewSession}
+	 * as those of {@link newSession} do.
+	 */
+	createNewSessionSlot(options?: ICreateNewSessionSlotOptions): INewSessionDraftSlot & IDisposable;
+
+	/**
+	 * The slot that owns a session: a draft of the slot (also while {@link onDidDiscardNewSession} fires for it), or a
+	 * request accepted from it until {@link onDidEndNewSessionRequest} fires. Follows the session's replacements.
+	 */
+	getNewSessionOwner(sessionId: string): INewSessionDraftSlot | undefined;
+
+	/**
+	 * Fires synchronously when {@link sendNewChatRequest} accepts a slot's draft, before the slot lets go of it: for a
+	 * background request when it is dispatched, for a foreground request after its preparation, or as a background
+	 * request when the slot lets go of the draft while its preparation is under way.
+	 */
+	readonly onDidAcceptNewSessionRequest: Event<INewSessionRequestAcceptedEvent>;
+
+	/**
+	 * Fires at most once for each request {@link onDidAcceptNewSessionRequest} fired for, before it ends: when its message
+	 * was sent, that is, when its provider forwarded the request's {@link ISendRequestOptions.onDidCreateResponse} with a
+	 * response. That can be well before the request ends, such as while the session's agent starts its tools. A provider
+	 * that does not forward it does not report it: its requests only end.
+	 */
+	readonly onDidDispatchNewSessionRequest: Event<INewSessionRequestDispatchedEvent>;
+
+	/**
+	 * Fires once for each request {@link onDidAcceptNewSessionRequest} fired for, when it started its session, failed or
+	 * was cancelled. A failure of a request from an independent slot is reported here, not as a notification.
+	 */
+	readonly onDidEndNewSessionRequest: Event<INewSessionRequestEndedEvent>;
 
 	/**
 	 * Observable for the Automation dialog's in-progress session draft. This is
@@ -536,16 +652,10 @@ export interface ISessionsManagementService {
 	forkChatInSession(session: ISession, sourceChat: URI, turnId: string, options?: IForkChatOptions): Promise<IChat>;
 
 	/**
-	 * Create a side chat from an existing chat's turn, inheriting the source
-	 * chat's model/agent selection. Used by the `/btw` command. Throws if the
-	 * session's provider does not support side chats
-	 * ({@link ISessionCapabilities.supportsSideChat}).
-	 *
-	 * @param session The session containing the source chat.
-	 * @param sourceChat The resource URI of the chat to branch from.
-	 * @param turnId The ID of the turn to branch from.
+	 * Creates a side chat inheriting the source model/agent and, by default, conversation context.
+	 * Set `includeSourceContext` to false for a fresh chat; throws if side chats are unsupported.
 	 */
-	createSideChatInSession(session: ISession, sourceChat: URI, turnId: string, selection?: ISideChatSelection): Promise<IChat>;
+	createSideChatInSession(session: ISession, sourceChat: URI, turnId: string, selection?: ISideChatSelection, includeSourceContext?: boolean): Promise<IChat>;
 
 	/**
 	 * Discard the in-progress new session, disposing it through its provider to
@@ -555,6 +665,9 @@ export interface ISessionsManagementService {
 	 *   unconditionally.
 	 * - When `session` is provided, discards only if it is the current new
 	 *   session (so closing an unrelated session never drops the draft).
+	 *
+	 * A draft whose first request is being prepared is not disposed: the
+	 * composer only lets go of it, and its request goes on.
 	 *
 	 * No-op when there is no matching new session.
 	 */
@@ -611,6 +724,9 @@ export interface ISessionsManagementService {
 	/** Archive a session. */
 	archiveSession(session: ISession): Promise<void>;
 
+	/** Archives every session and returns its settled outcome in input order, after all operations finish. */
+	archiveSessions(sessions: readonly ISession[]): Promise<readonly PromiseSettledResult<void>[]>;
+
 	/** Permanently imports an external session through its provider without sending a message. */
 	importSession(session: ISession): Promise<void>;
 
@@ -621,8 +737,10 @@ export interface ISessionsManagementService {
 	sessionWorktreeExists?(session: ISession, token?: CancellationToken): Promise<boolean | undefined>;
 
 	/** Reports cleanup status, optionally retrying removal without restoring or deleting session history. */
+	canCleanupWorktree?(owner: ISession | IManagedSessionWorktree): boolean;
 	canForceWorktreeCleanup?(owner: ISession | IManagedSessionWorktree): boolean;
 	sessionWorktreeCleanup?(session: ISession, retry: boolean, force?: boolean): Promise<IAgentHostWorktreeCleanupStatus | undefined>;
+	prepareSessionWorktreeCleanup(session: ISession): Promise<void>;
 	listManagedWorktrees?(knownWorktrees?: readonly IManagedSessionWorktree[]): Promise<IManagedSessionWorktree[]>;
 	cleanupManagedWorktree?(worktree: IManagedSessionWorktree, force?: boolean): Promise<void>;
 	managedWorktreeExists?(worktree: IManagedSessionWorktree): Promise<boolean | undefined>;
@@ -678,6 +796,22 @@ export interface ISessionsManagementService {
 	/** Rename a chat within a session. */
 	renameChat(session: ISession, chatUri: URI, title: string): Promise<void>;
 
+	/**
+	 * Adds a folder for a chat to work in. Rejects with {@link WorkspaceNotTrustedError} when the session's workspace
+	 * requires trust and the folder is not trusted. See {@link ISessionsProvider.addChatFolder}.
+	 */
+	addChatFolder(session: ISession, chatUri: URI, folder: URI): Promise<void>;
+
+	/** Removes a folder a chat works in; rejects for the chat's default folder. See {@link ISessionsProvider.removeChatFolder}. */
+	removeChatFolder(session: ISession, chatUri: URI, folder: URI): Promise<void>;
+
+	/**
+	 * Detaches the sessions of every provider that were created in one of the workspace configurations (`.code-workspace`
+	 * files), for example when the configurations are deleted, so the sessions are listed by their folders. Rejects
+	 * when a provider fails to; the others still detach theirs. See {@link ISessionsProvider.detachSessionsFromWorkspace}.
+	 */
+	detachSessionsFromWorkspace(workspaceFiles: readonly URI[]): Promise<void>;
+
 	/** Rename a session, independently of its chats. */
 	renameSession(session: ISession, title: string): Promise<void>;
 
@@ -707,7 +841,13 @@ export interface ISessionsManagementService {
 	listCanvases(session: ISession, chat: IChat): Promise<SessionCanvasDefinitionSnapshot>;
 
 	/** Open or focus one stable instance of a registered canvas type. */
-	openCanvas(session: ISession, chat: IChat, canvas: ISessionCanvasDefinition, instanceId: string): Promise<void>;
+	openCanvas(session: ISession, chat: IChat, canvas: Pick<ISessionCanvasDefinition, 'canvasId' | 'extensionId'>, instanceId: string, options?: ICanvasOpenOptions): Promise<void>;
+
+	/**
+	 * Create an unlisted quick chat, on the first provider that supports it, that can start a session with a canvas
+	 * instead of a message. It never replaces the New Session composer's draft. See {@link ICanvasSessionDraft}.
+	 */
+	createCanvasDraft(): ICanvasSessionDraft;
 
 	/** Close one live canvas of a chat through its owning provider, notifying the extension that provides it. */
 	closeCanvas(session: ISession, chat: IChat, canvas: ISessionCanvas): Promise<void>;
@@ -739,6 +879,28 @@ export interface ISessionCanvasClosedEvent {
 	readonly canvasResource: URI;
 }
 
+/**
+ * An unlisted quick chat whose first content will be a canvas. It lists the canvases it can open without being started.
+ * Disposing it before a canvas opens, or a canvas that does not open, leaves nothing behind.
+ */
+export interface ICanvasSessionDraft extends IDisposable {
+	/**
+	 * The ID of the draft's session, so that list state can apply to the session before it is listed. The session that
+	 * opening a canvas starts replaces it under another ID; see {@link ISessionsManagementService.onDidReplaceSession}.
+	 */
+	readonly sessionId: string;
+	/** The canvas types the draft can open; `undefined` when its extensions did not settle in time. */
+	readonly canvases: Promise<SessionCanvasDefinitionSnapshot>;
+	/**
+	 * Opens a new canvas of `canvas`'s type, which starts the draft as a session titled after the canvas. Resolves once
+	 * the session's chat publishes the canvas, or to `undefined` when the service was disposed meanwhile.
+	 *
+	 * The session is not shown, so its chat publishes its canvases only while they are observed: the reference keeps them
+	 * observed until it is disposed, so that the caller can act on the canvas, for example pin it, first.
+	 */
+	open(canvas: ISessionCanvasDefinition): Promise<IReference<ICanvasReference> | undefined>;
+}
+
 export const ISessionsManagementService = createDecorator<ISessionsManagementService>('sessionsManagementService');
 
 /** Returns an available creation target to inherit, including the provider's alternate workspace when supplied. */
@@ -756,6 +918,73 @@ export function inheritableSessionTarget(
 	}
 	const target = { providerId: session.providerId, sessionTypeId: session.sessionType };
 	return sessionsManagementService.isNewSessionTargetAvailable(folderUri, target) ? target : {};
+}
+
+/**
+ * Calls `onEnd` once when the new-session request of `session` from `owner` ends, following the session's replacements
+ * from before its acceptance on. Register it before sending, and keep it alive for the request rather than for the UI
+ * that sent it, which can be gone by then. It disposes itself after the end.
+ */
+export function trackNewSessionRequestEnd(sessionsManagementService: ISessionsManagementService, owner: INewSessionDraftSlot, session: ISession, onEnd: (event: INewSessionRequestEndedEvent) => void): IDisposable {
+	let sessionId = session.sessionId;
+	const follow = ({ from, to }: { readonly from: ISession; readonly to: ISession }) => {
+		if (from.sessionId === sessionId) {
+			sessionId = to.sessionId;
+		}
+	};
+	const store = new DisposableStore();
+	store.add(sessionsManagementService.onDidReplaceNewDraftSession(follow));
+	store.add(sessionsManagementService.onDidReplaceSession(follow));
+	store.add(sessionsManagementService.onDidEndNewSessionRequest(event => {
+		if (event.owner === owner && event.session.sessionId === sessionId) {
+			store.dispose();
+			onEnd(event);
+		}
+	}));
+	return store;
+}
+
+/**
+ * Calls `onSent` once with the session of the new-session request of `session` from `owner` as soon as its message was sent
+ * and the session can be opened: its provider reported the request's dispatch ({@link
+ * ISessionsManagementService.onDidDispatchNewSessionRequest}), and lists the session, no longer as a draft. That can be well
+ * before the request ends, such as while the session's agent starts its tools. A session that is listed before its message
+ * is sent, such as a placeholder of a session that is still being provisioned, waits for the dispatch; a request whose
+ * provider does not report it never calls it. Register it before sending, and dispose it when the request ends; it follows
+ * the session's replacements, and disposes itself after the call.
+ */
+export function trackNewSessionRequestSent(sessionsManagementService: ISessionsManagementService, owner: INewSessionDraftSlot, session: ISession, onSent: (session: ISession) => void): IDisposable {
+	let current = session;
+	let dispatched = false;
+	const follow = ({ from, to }: { readonly from: ISession; readonly to: ISession }) => {
+		if (from.sessionId === current.sessionId) {
+			current = to;
+		}
+	};
+	const store = new DisposableStore();
+	const callIfOpenable = () => {
+		const known = sessionsManagementService.getSession(current.resource);
+		if (known && isSessionCreated(known)) {
+			store.dispose();
+			onSent(known);
+		}
+	};
+	store.add(sessionsManagementService.onDidReplaceNewDraftSession(follow));
+	store.add(sessionsManagementService.onDidReplaceSession(follow));
+	store.add(sessionsManagementService.onDidDispatchNewSessionRequest(event => {
+		if (!dispatched && event.owner === owner && event.session.sessionId === current.sessionId) {
+			dispatched = true;
+			callIfOpenable();
+		}
+	}));
+	store.add(sessionsManagementService.onDidChangeSession(changes => {
+		// An empty change asks to read every session again.
+		if (!dispatched || changes.length && !changes.some(change => change.kind !== 'removed' && change.session.sessionId === current.sessionId)) {
+			return;
+		}
+		callIfOpenable();
+	}));
+	return store;
 }
 
 //#endregion

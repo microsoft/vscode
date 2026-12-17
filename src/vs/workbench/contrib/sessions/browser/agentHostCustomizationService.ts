@@ -4,18 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
+import { waitForState } from '../../../../base/common/observable.js';
 import { fromAgentHostUri } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { combinedDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { AbstractAgentHostCustomizationService, type IAgentHostCustomizationTarget } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
-import { IAgentHostSessionsProvider, isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../common/agentHostSessionsProvider.js';
+import { isLocalCopilotAgentHostSession } from '../../chat/browser/agentSessions/agentHost/agentHostSessionUri.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
-import { IFocusedSessionHostService } from './sessionHost.js';
+import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { AgentCustomization, CustomizationType } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { type CustomizationEnablement } from '../../../../platform/agentHost/common/state/protocol/state.js';
-import { ISession } from '../common/session.js';
+import { IChat, ISession } from '../../../services/sessions/common/session.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -34,6 +38,18 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		@INotificationService notificationService: INotificationService,
 	) {
 		super(instantiationService, logService, notificationService);
+		const listen = (provider: ISessionsProvider) => {
+			if (provider.id === LOCAL_AGENT_HOST_PROVIDER_ID && isAgentHostProvider(provider)) {
+				this._ensureProviderListener(provider);
+			}
+		};
+		this._register(this._sessionsProvidersService.onDidChangeProviders(({ added, removed }) => {
+			for (const provider of removed) {
+				this._providerListeners.deleteAndDispose(provider);
+			}
+			added.forEach(listen);
+		}));
+		this._sessionsProvidersService.getProviders({ includeSessionBackends: true }).forEach(listen);
 		this._register(this._sessionsManagementService.onDidChangeSessions(e => {
 			for (const session of e.removed) {
 				this._disposeMcpDiagnostics(session.resource);
@@ -56,12 +72,36 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 	}
 
 	private _getAHSProvider(session: ISession): IAgentHostSessionsProvider | undefined {
-		const provider = this._sessionsProvidersService.getProvider(session.providerId);
+		const provider = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		if (provider && isAgentHostProvider(provider)) {
 			this._ensureProviderListener(provider);
 			return provider;
 		}
 		return undefined;
+	}
+
+	override async whenCustomizationsReady(sessionResource: URI, token = CancellationToken.None): Promise<boolean> {
+		const session = this._getSession(sessionResource);
+		const snapshot = session && this._getAHSProvider(session)?.observeCustomizationSnapshot?.(session.sessionId);
+		if (!snapshot || token.isCancellationRequested) {
+			return false;
+		}
+		try {
+			const ready = await waitForState(snapshot, state => state !== undefined, undefined, token);
+			return ready === true && !token.isCancellationRequested;
+		} catch (error) {
+			if (isCancellationError(error)) {
+				return false;
+			}
+			throw error;
+		}
+	}
+
+	protected override _getMcpLogSessionResource(resource: URI): URI {
+		if (!isLocalCopilotAgentHostSession(resource)) {
+			return resource;
+		}
+		return this._getSession(resource)?.resource ?? this._sessionsManagementService.getSessionForChatResource(resource)?.session.resource ?? resource;
 	}
 
 	protected _resolveTarget(sessionResource: URI): IAgentHostCustomizationTarget | undefined {
@@ -79,6 +119,10 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		}
 		return {
 			backendSession,
+			connection: provider.getAgentConnection?.(),
+			get defaultChatResource() {
+				return provider.getBackendChatResource(session.mainChat.get().resource);
+			},
 			clientId: provider.getClientId?.(),
 			customizations: provider.getCustomizations(session.sessionId),
 			resourceUris: {
@@ -94,6 +138,8 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			setCustomizationEnablement: (rawId, enablement: readonly CustomizationEnablement[]) => {
 				provider.setCustomizationEnablement(session.sessionId, rawId, enablement);
 			},
+			setPluginEnabled: provider.setPluginEnabled,
+			listPluginInstallations: provider.listPluginInstallations,
 			startMcpServer: rawId => {
 				return provider.getMcpServers(session.sessionId).find(server => this._serverIdMatchesRawId(server.id, rawId))?.start() ?? Promise.resolve();
 			},
@@ -109,20 +155,31 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		};
 	}
 
-	override getCustomAgents(sessionResource: URI): readonly AgentCustomization[] {
-		const session = this._getSession(sessionResource);
-		if (session) {
-			const provider = this._getAHSProvider(session);
-			if (provider) {
-				const agents = provider.getCustomAgents(session.sessionId);
-				const activeMode = session.mode.get()?.id;
-				return agents.length === 0 && activeMode ? [this._agentFromMode(activeMode)] : agents;
-			}
+	override getCustomAgents(resource: URI): readonly AgentCustomization[] {
+		const directSession = this._getSession(resource);
+		const ownedChat = directSession ? undefined : this._sessionsManagementService.getSessionForChatResource(resource);
+		const session = directSession ?? ownedChat?.session;
+		const provider = session && this._getAHSProvider(session);
+		if (!session || !provider) {
+			return [];
 		}
-		return [];
+		const agents = provider.getCustomAgents(session.sessionId);
+		if (agents.length > 0) {
+			return agents;
+		}
+		// The mode of the chat the caller shows, which its resource names: a chat input passes its chat's resource. A session's
+		// resource names its main chat when that shares it, else the provider's mode of the session.
+		const chat = ownedChat?.chat ?? this._getChatOfSessionResource(session, resource);
+		const activeMode = (chat ? chat.mode.get() : session.mode.get())?.id;
+		return activeMode ? [this._agentFromMode(activeMode)] : agents;
 	}
 
-	getBackendChatResource(sessionResource: URI): URI | undefined {
+	private _getChatOfSessionResource(session: ISession, resource: URI): IChat | undefined {
+		const mainChat = session.mainChat.get();
+		return isEqual(mainChat.resource, resource) ? mainChat : session.chats.get().find(chat => isEqual(chat.resource, resource));
+	}
+
+	override getBackendChatResource(sessionResource: URI): URI | undefined {
 		const directSession = this._getSession(sessionResource);
 		const ownedChat = directSession ? undefined : this._sessionsManagementService.getSessionForChatResource(sessionResource);
 		const session = directSession ?? ownedChat?.session;
@@ -133,11 +190,14 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		if (!provider) {
 			return undefined;
 		}
-		const focusedHost = this._focusedSessionHostService.focusedHost.get();
-		const chat = ownedChat?.chat
-			?? (isEqual(focusedHost.session.get()?.resource, session.resource) ? focusedHost.chat.get() : undefined)
-			?? session.mainChat.get();
+		const chat = ownedChat?.chat ?? this._getFocusedChatOf(session) ?? session.mainChat.get();
 		return provider.getBackendChatResource(chat.resource);
+	}
+
+	/** The chat the focused host shows of `session`, if it shows the session. */
+	private _getFocusedChatOf(session: ISession): IChat | undefined {
+		const focusedHost = this._focusedSessionHostService.focusedHost.get();
+		return isEqual(focusedHost.session.get()?.resource, session.resource) ? focusedHost.chat.get() : undefined;
 	}
 
 	private _ensureProviderListener(provider: IAgentHostSessionsProvider): void {
@@ -150,7 +210,13 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			provider.onDidChangeCustomAgents(() => {
 				this._fireCustomAgentsChanged();
 			}),
-			provider.onDidChangeCustomizations(() => {
+			provider.onDidChangeCustomizations(session => {
+				if (session && isLocalCopilotAgentHostSession(session.resource)) {
+					this._trackMcpDiagnostics(session.resource, {
+						connection: provider.getAgentConnection?.(),
+						customizations: provider.getCustomizations(session.sessionId),
+					});
+				}
 				this._fireCustomizationsChanged();
 			})
 		));

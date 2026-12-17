@@ -5,6 +5,7 @@
 
 import { Event } from '../../../base/common/event.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
+import type { IDictationRuntimeProductConfig } from '../../../base/common/product.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 export const ILocalTranscriptionService = createDecorator<ILocalTranscriptionService>('localTranscriptionService');
@@ -128,14 +129,14 @@ export interface ILocalTranscriptionService {
 	 * being in the OS trust store (matching `@vscode/proxy-agent` and the desktop
 	 * app).
 	 *
-	 * `runtimeUrlTemplate`/`runtimeVersion` come from `product.dictationRuntime`
+	 * `runtimeDownload` comes from `product.dictationRuntime`
 	 * (stamped by `build/dictation-runtime/produce.ts`). When set, the native
 	 * runtime (Foundry Local addons + shared libraries) is downloaded from VS
 	 * Code's CDN for this host's target. When omitted (local dev builds), the
 	 * runtime falls back to the SDK's own `node_modules` payload and nothing is
 	 * downloaded.
 	 */
-	start(options: { readonly cacheDir: string; readonly model?: string; readonly language?: string; readonly proxyUrl?: string; readonly noProxy?: string; readonly proxyStrictSSL?: boolean; readonly proxyAuthorization?: string; readonly runtimeUrlTemplate?: string; readonly runtimeVersion?: string }): Promise<void>;
+	start(options: { readonly cacheDir: string; readonly model?: string; readonly language?: string; readonly proxyUrl?: string; readonly noProxy?: string; readonly proxyStrictSSL?: boolean; readonly proxyAuthorization?: string; readonly runtimeDownload?: IDictationRuntimeProductConfig }): Promise<void>;
 
 	/** Append captured audio (raw little-endian PCM16 mono 16 kHz). */
 	pushAudio(chunk: VSBuffer): Promise<void>;

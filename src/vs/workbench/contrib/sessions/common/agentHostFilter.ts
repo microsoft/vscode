@@ -74,6 +74,12 @@ export interface IAgentHostFilterService {
 	/** Fires when {@link selectedHostId} or {@link hosts} changes. */
 	readonly onDidChange: Event<void>;
 
+	/**
+	 * Fires with the entry ID when {@link setSelectedHostId} selects an entry, such as when the user picks a place,
+	 * but not when the selection falls back to another entry automatically.
+	 */
+	readonly onDidSelectHost: Event<string>;
+
 	/** Fires when {@link isDiscovering} changes. */
 	readonly onDidChangeDiscovering: Event<void>;
 
@@ -121,16 +127,16 @@ export interface IAgentHostFilterService {
 	/**
 	 * Trigger every registered discovery handler and resolve once they
 	 * have all settled. {@link isDiscovering} is `true` for the duration
-	 * of the call. No-op when no handlers are registered.
+	 * of the call. Automatic callers preserve provider freshness policies; manual calls request repair.
 	 */
-	rediscover(): Promise<boolean>;
+	rediscover(reason?: 'automatic' | 'manual'): Promise<boolean>;
 
 	/**
 	 * Register a callback invoked when {@link rediscover} runs. Used by
 	 * host providers (e.g. dev tunnels) to plug their own discovery
 	 * routine into the shared host picker UX.
 	 */
-	registerDiscoveryHandler(handler: () => Promise<void>): IDisposable;
+	registerDiscoveryHandler(handler: (reason: 'automatic' | 'manual') => Promise<void>): IDisposable;
 
 	/**
 	 * Declare a host group that always has an entry, even while none of its

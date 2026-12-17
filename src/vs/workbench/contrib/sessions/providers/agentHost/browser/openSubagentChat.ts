@@ -14,16 +14,17 @@ import { getAgentHostChatId, isAhpChatChannel, parseSubagentSessionUri } from '.
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../../chat/common/constants.js';
-import { IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldShowSubagentModel, subagentChatOpenerRegistry } from '../../../../chat/browser/widget/chatContentParts/chatSubagentOpenChat.js';
+import { IChatWidgetService } from '../../../../chat/browser/chat.js';
+import { IOpenSubagentChatContext, OpenSubagentChatActionViewItem, subagentChatOpenerRegistry } from '../../../../chat/browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { fillSessionChatDragData } from '../../../browser/dnd.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
-import { IHostSession } from '../../../common/sessionsManagement.js';
-import { ISessionHostService, SessionHostKind } from '../../../browser/sessionHost.js';
-import { IChat } from '../../../common/session.js';
+import { ISessionHostService, SessionHostKind } from '../../../../../services/sessions/browser/sessionHost.js';
+import { IChat, ISession } from '../../../../../services/sessions/common/session.js';
+import { readPaneSessions } from '../../../../../services/sessions/browser/sessionGridPane.js';
 
-export { OpenSubagentChatActionViewItem, shouldShowSubagentModel };
+export { OpenSubagentChatActionViewItem };
 
 function chatIdFromResource(resource: string): string | undefined {
 	if (isAhpChatChannel(resource)) {
@@ -37,10 +38,10 @@ function chatIdFromResource(resource: string): string | undefined {
 type SubagentChatTarget = Pick<IOpenSubagentChatContext, 'chatResource' | 'parentSessionResource'>;
 
 /** Maps a session's chat to the backend chat the host recorded for it. */
-type BackendChatResolver = (session: IHostSession, chat: IChat) => URI | undefined;
+type BackendChatResolver = (session: ISession, chat: IChat) => URI | undefined;
 
 interface ISubagentChatMatch {
-	readonly session: IHostSession;
+	readonly session: ISession;
 	readonly chat: IChat;
 	readonly order: number;
 }
@@ -82,7 +83,7 @@ function createSubagentChatLookup(sessionsService: ISessionsService, sessionHost
 	// The sessions other hosts show too, such as of a link in a chat window's chat.
 	// The main window's session first, as the one the user most likely links from.
 	const hosts = sessionHostService.hosts.read(reader);
-	const sessions: (IHostSession | undefined)[] = [...hosts.filter(host => host.kind === SessionHostKind.MainWindow).map(host => host.session.read(reader)), ...sessionsService.visibleSessions.read(reader), ...hosts.map(host => host.session.read(reader))];
+	const sessions: (ISession | undefined)[] = [...hosts.filter(host => host.kind === SessionHostKind.MainWindow).map(host => host.session.read(reader)), ...readPaneSessions(sessionsService.slotPanes, reader), ...hosts.map(host => host.session.read(reader))];
 	let order = 0;
 	for (const session of sessions) {
 		if (!session || bySession.has(session.resource)) {
@@ -127,10 +128,11 @@ export class OpenSubagentChatActionViewItemContribution extends Disposable imple
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsProvidersService sessionsProvidersService: ISessionsProvidersService,
 		@ILogService logService: ILogService,
+		@IChatWidgetService chatWidgetService: IChatWidgetService,
 	) {
 		super();
 		const backendChatOf: BackendChatResolver = (session, chat) => {
-			const provider = sessionsProvidersService.getProvider(session.providerId);
+			const provider = sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 			return provider && isAgentHostProvider(provider) ? provider.getBackendChatResource(chat.resource) : undefined;
 		};
 		const findSubagentChat = derived(this, reader => createSubagentChatLookup(sessionsService, sessionHostService, backendChatOf, reader));
@@ -142,6 +144,9 @@ export class OpenSubagentChatActionViewItemContribution extends Disposable imple
 					await sessionsService.openChatToSide(match.session, match.chat.resource, context.parentSessionResource
 						? { referenceChatResource: URI.parse(context.parentSessionResource) }
 						: undefined);
+					if (context.revealRequestId) {
+						chatWidgetService.revealRequest(match.chat.resource, context.revealRequestId);
+					}
 					return true;
 				}
 				const shownChats = sessionHostService.hosts.get().flatMap(host => host.session.get()?.chats.get() ?? []).map(chat => chat.resource.toString());

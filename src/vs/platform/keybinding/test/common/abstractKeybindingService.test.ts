@@ -3,23 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
+import { timeout } from '../../../../base/common/async.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { createSimpleKeybinding, ResolvedKeybinding, KeyCodeChord, Keybinding } from '../../../../base/common/keybindings.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
-import { OS } from '../../../../base/common/platform.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { OperatingSystem, OS } from '../../../../base/common/platform.js';
 import Severity from '../../../../base/common/severity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../commands/common/commands.js';
 import { ContextKeyExpr, ContextKeyExpression, IContext, IContextKeyService, IContextKeyServiceTarget } from '../../../contextkey/common/contextkey.js';
-import { AbstractKeybindingService } from '../../common/abstractKeybindingService.js';
-import { IKeyboardEvent } from '../../common/keybinding.js';
 import { KeybindingResolver, ResolutionResult, ResultKind } from '../../common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../common/resolvedKeybindingItem.js';
-import { USLayoutResolvedKeybinding } from '../../common/usLayoutResolvedKeybinding.js';
-import { createUSLayoutResolvedKeybinding } from './keybindingsTestUtils.js';
-import { NullLogService } from '../../../log/common/log.js';
+import { createUSLayoutResolvedKeybinding, TestKeybindingService } from './keybindingsTestUtils.js';
 import { INotification, INotificationService, IPromptChoice, IPromptOptions, IStatusMessageOptions, NoOpNotification } from '../../../notification/common/notification.js';
-import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 
 function createContext(ctx: any) {
 	return {
@@ -30,86 +25,6 @@ function createContext(ctx: any) {
 }
 
 suite('AbstractKeybindingService', () => {
-
-	class TestKeybindingService extends AbstractKeybindingService {
-		private _resolver: KeybindingResolver;
-
-		constructor(
-			resolver: KeybindingResolver,
-			contextKeyService: IContextKeyService,
-			commandService: ICommandService,
-			notificationService: INotificationService
-		) {
-			super(contextKeyService, commandService, NullTelemetryService, notificationService, new NullLogService());
-			this._resolver = resolver;
-		}
-
-		protected _getResolver(): KeybindingResolver {
-			return this._resolver;
-		}
-
-		protected _documentHasFocus(): boolean {
-			return true;
-		}
-
-		public resolveKeybinding(kb: Keybinding): ResolvedKeybinding[] {
-			return USLayoutResolvedKeybinding.resolveKeybinding(kb, OS);
-		}
-
-		public resolveKeyboardEvent(keyboardEvent: IKeyboardEvent): ResolvedKeybinding {
-			const chord = new KeyCodeChord(
-				keyboardEvent.ctrlKey,
-				keyboardEvent.shiftKey,
-				keyboardEvent.altKey,
-				keyboardEvent.metaKey,
-				keyboardEvent.keyCode
-			).toKeybinding();
-			return this.resolveKeybinding(chord)[0];
-		}
-
-		public resolveUserBinding(userBinding: string): ResolvedKeybinding[] {
-			return [];
-		}
-
-		public testDispatch(kb: number, isComposing: boolean = false): boolean {
-			return this._dispatch(this._toKeyboardEvent(kb, isComposing), null!);
-		}
-
-		public testSoftDispatch(kb: number, isComposing: boolean = false): ResolutionResult {
-			return this.softDispatch(this._toKeyboardEvent(kb, isComposing), null!);
-		}
-
-		private _toKeyboardEvent(kb: number, isComposing: boolean): IKeyboardEvent {
-			const keybinding = createSimpleKeybinding(kb, OS);
-			return {
-				_standardKeyboardEventBrand: true,
-				ctrlKey: keybinding.ctrlKey,
-				shiftKey: keybinding.shiftKey,
-				altKey: keybinding.altKey,
-				metaKey: keybinding.metaKey,
-				altGraphKey: false,
-				// `StandardKeyboardEvent` normalizes composing keystrokes to KEY_IN_COMPOSITION.
-				keyCode: isComposing ? KeyCode.KEY_IN_COMPOSITION : keybinding.keyCode,
-				code: null!
-			};
-		}
-
-		public _dumpDebugInfo(): string {
-			return '';
-		}
-
-		public _dumpDebugInfoJSON(): string {
-			return '';
-		}
-
-		public registerSchemaContribution(): IDisposable {
-			return Disposable.None;
-		}
-
-		public enableKeybindingHoldMode() {
-			return undefined;
-		}
-	}
 
 	let createTestKeybindingService: (items: ResolvedKeybindingItem[], contextValue?: any) => TestKeybindingService = null!;
 	let currentContextValue: IContext | null = null;
@@ -224,7 +139,7 @@ suite('AbstractKeybindingService', () => {
 		};
 	});
 
-	function kbItem(keybinding: number | number[], command: string | null, when?: ContextKeyExpression): ResolvedKeybindingItem {
+	function kbItem(keybinding: number | number[], command: string | null, when?: ContextKeyExpression, repeat?: ContextKeyExpression): ResolvedKeybindingItem {
 		return new ResolvedKeybindingItem(
 			createUSLayoutResolvedKeybinding(keybinding, OS),
 			command,
@@ -232,7 +147,9 @@ suite('AbstractKeybindingService', () => {
 			when,
 			true,
 			null,
-			false
+			false,
+			false,
+			repeat
 		);
 	}
 
@@ -665,6 +582,89 @@ suite('AbstractKeybindingService', () => {
 		kbService.dispose();
 	});
 
+	suite('keybindings that repeat, like tmux\'s `bind -r`', () => {
+
+		const chord = KeyMod.CtrlCmd | KeyCode.KeyK;
+		const repeat = ContextKeyExpr.not('suggestWidgetVisible');
+		const userItem = (keybinding: number | number[], command: string) => new ResolvedKeybindingItem(createUSLayoutResolvedKeybinding(keybinding, OS), command, null, undefined, false, null, false);
+		type Step = number | ((kbService: TestKeybindingService) => unknown);
+		// Takes `steps`, keys to press or actions, with the keybindings of the Focus and Move commands of editor groups, Ctrl/Cmd+K
+		// Ctrl/Cmd+arrow and Ctrl/Cmd+K arrow, and `overrides`, and returns the commands that ran.
+		const press = async (steps: Step[], ...overrides: ResolvedKeybindingItem[]) => {
+			const kbService = createTestKeybindingService([
+				kbItem(KeyCode.LeftArrow, 'cursorLeft'),
+				kbItem(KeyCode.RightArrow, 'cursorRight'),
+				kbItem([chord, KeyMod.CtrlCmd | KeyCode.LeftArrow], 'focusLeft', undefined, repeat),
+				kbItem([chord, KeyMod.CtrlCmd | KeyCode.RightArrow], 'focusRight', undefined, repeat),
+				kbItem([chord, KeyCode.LeftArrow], 'moveLeft', undefined, repeat),
+				kbItem([chord, KeyCode.RightArrow], 'moveRight', undefined, repeat),
+				kbItem([chord, KeyCode.UpArrow], 'moveUp'),
+				...overrides,
+			]);
+			currentContextValue ??= createContext({});
+			for (const step of steps) {
+				if (typeof step === 'number') {
+					kbService.testDispatch(step);
+				} else {
+					await step(kbService);
+				}
+			}
+			kbService.dispose();
+			return executeCommandCalls.splice(0).map(call => call.commandId);
+		};
+
+		test('for a second, which each repeat restarts, the last chord alone runs a keybinding that repeats again, or another of the same chords before and modifiers, where this holds', async () => {
+			// To the millisecond, without timers, which a busy renderer runs late.
+			const at = (time: number) => (s: TestKeybindingService) => s.time = time;
+			assert.deepStrictEqual({
+				timing: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, at(999), KeyCode.RightArrow, at(1998), KeyCode.LeftArrow, at(2998), KeyCode.RightArrow]),
+				otherModifiers: await press([chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyCode.LeftArrow]),
+				doesNotRepeat: await press([chord, KeyCode.UpArrow, KeyCode.RightArrow]),
+				doesNotHold: await press([chord, KeyCode.RightArrow, () => currentContextValue = createContext({ suggestWidgetVisible: true }), KeyCode.LeftArrow]),
+			}, {
+				timing: ['moveRight', 'moveLeft', 'moveRight', 'moveLeft', 'cursorRight'],
+				otherModifiers: ['focusRight', 'cursorLeft'],
+				doesNotRepeat: ['moveUp', 'cursorRight'],
+				doesNotHold: ['moveRight', 'cursorLeft'],
+			});
+		});
+
+		test('a keybinding of a user or an extension wins over a repeat, even one that starts a chord, and a keybinding that a user removed or added does not repeat', async () => {
+			const extensionItem = new ResolvedKeybindingItem(createUSLayoutResolvedKeybinding(KeyMod.CtrlCmd | KeyCode.LeftArrow, OS), 'extensionCommand', null, undefined, true, 'publisher.extension', false);
+			assert.deepStrictEqual({
+				winners: await press(
+					[chord, KeyCode.RightArrow, KeyCode.LeftArrow, KeyCode.KeyX, chord, KeyCode.RightArrow, KeyCode.RightArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, KeyMod.CtrlCmd | KeyCode.LeftArrow],
+					userItem([KeyCode.LeftArrow, KeyCode.KeyX], 'userChord'), userItem(KeyCode.RightArrow, 'userRight'), extensionItem,
+				),
+				// A default that the user's keybinding of its alias's source gives it.
+				alias: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, KeyCode.KeyX], ...KeybindingResolver.applyAliases([], [userItem([KeyCode.LeftArrow, KeyCode.KeyX], 'source')], [{ command: 'alias', source: 'source', when: ContextKeyExpr.true() }]).overrides),
+				userChords: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, chord, KeyCode.DownArrow, KeyCode.RightArrow], userItem([chord, KeyCode.LeftArrow], '-moveLeft'), userItem([chord, KeyCode.DownArrow], 'moveDown')),
+			}, {
+				winners: ['moveRight', 'userChord', 'moveRight', 'userRight', 'focusRight', 'extensionCommand'],
+				alias: ['moveRight', 'alias'],
+				userChords: ['moveRight', 'cursorLeft', 'moveDown', 'cursorRight'],
+			});
+		});
+
+		test('it starts when its keybinding is dispatched, before the command completes, soft dispatch resolves it as dispatch does, and any other dispatch ends it: a modifier that its keys do not hold, `shift shift`, a click, or a menu\'s key, which does not start it either', async () => {
+			let soft: ResolutionResult | undefined;
+			const ctrlCmd = KeyMod.CtrlCmd | (OS === OperatingSystem.Macintosh ? KeyCode.Meta : KeyCode.Ctrl);
+			assert.deepStrictEqual({
+				modifiers: await press([chord, KeyCode.RightArrow, KeyMod.Shift | KeyCode.Shift, KeyCode.LeftArrow, chord, KeyMod.CtrlCmd | KeyCode.RightArrow, ctrlCmd, KeyMod.CtrlCmd | KeyCode.LeftArrow]),
+				shiftShift: await press([chord, KeyCode.RightArrow, s => s.testKeyUp(KeyCode.Shift), s => s.testKeyUp(KeyCode.Shift), KeyCode.RightArrow], kbItem(KeyChord(KeyMod.Shift | KeyCode.Shift, KeyMod.Shift | KeyCode.Shift), 'shiftShift')),
+				// A click while the commands still wait, as for an extension to activate.
+				click: await press([chord, KeyCode.RightArrow, KeyCode.LeftArrow, s => s.testCancelRepeat(), () => timeout(0), KeyCode.RightArrow]),
+				menu: await press([chord, KeyCode.RightArrow, s => soft = s.testSoftDispatch(KeyCode.LeftArrow), KeyCode.LeftArrow, s => s.dispatchByUserSettingsLabel('left', null!), chord, s => s.dispatchByUserSettingsLabel('right', null!), KeyCode.LeftArrow]),
+				soft: soft?.kind === ResultKind.KbFound && soft.commandId,
+			}, {
+				modifiers: ['moveRight', 'cursorLeft', 'focusRight', 'focusLeft'],
+				shiftShift: ['moveRight', 'shiftShift', 'cursorRight'],
+				click: ['moveRight', 'moveLeft', 'cursorRight'],
+				menu: ['moveRight', 'moveLeft', 'cursorLeft', 'moveRight', 'cursorLeft'],
+				soft: 'moveLeft',
+			});
+		});
+	});
 	suite('appendKeybinding', () => {
 		test('appends keybinding label when command has a keybinding', () => {
 			const kbService = createTestKeybindingService([

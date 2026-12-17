@@ -83,7 +83,6 @@
   },
   "devDependencies": {
     "@types/node": "24.x",
-    "@types/vscode-webview": "^1.57.0",
     "@vscode/codicons": "^0.0.36"
   }
 }

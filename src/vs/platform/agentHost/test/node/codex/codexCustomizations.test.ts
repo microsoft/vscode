@@ -17,23 +17,20 @@ import { createInMemoryFileService } from '../../../../files/test/common/inMemor
 import { NullLogService } from '../../../../log/common/log.js';
 import { CustomizationLoadStatus, CustomizationType } from '../../../common/state/protocol/channels-session/state.js';
 import { codexHooksToContainers, codexSelectedCapabilityRootCandidates, codexSkillsToContainers, discoverCodexWorkspaceAgents, discoverCodexWorkspaceInstructions, discoverCodexWorkspaceSkills } from '../../../node/codex/codexCustomizations.js';
-import type { HookMetadata } from '../../../node/codex/protocol/generated/v2/HookMetadata.js';
-import type { SkillMetadata } from '../../../node/codex/protocol/generated/v2/SkillMetadata.js';
-import type { SkillScope } from '../../../node/codex/protocol/generated/v2/SkillScope.js';
-import type { SkillsListResponse } from '../../../node/codex/protocol/generated/v2/SkillsListResponse.js';
+import type { HookMetadata, SkillMetadata, SkillScope, SkillsListResponse } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('codexCustomizations', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const skill = (name: string, scope: SkillScope, path: string, enabled = true): SkillMetadata =>
-		({ name, description: `${name} desc`, path, scope, enabled, pluginId: null });
+	({ name, description: `${name} desc`, path, scope, enabled, pluginId: null });
 
 	const skillsResponse = (...entries: { cwd: string; skills: SkillMetadata[] }[]): SkillsListResponse =>
-		({ data: entries.map(e => ({ cwd: e.cwd, skills: e.skills, errors: [] })) });
+	({ data: entries.map(e => ({ cwd: e.cwd, skills: e.skills, errors: [] })) });
 
 	const hook = (key: string, eventName: HookMetadata['eventName'], sourcePath: string, displayOrder = 0, enabled = true): HookMetadata =>
-		({ key, eventName, handlerType: 'command', matcher: null, command: 'echo hi', async: false, timeoutSec: 5n, statusMessage: null, additionalContextLimit: null, sourcePath, source: 'project', pluginId: null, displayOrder: BigInt(displayOrder), enabled, isManaged: false, currentHash: 'h', trustStatus: 'trusted' });
+	({ key, eventName, handlerType: 'command', matcher: null, command: 'echo hi', async: false, timeoutSec: 5n, statusMessage: null, additionalContextLimit: null, sourcePath, source: 'project', pluginId: null, environmentId: null, displayOrder: BigInt(displayOrder), enabled, isManaged: false, currentHash: 'h', trustStatus: 'trusted' });
 
 	test('discovers workspace agents without client-pushed local customizations', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.inMemory);

@@ -27,9 +27,8 @@ import { SessionConfigPropertySchema } from '../../../../../../platform/agentHos
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { getSessionConfigProvider } from '../../../common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
-import { IHostSession } from '../../../common/sessionsManagement.js';
-import { IChat } from '../../../common/session.js';
-import { ISessionChatSource } from '../../../browser/sessionHost.js';
+import { IChat, ISession } from '../../../../../services/sessions/common/session.js';
+import { ISessionChatSource } from '../../../../../services/sessions/browser/sessionHost.js';
 import { type ISessionConfigProvider, type ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { reportNewChatPickerClosed } from '../../../browser/newChatPickerTelemetry.js';
 import { ChatPetAchievementIds, didExplicitlyEnableChatPetAutopilot } from '../../../../chat/browser/chatPetAchievements.js';
@@ -64,12 +63,13 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 	private _slotElement: HTMLElement | undefined;
 	protected _triggerElement: HTMLElement | undefined;
 	private _pickerVisible = false;
+	private _pickerPresenter: ((anchor: HTMLElement) => Promise<void>) | undefined;
 
 	protected abstract readonly _property: string;
 	protected abstract readonly _pickerId: string;
 	protected abstract readonly _telemetryId: string;
 
-	protected readonly _session: IObservable<IHostSession | undefined>;
+	protected readonly _session: IObservable<ISession | undefined>;
 	/** The chat of {@link _session} whose value the picker shows and sets. */
 	protected readonly _chat: IObservable<IChat | undefined>;
 
@@ -190,18 +190,13 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 	 */
 	protected _getListOptions(): IActionListOptions | undefined { return undefined; }
 
-	/**
-	 * `true` while the active session's provider is resolving its config.
-	 * Subclasses gate picker-open paths on this; the desktop chip is
-	 * rendered visually disabled in {@link _updateTrigger}.
-	 */
-	protected _isCurrentlyResolvingConfig(): boolean {
+	protected _isTriggerDisabled(): boolean {
 		const session = this._session.get();
 		const chat = this._chat.get();
 		if (!session || !chat) {
 			return false;
 		}
-		const provider = this._sessionsProvidersService.getProvider(session.providerId);
+		const provider = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		const configProvider = provider && getSessionConfigProvider(provider);
 		if (!configProvider) {
 			return false;
@@ -219,7 +214,7 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		if (!session || !chat) {
 			return undefined;
 		}
-		const provider = this._sessionsProvidersService.getProvider(session.providerId);
+		const provider = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		const rawProvider = provider && getSessionConfigProvider(provider);
 		if (!rawProvider) {
 			return undefined;
@@ -266,10 +261,9 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		const label = item?.label ?? ctx.currentValue;
 		const icon = this._getTriggerIcon(ctx.currentValue);
 
-		// Reflect the resolving state without changing the chip's visual weight.
-		const isResolving = ctx.provider.isSessionConfigResolving(ctx.sessionId, ctx.chat).get();
-		this._slotElement.classList.toggle('resolving', isResolving);
-		this._triggerElement.setAttribute('aria-disabled', isResolving ? 'true' : 'false');
+		const disabled = this._isTriggerDisabled();
+		this._slotElement.classList.toggle('resolving', disabled);
+		this._triggerElement.ariaDisabled = String(disabled);
 		this._renderTriggerLabel(this._triggerElement, label, icon);
 		this._triggerElement.ariaLabel = this._getTriggerAriaLabel(label);
 		if (this._triggerElement.role === 'group') {
@@ -293,8 +287,12 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		}
 	}
 
+	setPickerPresenter(presenter: (anchor: HTMLElement) => Promise<void>): void {
+		this._pickerPresenter = presenter;
+	}
+
 	protected _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions = this._getListOptions()): boolean {
-		if (!anchor || this._actionWidgetService.isVisible) {
+		if (!anchor || this._pickerVisible || this._actionWidgetService.isVisible) {
 			return false;
 		}
 		const ctx = this._getActiveContext();
@@ -302,8 +300,21 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 			return false;
 		}
 		// Defensive against stale keyboard activation on a disabled chip.
-		if (this._isCurrentlyResolvingConfig()) {
+		if (this._isTriggerDisabled()) {
 			return false;
+		}
+		if (this._pickerPresenter) {
+			this._pickerVisible = true;
+			anchor.setAttribute('aria-expanded', 'true');
+			void this._pickerPresenter(anchor).finally(() => {
+				this._pickerVisible = false;
+				anchor.setAttribute('aria-expanded', 'false');
+				if (anchor.isConnected) {
+					anchor.focus();
+				}
+				onHide?.();
+			}).catch(onUnexpectedError);
+			return true;
 		}
 
 		const actionItems = this._getActionItems(ctx.items, ctx.currentValue);

@@ -146,6 +146,10 @@ export class MockChatSessionsService implements IChatSessionsService {
 		return typeof this.sessionItemControllers.get(sessionType)?.controller.setChatSessionItemArchived === 'function';
 	}
 
+	getPreviousChatSessionResource(resource: URI): URI | undefined {
+		return this.sessionItemControllers.get(resource.scheme)?.controller.getPreviousSessionResource?.(resource);
+	}
+
 	setChatSessionItemArchived(sessionResource: URI, archived: boolean): void {
 		const sessionType = getChatSessionType(sessionResource);
 		const controller = this.sessionItemControllers.get(sessionType)?.controller;
@@ -215,6 +219,10 @@ export class MockChatSessionsService implements IChatSessionsService {
 		return this.contentProviders.has(sessionType);
 	}
 
+	confirmLegacySandboxMigration(_sessionResource: URI): Promise<boolean> | undefined {
+		return undefined;
+	}
+
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {
 		const sessionType = getChatSessionType(sessionResource);
 		const provider = this.contentProviders.get(sessionType);
@@ -222,6 +230,10 @@ export class MockChatSessionsService implements IChatSessionsService {
 			return undefined;
 		}
 		return provider.provideChatInputCompletions(sessionResource, params, token);
+	}
+
+	async requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined> {
+		return this.contentProviders.get(getChatSessionType(sessionResource))?.requestInputSuggestion?.(sessionResource);
 	}
 
 	resolveChatResponseUri(sessionResource: URI, href: string, kind: 'link' | 'image'): string {

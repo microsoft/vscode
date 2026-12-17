@@ -8,7 +8,7 @@ import { Gesture, EventType as TouchEventType } from '../../../../../../base/bro
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, IObservable } from '../../../../../../base/common/observable.js';
+import { autorun, IReader } from '../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../../platform/actionWidget/browser/actionList.js';
@@ -24,9 +24,8 @@ import type { IInstantiationService } from '../../../../../../platform/instantia
 import { Target } from '../../../../chat/common/promptSyntax/promptTypes.js';
 import { AICustomizationManagementCommands } from '../../../../chat/browser/aiCustomization/aiCustomizationManagement.js';
 import { AICustomizationManagementSection } from '../../../../chat/common/aiCustomizationWorkspaceService.js';
-import type { ISession } from '../../../common/session.js';
-import type { IHostSession } from '../../../common/sessionsManagement.js';
-import type { ISessionChatSource } from '../../../browser/sessionHost.js';
+import type { ISession } from '../../../../../services/sessions/common/session.js';
+import type { ISessionChatSource } from '../../../../../services/sessions/browser/sessionHost.js';
 import { reportNewChatPickerClosed } from '../../../browser/newChatPickerTelemetry.js';
 import { CopilotCLISessionType } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -34,6 +33,8 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { PromptsStorage } from '../../../../chat/common/promptSyntax/service/promptsService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { getModeConfigurationActionId } from '../../../../chat/browser/widget/input/modePickerActionItem.js';
 import { hasReadableCustomizationContent } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 
 interface IModePickerItem {
@@ -56,7 +57,10 @@ export class ModePickerModel extends Disposable {
 	private readonly _chatModesDisposable = this._register(new MutableDisposable<IChatModes & IDisposable>());
 
 	private _selectedModeId: string | undefined = undefined;
+	private _showRestoringMode = false;
 	private _sessionResource: URI | undefined;
+	/** The resource discovery runs for: the chat the surface shows, else its session. */
+	private _discoveryResource: URI | undefined;
 	private _chatModes: IChatModes | undefined;
 
 	get selectedMode(): IChatMode {
@@ -70,6 +74,10 @@ export class ModePickerModel extends Disposable {
 		return this._selectedModeId;
 	}
 
+	get isRestoringMode(): boolean {
+		return this._showRestoringMode && (!this._selectedModeId || !this._findModeById(this._selectedModeId));
+	}
+
 	constructor(
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IChatModeService private readonly chatModeService: IChatModeService,
@@ -79,29 +87,37 @@ export class ModePickerModel extends Disposable {
 
 	reset(): void {
 		this._selectedModeId = undefined;
+		this._showRestoringMode = false;
 		this._onDidChange.fire();
 	}
 
 	setSelectedMode(mode: IChatMode): void {
 		this._selectedModeId = mode.id;
+		this._showRestoringMode = false;
 		this._onDidChange.fire();
 	}
 
-	setSession(session: ISession | undefined, selectedModeId: string | undefined): void {
+	/**
+	 * Shows the modes of `session` for the chat of it that the surface shows, `chatResource`, which discovery runs for:
+	 * chats of one session may discover different agents. Without a chat, discovery runs for the session.
+	 */
+	setSession(session: ISession | undefined, selectedModeId: string | undefined, chatResource?: URI, showRestoringMode = false): void {
 		if (!session) {
 			if (!this._sessionResource) {
 				return;
 			}
 			this._sessionResource = undefined;
+			this._discoveryResource = undefined;
 			this._modeChangeListener.clear();
 			this._chatModesDisposable.value = undefined;
 			this._chatModes = undefined;
 			this._selectedModeId = undefined;
+			this._showRestoringMode = false;
 			this._onDidChange.fire();
 			return;
 		}
 
-		this._setSession(session, selectedModeId);
+		this._setSession(session, selectedModeId, chatResource ?? session.resource, showRestoringMode);
 	}
 
 	getAvailableModes(): IChatMode[] {
@@ -127,23 +143,25 @@ export class ModePickerModel extends Disposable {
 		return result;
 	}
 
-	private _setSession(session: ISession, selectedModeId: string | undefined): void {
-		const sessionResource = session.resource;
-		if (this._sessionResource?.toString() === sessionResource.toString()) {
-			if (this._selectedModeId !== selectedModeId) {
+	private _setSession(session: ISession, selectedModeId: string | undefined, discoveryResource: URI, showRestoringMode: boolean): void {
+		if (this._discoveryResource?.toString() === discoveryResource.toString()) {
+			if (this._selectedModeId !== selectedModeId || this._showRestoringMode !== showRestoringMode) {
 				this._selectedModeId = selectedModeId;
+				this._showRestoringMode = showRestoringMode;
 				this._onDidChange.fire();
 			}
 			return;
 		}
-		this._sessionResource = sessionResource;
-		const modes = this.chatModeService.createModes(sessionResource);
+		this._sessionResource = session.resource;
+		this._discoveryResource = discoveryResource;
+		const modes = this.chatModeService.createModes(discoveryResource);
 		this._chatModesDisposable.value = modes;
 		this._chatModes = modes;
 		this._modeChangeListener.value = modes.onDidChange(() => {
 			this._onDidChange.fire();
 		});
 		this._selectedModeId = selectedModeId;
+		this._showRestoringMode = showRestoringMode;
 		this._onDidChange.fire();
 	}
 
@@ -163,25 +181,31 @@ interface IModePickerModelEntry {
 	disposalGeneration: number;
 }
 
-/** Retains each surface's model across synchronous toolbar rebuilds. */
+/** Retains each surface's model across synchronous toolbar rebuilds. The mode is that of the surface's chat. */
 export class ScopedModePickerModelCache extends Disposable {
-	private readonly entries = new Map<IObservable<IHostSession | undefined>, IModePickerModelEntry>();
+	private readonly entries = new Map<ISessionChatSource, IModePickerModelEntry>();
 
-	constructor(private readonly acceptsSession: (session: ISession) => boolean) {
+	constructor(
+		private readonly acceptsSession: (session: ISession) => boolean,
+		private readonly showRestoringMode?: (session: ISession, selectedModeId: string | undefined, reader: IReader) => boolean,
+	) {
 		super();
 	}
 
-	acquire(session: IObservable<IHostSession | undefined>, instantiationService: IInstantiationService): IDisposable & { readonly model: ModePickerModel } {
-		let entry = this.entries.get(session);
+	acquire(source: ISessionChatSource, instantiationService: IInstantiationService): IDisposable & { readonly model: ModePickerModel } {
+		let entry = this.entries.get(source);
 		if (!entry) {
 			const store = new DisposableStore();
 			const model = store.add(instantiationService.createInstance(ModePickerModel));
 			store.add(autorun(reader => {
-				const scopedSession = session.read(reader);
-				model.setSession(scopedSession && this.acceptsSession(scopedSession) ? scopedSession : undefined, scopedSession?.mode.read(reader)?.id);
+				const session = source.session.read(reader);
+				const chat = source.chat.read(reader);
+				const scopedSession = session && this.acceptsSession(session) ? session : undefined;
+				const selectedModeId = chat?.mode.read(reader)?.id;
+				model.setSession(scopedSession, selectedModeId, chat?.resource, scopedSession && this.showRestoringMode?.(scopedSession, selectedModeId, reader));
 			}));
 			entry = { model, store, references: 0, disposalGeneration: 0 };
-			this.entries.set(session, entry);
+			this.entries.set(source, entry);
 		}
 
 		entry.references++;
@@ -194,17 +218,17 @@ export class ScopedModePickerModelCache extends Disposable {
 					return;
 				}
 				disposed = true;
-				this.release(session, entry);
+				this.release(source, entry);
 			},
 		};
 	}
 
-	private release(session: IObservable<IHostSession | undefined>, entry: IModePickerModelEntry): void {
+	private release(source: ISessionChatSource, entry: IModePickerModelEntry): void {
 		entry.references--;
 		const disposalGeneration = ++entry.disposalGeneration;
 		queueMicrotask(() => {
-			if (entry.references === 0 && entry.disposalGeneration === disposalGeneration && this.entries.get(session) === entry) {
-				this.entries.delete(session);
+			if (entry.references === 0 && entry.disposalGeneration === disposalGeneration && this.entries.get(source) === entry) {
+				this.entries.delete(source);
 				entry.store.dispose();
 			}
 		});
@@ -243,6 +267,7 @@ export class ModePicker extends Disposable {
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IFileService private readonly fileService: IFileService,
+		@IProductService private readonly productService: IProductService,
 	) {
 		super();
 
@@ -359,7 +384,7 @@ export class ModePicker extends Disposable {
 	private _buildItems(modes: IChatMode[]): IActionListItem<ModePickerItem>[] {
 		const items: IActionListItem<ModePickerItem>[] = [];
 
-		const selectedModeId = this._modePickerModel.selectedMode.id;
+		const selectedModeId = this._modePickerModel.isRestoringMode ? undefined : this._modePickerModel.selectedMode.id;
 
 		// Default Agent mode
 		const agentMode = modes[0];
@@ -389,7 +414,7 @@ export class ModePicker extends Disposable {
 					group: { title: '', icon: selectedModeId === mode.id ? Codicon.check : Codicon.blank },
 					item: { kind: 'mode', mode },
 					toolbarActions: resource && hasReadableCustomizationContent(resource) && this.fileService.hasProvider(resource) ? [{
-						id: `${isExtension ? 'viewAgent' : 'editAgent'}:${mode.id}`,
+						id: getModeConfigurationActionId(mode, this.productService),
 						label: openLabel,
 						tooltip: openLabel,
 						class: ThemeIcon.asClassName(isExtension ? Codicon.file : Codicon.edit),
@@ -429,14 +454,15 @@ export class ModePicker extends Disposable {
 		dom.clearNode(this._triggerElement);
 
 		const selectedMode = this._modePickerModel.selectedMode;
-		const icon = selectedMode.icon.get();
+		const restoring = this._modePickerModel.isRestoringMode;
+		const icon = restoring ? Codicon.loading : selectedMode.icon.get();
 		if (icon) {
 			dom.append(this._triggerElement, renderIcon(icon));
 		}
 
 		const labelSpan = dom.append(this._triggerElement, dom.$('span.sessions-chat-dropdown-label'));
-		labelSpan.textContent = selectedMode.label.get();
-
-		this._triggerElement.ariaLabel = localize('modePicker.triggerAriaLabel', "Pick Mode, {0}", selectedMode.label.get());
+		const label = restoring ? localize('modePicker.restoringAgent', "Restoring Agent...") : selectedMode.label.get();
+		labelSpan.textContent = label;
+		this._triggerElement.ariaLabel = localize('modePicker.triggerAriaLabel', "Pick Mode, {0}", label);
 	}
 }

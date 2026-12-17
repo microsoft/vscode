@@ -16,7 +16,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { DEFAULT_EDITOR_MAX_DIMENSIONS, DEFAULT_EDITOR_MIN_DIMENSIONS } from './editor.js';
+import { DEFAULT_EDITOR_MAX_DIMENSIONS, DEFAULT_EDITOR_MIN_DIMENSIONS, IEditorPaneTitleMenu } from './editor.js';
 import { GroupModelChangeKind, IEditorOpenContext } from '../../../common/editor.js';
 import { getWindowMainPart, IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -46,13 +46,18 @@ export class ViewEditorPane extends EditorPane {
 	private readonly _onDidChangeSizeConstraints = this._register(new Emitter<{ width: number; height: number } | undefined>());
 	override readonly onDidChangeSizeConstraints = this._onDidChangeSizeConstraints.event;
 
+	private readonly _onDidChangeTitleMenu = this._register(new Emitter<void>());
+	override readonly onDidChangeTitleMenu = this._onDidChangeTitleMenu.event;
+
 	private container: HTMLElement | undefined;
 	private dimension: Dimension | undefined;
 
 	private view: IViewEditorView | undefined;
 	private currentInput: ViewEditorInput | undefined;
 	private viewStateSaved = false;
+	private providedTitleVisible = true;
 	private readonly viewDisposables = this._register(new MutableDisposable<DisposableStore>());
+	private readonly inputListener = this._register(new MutableDisposable());
 
 	/**
 	 * The views of inputs that stay in the group while another editor shows, such as another tab: they live on, out of the
@@ -93,7 +98,16 @@ export class ViewEditorPane extends EditorPane {
 	override get maximumHeight() { return this.view?.maximumHeight ?? DEFAULT_EDITOR_MAX_DIMENSIONS.height; }
 
 	override get providesTitle(): boolean {
-		return !!this.view?.providesTitle;
+		return !!this.view?.providesTitle && !!this.currentInput?.rendersTitle;
+	}
+
+	override setProvidedTitleVisible(visible: boolean): void {
+		this.providedTitleVisible = visible;
+		this.view?.setProvidedTitleVisible?.(visible && !!this.currentInput?.rendersTitle);
+	}
+
+	override get titleMenu(): IEditorPaneTitleMenu | undefined {
+		return this.view?.titleMenu;
 	}
 
 	protected createEditor(parent: HTMLElement): void {
@@ -122,6 +136,18 @@ export class ViewEditorPane extends EditorPane {
 		this.viewStateSaved = false;
 		this.currentInput = input;
 		this.viewDisposables.value = disposables;
+		if (view.providesTitle) {
+			view.setProvidedTitleVisible?.(this.providedTitleVisible && input.rendersTitle);
+			// While it does not render its title, its group does not tell it whether to show it: it does not.
+			this.inputListener.value = input.onDidChangeCapabilities(() => {
+				if (!input.rendersTitle && this.currentInput === input) {
+					view.setProvidedTitleVisible?.(false);
+				}
+			});
+		} else {
+			this.inputListener.clear();
+		}
+		this._onDidChangeTitleMenu.fire();
 
 		this.container?.appendChild(view.element);
 		this._onDidChangeSizeConstraints.fire(undefined);
@@ -138,27 +164,35 @@ export class ViewEditorPane extends EditorPane {
 		}
 
 		const disposables = new DisposableStore();
+		// When the editor closes, the view goes before its instantiation service, as it can still create instances while it
+		// is disposed. When its group closes, the group disposes the service, a child of its own, before its editor panes
+		const viewOwnDisposables = disposables.add(new DisposableStore());
 		const viewInstantiationService = disposables.add(this.instantiationService.createChild(new ServiceCollection(
 			[IEditorService, this.getMainPartEditorService()]
 		)));
 
-		const view = disposables.add(descriptor.createView(viewInstantiationService, input));
-		disposables.add(toDisposable(() => {
-			view.element.remove();
-			if (this.view === view) {
-				this.view = undefined;
+		try {
+			const view = viewOwnDisposables.add(descriptor.createView(viewInstantiationService, input));
+			viewOwnDisposables.add(toDisposable(() => {
+				view.element.remove();
+				if (this.view === view) {
+					this.view = undefined;
+				}
+			}));
+			viewOwnDisposables.add(view.onDidChange(e => {
+				if (this.view === view) {
+					this._onDidChangeSizeConstraints.fire(e);
+				}
+			}));
+			if (view.dragHandle) {
+				viewOwnDisposables.add(this.registerDragHandle(view.dragHandle, input));
 			}
-		}));
-		disposables.add(view.onDidChange(e => {
-			if (this.view === view) {
-				this._onDidChangeSizeConstraints.fire(e);
-			}
-		}));
-		if (view.dragHandle) {
-			disposables.add(this.registerDragHandle(view.dragHandle, input));
-		}
 
-		return { view, disposables, dispose: () => disposables.dispose() };
+			return { view, disposables, dispose: () => disposables.dispose() };
+		} catch (error) {
+			disposables.dispose();
+			throw error;
+		}
 	}
 
 	/**
@@ -172,6 +206,7 @@ export class ViewEditorPane extends EditorPane {
 		this.saveViewState();
 		this.view = undefined;
 		this.currentInput = undefined;
+		this.inputListener.clear();
 		if (view && input && disposables && this.group.contains(input, { strictEquals: true })) {
 			this.viewDisposables.clearAndLeak();
 			view.element.remove();
@@ -215,8 +250,8 @@ export class ViewEditorPane extends EditorPane {
 		disposables.add(new DragAndDropObserver(handle, {
 			onDragStart: e => {
 
-				// Text fields in the handle, such as a rename, keep the mouse
-				if (isHTMLElement(e.target) && isEditableElement(e.target)) {
+				// Text fields in the handle, such as a rename, keep the mouse, as does what the handle's container already declined
+				if (e.defaultPrevented || (isHTMLElement(e.target) && isEditableElement(e.target))) {
 					e.preventDefault();
 					return;
 				}
@@ -239,6 +274,7 @@ export class ViewEditorPane extends EditorPane {
 
 	override clearInput(): void {
 		this.hideOrDisposeView();
+		this._onDidChangeTitleMenu.fire();
 
 		super.clearInput();
 	}

@@ -30,10 +30,11 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../../service
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { IProviderSessionType, ISessionsManagementService } from '../../../common/sessionsManagement.js';
-import { GITHUB_REMOTE_FILE_SCHEME, SessionTypeAuthRequirement, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../common/session.js';
+import { GITHUB_REMOTE_FILE_SCHEME, SessionTypeAuthRequirement, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { IPickedSessionType, IPreferredSessionType, ISessionTypePickerOptions, SessionTypePicker } from '../../../browser/chat/sessionTypePicker.js';
 import '../../../browser/chat/media/chatWidget.css';
+import '../../../browser/chat/media/defaultNewSessionPresentation.css';
 
 // ---- Mocks ------------------------------------------------------------------
 
@@ -418,6 +419,17 @@ suite('SessionTypePicker', () => {
 		});
 	});
 
+	test('exposes the selected session type without a workspace', () => {
+		const copilot = sessionType('cloud', 'copilot', 'Copilot');
+		const claude = sessionType('remote', 'claude', 'Claude');
+		management.setSessionTypes([copilot, claude]);
+		const picker = createPicker(disposables, observableValue<ISession | undefined>('session', undefined), management, storage);
+		picker.setSessionWorkspaceFolderSource(constObservable(undefined));
+		picker.pick({ providerId: 'remote', sessionTypeId: 'claude' });
+
+		assert.deepStrictEqual(picker.selectedSessionType, claude);
+	});
+
 	for (const hostClass of ['new-chat-session-options', 'new-chat-bottom-container', 'new-session-quick-chat-header']) {
 		test(`an environment without harnesses hides the whole picker in ${hostClass} and restores its label when types arrive`, () => {
 			const copilot = sessionType('local', 'copilot-cli', 'Copilot');
@@ -713,6 +725,46 @@ suite('SessionTypePicker', () => {
 				return picker.isVisible.get();
 			};
 			assert.deepStrictEqual([visible(undefined), visible(['copilot']), visible(['copilot', 'claude'])], [false, false, true]);
+		});
+
+		test('hides the whole peer-chat picker when harness selection does not apply and restores it when choices return', () => {
+			management.setSessionTypesForFolder(folder, [copilot, claude]);
+			const draft = observableValue<IChat | undefined>('draft', {} as IChat);
+			const picker = createPeerPicker(draft, []);
+			const container = dom.append(document.body, dom.$('.monaco-workbench.agent-sessions-workbench'));
+			disposables.add(toDisposable(() => container.remove()));
+			const widget = dom.append(container, dom.$('.new-chat-widget-container'));
+			const row = dom.append(widget, dom.$('.new-chat-session-options'));
+			picker.render(row, { className: 'sessions-chat-session-type-picker' });
+			const slot = row.querySelector<HTMLElement>('.sessions-chat-picker-slot')!;
+			const trigger = slot.querySelector<HTMLElement>('.action-label')!;
+			const readState = () => ({
+				slotVisible: slot.checkVisibility(),
+				triggerVisible: trigger.checkVisibility(),
+				interactive: picker.isVisible.get(),
+				label: trigger.querySelector('.sessions-chat-dropdown-label')?.textContent ?? null,
+			});
+			const states = [];
+			for (const harnesses of [undefined, ['copilot'], ['copilot', 'claude'], ['copilot'], ['copilot', 'claude']]) {
+				session.set({
+					...peerSession(harnesses),
+					workspace: createFakeSession('agent-host', 'copilotcli', folder).workspace,
+				}, undefined);
+				states.push(readState());
+			}
+			draft.set(undefined, undefined);
+			states.push(readState());
+			draft.set({ harness: 'claude' } as IChat, undefined);
+			states.push(readState());
+			assert.deepStrictEqual(states, [
+				{ slotVisible: false, triggerVisible: false, interactive: false, label: null },
+				{ slotVisible: false, triggerVisible: false, interactive: false, label: null },
+				{ slotVisible: true, triggerVisible: true, interactive: true, label: 'Copilot' },
+				{ slotVisible: false, triggerVisible: false, interactive: false, label: null },
+				{ slotVisible: true, triggerVisible: true, interactive: true, label: 'Copilot' },
+				{ slotVisible: false, triggerVisible: false, interactive: false, label: null },
+				{ slotVisible: true, triggerVisible: true, interactive: true, label: 'Claude' },
+			]);
 		});
 
 		test('describes a harness that is not available', () => {

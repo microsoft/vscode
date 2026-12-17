@@ -12,37 +12,43 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposa
 import { ResourceMap } from '../../../../base/common/map.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { IObservable, autorun, constObservable, observableValue, transaction } from '../../../../base/common/observable.js';
+import { IObservable, IReader, autorun, constObservable, derived, observableValue, transaction } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { localize } from '../../../../nls.js';
-import { ChatInteractivity, ChatOriginKind, IChat, ISession, SessionStatus } from '../common/session.js';
-import { IActiveSession, ICreateNewChatInSessionOptions, IHostSession, ICreateNewSessionOptions, inheritableSessionTarget, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
+import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
 import { IChatMovedEvent } from '../common/sessionsProvider.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
-import { ensureSessionWorktreesTrusted } from './worktreeTrust.js';
+import { prepareSessionForOpen, waitForSession, waitForSessionToLoad } from './sessionOpen.js';
+import { requestSessionWorkspaceTrust } from '../../../services/sessions/browser/worktreeTrust.js';
 import { ClosedItemHistory } from './closedItemHistory.js';
 import { SessionNavigationIntent, SessionsNavigation } from './sessionNavigation.js';
-import { SessionsRecencyHistory } from './sessionsRecencyHistory.js';
-import { VisibleSession, VisibleSessions } from './visibleSessions.js';
+import { SessionsRecencyHistory } from '../../../services/sessions/browser/sessionsRecencyHistory.js';
+import { IVisibleChatCloseOptions, VisibleSessions } from '../../../services/sessions/browser/visibleSessions.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { ISessionsPartService, SessionGridRequest } from './sessionsPartService.js';
-import { IChatHostClosedChat, IChatHostOpenerService } from './chatHostOpener.js';
+import { ISessionsPartService, SessionGridRequest } from '../../../services/sessions/browser/sessionsPartService.js';
+import { IChatHostClosedChat, IChatHostOpener, IChatHostOpenerService } from '../../../services/sessions/browser/chatHostOpener.js';
 import { ICustomViewService } from './customView.js';
 import { IWindowCanvasService } from './windowCanvas.js';
 import { IsNewChatSessionContext } from '../common/contextkeys.js';
-import { setActiveSessionContextKeys } from '../common/sessionContextKeys.js';
-import { ISessionChangesStatsCache } from '../common/sessionChangesStatsCache.js';
+import { setHostSessionContextKeys } from '../common/sessionContextKeys.js';
+import { ISessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { ISessionOpenTelemetryAttempt, ISessionOpenTelemetryService, SessionOpenSource } from './sessionOpenTelemetryService.js';
 import { isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
-import { ISessionGridState, isSessionGridState, projectSessionGrid } from './sessionGridState.js';
+import { ISessionGridState, evenSessionGrid, isSessionGridState, projectSessionGrid } from '../../../browser/parts/sessions/sessionGridState.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
-import { ActiveSessionHost, ISessionGridPanes, ISessionHost, SessionHostKind } from './sessionHost.js';
+import { ISessionGridPanes, ISessionHost, SessionHost, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionGridPane, paneViewStateOf, SessionGridPaneKind } from '../../../services/sessions/browser/sessionGridPane.js';
+import { ShownChatReadMarker } from './shownChatReadMarker.js';
+import { isSideChat, ISideChatPlacementService } from './sideChatPlacement.js';
 
 const ACTIVE_SESSION_STATES_KEY = 'agentSessions.activeSessionStates';
 const SESSION_GRID_STATE_KEY = 'agentSessions.gridState';
@@ -51,6 +57,11 @@ export type SessionGridDirection = 'left' | 'right' | 'up' | 'down';
 
 export function toSessionGridDirection(direction: Direction): SessionGridDirection {
 	return direction === Direction.Left ? 'left' : direction === Direction.Right ? 'right' : direction === Direction.Up ? 'up' : 'down';
+}
+
+/** The chat `pane` shows apart from its session's slot: a detached pane's chat; `undefined` for a slot. */
+function detachedChatOf(pane: ISessionGridPane | undefined): URI | undefined {
+	return pane?.kind === SessionGridPaneKind.Detached ? pane.chat.get()?.resource : undefined;
 }
 
 /** Upper bound on redirecting every persisted slot before the grid is restored. */
@@ -91,14 +102,56 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	readonly preserveNavigation?: boolean;
 	/** Prepare a draft without changing the Sessions grid or navigation, or hiding its hosting custom view. */
 	readonly preserveCustomView?: boolean;
+	/**
+	 * Replace the composer's draft in the background, such as when its host moves to another provider: the draft takes
+	 * its previous draft's place in the Sessions grid, or the empty new-session slot's while that is active, without
+	 * changing the active pane, navigation, focus, or the custom view or canvas shown.
+	 */
+	readonly background?: boolean;
 
 	/**
 	 * When `true`, opens the new session (or empty composer slot) to the side
 	 * of the active session in the grid instead of replacing it in place.
 	 */
 	readonly toSide?: boolean;
+	/** A request for a new composer is an {@link IOpenNewComposerOptions}. */
+	readonly newComposer?: undefined;
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
+	/**
+	 * Whether to prompt the user when the workspace requires trust that has not
+	 * yet been granted. Defaults to `true`. When `false`, an untrusted workspace
+	 * returns `{ session: undefined, trustDeclined: false, trustRequired: true }`
+	 * without showing a trust dialog.
+	 */
+	readonly promptForTrust?: boolean;
+	/**
+	 * Create the draft in this slot instead of the main composer's. Like {@link preserveCustomView}, the Sessions grid,
+	 * navigation and custom view are left alone; the result is the slot's draft.
+	 */
+	readonly draftSlot?: INewSessionDraftSlot;
+}
+
+/**
+ * A request of {@link ISessionsService.openNewSession} for a new composer, where the window has composers of its own, such
+ * as an editor window's chat part: aimed at exactly its folder, also none, rather than at the window's folder, with the
+ * agent, model, mode and Dev Container requirement asked for. It creates no draft, so the options of a draft, such as a
+ * draft slot of its own, cannot go with it. A window with one composer opens that one at the target.
+ */
+export interface IOpenNewComposerOptions {
+	readonly newComposer: true;
+	readonly folderUri?: URI;
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
+	readonly modelId?: string;
+	readonly modeId?: string;
+	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
+	readonly requireDevContainer?: boolean;
+	/** Aims the composer at a chat without a workspace, a quick chat, rather than at the window's folder ({@link INewSessionTarget.noWorkspace}). */
+	readonly noWorkspace?: boolean;
+	/** Opens the composer to the side. */
+	readonly toSide?: boolean;
+	readonly draftSlot?: never;
 }
 
 /**
@@ -112,14 +165,57 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 export interface IOpenNewSessionResult {
 	readonly session: ISession | undefined;
 	readonly trustDeclined: boolean;
+	/**
+	 * `true` when `promptForTrust: false` was passed and the folder or workspace
+	 * required trust that has not yet been granted (so no dialog was shown).
+	 */
+	readonly trustRequired?: boolean;
+	/**
+	 * Whether {@link session} is a draft created for this request. Otherwise it is a draft shown before, such as when
+	 * creating one fails.
+	 */
+	readonly created?: boolean;
+}
+
+/**
+ * The trust request for a new session in `folderUri`, made before the session is created. The agent works in every
+ * folder of the session, not only its first, so it lists all of them. It also lists the session's saved workspace file,
+ * as an editor window trusts a workspace with its folders, unless the Agents window wrote that file itself (see
+ * {@link isSessionWorkspaceFileTrustRequired}); an untitled workspace's file is left out too. The dialog asks for those
+ * not yet trusted, all together, and its message fits how many it shows.
+ */
+export function getNewSessionTrustRequest(folderUri: URI, options: Pick<IOpenNewSessionOptions, 'folders' | 'workspaceConfig'> | undefined, environmentService: IWorkbenchEnvironmentService): ResourceTrustRequestOptions & { readonly uris: readonly URI[] } {
+	const workspaceFile = options?.workspaceConfig?.uri;
+	return {
+		uri: folderUri,
+		uris: getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders),
+		workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, environmentService) ? workspaceFile : undefined,
+		...getSessionFoldersTrustMessages(),
+	};
 }
 
 /** Options for {@link ISessionsService.closeChat}. */
-export interface ICloseChatOptions {
+export interface ICloseChatOptions extends IVisibleChatCloseOptions {
 	/**
 	 * Do not remember the chat as the most recently closed item. Used by batch
-	 * closes (e.g. "Close All Chats"), where remembering just the final chat of
-	 * the batch would make one arbitrary member of it reopenable.
+	 * closes (e.g. "Close All Chats" and "Close Others"), where remembering just
+	 * the final chat of the batch would make one arbitrary member of it reopenable.
+	 */
+	readonly skipHistory?: boolean;
+	/**
+	 * When the active pane is the session's own pane and shows the chat, show
+	 * the new-session view in its place, as marking its session done does,
+	 * instead of another chat of the session. Used when the chat is marked done.
+	 */
+	readonly showNewSession?: boolean;
+}
+
+/** Options for {@link ISessionsService.closeSession}. */
+export interface ICloseSessionOptions {
+	/**
+	 * Do not remember the session as the most recently closed item, keeping
+	 * what is remembered. Used for a session that is going away, such as one
+	 * being deleted, which reopening must not bring back.
 	 */
 	readonly skipHistory?: boolean;
 }
@@ -130,6 +226,23 @@ export interface IOpenSessionOptions {
 	readonly restoreOnlySideOrToolChat?: boolean;
 	readonly forceMainChat?: boolean;
 }
+
+/** Where a navigation to a chat or a new chat of a session comes from. */
+export interface INavigationOrigin {
+	/**
+	 * The host it comes from, such as a view of a pane or the host a command names. The views of a detached pane of the
+	 * session navigate within that pane, as its chat picker and New Chat do. Without one, or from a host that stands for no
+	 * such pane, it opens in the session's slot, as from the sessions list.
+	 */
+	readonly from?: ISessionHost;
+}
+
+export interface IOpenChatOptions extends IOpenSessionOptions, INavigationOrigin {
+	/** The chat this one was started from. When another surface, such as a chat window, shows it, the chat opens beside it there. */
+	readonly referenceChatResource?: URI;
+}
+
+export interface IOpenNewChatInSessionOptions extends ICreateNewChatInSessionOptions, INavigationOrigin { }
 
 export interface IOpenSessionsOptions extends IOpenSessionOptions {
 	readonly activate?: 'first' | 'last' | false;
@@ -191,21 +304,41 @@ export interface ISessionsService extends ISessionGridPanes {
 	 */
 	readonly gridHost: ISessionHost;
 
+	/** The panes of the grid: its slots, including the new-session slot, then its detached panes, in binding order. */
+	readonly panes: IObservable<readonly ISessionGridPane[]>;
+
+	/** The slots of the grid, without its detached panes: one per session it shows, and the new-session slot. */
+	readonly slotPanes: IObservable<readonly ISessionGridPane[]>;
+
+	/** The active pane of the grid, which the grid host shows: the new-session slot's while that is active. */
+	readonly activePane: IObservable<ISessionGridPane | undefined>;
+
 	/**
-	 * Observable list of main-session slots, excluding standalone child panes.
-	 * Each entry is either an
-	 * {@link IActiveSession} or `undefined` for the empty (new-session)
-	 * placeholder. At most one entry is `undefined` at a time. Sessions
-	 * pinned via {@link toggleSessionStickiness} are sticky; the remaining
-	 * non-sticky entries get replaced when new sessions are opened.
+	 * Makes `pane` the active pane, the new-session slot's for `undefined`, and moves focus into it unless `preserveFocus`.
+	 * No-op for a pane the grid does not show, such as one that has left it: this and the other members that take a pane.
 	 */
-	readonly visibleSessions: IObservable<readonly (IActiveSession | undefined)[]>;
+	activatePane(pane: ISessionGridPane | undefined, preserveFocus?: boolean): void;
 
-	/** All rendered panes, including standalone children, in binding order rather than visual grid order. */
-	readonly visibleSessionPanes: IObservable<readonly (IActiveSession | undefined)[]>;
+	/**
+	 * Closes `pane`: a detached pane returns its chat to its session's slot; a slot leaves the grid with its session, keeping
+	 * the session's detached panes, like {@link closeSession}; the new-session slot leaves while other panes remain.
+	 */
+	closePane(pane: ISessionGridPane): void;
 
-	/** The id of the active pane of the grid, as {@link getSessionPaneId} gives it; `undefined` while its new-session slot is. */
-	readonly activePaneId: IObservable<string | undefined>;
+	/** Removes every pane except `pane`, without starting or cancelling navigation. */
+	collapseToPane(pane: ISessionGridPane): void;
+
+	/** Moves focus to the pane next to `pane` in `direction`, and makes it the active pane. */
+	focusPaneInDirection(pane: ISessionGridPane, direction: Direction): void;
+	/**
+	 * Swaps `pane` with the pane next to it in `direction`, keeping the grid's shape. With `dock`, docks it beside that
+	 * pane instead, or beside one across the direction when there is none, changing the shape.
+	 */
+	movePaneInDirection(pane: ISessionGridPane, direction: Direction, dock?: boolean): void;
+	/** Resizes `pane` in `direction`. */
+	resizePaneInDirection(pane: ISessionGridPane, direction: Direction): void;
+	/** Swaps the places of two panes, each place keeping its size; other panes are left alone. Two slots also swap their order, activating `first`. */
+	swapPanes(first: ISessionGridPane, second: ISessionGridPane): void;
 
 	/** Whether the initial persisted visible-session restore has settled. */
 	readonly initialRestoreComplete: IObservable<boolean>;
@@ -258,19 +391,20 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * When `options.preserveFocus` is set, the chat is shown without moving
 	 * keyboard focus into it.
 	 */
-	openChat(session: ISession, chatUri: URI, options?: IOpenSessionOptions): Promise<void>;
+	openChat(session: ISession, chatUri: URI, options?: IOpenChatOptions): Promise<void>;
 	/** Place a child chat in the outer grid without changing its owning session. */
 	moveChatToGrid(sessionId: string, chatResource: URI, referenceSlotId: string, direction: SessionGridDirection): Promise<void>;
-	/** Place a chat beside its current pane without changing provider ownership. */
-	detachChat(session: IActiveSession, chatResource: URI): Promise<void>;
+	/** Place a chat of the session of `pane` beside `pane` without changing provider ownership. */
+	detachChat(pane: ISessionGridPane, chatResource: URI): Promise<void>;
 	/** Return a standalone chat to its owning session's chat grid. */
 	attachChat(session: ISession, chatResource: URI): void;
 
 	/**
 	 * Close a chat from the session view. The chat is hidden from the tab strip
-	 * and can be reopened from the session header's chats dropdown.
+	 * and can be reopened from the session header's chats dropdown. The main chat
+	 * only closes with {@link ICloseChatOptions.allowMainChat}.
 	 */
-	closeChat(session: IActiveSession, chat: IChat, options?: ICloseChatOptions): Promise<void>;
+	closeChat(session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void>;
 
 	/**
 	 * Reopen the single most recently closed chat or session and focus it.
@@ -284,6 +418,13 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * further back through history. No-op when nothing is remembered.
 	 */
 	reopenLastClosedItem(): Promise<void>;
+
+	/**
+	 * Stop remembering `session` or a chat of it as the most recently closed
+	 * item, such as while deleting it can still be undone, so that reopening
+	 * does not bring it back.
+	 */
+	forgetClosedSession(session: ISession): void;
 
 	/**
 	 * Open the new-session composer.
@@ -302,7 +443,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 *   that folder (via {@link ISessionsManagementService.createNewSession})
 	 *   and shows it as the active session, returning it as `result.session`.
 	 */
-	openNewSession(options?: IOpenNewSessionOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
 
 	/**
 	 * Open a new **quick chat**: create a concrete workspace-less draft session
@@ -310,7 +451,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * active session. Returns the activated session, or `undefined` when no
 	 * provider supports quick chats. Automatic fallbacks preserve pending navigation.
 	 */
-	openQuickChat(options?: ICreateNewSessionOptions, preserveNavigation?: boolean, preserveFocus?: boolean): IActiveSession | undefined;
+	openQuickChat(options?: ICreateNewSessionOptions, preserveNavigation?: boolean, preserveFocus?: boolean): ISession | undefined;
 
 	/**
 	 * Switch to the new-chat-in-session view.
@@ -319,7 +460,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * {@link ICreateNewChatInSessionOptions.forceNew} to always create a fresh
 	 * chat (e.g. when resetting the composer right after a background send).
 	 */
-	openNewChatInSession(session: ISession, options?: ICreateNewChatInSessionOptions): Promise<void>;
+	openNewChatInSession(session: ISession, options?: IOpenNewChatInSessionOptions): Promise<void>;
 
 	/**
 	 * Discard the pending new session and clear the active session, returning
@@ -337,6 +478,12 @@ export interface ISessionsService extends ISessionGridPanes {
 
 	/** Prepare and atomically place sessions, moving existing leaves without replacing them. */
 	openSessionsAt(sessions: readonly ISession[], referenceSessionId: string | undefined, direction: SessionGridDirection, options?: IOpenSessionsOptions): Promise<void>;
+	/**
+	 * Prepare `session` and open it in the slot of `targetSessionId` (`undefined` for the new-session slot), in place of what
+	 * that slot shows, such as for a session dropped on the middle of its view. The slot keeps its place; a session the grid
+	 * shows elsewhere moves there. The session it replaces leaves the grid and can be reopened ({@link reopenLastClosedItem}).
+	 */
+	openSessionInSlot(session: ISession, targetSessionId: string | undefined, options?: IOpenSessionOptions): Promise<void>;
 	/** Open an ordered set in a balanced arrangement, retaining the included live views. */
 	openSessionsInGrid(sessions: readonly ISession[]): Promise<void>;
 	/** Opens exact chats, including multiple chats of one session, in a tiled grid. */
@@ -348,9 +495,8 @@ export interface ISessionsService extends ISessionGridPanes {
 	 */
 	openMovedChats(chats: readonly { readonly session: ISession; readonly chatResource: URI }[]): Promise<void>;
 	arrangeSessions(): void;
-	focusSessionInDirection(session: IActiveSession | undefined, direction: Direction): void;
-	moveSessionInDirection(session: IActiveSession | undefined, direction: Direction): void;
-	resizeSession(session: IActiveSession | undefined, direction: Direction): void;
+	/** Gives the panes of the grid, and the chat groups of each pane, equal sizes, keeping their arrangement. */
+	evenSessionSizes(): void;
 
 	/**
 	 * Toggle a session's stickiness in the grid. The session keeps its grid
@@ -365,26 +511,13 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * the new-session view is opened. Passing `undefined` closes the empty
 	 * (new-session) slot if it is currently visible.
 	 */
-	closeSession(session: ISession | undefined): void;
-
-	/**
-	 * Remove every visible slot except `session` without starting or cancelling
-	 * navigation. No-op when `session` is not currently visible.
-	 */
-	collapseToSession(session: IActiveSession | undefined): void;
+	closeSession(session: ISession | undefined, options?: ICloseSessionOptions): void;
 
 	/**
 	 * Close all sessions currently shown in the grid and land on the
 	 * new-session view. No-op when no session is currently visible.
 	 */
 	closeAllSessions(): void;
-
-	/**
-	 * Make the given (already visible) session the active session, and move focus into it unless `preserveFocus`, such as
-	 * when its window gains focus elsewhere than in its session. No-op for the session of a chat that another surface,
-	 * such as a chat editor, shows.
-	 */
-	setActive(session: IActiveSession | undefined, preserveFocus?: boolean): void;
 
 	/** Moves focus into the grid's active pane: its session's chat, or the new-session composer. */
 	focusActiveSession(): void;
@@ -414,11 +547,12 @@ export interface ISessionsService extends ISessionGridPanes {
 
 	/** Navigate to the next session in the navigation history. */
 	openNextSession(): Promise<void>;
-}
 
-/** The id of a pane of the grid: the chat it shows of its own, else its session. */
-export function getSessionPaneId(pane: IActiveSession | undefined): string | undefined {
-	return pane?.scopedChatResource?.toString() ?? pane?.sessionId;
+	/** Registers history restoration; return false without changing input when unavailable, and honor cancellation and preserveNavigation when opening. */
+	registerSavedDraftOpener(opener: (draftId: string, token: CancellationToken) => Promise<boolean>): IDisposable;
+
+	/** Identifies the current composition; preserve its history entry when clearing a draft during navigation. */
+	setCurrentDraftId(draftId: string | undefined, preserveCurrentEntry?: boolean): void;
 }
 
 export const ISessionsService = createDecorator<ISessionsService>('sessionsService');
@@ -430,18 +564,18 @@ export class SessionsService extends Disposable implements ISessionsService {
 	private readonly _onDidToggleSessionStickiness = this._register(new Emitter<IToggleSessionStickinessEvent>());
 	readonly onDidToggleSessionStickiness: Event<IToggleSessionStickinessEvent> = this._onDidToggleSessionStickiness.event;
 
-	/** Owns the active/sticky/transient visibility model and the {@link IActiveSession} wrappers. */
+	/** Owns the active/sticky/transient visibility model and the panes of the grid. */
 	private readonly _visibility: VisibleSessions;
 	private readonly _gridRequest = observableValue<SessionGridRequest | undefined>(this, undefined);
-	readonly visibleSessions: IObservable<readonly (IActiveSession | undefined)[]>;
-	readonly visibleSessionPanes: IObservable<readonly (IActiveSession | undefined)[]>;
-	readonly activePaneId: IObservable<string | undefined>;
+	/** The sessions of the grid's slots, in order; `undefined` for the new-session slot. */
+	private readonly _slotSessions: IObservable<readonly (ISession | undefined)[]>;
+	readonly panes: IObservable<readonly ISessionGridPane[]>;
+	readonly slotPanes: IObservable<readonly ISessionGridPane[]>;
+	readonly activePane: IObservable<ISessionGridPane | undefined>;
 
 	/** Remembers the single most recently closed chat or session for {@link reopenLastClosedItem}. */
 	private readonly _closedItems: ClosedItemHistory;
 
-	/** The grid's selection: the session of its active pane. Not part of {@link ISessionsService}: others read {@link gridHost}. */
-	readonly activeSession: IObservable<IActiveSession | undefined>;
 	readonly gridHost: ISessionHost;
 	private readonly _initialRestoreComplete = observableValue<boolean>(this, false);
 	readonly initialRestoreComplete: IObservable<boolean> = this._initialRestoreComplete;
@@ -461,6 +595,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 */
 	private readonly _restoreCts = this._register(new MutableDisposable<CancellationTokenSource>());
 	private _restoringGridState: ISessionGridState | undefined;
+	/** The pending restore's snapshot once Reset Session Sizes evened it: pruning sessions still missing can unbalance it again. */
+	private _evenedRestoringGridState: ISessionGridState | undefined;
 
 	private readonly _sessionStates: ResourceMap<ISessionState>;
 	/**
@@ -472,6 +608,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 	private readonly _pendingRestoredChatResources = new ResourceMap<URI>();
 	private readonly _pendingExplicitChatOpens = new ResourceMap<{ readonly chatResource: URI; readonly token: CancellationToken }>();
 	private readonly _navigation: SessionsNavigation;
+	private _savedDraftOpener: ((draftId: string, token: CancellationToken) => Promise<boolean>) | undefined;
 	/**
 	 * The single source of truth for session recency (most-recently-opened
 	 * first), persisted across restarts. Both the recent-sessions picker (via
@@ -480,8 +617,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 */
 	private readonly _recencyHistory: SessionsRecencyHistory;
 
-	/** Tracks wrapper identity so same-ID replacements restore focus but unrelated visibility changes do not. */
-	private _focusedActiveSession: IActiveSession | undefined;
+	/** The active pane, and the session it showed, that focus last moved into: focus moves again when either changes. */
+	private _focusedActive: { readonly pane: ISessionGridPane | undefined; readonly session: ISession | undefined } | undefined;
 	/** The window that last gained focus; sticky, so the app being in the background doesn't change it. */
 	private _focusedWindowId = mainWindow.vscodeWindowId;
 	/** A focus the main window skipped while another window was focused; applied once when the main window next becomes active. */
@@ -510,6 +647,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IChatHostOpenerService private readonly chatHostOpenerService: IChatHostOpenerService,
 		@IHostService hostService: IHostService,
+		@ISideChatPlacementService private readonly sideChatPlacementService: ISideChatPlacementService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this._register(hostService.onDidChangeActiveWindow(windowId => this._onDidChangeActiveWindow(windowId)));
@@ -518,7 +657,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// Load persisted state
 		this._sessionStates = this._loadSessionStates();
 
-		// Visibility model — owns wrappers, active/sticky/transient state, and
+		// Visibility model — owns the panes, active/sticky/transient state, and
 		// observables exposed to the UI.
 		this._visibility = this._register(this.instantiationService.createInstance(
 			VisibleSessions,
@@ -527,14 +666,16 @@ export class SessionsService extends Disposable implements ISessionsService {
 			session => this._restoreShownRelatedChats(session),
 			(replaced, index, sticky, replacedBySessionId) => this._closedItems.recordReplacedSlot(replaced, index, sticky, replacedBySessionId),
 		));
-		this.visibleSessions = this._visibility.visibleSessions;
-		this.visibleSessionPanes = this._visibility.gridSessions;
-		this.activePaneId = this._visibility.activeSession.map(getSessionPaneId);
-		this.activeSession = this._visibility.activeSession;
-		this.gridHost = new ActiveSessionHost({
+		this._slotSessions = this._visibility.slotSessions;
+		this.panes = this._visibility.panes;
+		this.slotPanes = this._visibility.slotPanes;
+		this.activePane = this._visibility.activePane;
+		this._holdSideChatsFromGrid();
+		this.gridHost = new SessionHost({
 			kind: SessionHostKind.MainWindow,
 			parent: undefined,
-			session: this._visibility.activeSession,
+			session: derived(reader => this._visibility.activePane.read(reader)?.session.read(reader)),
+			chat: derived(reader => this._visibility.activePane.read(reader)?.chat.read(reader)),
 			contextKeyService: this.contextKeyService,
 			windowId: constObservable(mainWindow.vscodeWindowId),
 		});
@@ -566,8 +707,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 				openSession: (resource, options) => this._openSession(resource, options, 'history'),
 				openChat: (session, resource) => this._openChatSession(session, resource, { source: 'navigation' }, 'history'),
 				openNewSession: async () => { await this._openNewSession({ cancelRestore: true }, CancellationToken.None, 'history'); },
+				openSavedDraft: async (draftId, token) => this._savedDraftOpener?.(draftId, token) ?? false,
 			},
-			this.activeSession,
+			this.activePane,
 			this.customViewService,
 			this.windowCanvasService,
 			this.sessionsManagementService,
@@ -579,10 +721,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._register(this.sessionsManagementService.onDidDeleteSession(session => this._recencyHistory.remove(entry => entry.kind === 'session' && this.uriIdentityService.extUri.isEqual(entry.sessionResource, session.resource))));
 
 		this._register(autorun(reader => {
-			if (this.customViewService.activeCustomViewOpen.read(reader)) {
+			const customViewOpen = this.customViewService.activeCustomViewOpen.read(reader);
+			if (customViewOpen) {
 				this._openSessionCts.value?.cancel();
 				this.windowCanvasService.deactivateCanvas();
-				this._recordNavigation();
+				// Like a restored canvas, a restored view is not the user's navigation.
+				if (customViewOpen.source !== 'restore') {
+					this._recordNavigation();
+				}
 			}
 		}));
 		this._register(autorun(reader => {
@@ -597,22 +743,25 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// observable properties via `reader`, so this autorun re-applies the keys
 		// whenever any of them change.
 		this._register(autorun(reader => {
-			const activeSession = this.activeSession.read(reader);
+			const activePane = this.activePane.read(reader);
+			const activeSession = activePane?.session.read(reader);
 			const newSession = this.sessionsManagementService.newSession.read(reader);
 			// `isNewChatSession` is true when no active session exists, OR when the
 			// active session is still the in-progress new session (created but not yet
 			// sent for the first time). Scoping to the active session avoids flipping
 			// into "new chat" mode while viewing a different established session.
 			this._isNewChatSessionContext.set(activeSession === undefined || activeSession.sessionId === newSession?.sessionId);
-			setActiveSessionContextKeys(activeSession, this.contextKeyService, reader, this.changesStatsCache);
+			setHostSessionContextKeys(activeSession, activePane?.chat.read(reader), activePane && paneViewStateOf(activePane), this.contextKeyService, reader, this.changesStatsCache);
 		}));
 
 		// Per-active-session view reactions (archived → new-session view,
 		// active-chat removed → fallback chat, persist the active chat).
+		// They rebind for a new session of the same pane, such as a draft graduating, as for another pane.
 		this._register(autorun(reader => {
-			const activeSession = this.activeSession.read(reader);
-			if (activeSession) {
-				reader.store.add(this._activeSessionViewListeners(activeSession));
+			const activePane = this._visibility.activePane.read(reader);
+			const activeSession = activePane?.session.read(reader);
+			if (activePane && activeSession) {
+				reader.store.add(this._activePaneViewListeners(activePane, activeSession));
 			}
 		}));
 
@@ -623,7 +772,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 		// Reflect both provider session replacement (e.g. a draft graduating)
 		// and pre-send draft replacement onto the same visible grid slot.
-		this._register(this.sessionsManagementService.onDidReplaceSession(({ from, to }) => this._onDidReplaceSession(from, to)));
+		this._register(this.sessionsManagementService.onDidReplaceSession(({ from, to, chats }) => this._onDidReplaceSession(from, to, chats)));
 		this._register(this.sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => this._onDidReplaceSession(from, to)));
 
 		// A chat that moved to another session keeps being shown there.
@@ -632,27 +781,42 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// While a foreground send materialises new chats, keep the newest chat
 		// active in the visible slot so the user sees the chat being sent.
 		this._register(this.sessionsManagementService.onWillSendRequest(session => this._startSendFollow(session)));
-		this._register(this.sessionsManagementService.onDidSendRequest(() => this._sendFollow.clear()));
+		this._register(this.sessionsManagementService.onDidSendRequest(({ session }) => {
+			if (!this._isIndependentDraftSlotSession(session)) {
+				this._sendFollow.clear();
+			}
+		}));
 
 		// Drive the part: reconcile the grid and move focus into the active
 		// session whenever the visible sessions or the active session change.
+		// Focus does not move into the grid's initial pane.
+		this._focusedActive = { pane: this._visibility.activePane.get(), session: this._visibility.activePane.get()?.session.get() };
 		this._register(autorun(reader => {
-			const visible = this._visibility.gridSessions.read(reader);
-			const active = this._visibility.activeSession.read(reader);
+			// The grid publishes its panes again with every incarnation of a session it shows, as do its panes' sessions: the
+			// views of the panes bind to a replacement as the part renders the panes again.
+			const panes = this._visibility.panes.read(reader);
+			for (const pane of panes) {
+				pane.session.read(reader);
+			}
+			const activePane = this._visibility.activePane.read(reader);
+			const activePaneSession = activePane?.session.read(reader);
 			const preserveFocus = this._visibility.activePreserveFocus.read(reader);
 			const canvasNavigation = this.windowCanvasService.navigationRequest.read(reader);
 			const request = this._gridRequest.read(reader);
-			this.sessionsPartService.updateVisibleSessions(visible, active, this._visibility.getRenderedGridSlots(), request);
+			this.sessionsPartService.updatePanes(panes, activePane, this._visibility.getRenderedGridSlots(), request);
 
-			if (active !== this._focusedActiveSession) {
-				this._focusedActiveSession = active;
+			// A replacement keeps the pane but changes its session, such as a draft graduating: focus moves into it again.
+			if (activePane !== this._focusedActive?.pane || activePaneSession !== this._focusedActive?.session) {
+				this._focusedActive = { pane: activePane, session: activePaneSession };
 				// Startup restoration may populate the grid underneath an open or opening canvas.
 				if (!preserveFocus && !canvasNavigation) {
 					// Another window of the app holding focus (e.g. a chat window a chat just moved into) must not be pulled back to the main window.
-					if (this._focusedWindowId === mainWindow.vscodeWindowId) {
-						this.sessionsPartService.focusSession(active);
-					} else {
+					if (this._focusedWindowId !== mainWindow.vscodeWindowId) {
 						this._skipMainWindowFocus();
+					} else if (activePane) {
+						this.sessionsPartService.focusPane(activePane);
+					} else {
+						this.sessionsPartService.focusNewSessionSlot();
 					}
 				}
 			}
@@ -660,11 +824,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 		// When a session view in the grid receives focus, promote that session
 		// to the active session.
-		this._register(this.sessionsPartService.onDidFocusSession(sessionId => {
-			const session = (sessionId ? this._visibility.getGridSession(sessionId) : undefined)
-				?? this.visibleSessions.get().find(s => s?.sessionId === sessionId);
-			if (sessionId === undefined || session) {
-				this.setActive(session);
+		this._register(this.sessionsPartService.onDidFocusPane(paneId => {
+			const pane = this._visibility.getPane(paneId);
+			if (pane) {
+				this.activatePane(pane);
 			}
 		}));
 		this._register(this.sessionsPartService.onDidInteractWithGrid(() => {
@@ -673,10 +836,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}));
 	}
 
-	private _onDidReplaceSession(from: ISession, to: ISession): void {
+	private _onDidReplaceSession(from: ISession, to: ISession, chats?: ResourceMap<URI>): void {
 		const sessionView = this.sessionsPartService.getSessionView(from.sessionId);
 		const preserveFocus = !sessionView || this.sessionsPartService.getFocusedSessionView() !== sessionView;
-		this._visibility.updateSession(from, to, preserveFocus);
+		this._visibility.updateSession(from, to, preserveFocus, chats);
 	}
 
 	/**
@@ -686,11 +849,11 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 */
 	private _rememberDepartedSession(session: ISession): void {
 		const slot = this._visibility.getSlot(session.sessionId);
-		const visible = this.visibleSessions.get().find(candidate => candidate?.sessionId === session.sessionId);
+		const visible = this._slotPaneOf(session.sessionId);
 		if (!slot || !visible) {
 			return;
 		}
-		this._departedSessions.set(session.resource, { index: slot.index, sticky: slot.sticky, activeChat: visible.activeChat.get()?.resource, newSessionSlots: this._getNewSessionSlots() });
+		this._departedSessions.set(session.resource, { index: slot.index, sticky: slot.sticky, activeChat: visible.chat.get()?.resource, newSessionSlots: this._getNewSessionSlots() });
 		this._departedSessionTimeouts.set(session.resource, disposableTimeout(() => {
 			this._departedSessions.delete(session.resource);
 			this._departedSessionTimeouts.deleteAndDispose(session.resource);
@@ -700,18 +863,18 @@ export class SessionsService extends Disposable implements ISessionsService {
 	private _onDidMoveChat(event: IChatMovedEvent): void {
 		const extUri = this.uriIdentityService.extUri;
 		const { from, to } = event;
-		const shown = this.visibleSessions.get().find(session => session && extUri.isEqual(session.resource, from.session.resource));
+		const shown = this._slotSessions.get().find(session => session && extUri.isEqual(session.resource, from.session.resource));
 		if (!shown) {
 			this._onDidMoveChatFromDepartedSession(event);
 			return;
 		}
 		// The view may already have fallen back when the session dropped the chat before the move was known.
-		if (!extUri.isEqual(shown.activeChat.get()?.resource, from.chat) && !extUri.isEqual(this._visibility.getChatFallenBackFrom(shown), from.chat)) {
+		if (!extUri.isEqual(this._slotPaneOf(shown.sessionId)?.chat.get()?.resource, from.chat) && !extUri.isEqual(this._visibility.getChatFallenBackFrom(shown), from.chat)) {
 			return;
 		}
-		const wasActive = this.activeSession.get()?.sessionId === shown.sessionId;
+		const wasActive = this._activeGridSession()?.sessionId === shown.sessionId;
 		const preserveFocus = this.sessionsPartService.getFocusedSessionView() !== this.sessionsPartService.getSessionView(shown.sessionId);
-		if (!this.visibleSessions.get().some(session => session && extUri.isEqual(session.resource, to.session.resource))) {
+		if (!this._slotSessions.get().some(session => session && extUri.isEqual(session.resource, to.session.resource))) {
 			this._visibility.updateSession(shown, to.session, preserveFocus);
 		}
 		if (wasActive) {
@@ -729,7 +892,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 	/** The grid slots showing the new-session composer: the empty slot (`undefined`) and the new-session draft's. */
 	private _getNewSessionSlots(): (string | undefined)[] {
 		const slots: (string | undefined)[] = [];
-		if (this.visibleSessions.get().some(session => session === undefined)) {
+		if (this._slotSessions.get().some(session => session === undefined)) {
 			slots.push(undefined);
 		}
 		const draft = this.sessionsManagementService.newSession.get();
@@ -748,11 +911,11 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		this._departedSessions.delete(from.session.resource);
 		this._departedSessionTimeouts.deleteAndDispose(from.session.resource);
-		if (!this.visibleSessions.get().some(session => session && extUri.isEqual(session.resource, to.session.resource))) {
+		if (!this._slotSessions.get().some(session => session && extUri.isEqual(session.resource, to.session.resource))) {
 			// Its removal may have opened the new-session fallback (the empty slot or the new-session draft) in its
 			// slot: the moved chat's session takes that slot over instead of adding another.
 			const fallback = this._getNewSessionSlots().filter(slotId => !departed.newSessionSlots.includes(slotId) && this._visibility.getSlot(slotId)?.index === departed.index);
-			const replaced = fallback.length ? this._visibility.replaceSlot(fallback[0], to.session, departed.sticky) : undefined;
+			const replaced = fallback.length ? this._visibility.replaceSlot(fallback[0], to.session, departed.sticky) : false;
 			if (!replaced) {
 				this._visibility.insertAtIndex(to.session, departed.index, departed.sticky);
 			}
@@ -760,14 +923,17 @@ export class SessionsService extends Disposable implements ISessionsService {
 		void this._openChatSession(to.session, to.chat, { preserveFocus: true }, 'automatic').catch(onUnexpectedError);
 	}
 
-	private _activeSessionViewListeners(activeSession: IActiveSession): IDisposable {
+	/** The reactions to the active pane `pane` showing `activeSession`, the session it shows. */
+	private _activePaneViewListeners(pane: ISessionGridPane, activeSession: ISession): IDisposable {
 		const disposables = new DisposableStore();
-		const initialChatResource = activeSession.activeChat.get()?.resource;
+		// The chat the pane shows of this session: none once the pane shows another, as these reactions go with this session.
+		const paneChat = derived(reader => pane.session.read(reader) === activeSession ? pane.chat.read(reader) : undefined);
+		const initialChatResource = paneChat.get()?.resource;
 		let pendingRestoredChatResource: URI | undefined;
 		this._pendingRestoredChatResources.delete(activeSession.resource);
 		const storedResource = this._sessionStates.get(activeSession.resource)?.activeChatResource;
-		const storedActiveChatResource = !activeSession.scopedChatResource
-			&& !this._visibility.gridSessions.get().some(session => session?.sessionId === activeSession.sessionId && session.scopedChatResource?.toString() === storedResource)
+		const storedActiveChatResource = !detachedChatOf(pane)
+			&& !this._visibility.panes.get().some(candidate => candidate.session.get()?.sessionId === activeSession.sessionId && detachedChatOf(candidate)?.toString() === storedResource)
 			? storedResource : undefined;
 		if (storedActiveChatResource) {
 			try {
@@ -787,14 +953,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		disposables.add(autorun(reader => {
 			const isArchived = activeSession.isArchived.read(reader);
 			if (isArchived && !wasArchived) {
-				if (activeSession.isQuickChat?.read(undefined)) {
-					this._openQuickChat(undefined, 'automatic');
-				} else {
-					const folderUri = activeSession.workspace.read(undefined)?.folders[0]?.root;
-					void this._openNewSession(folderUri
-						? { folderUri, ...inheritableSessionTarget(this.sessionsManagementService, activeSession, folderUri) }
-						: undefined, CancellationToken.None, 'automatic').catch(onUnexpectedError);
-				}
+				this._showNewSessionInPlaceOf(activeSession).catch(onUnexpectedError);
 			}
 			wasArchived = isArchived;
 		}));
@@ -803,7 +962,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (activeSession.status.get() !== SessionStatus.Untitled) {
 			disposables.add(autorun(reader => {
 				const chats = activeSession.chats.read(reader);
-				const activeChat = activeSession.activeChat.read(reader);
+				const activeChat = paneChat.read(reader);
 				if (activeChat && !chats.some(c => this.uriIdentityService.extUri.isEqual(c.resource, activeChat.resource))) {
 					// Fall back to the last visible (non-hidden) chat, or the main chat.
 					const visible = chats.filter(c => c.interactivity.read(reader) !== ChatInteractivity.Hidden);
@@ -826,8 +985,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 				if (chat) {
 					pendingRestoredChatResource = undefined;
 					this._pendingRestoredChatResources.delete(activeSession.resource);
-					this._visibility.openChat(activeSession, chat);
-					this._visibility.setActiveChat(activeSession, chat);
+					const gridChat = this._gridChatFor(activeSession, chat);
+					this._visibility.openChat(activeSession, gridChat);
+					this._visibility.setActiveChat(activeSession, gridChat);
+					this._hideRestoredMainChat(activeSession, gridChat);
 				}
 			}));
 		}
@@ -838,8 +999,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// active chat so reopening the session restores its selected chat. The
 		// chat visibility is persisted deterministically in `closeChat`/`openChat`
 		// instead, so it never depends on chats being loaded or on autorun timing.
+		// The main chat also shows again by itself once it is the chat shown, such
+		// as when the last other chat is deleted, so that is persisted here too.
 		disposables.add(autorun(reader => {
-			const chat = activeSession.activeChat.read(reader);
+			const chat = paneChat.read(reader);
 			if (chat && chat.status.read(undefined) !== SessionStatus.Untitled) {
 				if (pendingRestoredChatResource && initialChatResource && this.uriIdentityService.extUri.isEqual(chat.resource, initialChatResource)) {
 					return;
@@ -853,60 +1016,21 @@ export class SessionsService extends Disposable implements ISessionsService {
 					activeChatResource: chat.resource.toString(),
 					activeChatOrigin: chat.origin?.kind,
 				});
+				if (this.uriIdentityService.extUri.isEqual(chat.resource, activeSession.mainChat.read(undefined).resource)) {
+					this._setMainChatHidden(activeSession, false);
+				}
 			}
 		}));
 
-		let previousActiveChat: URI | undefined;
-		let lastReadRequest: { readonly chat: URI; readonly version: number | undefined } | undefined;
+		const readMarker = new ShownChatReadMarker(this.sessionsManagementService, this.uriIdentityService.extUri);
 		disposables.add(autorun(reader => {
 			if (this.customViewService.activeCustomViewOpen.read(reader)) {
-				previousActiveChat = undefined;
-				lastReadRequest = undefined;
+				readMarker.reset();
 				return;
 			}
-			const chat = activeSession.activeChat.read(reader);
-			const mainChat = activeSession.mainChat.read(reader);
-			const activeChatChanged = !chat || !previousActiveChat || !this.uriIdentityService.extUri.isEqual(chat.resource, previousActiveChat);
-			previousActiveChat = chat?.resource;
-			if (activeChatChanged) {
-				lastReadRequest = undefined;
-			}
-			if (activeSession.loading.read(reader)) {
-				lastReadRequest = undefined;
-				return;
-			}
-			if (!chat || chat.isRead.read(reader)) {
-				return;
-			}
-			const pendingExplicitChat = this._pendingExplicitChatOpens.get(activeSession.resource)?.chatResource;
-			if (pendingExplicitChat && !this.uriIdentityService.extUri.isEqual(chat.resource, pendingExplicitChat)) {
-				return;
-			}
-			const version = (chat.lastTurnEnd?.read(reader) ?? chat.updatedAt.read(reader))?.getTime();
-			// Deduplicate stale read-state echoes without suppressing the next completed turn in the active chat.
-			if (lastReadRequest
-				&& this.uriIdentityService.extUri.isEqual(lastReadRequest.chat, chat.resource)
-				&& lastReadRequest.version === version) {
-				return;
-			}
-			const readRequest = { chat: chat.resource, version };
-			lastReadRequest = readRequest;
-			const accepted = this.uriIdentityService.extUri.isEqual(chat.resource, mainChat.resource)
-				? this.sessionsManagementService.markRead(activeSession, {
-					preserveExplicitUnread: !activeChatChanged,
-				})
-				: this.sessionsManagementService.markChatRead(activeSession, chat, {
-					preserveExplicitUnread: !activeChatChanged,
-				});
-			accepted.then(result => {
-				if (result === false && lastReadRequest === readRequest) {
-					lastReadRequest = undefined;
-				}
-			}, error => {
-				if (lastReadRequest === readRequest) {
-					lastReadRequest = undefined;
-				}
-				onUnexpectedError(error);
+			readMarker.update(activeSession, paneChat.read(reader), reader, chat => {
+				const pendingExplicitChat = this._pendingExplicitChatOpens.get(activeSession.resource)?.chatResource;
+				return !pendingExplicitChat || this.uriIdentityService.extUri.isEqual(chat.resource, pendingExplicitChat);
 			});
 		}));
 
@@ -914,10 +1038,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	private _onDidChangeSessions(e: ISessionsChangeEvent): void {
-		const currentActive = this._visibility.activeSession.get();
+		const currentActive = this._activeGridSession();
+		const activeRemoved = !!currentActive && e.removed.some(r => r.sessionId === currentActive.sessionId);
+		const preserveFocus = activeRemoved && this._hasFocusOutsideGrid();
 
 		// Clean removed sessions out of the visibility model (drops their grid
-		// slot and disposes their wrapper). If the active session is among the
+		// slot and disposes their slot state). If the active session is among the
 		// removed, removeMany picks a fallback active session (or clears it when
 		// no slot remains); drive the open flow below so the fallback is fully
 		// opened.
@@ -926,28 +1052,77 @@ export class SessionsService extends Disposable implements ISessionsService {
 				this._sessionStates.delete(session.resource);
 				this._rememberDepartedSession(session);
 			}
-			this._visibility.removeMany(e.removed.map(r => r.sessionId));
+			this._visibility.removeMany(e.removed.map(r => r.sessionId), false, preserveFocus);
 		}
 
-		if (!currentActive) {
-			return;
-		}
-
-		if (e.removed.length && e.removed.some(r => r.sessionId === currentActive.sessionId)) {
-			const fallback = this._visibility.activeSession.get();
+		if (activeRemoved) {
+			const fallbackPane = this._visibility.activePane.get();
+			const fallback = fallbackPane?.session.get();
+			const fallbackChat = detachedChatOf(fallbackPane);
 			if (fallback && this.sessionsManagementService.getSession(fallback.resource)) {
-				if (fallback.scopedChatResource) {
-					void this._openChatSession(fallback, fallback.scopedChatResource, { source: 'fallback' }, 'automatic').catch(onUnexpectedError);
+				if (fallbackChat) {
+					void this._openChatSession(fallback, fallbackChat, { source: 'fallback', preserveFocus }, 'automatic').catch(onUnexpectedError);
 				} else {
-					void this._openSession(fallback.resource, { source: 'fallback' }, 'automatic').catch(onUnexpectedError);
+					void this._openSession(fallback.resource, { source: 'fallback', preserveFocus }, 'automatic').catch(onUnexpectedError);
 				}
 			} else {
-				void this._openNewSession(undefined, CancellationToken.None, 'automatic').catch(onUnexpectedError);
+				void this._openNewSession(undefined, CancellationToken.None, 'automatic', preserveFocus).catch(onUnexpectedError);
 			}
 		}
 	}
 
+	/**
+	 * Shows the new-session view, or the quick-chat composer for a quick chat, in place of `session`, keeping its
+	 * workspace and target, such as when the session or its shown chat is marked done. Resolves once it shows, which can
+	 * wait for workspace trust; it does not show once `token` is cancelled meanwhile, such as by opening another session.
+	 */
+	private async _showNewSessionInPlaceOf(session: ISession, token: CancellationToken = CancellationToken.None): Promise<void> {
+		const preserveFocus = this._hasFocusOutsideGrid();
+		if (session.isQuickChat?.get()) {
+			this._openQuickChat(undefined, 'automatic', preserveFocus);
+		} else {
+			const folderUri = session.workspace.get()?.folders[0]?.root;
+			await this._openNewSession(folderUri
+				? { folderUri, ...inheritableSessionTarget(this.sessionsManagementService, session, folderUri) }
+				: undefined, token, 'automatic', preserveFocus);
+		}
+	}
+
+	/**
+	 * Whether focus is in the main window outside the session grid, such as in the sessions list. Navigation that happens
+	 * on its own, such as when the active session is archived or removed, or when the new-session composer creates its
+	 * draft, leaves focus there: it moves focus into the grid only from within the grid, or when nothing has focus.
+	 */
+	private _hasFocusOutsideGrid(): boolean {
+		if (this._focusedWindowId !== mainWindow.vscodeWindowId) {
+			return false;
+		}
+		const focused = mainWindow.document.activeElement;
+		if (!focused || focused === mainWindow.document.body) {
+			return false;
+		}
+		return !this.sessionsPartService.getFocusedSessionView();
+	}
+
+	/**
+	 * Whether activating a draft that the new-session composer creates on its own leaves focus where it is: while the
+	 * new-session slot is active, the draft fills that slot in place, which moves no focus from outside the grid.
+	 */
+	private _keepsFocusForComposerDraft(): boolean {
+		return !this._activeGridSession() && this._hasFocusOutsideGrid();
+	}
+
+	/** Whether a send is from a composer outside the main window, which never shows in the grid. */
+	private _isIndependentDraftSlotSession(session: ISession): boolean {
+		const owner = this.sessionsManagementService.getNewSessionOwner(session.sessionId);
+		return !!owner && owner !== this.sessionsManagementService.defaultNewSessionSlot;
+	}
+
 	private _startSendFollow(session: ISession): void {
+		// Neither starts nor ends the grid's follow (see the onDidSendRequest listener).
+		if (this._isIndependentDraftSlotSession(session)) {
+			return;
+		}
 		const store = new DisposableStore();
 		let followId = session.sessionId;
 		// A foreground send can replace the session id (draft graduating into a
@@ -958,9 +1133,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 			}
 		}));
 		store.add(autorun(reader => {
-			const active = this._visibility.activeSession.read(reader);
-			if (active && active.sessionId === followId) {
-				const chats = active.visibleChatTabs.read(reader);
+			const activePane = this._visibility.activePane.read(reader);
+			const active = activePane?.session.read(reader);
+			if (activePane && active && active.sessionId === followId) {
+				const chats = activePane.tabs.visibleChatTabs.read(reader);
 				const lastChat = chats[chats.length - 1];
 				if (lastChat) {
 					this._visibility.setActiveChat(active, lastChat);
@@ -970,16 +1146,150 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._sendFollow.value = store;
 	}
 
-	isActivePane(pane: IHostSession | undefined): boolean {
-		return this._visibility.isActivePane(pane);
+	getPaneOfHost(host: ISessionHost, reader?: IReader): ISessionGridPane | undefined {
+		if (host === this.gridHost) {
+			return this._visibility.activePane.read(reader);
+		}
+		const id = this.sessionsPartService.getPaneIdOfHost(host);
+		return id === undefined ? undefined : this._visibility.getPane(id, reader);
 	}
 
-	isDetachedPane(pane: IHostSession | undefined): boolean {
-		return this._visibility.isDetachedPane(pane);
+	isActivePane(host: ISessionHost): boolean {
+		if (host === this.gridHost) {
+			return true;
+		}
+		const pane = this.getPaneOfHost(host);
+		return !!pane && pane === this._visibility.activePane.get();
 	}
 
-	isGridPane(pane: IHostSession | undefined): boolean {
-		return this._visibility.isGridPane(pane);
+	isDetachedPane(host: ISessionHost): boolean {
+		return this.getPaneOfHost(host)?.kind === SessionGridPaneKind.Detached;
+	}
+
+	activatePane(pane: ISessionGridPane | undefined, preserveFocus?: boolean): void {
+		if (!pane || this._isLivePane(pane)) {
+			this._setActivePane(pane, preserveFocus);
+		}
+	}
+
+	closePane(pane: ISessionGridPane): void {
+		if (!this._isLivePane(pane)) {
+			return;
+		}
+		const session = pane.session.get();
+		const chat = detachedChatOf(pane);
+		if (session && chat) {
+			// A detached pane closes by attaching its chat back to its session's slot.
+			this._cancelRestore();
+			this._startOpenSession();
+			this._visibility.attachChat(session, chat);
+			return;
+		}
+		this.closeSession(session);
+	}
+
+	collapseToPane(pane: ISessionGridPane): void {
+		if (this._isLivePane(pane)) {
+			this._collapseToPane(pane);
+		}
+	}
+
+	focusPaneInDirection(pane: ISessionGridPane, direction: Direction): void {
+		if (!this._isLivePane(pane)) {
+			return;
+		}
+		this._cancelRestore();
+		this._startOpenSession();
+		const neighbor = this.sessionsPartService.getNeighborPane(pane, direction);
+		if (neighbor) {
+			this.activatePane(neighbor);
+			this.sessionsPartService.focusPane(neighbor);
+		}
+	}
+
+	movePaneInDirection(pane: ISessionGridPane, direction: Direction, dock = false): void {
+		// Like Move Editor Group, docking falls back to a neighbor across the direction: two side-by-side panes can stack.
+		const directions = !dock ? [direction] : direction === Direction.Left || direction === Direction.Right
+			? [direction, Direction.Up, Direction.Down] : [direction, Direction.Left, Direction.Right];
+		const neighbor = this._isLivePane(pane) ? directions.map(d => this.sessionsPartService.getNeighborPane(pane, d)).find(n => !!n) : undefined;
+		if (!neighbor) {
+			return;
+		}
+		if (!dock) {
+			this.swapPanes(pane, neighbor);
+			return;
+		}
+		this._cancelRestore();
+		this._startOpenSession();
+		const session = pane.session.get();
+		const chat = pane.chat.get();
+		if (pane.kind === SessionGridPaneKind.Detached && session && chat) {
+			void this.moveChatToGrid(session.sessionId, chat.resource, neighbor.id, toSessionGridDirection(direction)).catch(onUnexpectedError);
+			return;
+		}
+		this._visibility.insertAtGridSlot(session, neighbor.id, toSessionGridDirection(direction), true);
+	}
+
+	resizePaneInDirection(pane: ISessionGridPane, direction: Direction): void {
+		if (!this._isLivePane(pane)) {
+			return;
+		}
+		this._cancelRestore();
+		this._startOpenSession();
+		this.sessionsPartService.resizePane(pane, direction, 40);
+	}
+
+	swapPanes(first: ISessionGridPane, second: ISessionGridPane): void {
+		if (first.id === second.id || !this._isLivePane(first) || !this._isLivePane(second)) {
+			return;
+		}
+		this._cancelRestore();
+		this._startOpenSession();
+		// Detached panes come after the slots in the order of the panes, whatever their places: only two slots reorder.
+		const reordered = first.kind === SessionGridPaneKind.Slot && second.kind === SessionGridPaneKind.Slot;
+		transaction(tx => {
+			if (!reordered || this._visibility.swapSlots(first.session.get()?.sessionId, second.session.get()?.sessionId, tx)) {
+				this._gridRequest.set({ type: 'swap', first: first.id, second: second.id, reordered }, tx);
+			}
+		});
+	}
+
+	/** Moves focus into the view of the active pane. */
+	private _focusActivePane(): void {
+		const pane = this._visibility.activePane.get();
+		if (pane) {
+			this.sessionsPartService.focusPane(pane);
+		} else {
+			this.sessionsPartService.focusNewSessionSlot();
+		}
+	}
+
+	/**
+	 * What a navigation of `session` from `from` activates: the detached pane of `session` that `from` stands for, so that
+	 * it navigates within that pane and a slot for the session goes beside it; else `session`, which opens in the session's
+	 * slot, replacing another slot when it has none.
+	 */
+	private _navigationTarget(session: ISession, from: ISessionHost | undefined): ISession | ISessionGridPane {
+		const pane = from && this.getPaneOfHost(from);
+		return pane?.kind === SessionGridPaneKind.Detached && pane.session.get()?.sessionId === session.sessionId ? pane : session;
+	}
+
+	/** The session of the grid's active pane: `undefined` while the new-session slot, or no pane, is active. */
+	private _activeGridSession(reader?: IReader): ISession | undefined {
+		return this._visibility.activePane.read(reader)?.session.read(reader);
+	}
+
+	/** The slot pane of the session `sessionId`, if the grid shows the session in a slot. */
+	private _slotPaneOf(sessionId: string): ISessionGridPane | undefined {
+		return this._visibility.slotPanes.get().find(pane => pane.session.get()?.sessionId === sessionId);
+	}
+
+	/**
+	 * Whether `pane` is a pane the grid shows now: a pane that has left the grid, or another grid's, must not reach the
+	 * members that act on a pane.
+	 */
+	private _isLivePane(pane: ISessionGridPane): boolean {
+		return this._visibility.getPane(pane.id) === pane;
 	}
 
 	getRecentlyOpenedSessions(): IRecentlyOpenedSessions {
@@ -1050,7 +1360,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// disposes the source without cancelling it.
 		this._restoreCts.value?.cancel();
 		this._restoreCts.clear();
-		this._restoringGridState = undefined;
+		this._restoringGridState = this._evenedRestoringGridState = undefined;
 	}
 
 	/**
@@ -1059,10 +1369,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 * with the active session by the visibility model, and the model's
 	 * canonical active session is updated reactively by the mirror autorun.
 	 */
-	private _activate(session: ISession | undefined, preserveFocus?: boolean, intent: SessionNavigationIntent = 'automatic'): IActiveSession | undefined {
-		const previousActive = this.activeSession.get();
+	private _activate(target: ISession | ISessionGridPane | undefined, preserveFocus?: boolean, intent: SessionNavigationIntent = 'automatic'): ISession | undefined {
+		const previousPane = this._visibility.activePane.get();
+		const previousSession = previousPane?.session.get();
 		const leavingCanvas = intent !== 'automatic' && !!this.windowCanvasService.activeCanvasOpen.get();
-		let active: IActiveSession | undefined;
 		transaction(tx => {
 			// Dismiss the custom view atomically so its covered session is not recorded as a visit.
 			if (intent !== 'automatic') {
@@ -1070,19 +1380,22 @@ export class SessionsService extends Disposable implements ISessionsService {
 				this.windowCanvasService.deactivateCanvas(tx);
 				this.layoutService.setPartHidden(false, Parts.SESSIONS_PART);
 			}
-			active = this._visibility.setActive(session, preserveFocus);
+			this._visibility.setActive(target, preserveFocus);
 		});
-		if (leavingCanvas && !preserveFocus && active === previousActive) {
-			this.sessionsPartService.focusSession(active);
+		const activePane = this._visibility.activePane.get();
+		const active = activePane?.session.get();
+		// Activating what was active already moves no focus by itself: move it out of the canvas being left.
+		if (leavingCanvas && !preserveFocus && active === previousSession && (!active || activePane === previousPane)) {
+			this._focusActivePane();
 		}
 		return active;
 	}
 
-	openChat(session: ISession, chatUri: URI, options?: IOpenSessionOptions): Promise<void> {
+	openChat(session: ISession, chatUri: URI, options?: IOpenChatOptions): Promise<void> {
 		return this._openChatSession(session, chatUri, options, 'explicit');
 	}
 
-	private async _openChatSession(session: ISession, chatUri: URI, options: IOpenSessionOptions | undefined, intent: SessionNavigationIntent): Promise<void> {
+	private async _openChatSession(session: ISession, chatUri: URI, options: IOpenChatOptions | undefined, intent: SessionNavigationIntent): Promise<void> {
 		const t0 = Date.now();
 		this._cancelRestore();
 		this._beginNavigation(intent);
@@ -1103,26 +1416,38 @@ export class SessionsService extends Disposable implements ISessionsService {
 				await opener.reveal(chatUri, { preserveFocus: options?.preserveFocus });
 				return;
 			}
+			const referenceOpener = this._getOpenerShowingReference(options?.referenceChatResource, chatUri);
+			if (referenceOpener) {
+				navigation.complete();
+				await referenceOpener.openBeside(chatUri, options!.referenceChatResource!, { preserveFocus: options?.preserveFocus });
+				return;
+			}
+			const claimant = this.chatHostOpenerService.getOpenerFor(chatUri);
+			if (claimant) {
+				navigation.complete();
+				await claimant.reveal(chatUri, { preserveFocus: options?.preserveFocus });
+				return;
+			}
 			if (options?.source) {
 				await this.sessionOpenTelemetryService.withOpenRequest(options.source, token, async telemetryAttempt => {
 					this.sessionOpenTelemetryService.sessionResolved(
 						telemetryAttempt,
 						session.resource,
 						session.providerId,
-						this.activeSession.get()?.sessionId === session.sessionId,
+						this._activeGridSession()?.sessionId === session.sessionId,
 						session.loading.get(),
 					);
-					await this._openChat(session, chatUri, options.preserveFocus, token, t0, telemetryAttempt, intent);
+					await this._openChat(session, chatUri, options.preserveFocus, token, t0, telemetryAttempt, intent, options.from);
 				});
 				return;
 			}
-			await this._openChat(session, chatUri, options?.preserveFocus, token, t0, undefined, intent);
+			await this._openChat(session, chatUri, options?.preserveFocus, token, t0, undefined, intent, options?.from);
 		} finally {
 			navigation.cancel();
 		}
 	}
 
-	private async _openChat(session: ISession, chatUri: URI, preserveFocus: boolean | undefined, token: CancellationToken, startTime: number, telemetryAttempt?: ISessionOpenTelemetryAttempt, intent: SessionNavigationIntent = 'explicit'): Promise<void> {
+	private async _openChat(session: ISession, chatUri: URI, preserveFocus: boolean | undefined, token: CancellationToken, startTime: number, telemetryAttempt?: ISessionOpenTelemetryAttempt, intent: SessionNavigationIntent = 'explicit', from?: ISessionHost): Promise<void> {
 		const pendingOpen = { chatResource: chatUri, token };
 		this._pendingExplicitChatOpens.set(session.resource, pendingOpen);
 		const navigation = this._navigation.beginSessionOpen(intent, token);
@@ -1131,16 +1456,23 @@ export class SessionsService extends Disposable implements ISessionsService {
 				this.sessionOpenTelemetryService.sessionActivated(telemetryAttempt, chatUri);
 			}
 			this.logService.trace(`[SessionsView] openChat start uri=${chatUri.toString()} provider=${session.providerId}`);
-			const opened = this._activate(this._visibility.getChatPane(session.sessionId, chatUri) ?? session, preserveFocus, intent);
-			if (!await this._waitForSessionToLoad(session, token)) {
+			const opened = this._activate(this._visibility.getChatPane(session.sessionId, chatUri) ?? this._navigationTarget(session, from), preserveFocus, intent);
+			if (!await waitForSessionToLoad(session, token)) {
 				this.logService.trace(`[SessionsView] openChat cancelled while waiting for session to load uri=${chatUri.toString()}`);
+				return;
+			}
+			// A side chat is claimed only once its session's chats load.
+			const claimant = this.chatHostOpenerService.getOpenerFor(chatUri);
+			if (claimant) {
+				navigation.complete();
+				await claimant.reveal(chatUri, { preserveFocus });
 				return;
 			}
 
 			// Find the chat and update active chat: in the session opened, also once focus moved into another window,
 			// whose session is then active.
 			let chat: IChat | undefined;
-			const current = this._visibility.activeSession.get();
+			const current = this._activeGridSession();
 			const activeSession = current?.sessionId === session.sessionId ? current : opened;
 			if (activeSession) {
 				chat = activeSession.chats.get().find(c => this.uriIdentityService.extUri.isEqual(c.resource, chatUri));
@@ -1180,7 +1512,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 	}
 
-	async closeChat(session: IActiveSession, chat: IChat, options?: ICloseChatOptions): Promise<void> {
+	async closeChat(session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void> {
 		// A chat another surface shows, such as a chat editor, closes there: the grid does not show it.
 		const shownBy = this.chatHostOpenerService.getOpenerOf(chat.resource);
 		if (shownBy) {
@@ -1188,10 +1520,17 @@ export class SessionsService extends Disposable implements ISessionsService {
 			return;
 		}
 		this._cancelRestore();
-		this._startOpenSession();
+		const token = this._startOpenSession();
+		const activePane = this._visibility.activePane.get();
+		// A detached pane closes with its chat, so only the session's own slot would show another of its chats instead.
+		if (options?.showNewSession && activePane?.kind === SessionGridPaneKind.Slot && activePane.session.get()?.sessionId === session.sessionId && this.uriIdentityService.extUri.isEqual(activePane.chat.get()?.resource, chat.resource)) {
+			// Before closing it, which would first show another chat of the session, and the sessions list scroll to it.
+			// The chat closes even when opening another session meanwhile cancels this.
+			await this._showNewSessionInPlaceOf(session, token).catch(onUnexpectedError);
+		}
 		// Closing hides the chat from the tab strip; it stays reopenable from the
 		// session header's chats dropdown.
-		this._visibility.closeChat(session, chat);
+		this._visibility.closeChat(session, chat, options);
 		this._setChatVisibilityState(session, chat, false);
 		if (!options?.skipHistory) {
 			this._closedItems.recordClosedChat(session, chat.resource);
@@ -1213,7 +1552,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 			return;
 		}
 		let prepared: ISession[] | undefined;
-		if (!this._visibility.gridSessions.get().some(visible => visible?.sessionId === sessionId)) {
+		if (!this._visibility.panes.get().some(pane => pane.session.get()?.sessionId === sessionId)) {
 			const resolved = await this._resolveSessionForOpen(session, chatResource);
 			session = resolved.session;
 			chatResource = resolved.chatUri ?? chatResource;
@@ -1243,8 +1582,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (this.uriIdentityService.extUri.isEqual(chat.resource, session.mainChat.get().resource)) {
 			const slots = this._visibility.getRenderedGridSlots();
 			const index = slots.findIndex(slot => slot.id === referenceSlotId);
-			const target = this._visibility.gridSessions.get()[index];
-			const placed = () => this._visibility.gridSessions.get().some(visible => visible?.sessionId === session.sessionId);
+			const target = this._visibility.panes.get()[index]?.session.get();
+			const placed = () => this._visibility.panes.get().some(pane => pane.session.get()?.sessionId === session.sessionId);
 			// The chat it closed shows again where it showed unless the grid took it, such as when the target went away or
 			// the opening was cancelled meanwhile
 			let failure: unknown;
@@ -1263,20 +1602,19 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		this._visibility.moveChatToGrid(session, chat, referenceSlotId,
 			direction === 'left' ? Direction.Left : direction === 'right' ? Direction.Right : direction === 'up' ? Direction.Up : Direction.Down);
-		this.sessionsPartService.focusSession(this.activeSession.get());
+		this._focusActivePane();
 	}
 
-	async detachChat(session: IActiveSession, chatResource: URI): Promise<void> {
-		if (this.uriIdentityService.extUri.isEqual(chatResource, session.mainChat.get().resource)
-			|| this.uriIdentityService.extUri.isEqual(chatResource, session.scopedChatResource)) {
+	async detachChat(pane: ISessionGridPane, chatResource: URI): Promise<void> {
+		const session = pane.session.get();
+		if (!session || this.uriIdentityService.extUri.isEqual(chatResource, session.mainChat.get().resource)
+			|| (pane.kind === SessionGridPaneKind.Detached && this.uriIdentityService.extUri.isEqual(chatResource, pane.chat.get()?.resource))) {
 			return;
 		}
-		const index = this._visibility.gridSessions.get().indexOf(session);
-		const reference = this._visibility.getRenderedGridSlots()[index];
-		if (!reference) {
+		if (!this._isLivePane(pane)) {
 			throw new Error(`Cannot detach a chat from unavailable pane '${session.sessionId}'`);
 		}
-		await this.moveChatToGrid(session.sessionId, chatResource, reference.id, 'right');
+		await this.moveChatToGrid(session.sessionId, chatResource, pane.id, 'right');
 	}
 
 	attachChat(session: ISession, chatResource: URI): void {
@@ -1289,15 +1627,21 @@ export class SessionsService extends Disposable implements ISessionsService {
 		return this._closedItems.reopenLast();
 	}
 
+	forgetClosedSession(session: ISession): void {
+		this._closedItems.forgetSession(session);
+	}
+
 	/**
 	 * Persist a chat's closed/open state into the session's stored view state so
 	 * it survives switching the session out of the grid (which disposes its
-	 * wrapper) and reloads. Done synchronously on the close/open action rather
+	 * slot state) and reloads. Done synchronously on the close/open action rather
 	 * than reactively from `closedChats`, which would depend on the session's
-	 * chats being loaded. The main chat can never be closed and is ignored.
+	 * chats being loaded. The main chat hides only when the view model agrees, so
+	 * it follows that instead, see {@link _syncMainChatVisibilityState}.
 	 */
 	private _setChatVisibilityState(session: ISession, chat: IChat, visible: boolean): void {
 		if (this.uriIdentityService.extUri.isEqual(chat.resource, session.mainChat.get().resource)) {
+			this._syncMainChatVisibilityState(session);
 			return;
 		}
 		const existing = this._sessionStates.get(session.resource);
@@ -1314,12 +1658,64 @@ export class SessionsService extends Disposable implements ISessionsService {
 				closedChatResources.add(chatResource);
 			}
 		}
+		// A session that the grid no longer shows, such as after its shown chat was marked done, must not reopen on a closed chat.
+		const keepsActiveChat = visible || existing?.activeChatResource !== chatResource;
+		this._sessionStates.set(session.resource, {
+			...existing,
+			sessionResource: session.resource.toString(),
+			activeChatResource: keepsActiveChat ? existing?.activeChatResource : undefined,
+			activeChatOrigin: keepsActiveChat ? existing?.activeChatOrigin : undefined,
+			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
+			openedChatResources: openedChatResources.size ? [...openedChatResources] : undefined,
+		});
+		// Closing the last other chat falls back to the main chat, which shows as a tab again.
+		this._syncMainChatVisibilityState(session);
+	}
+
+	/**
+	 * Persist whether the main chat is hidden from the tab strip as the view model has it: it hides
+	 * only when asked to and another chat remains, and shows again once it is the chat shown.
+	 */
+	private _syncMainChatVisibilityState(session: ISession): void {
+		const { extUri } = this.uriIdentityService;
+		const mainResource = session.mainChat.get().resource;
+		const slot = this._slotPaneOf(session.sessionId);
+		// The closed chats the view model reports are those of the chats loaded so far.
+		if (slot && session.chats.get().some(chat => extUri.isEqual(chat.resource, mainResource))) {
+			this._setMainChatHidden(session, slot.tabs.closedChats.get().some(chat => extUri.isEqual(chat.resource, mainResource)));
+		}
+	}
+
+	private _setMainChatHidden(session: ISession, hidden: boolean): void {
+		const existing = this._sessionStates.get(session.resource);
+		const mainResource = session.mainChat.get().resource.toString();
+		const closedChatResources = new Set(existing?.closedChatResources);
+		if (closedChatResources.has(mainResource) === hidden) {
+			return;
+		}
+		if (hidden) {
+			closedChatResources.add(mainResource);
+		} else {
+			closedChatResources.delete(mainResource);
+		}
 		this._sessionStates.set(session.resource, {
 			...existing,
 			sessionResource: session.resource.toString(),
 			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
-			openedChatResources: openedChatResources.size ? [...openedChatResources] : undefined,
 		});
+	}
+
+	/**
+	 * The chat a session was left on can load after the session: until then its main chat shows, closed or not, as the only
+	 * chat there is. Once that chat shows, a main chat that was closed hides again, unless it was opened since.
+	 */
+	private _hideRestoredMainChat(session: ISession, shownChat: IChat): void {
+		const mainChat = session.mainChat.get();
+		if (this.uriIdentityService.extUri.isEqual(shownChat.resource, mainChat.resource)
+			|| !this._sessionStates.get(session.resource)?.closedChatResources?.includes(mainChat.resource.toString())) {
+			return;
+		}
+		this._visibility.closeChat(session, mainChat, { allowMainChat: true });
 	}
 
 	private _applyActiveChatSelection(session: ISession, options: IOpenSessionOptions | undefined): void {
@@ -1332,8 +1728,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		const mainChat = session.mainChat.get();
 		this._visibility.setActiveChat(session, mainChat);
+		// Selecting the main chat shows it as a tab again, also in a session that is not in the grid yet.
+		this._setMainChatHidden(session, false);
 		this._sessionStates.set(session.resource, {
-			...state,
+			...this._sessionStates.get(session.resource),
 			sessionResource: session.resource.toString(),
 			activeChatResource: mainChat.resource.toString(),
 			activeChatOrigin: mainChat.origin?.kind,
@@ -1353,8 +1751,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (options?.forceMainChat || (options?.restoreOnlySideOrToolChat && origin !== ChatOriginKind.SideChat && origin !== ChatOriginKind.Tool)) {
 			return session.mainChat.get().resource;
 		}
-		const shown = this._visibility.visibleSessions.get().find(candidate => candidate?.sessionId === session.sessionId && !candidate.scopedChatResource);
-		return (shown?.activeChat.get() ?? this._restoreInitialChat(session)).resource;
+		return (this._slotPaneOf(session.sessionId)?.chat.get() ?? this._restoreInitialChat(session)).resource;
 	}
 
 	private async _openSession(sessionResource: URI, options: IOpenSessionOptions | undefined, intent: SessionNavigationIntent): Promise<void> {
@@ -1387,7 +1784,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 					telemetryAttempt,
 					sessionData.resource,
 					sessionData.providerId,
-					this.activeSession.get()?.sessionId === sessionData.sessionId,
+					this._activeGridSession()?.sessionId === sessionData.sessionId,
 					sessionData.loading.get(),
 				);
 				// Mount before connecting so existing loading and recovery UI can render.
@@ -1395,13 +1792,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 				if (intent !== 'history') {
 					navigation.complete();
 				}
-				const activeSession = this.activeSession.get();
-				const reopening = intent === 'explicit' && activeSession?.sessionId === sessionData.sessionId && !token.isCancellationRequested
-					? this.sessionsPartService.getSessionView(sessionData.sessionId)?.reopenChat(activeSession.activeChat.get().resource)
+				const activePane = this._visibility.activePane.get();
+				const activeChat = activePane?.session.get()?.sessionId === sessionData.sessionId ? activePane.chat.get() : undefined;
+				const reopening = intent === 'explicit' && activeChat && !token.isCancellationRequested
+					? this.sessionsPartService.getSessionView(sessionData.sessionId)?.reopenChat(activeChat.resource)
 					: undefined;
 				await Promise.all([
 					reopening ? raceCancellation(reopening, token) : undefined,
-					this.sessionsProvidersService.getProvider(sessionData.providerId)?.prepareSessionForOpen?.(sessionData, 'open'),
+					prepareSessionForOpen(this.sessionsProvidersService, sessionData),
 				]);
 				if (token.isCancellationRequested) {
 					return;
@@ -1429,46 +1827,15 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 	async canOpenSession(session: ISession): Promise<boolean> {
 		// Re-focusing the already-active session is not a new open, so never gate it.
-		if (this.activeSession.get()?.sessionId === session.sessionId) {
+		if (this._activeGridSession()?.sessionId === session.sessionId) {
 			return true;
 		}
+		// Every folder the session operates in must be trusted before it opens, after its worktrees inherited the trust of
+		// their base repository. Run from this imperative open path (not the reactive mount, whose equivalent step only runs
+		// once the session is active), the prompt fires once per open and cannot loop; declining any folder leaves the
+		// current session (or empty new-session slot) untouched.
 		const workspace = session.workspace.get();
-		// A session that doesn't require workspace trust (virtual/cloud/quick-chat),
-		// or whose workspace metadata has not hydrated yet, opens without a check; a
-		// folder-less workspace has nothing to gate.
-		if (!workspace?.requiresWorkspaceTrust) {
-			return true;
-		}
-		// Inherit trust for any isolated worktree VS Code created off a base
-		// repository the user already trusts, before checking folders — so opening
-		// a worktree session does not prompt for a folder whose provenance is
-		// already trusted. This runs here (the imperative open path) because the
-		// reactive mount's equivalent step only runs once the session is active,
-		// i.e. after this gate.
-		await ensureSessionWorktreesTrusted(workspace, this.workspaceTrustManagementService);
-		// Every folder the session operates in must be trusted before it opens, not
-		// just the primary one: the agent — and its tasks, terminals and other
-		// tooling — can run against any of the session's working directories, so we
-		// make no assumptions about the non-primary folders being harmless. Check
-		// all in parallel (fast path when already trusted), then surface VS Code's
-		// standard workspace-trust dialog for each untrusted folder in turn.
-		// Declining any leaves the current session (or empty new-session slot)
-		// untouched. Run from this imperative open path (not the reactive mount),
-		// the prompt fires once per open and cannot loop.
-		const folders = workspace.folders.map(folder => folder.workingDirectory);
-		const trustInfos = await Promise.all(folders.map(folder => this.workspaceTrustManagementService.getUriTrustInfo(folder)));
-		const untrustedFolders = folders.filter((_, index) => !trustInfos[index].trusted);
-		for (const folder of untrustedFolders) {
-			const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-				uri: folder,
-				message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-				remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(workspace, session.providerId),
-			});
-			if (!trusted) {
-				return false;
-			}
-		}
-		return true;
+		return requestSessionWorkspaceTrust(workspace, () => workspace && this.sessionsManagementService.getRemoteHostLabel(workspace, session.providerId), this.workspaceTrustManagementService, this.workspaceTrustRequestService);
 	}
 
 	async openSessionToSide(session: ISession, options?: IOpenSessionOptions & { chatResource?: URI; referenceSessionId?: string }): Promise<void> {
@@ -1490,11 +1857,11 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (!this.areGridSessionsCurrent([session]) || !await this.canOpenSession(session) || token.isCancellationRequested || !this.areGridSessionsCurrent([session])) {
 			return;
 		}
-		await this.sessionsProvidersService.getProvider(session.providerId)?.prepareSessionForOpen?.(session, 'open');
+		await prepareSessionForOpen(this.sessionsProvidersService, session);
 		if (token.isCancellationRequested || !this.areGridSessionsCurrent([session])) {
 			return;
 		}
-		const visible = this.visibleSessions.get();
+		const visible = this._slotSessions.get();
 		if (referenceWasVisible && !this._visibility.getSlot(options?.referenceSessionId)) {
 			return;
 		}
@@ -1509,7 +1876,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 				if (token.isCancellationRequested || !this.areGridSessionsCurrent([session])) {
 					return;
 				}
-				this.sessionOpenTelemetryService.sessionResolved(attempt, session.resource, session.providerId, this.activeSession.get()?.sessionId === session.sessionId, session.loading.get());
+				this.sessionOpenTelemetryService.sessionResolved(attempt, session.resource, session.providerId, this._activeGridSession()?.sessionId === session.sessionId, session.loading.get());
 				transaction(() => {
 					if (reference && reference.sessionId !== session.sessionId) {
 						this._visibility.insertAt(session, reference.sessionId, 'right', false);
@@ -1545,7 +1912,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 				if (!await this.canOpenSession(session) || token.isCancellationRequested || !this.areGridSessionsCurrent([session])) {
 					return undefined;
 				}
-				await this.sessionsProvidersService.getProvider(session.providerId)?.prepareSessionForOpen?.(session, 'open');
+				await prepareSessionForOpen(this.sessionsProvidersService, session);
 				if (token.isCancellationRequested) {
 					return undefined;
 				}
@@ -1568,9 +1935,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._cancelRestore();
 		this._beginNavigation('explicit');
 		const token = this._startOpenSession();
-		const activeSession = this.activeSession.get();
-		const referenceSlotId = options?.referenceSlotId ?? (activeSession?.scopedChatResource && activeSession.sessionId === referenceSessionId
-			? this._visibility.getRenderedGridSlots()[this._visibility.gridSessions.get().indexOf(activeSession)]?.id
+		const activePane = this._visibility.activePane.get();
+		const referenceSlotId = options?.referenceSlotId ?? (activePane && detachedChatOf(activePane) && activePane.session.get()?.sessionId === referenceSessionId
+			? activePane.id
 			: undefined);
 		const prepared = await this.prepareGridSessions(sessions, token);
 		const hasReference = referenceSlotId
@@ -1585,14 +1952,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		const splitMainChat = !referenceSlotId && options?.activate !== false && options?.forceMainChat && !!this._visibility.getSlot(primary.sessionId);
 		const entries = prepared.filter(session => (referenceSlotId
-			? this._visibility.getGridSlots()[this.visibleSessions.get().findIndex(visible => visible?.sessionId === session.sessionId)]?.id !== referenceSlotId
+			? this._visibility.getGridSlots()[this._slotSessions.get().findIndex(visible => visible?.sessionId === session.sessionId)]?.id !== referenceSlotId
 			: session.sessionId !== referenceSessionId) && (!splitMainChat || session !== primary));
 		const open = async (attempt?: ISessionOpenTelemetryAttempt): Promise<void> => {
 			if (token.isCancellationRequested || !this.areGridSessionsCurrent(prepared)) {
 				return;
 			}
 			if (attempt) {
-				this.sessionOpenTelemetryService.sessionResolved(attempt, primary.resource, primary.providerId, this.activeSession.get()?.sessionId === primary.sessionId, primary.loading.get());
+				this.sessionOpenTelemetryService.sessionResolved(attempt, primary.resource, primary.providerId, this._activeGridSession()?.sessionId === primary.sessionId, primary.loading.get());
 			}
 			const navigation = splitMainChat ? this._navigation.beginSessionOpen('explicit', token) : undefined;
 			try {
@@ -1622,7 +1989,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 					navigation?.complete();
 				}
 				if (options?.activate !== false && !options?.preserveFocus) {
-					this.sessionsPartService.focusSession(this.activeSession.get());
+					this._focusActivePane();
 				}
 				if (attempt) {
 					await this._waitForOpenSessionToLoad(primary, token, attempt);
@@ -1632,6 +1999,40 @@ export class SessionsService extends Disposable implements ISessionsService {
 			}
 		};
 		if (options?.source && options.activate !== false) {
+			await this.sessionOpenTelemetryService.withOpenRequest(options.source, token, open);
+		} else {
+			await open();
+		}
+	}
+
+	async openSessionInSlot(session: ISession, targetSessionId: string | undefined, options?: IOpenSessionOptions): Promise<void> {
+		this._cancelRestore();
+		this._beginNavigation('explicit');
+		const token = this._startOpenSession();
+		const prepared = (await this.prepareGridSessions([session], token))?.[0];
+		if (!prepared || token.isCancellationRequested || !this._visibility.getSlot(targetSessionId) || !this.areGridSessionsCurrent([prepared])) {
+			return;
+		}
+		const open = async (attempt?: ISessionOpenTelemetryAttempt): Promise<void> => {
+			if (token.isCancellationRequested || !this._visibility.getSlot(targetSessionId) || !this.areGridSessionsCurrent([prepared])) {
+				return;
+			}
+			if (attempt) {
+				this.sessionOpenTelemetryService.sessionResolved(attempt, prepared.resource, prepared.providerId, this._activeGridSession()?.sessionId === prepared.sessionId, prepared.loading.get());
+			}
+			transaction(() => {
+				this._visibility.openInSlot(prepared, targetSessionId);
+				this._applyActiveChatSelection(prepared, options);
+				this._showSession(prepared, options);
+			});
+			if (!options?.preserveFocus) {
+				this._focusActivePane();
+			}
+			if (attempt) {
+				await this._waitForOpenSessionToLoad(prepared, token, attempt);
+			}
+		};
+		if (options?.source) {
 			await this.sessionOpenTelemetryService.withOpenRequest(options.source, token, open);
 		} else {
 			await open();
@@ -1698,7 +2099,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (!prepared || token.isCancellationRequested || !prepared.length || !this.areGridSessionsCurrent(prepared)) {
 			return;
 		}
-		const active = this.activeSession.get();
+		const activePane = this._visibility.activePane.get();
+		const active = activePane?.session.get();
+		const activeChat = activePane?.chat.get();
 		const keys = new Set<string>();
 		const candidates = hasChats ? resolved : prepared.map(session => ({ session, chatResource: undefined }));
 		const slots = candidates.filter(({ session, chatResource }) => {
@@ -1717,7 +2120,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 			this.windowCanvasService.deactivateCanvas(tx);
 			this.layoutService.setPartHidden(false, Parts.SESSIONS_PART);
 			this._visibility.restoreGrid(slots, Math.max(0, slots.findIndex(({ session, chatResource }) => session.sessionId === active?.sessionId
-				&& (!chatResource || this.uriIdentityService.extUri.isEqual(chatResource, active?.activeChat.get().resource)))), tx);
+				&& (!chatResource || this.uriIdentityService.extUri.isEqual(chatResource, activeChat?.resource)))), tx);
 			this._gridRequest.set({ type: 'arrange' }, tx);
 		});
 	}
@@ -1728,38 +2131,13 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._gridRequest.set({ type: 'arrange' }, undefined);
 	}
 
-	focusSessionInDirection(session: IActiveSession | undefined, direction: Direction): void {
-		this._cancelRestore();
-		this._startOpenSession();
-		const neighbor = this.sessionsPartService.getNeighborSession(session?.sessionId, direction);
-		if (neighbor !== undefined) {
-			this.setActive(neighbor ?? undefined);
-			this.sessionsPartService.focusSession(neighbor ?? undefined);
+	evenSessionSizes(): void {
+		// The sessions a pending restore still awaits take their saved places, which a reload meanwhile keeps: even those too.
+		if (this._restoringGridState) {
+			evenSessionGrid(this._restoringGridState.grid.root);
+			this._evenedRestoringGridState = this._restoringGridState;
 		}
-	}
-
-	moveSessionInDirection(session: IActiveSession | undefined, direction: Direction): void {
-		this._cancelRestore();
-		this._startOpenSession();
-		const neighbor = this.sessionsPartService.getNeighborSession(session?.sessionId, direction);
-		if (neighbor !== undefined) {
-			const index = this._visibility.gridSessions.get().indexOf(neighbor ?? undefined);
-			const reference = this._visibility.getRenderedGridSlots()[index];
-			if (!reference) {
-				return;
-			}
-			if (session?.scopedChatResource) {
-				void this.moveChatToGrid(session.sessionId, session.scopedChatResource, reference.id, toSessionGridDirection(direction)).catch(onUnexpectedError);
-				return;
-			}
-			this._visibility.insertAtGridSlot(session, reference.id, toSessionGridDirection(direction), true);
-		}
-	}
-
-	resizeSession(session: IActiveSession | undefined, direction: Direction): void {
-		this._cancelRestore();
-		this._startOpenSession();
-		this.sessionsPartService.resizeSession(session?.sessionId, direction, 40);
+		this._gridRequest.set({ type: 'even' }, undefined);
 	}
 
 	/**
@@ -1786,6 +2164,15 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 	}
 
+	/**
+	 * Returns the chat host opener, such as a chat window, that shows the chat a new chat, `chat`, was started from, so the
+	 * new chat opens in that host rather than in the main window, unless its `opensBeside(chat)` returns false.
+	 */
+	private _getOpenerShowingReference(referenceChatResource: URI | undefined, chat: URI): IChatHostOpener | undefined {
+		const opener = referenceChatResource ? this.chatHostOpenerService.getOpenerOf(referenceChatResource) : undefined;
+		return opener?.opensBeside?.(chat) === false ? undefined : opener;
+	}
+
 	private async _showChatToSide(session: ISession, chatResource: URI, options?: { preserveFocus?: boolean; referenceChatResource?: URI }): Promise<void> {
 		// A chat another surface shows, such as a chat window, is revealed there; a subagent chat opens beside its reference
 		// chat where that surface shows it.
@@ -1795,9 +2182,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 			return;
 		}
 		const reference = options?.referenceChatResource;
-		const referenceShownBy = reference && this.chatHostOpenerService.getOpenerOf(reference);
-		if (reference && referenceShownBy && session.chats.get().find(candidate => this.uriIdentityService.extUri.isEqual(candidate.resource, chatResource))?.origin?.kind === ChatOriginKind.Tool) {
+		const referenceShownBy = this._getOpenerShowingReference(reference, chatResource);
+		if (reference && referenceShownBy) {
 			await referenceShownBy.openBeside(chatResource, reference, options);
+			return;
+		}
+		const claimant = this.chatHostOpenerService.getOpenerFor(chatResource);
+		if (claimant) {
+			await claimant.reveal(chatResource, options);
 			return;
 		}
 		this._showSession(this._getSession(session.resource), options);
@@ -1846,13 +2238,13 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 	private async _waitForOpenSessionToLoad(sessionData: ISession, token: CancellationToken, telemetryAttempt: ISessionOpenTelemetryAttempt): Promise<void> {
 		const t0 = Date.now();
-		if (!await this._waitForSessionToLoad(sessionData, token)) {
+		if (!await waitForSessionToLoad(sessionData, token)) {
 			this.logService.trace(`[SessionsView] openSession cancelled while waiting for session to load uri=${sessionData.resource.toString()}`);
 			return;
 		}
 
-		const activeSession = this.activeSession.get();
-		const activeChat = activeSession?.sessionId === sessionData.sessionId ? activeSession.activeChat.get() : undefined;
+		const activePane = this._visibility.activePane.get();
+		const activeChat = activePane?.session.get()?.sessionId === sessionData.sessionId ? activePane.chat.get() : undefined;
 		if (activeChat) {
 			this.sessionOpenTelemetryService.sessionActivated(telemetryAttempt, activeChat.resource);
 		}
@@ -1865,12 +2257,32 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._activate(undefined);
 	}
 
-	openNewSession(options?: IOpenNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
-		return this._openNewSession(options, token, 'explicit');
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
+		// The Agents window has one composer, which a request for a new one opens at its target
+		return this._openNewSession(options?.newComposer ? { ...options, newComposer: undefined } : options, token, 'explicit');
 	}
 
-	private async _openNewSession(options: IOpenNewSessionOptions | undefined, token: CancellationToken, intent: SessionNavigationIntent): Promise<IOpenNewSessionResult> {
-		if (options?.preserveCustomView) {
+	registerSavedDraftOpener(opener: (draftId: string, token: CancellationToken) => Promise<boolean>): IDisposable {
+		this._navigation.cancelPendingDraftOpen();
+		this._savedDraftOpener = opener;
+		return toDisposable(() => {
+			if (this._savedDraftOpener === opener) {
+				this._savedDraftOpener = undefined;
+				this._navigation.cancelPendingDraftOpen();
+			}
+		});
+	}
+
+	setCurrentDraftId(draftId: string | undefined, preserveCurrentEntry?: boolean): void {
+		this._navigation.setCurrentDraftId(draftId, preserveCurrentEntry);
+	}
+
+	private async _openNewSession(options: IOpenNewSessionOptions | undefined, token: CancellationToken, intent: SessionNavigationIntent, preserveFocus?: boolean): Promise<IOpenNewSessionResult> {
+		// A draft of another slot is never shown in the grid, so it does not navigate, like a preserved custom view.
+		const draftSlot = options?.draftSlot && options.draftSlot !== this.sessionsManagementService.defaultNewSessionSlot ? options.draftSlot : undefined;
+		const preserveCustomView = options?.preserveCustomView || !!draftSlot;
+		const background = !preserveCustomView && !!options?.background;
+		if (preserveCustomView || background) {
 			intent = 'automatic';
 		}
 		if (options?.cancelRestore) {
@@ -1887,48 +2299,62 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// reflects the workspace that is actually about to be created.
 			const resolved = this.sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
-				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-					uri: folderUri,
-					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
-				});
-				if (token.isCancellationRequested) {
-					return { session: undefined, trustDeclined: false };
-				}
-				if (!trusted) {
-					return { session: undefined, trustDeclined: true };
+				const trustRequest = getNewSessionTrustRequest(folderUri, options, this.environmentService);
+				if (options?.promptForTrust === false) {
+					const urisToCheck = trustRequest.workspaceFile ? [...trustRequest.uris, trustRequest.workspaceFile] : trustRequest.uris;
+					const trustInfos = await Promise.all(urisToCheck.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trustInfos.every(info => info.trusted)) {
+						return { session: undefined, trustDeclined: false, trustRequired: true };
+					}
+				} else {
+					const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+						...trustRequest,
+						remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
+					});
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trusted) {
+						return { session: undefined, trustDeclined: true };
+					}
 				}
 			}
 
 			if (token.isCancellationRequested) {
 				return { session: undefined, trustDeclined: false };
 			}
-			if (!options?.preserveCustomView) {
+			if (!preserveCustomView && !background) {
 				this._beginNavigation(intent, token, options?.preserveNavigation);
 				this._startOpenSession();
 			}
 			try {
-				const session = this.sessionsManagementService.createNewSession(folderUri, options);
+				const session = draftSlot ? draftSlot.createNewSession(folderUri, options) : this.sessionsManagementService.createNewSession(folderUri, options);
+				const discard = () => draftSlot ? draftSlot.discardNewSession(session) : this.sessionsManagementService.discardNewSession(session);
 				if (options?.requireDevContainer) {
-					const provider = this.sessionsProvidersService.getProvider(session.providerId);
+					const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 					if (!provider || !isAgentHostProvider(provider) || !provider.preferDevContainer) {
-						this.sessionsManagementService.discardNewSession(session);
+						discard();
 						throw new Error(`Session provider '${session.providerId}' does not support Dev Container drafts.`);
 					}
 					try {
 						provider.preferDevContainer(session.sessionId, { required: true });
 					} catch (error) {
-						this.sessionsManagementService.discardNewSession(session);
+						discard();
 						throw error;
 					}
 				}
-				if (!options?.preserveCustomView) {
-					this._activateOrInsert(session, options?.toSide, intent);
+				if (background) {
+					this._showBackgroundDraft(session);
+				} else if (!preserveCustomView) {
+					this._activateOrInsert(session, options?.toSide, intent, preserveFocus ?? (!!options?.preserveNavigation && this._keepsFocusForComposerDraft()));
 				}
 				if (intent === 'explicit' && !options?.preserveNavigation) {
-					this._navigation.recordOpened({ kind: 'newSession' });
+					this._navigation.recordNewSessionOpened();
 				}
-				return { session, trustDeclined: false };
+				return { session, trustDeclined: false, created: true };
 			} catch (e) {
 				// When the folder cannot be resolved (e.g. the active session's
 				// workspace uses an unsupported scheme like 'unknown:/'), fall
@@ -1937,8 +2363,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 			}
 		}
 
-		if (options?.preserveCustomView) {
-			return { session: this.sessionsManagementService.newSession.get(), trustDeclined: false };
+		if (preserveCustomView || background) {
+			return { session: (draftSlot ?? this.sessionsManagementService).newSession.get(), trustDeclined: false };
 		}
 
 		// Without a folder (or when folder resolution failed above): switch to
@@ -1947,7 +2373,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		if (!folderUri) {
 			this._beginNavigation(intent, token, options?.preserveNavigation);
 		}
-		if (this._visibility.activeSession.get() === undefined && !options?.toSide) {
+		if (!this._activeGridSession() && !options?.toSide) {
 			if (intent !== 'automatic') {
 				if (!folderUri && !options?.preserveNavigation) {
 					this._startOpenSession();
@@ -1957,7 +2383,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 				}
 			}
 			if (intent === 'explicit' && !options?.preserveNavigation) {
-				this._navigation.recordOpened({ kind: 'newSession' });
+				this._navigation.recordNewSessionOpened();
 			}
 			return { session: undefined, trustDeclined: false };
 		}
@@ -1970,27 +2396,38 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// active session (first time / after send).
 		const newSession = this.sessionsManagementService.newSession.get();
 
-		const activeSession = this._visibility.activeSession.get();
+		const activeSession = this._activeGridSession();
 		const targetSession = options?.toSide && newSession?.sessionId === activeSession?.sessionId
 			? undefined
 			: newSession;
-		this._activateOrInsert(targetSession, options?.toSide, intent, options?.preserveCustomView);
+		this._activateOrInsert(targetSession, options?.toSide, intent, options?.preserveCustomView || preserveFocus);
 		if (intent === 'explicit' && !options?.preserveNavigation) {
-			this._navigation.recordOpened({ kind: 'newSession' });
+			this._navigation.recordNewSessionOpened();
 		}
 		return { session: targetSession, trustDeclined: false };
 	}
 
+	/**
+	 * Shows a draft replaced in the background where the composer that created it shows: in its previous draft's slot,
+	 * which the replacement took already, or in the active empty new-session slot, keeping focus where it is.
+	 */
+	private _showBackgroundDraft(session: ISession): void {
+		const activePane = this._visibility.activePane.get();
+		if (this._visibility.getSlot(session.sessionId) || !activePane || activePane.session.get()) {
+			return;
+		}
+		const emptySlotView = this.sessionsPartService.getSessionView(undefined);
+		this._activate(session, !emptySlotView || this.sessionsPartService.getFocusedSessionView() !== emptySlotView);
+	}
+
 	/** Open or move beside the active session when requested, keeping a single empty slot. */
 	private _activateOrInsert(session: ISession | undefined, toSide: boolean | undefined, intent: SessionNavigationIntent, preserveFocus?: boolean): void {
-		const activeSession = this._visibility.activeSession.get();
-		const activeSessionId = activeSession?.sessionId;
+		const activePane = this._visibility.activePane.get();
+		const activeSessionId = activePane?.session.get()?.sessionId;
 		const sessionId = session?.sessionId;
 		if (toSide && activeSessionId !== sessionId) {
-			const visible = this.visibleSessions.get();
-			const reference = activeSession?.scopedChatResource
-				? this._visibility.getRenderedGridSlots()[this._visibility.gridSessions.get().indexOf(activeSession)]
-				: undefined;
+			const visible = this._slotSessions.get();
+			const reference = activePane && detachedChatOf(activePane) ? activePane.id : undefined;
 			// An empty active slot has no id; fall back to the rightmost session.
 			const anchorId = activeSessionId ?? visible[visible.length - 1]?.sessionId;
 			if (reference || anchorId && anchorId !== sessionId) {
@@ -2001,7 +2438,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 						this.layoutService.setPartHidden(false, Parts.SESSIONS_PART);
 					}
 					if (reference) {
-						this._visibility.insertAtGridSlot(session, reference.id, 'right', true);
+						this._visibility.insertAtGridSlot(session, reference, 'right', true);
 					} else {
 						this.insertAt(session, anchorId, 'right', true);
 					}
@@ -2012,16 +2449,16 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._activate(session, preserveFocus, intent);
 	}
 
-	openQuickChat(options?: ICreateNewSessionOptions, preserveNavigation = false, preserveFocus?: boolean): IActiveSession | undefined {
+	openQuickChat(options?: ICreateNewSessionOptions, preserveNavigation = false, preserveFocus?: boolean): ISession | undefined {
 		return this._openQuickChat(options, preserveNavigation ? 'automatic' : 'explicit', preserveFocus);
 	}
 
-	private _openQuickChat(options: ICreateNewSessionOptions | undefined, intent: SessionNavigationIntent, preserveFocus?: boolean): IActiveSession | undefined {
+	private _openQuickChat(options: ICreateNewSessionOptions | undefined, intent: SessionNavigationIntent, preserveFocus?: boolean): ISession | undefined {
 		this._beginNavigation(intent);
 		this._startOpenSession();
 		try {
 			const session = this.sessionsManagementService.createQuickChat(options);
-			return this._activate(session, preserveFocus, intent);
+			return this._activate(session, preserveFocus ?? (intent === 'automatic' && this._keepsFocusForComposerDraft()), intent);
 		} catch (e) {
 			// No provider supports quick chats: leave whatever was visible as-is
 			// rather than activating an unrelated workspace-bound draft.
@@ -2030,18 +2467,19 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 	}
 
-	async openNewChatInSession(session: ISession, options?: ICreateNewChatInSessionOptions): Promise<void> {
+	async openNewChatInSession(session: ISession, options?: IOpenNewChatInSessionOptions): Promise<void> {
 		this._cancelRestore();
 		this._beginNavigation('explicit');
 		const token = this._startOpenSession();
-		const chat = await this.sessionsManagementService.createNewChatInSession(session, options);
+		const { from, ...createOptions } = options ?? {};
+		const chat = await this.sessionsManagementService.createNewChatInSession(session, Object.keys(createOptions).length ? createOptions : undefined);
 		if (!chat || token.isCancellationRequested) {
 			return;
 		}
 
 		const navigation = this._navigation.beginSessionOpen('explicit', token);
 		try {
-			this._activate(session, undefined, 'explicit');
+			this._activate(this._navigationTarget(session, from), undefined, 'explicit');
 			this._visibility.setActiveChat(session, chat);
 			navigation.complete();
 		} finally {
@@ -2050,30 +2488,25 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	focusActiveSession(): void {
-		this.sessionsPartService.focusSession(this.activeSession.get());
+		this._focusActivePane();
 	}
 
-	setActive(session: IActiveSession | undefined, preserveFocus?: boolean): void {
-		// The session of a chat another surface shows, such as a chat editor's, is that surface's, not the grid's: activating
-		// it, such as before an action of its chat's pills, leaves the grid, its active session and the canvas as they are.
-		if (session?.scopedChatResource && this.chatHostOpenerService.getOpenerOf(session.scopedChatResource)) {
-			return;
-		}
-		const active = this.activeSession.get();
-		if (this.windowCanvasService.activeCanvasOpen.get() || session?.sessionId !== active?.sessionId) {
+	/** Makes `pane` of the grid the active pane, the new-session slot for `undefined`. */
+	private _setActivePane(pane: ISessionGridPane | undefined, preserveFocus?: boolean): void {
+		if (this.windowCanvasService.activeCanvasOpen.get() || pane?.session.get()?.sessionId !== this._activeGridSession()?.sessionId) {
 			this._cancelRestore();
 			this._startOpenSession();
 			this._recordNavigation();
 		}
 		transaction(tx => {
 			this.windowCanvasService.deactivateCanvas(tx);
-			this._activate(session, preserveFocus);
+			this._activate(pane, preserveFocus);
 		});
 	}
 
 	async submitNewSessionInput(): Promise<boolean> {
-		let activeSession = this.activeSession.get();
-		if (activeSession?.isCreated.get()) {
+		let activeSession = this._activeGridSession();
+		if (isSessionCreated(activeSession)) {
 			return false;
 		}
 
@@ -2081,8 +2514,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// holds a created session), so open it before submitting into it.
 		if (!this.sessionsPartService.getSessionView(activeSession)) {
 			await this.openNewSession();
-			activeSession = this.activeSession.get();
-			if (activeSession?.isCreated.get()) {
+			activeSession = this._activeGridSession();
+			if (isSessionCreated(activeSession)) {
 				return false;
 			}
 		}
@@ -2118,7 +2551,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// Where focus would have gone, unless the user moved it meanwhile: it is not there only when the element that held it went away or did not move since.
 		const focused = mainWindow.document.activeElement;
 		if (!focused || focused === mainWindow.document.body || !focused.isConnected || focused === skippedAt) {
-			this.sessionsPartService.focusSession(this._visibility.activeSession.get());
+			this._focusActivePane();
 		}
 	}
 
@@ -2128,23 +2561,26 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	hideChatFromGrid(session: ISession, chat: URI): IDisposable {
-		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
-		// The session leaves the grid too when that was the only chat it shows there. Subagent chats it does not show as
+		// The session leaves the grid too when that is the only chat it shows there. Subagent chats it does not show as
 		// tabs do not keep it there: they open on demand. Only its own slot leaves: its chats in panes of their own stay.
-		const gridSessions = this._visibility.gridSessions.get().filter(candidate => candidate?.sessionId === session.sessionId && !candidate.scopedChatResource);
-		const onlyChat = gridSessions.every(candidate => candidate!.visibleChatTabs.get().every(tab => this.uriIdentityService.extUri.isEqual(tab.resource, chat)));
-		if (gridSessions.length && onlyChat) {
+		// Read before the hold: with the chat gone, a closed main chat shows again as the chat left, and would keep the session.
+		const slot = this._slotPaneOf(session.sessionId);
+		const onlyChat = !!slot && slot.tabs.visibleChatTabs.get().every(tab => this.uriIdentityService.extUri.isEqual(tab.resource, chat));
+		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
+		if (onlyChat) {
 			this._cancelRestore();
 			this._startOpenSession();
-			const activeBefore = this._visibility.activeSession.get();
+			const activeBefore = this._visibility.activePane.get();
+			const activeSessionBefore = activeBefore?.session.get();
 			this._visibility.removeMany([session.sessionId], true, true);
 			// An active pane that stays, such as a detached child of the session, is not removed: no focus was skipped
-			const wasActive = activeBefore !== undefined && this._visibility.activeSession.get() !== activeBefore;
+			const activeAfter = this._visibility.activePane.get();
+			const wasActive = activeSessionBefore !== undefined && (activeAfter !== activeBefore || activeAfter?.session.get() !== activeSessionBefore);
 			if (wasActive) {
 				// Only a removal that changes the active pane skips focus that would otherwise move into the next one
 				this._skipMainWindowFocus();
 			}
-			if (wasActive && this._visibility.activeSession.get() === undefined && !this._visibility.visibleSessions.get().includes(undefined)) {
+			if (wasActive && !this._activeGridSession() && !this._slotSessions.get().includes(undefined)) {
 				// The grid shows the new-session composer instead, without taking focus from the window.
 				this._visibility.setActive(undefined, true);
 			}
@@ -2152,22 +2588,11 @@ export class SessionsService extends Disposable implements ISessionsService {
 		return hold;
 	}
 
-	closeSession(session: ISession | undefined): void {
-		// The session of a chat another surface shows, such as a chat editor's, closes there, not in the grid.
-		const scopedChat = (session as Partial<IActiveSession> | undefined)?.scopedChatResource;
-		const shownBy = scopedChat && this.chatHostOpenerService.getOpenerOf(scopedChat);
-		if (shownBy) {
-			void shownBy.close(scopedChat).catch(onUnexpectedError);
-			return;
-		}
+	closeSession(session: ISession | undefined, options?: ICloseSessionOptions): void {
 		this._cancelRestore();
 		this._startOpenSession();
-		if (session instanceof VisibleSession && session.scopedChatResource) {
-			this._visibility.attachChat(session, session.scopedChatResource);
-			return;
-		}
 		const sessionId = session?.sessionId;
-		const visible = this._visibility.visibleSessions.get();
+		const visible = this._slotSessions.get();
 		if (!visible.some(s => s?.sessionId === sessionId)) {
 			return;
 		}
@@ -2176,12 +2601,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// session" are reported by activeSession as undefined. Since we already
 		// confirmed the slot is present in `visible`, undefined === undefined
 		// here means the empty slot is active.
-		const activeSessionId = this._visibility.activeSession.get()?.sessionId;
+		const activeSessionId = this._activeGridSession()?.sessionId;
 		const wasActive = activeSessionId === sessionId;
 
 		// Remember the slot so Reopen Closed Chat or Session can put it back
 		// exactly where it was.
-		if (session) {
+		if (session && !options?.skipHistory) {
 			this._closedItems.recordClosedSession(session);
 		}
 
@@ -2197,33 +2622,34 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 		// removeMany already picked a fallback active session (or cleared the
 		// active observable when no slot remains); drive the full open flow.
-		const fallback = this._visibility.activeSession.get();
-		if (fallback === undefined) {
+		if (!this._activeGridSession()) {
 			this.openNewSession();
 		}
 	}
 
-	collapseToSession(session: IActiveSession | undefined): void {
-		const visible = this._visibility.gridSessions.get();
-		const survivor = visible.find(candidate => candidate?.sessionId === session?.sessionId
-			&& this.uriIdentityService.extUri.isEqual(candidate?.scopedChatResource, session?.scopedChatResource));
-		if (!survivor && (session || !visible.includes(undefined))) {
+	/** Removes every pane of the grid but `pane`, a live pane, without starting or cancelling navigation. */
+	private _collapseToPane(pane: ISessionGridPane): void {
+		const session = pane.session.get();
+		if (!session && !this._slotSessions.get().includes(undefined)) {
 			return;
 		}
+		const chatResource = detachedChatOf(pane);
 		this._visibility.restoreGrid([{
-			session: survivor,
-			sticky: survivor?.sticky.get() ?? false,
-			chatResource: survivor?.scopedChatResource,
-			gridId: survivor ? this._visibility.getRenderedGridSlots().find(slot => this._visibility.getGridSession(slot.id) === survivor)?.id : undefined,
+			session,
+			sticky: pane.sticky.get(),
+			chatResource,
+			// A slot keeps its grid slot by session; a detached pane keeps its own.
+			gridId: chatResource ? pane.id : undefined,
 		}], 0);
 	}
 
 	closeAllSessions(): void {
 		this._cancelRestore();
 		this._startOpenSession();
-		const ids = this._visibility.gridSessions.get()
-			.filter((s): s is IActiveSession => !!s)
-			.map(s => s.sessionId);
+		const ids = this._visibility.panes.get().flatMap(pane => {
+			const session = pane.session.get();
+			return session ? [session.sessionId] : [];
+		});
 		if (ids.length === 0) {
 			return;
 		}
@@ -2251,7 +2677,56 @@ export class SessionsService extends Disposable implements ISessionsService {
 				this.logService.warn('[SessionsView] Failed to restore active chat from stored session state', error);
 			}
 		}
-		return initialChat;
+		return this._gridChatFor(session, initialChat);
+	}
+
+	/**
+	 * The chat the grid shows for `chat`: `chat` itself, or, while side chats show in the side pane, the nearest chat a side
+	 * chat came from, else the main chat.
+	 */
+	private _gridChatFor(session: ISession, chat: IChat): IChat {
+		if (!this.sideChatPlacementService.inSidePane.get()) {
+			return chat;
+		}
+		const chats = session.chats.get();
+		const visited = new Set<string>();
+		while (isSideChat(chat) && !visited.has(chat.resource.toString())) {
+			visited.add(chat.resource.toString());
+			const parentChat = chat.origin?.parentChat;
+			chat = (parentChat && chats.find(c => this.uriIdentityService.extUri.isEqual(c.resource, parentChat))) || session.mainChat.get();
+		}
+		return isSideChat(chat) ? session.mainChat.get() : chat;
+	}
+
+	/**
+	 * Holds the side chats of the sessions the grid shows out of its chat tabs while side chats show in the side pane
+	 * ({@link ISideChatPlacementService.inSidePane}), whether the side pane shows them now or not.
+	 */
+	private _holdSideChatsFromGrid(): void {
+		const holds = this._register(new DisposableMap<string, IDisposable>());
+		this._register(autorun(reader => {
+			const wanted = new Map<string, { readonly sessionId: string; readonly chat: URI }>();
+			if (this.sideChatPlacementService.inSidePane.read(reader)) {
+				for (const pane of this._visibility.panes.read(reader)) {
+					const session = pane.session.read(reader);
+					for (const chat of session?.chats.read(reader) ?? []) {
+						if (session && isSideChat(chat)) {
+							wanted.set(`${session.sessionId}\n${chat.resource.toString()}`, { sessionId: session.sessionId, chat: chat.resource });
+						}
+					}
+				}
+			}
+			for (const key of [...holds.keys()]) {
+				if (!wanted.has(key)) {
+					holds.deleteAndDispose(key);
+				}
+			}
+			for (const [key, { sessionId, chat }] of wanted) {
+				if (!holds.has(key)) {
+					holds.set(key, this._visibility.hideChatFromGrid(sessionId, chat, { showAncestorInstead: true }));
+				}
+			}
+		}));
 	}
 
 	/**
@@ -2266,37 +2741,6 @@ export class SessionsService extends Disposable implements ISessionsService {
 
 	private _restoreShownRelatedChats(session: ISession): readonly string[] {
 		return this._sessionStates.get(session.resource)?.openedChatResources ?? [];
-	}
-
-	private async _waitForSessionToLoad(session: ISession, token: CancellationToken): Promise<boolean> {
-		if (!session.loading.get()) {
-			return true;
-		}
-		if (token.isCancellationRequested) {
-			return false;
-		}
-
-		await new Promise<void>(resolve => {
-			const disposables = new DisposableStore();
-			let resolved = false;
-			const finish = () => {
-				if (resolved) {
-					return;
-				}
-				resolved = true;
-				disposables.dispose();
-				resolve();
-			};
-
-			disposables.add(token.onCancellationRequested(finish));
-			disposables.add(autorun(reader => {
-				if (!session.loading.read(reader)) {
-					finish();
-				}
-			}));
-		});
-
-		return !token.isCancellationRequested;
 	}
 
 	private _loadSessionStates(): ResourceMap<ISessionState> {
@@ -2349,18 +2793,21 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		const grid = this.sessionsPartService.getGridLayout();
 		if (grid) {
-			const visible = this._visibility.gridSessions.get();
+			// The panes of the grid, in the order of its rendered slots: its slots, then its detached panes.
+			const panes = this._visibility.panes.get();
+			const visible = panes.map(pane => pane.session.get());
 			const slots = this._visibility.getRenderedGridSlots();
-			const activeIndex = Math.max(0, visible.findIndex(session => session === this.activeSession.get()));
-			const composerIndex = !visible[activeIndex]?.isCreated.get() ? activeIndex : visible.findIndex(session => !session?.isCreated.get());
+			const activePane = this._visibility.activePane.get();
+			const activeIndex = Math.max(0, panes.findIndex(pane => pane === activePane));
+			const composerIndex = !isSessionCreated(visible[activeIndex]) ? activeIndex : visible.findIndex(session => !isSessionCreated(session));
 			const bindings: ISessionGridState['sessions'][number][] = [];
 			for (let index = 0; index < slots.length; index++) {
 				const session = visible[index];
-				const resource = session?.isCreated.get() ? session.resource.toString() : undefined;
+				const resource = session && isSessionCreated(session) ? session.resource.toString() : undefined;
 				if (!resource && index !== composerIndex) {
 					continue;
 				}
-				bindings.push({ id: slots[index].id, resource, chatResource: session?.scopedChatResource?.toString(), sticky: resource ? session!.sticky.get() : false });
+				bindings.push({ id: slots[index].id, resource, chatResource: detachedChatOf(panes[index])?.toString(), sticky: resource ? panes[index].sticky.get() : false });
 			}
 			const projected = projectSessionGrid(grid, id => bindings.some(binding => binding.id === id) ? id : undefined);
 			const active = slots[activeIndex].id;
@@ -2389,8 +2836,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	private _snapshotVisibleSessionStates(): ISessionState[] {
-		const activeId = this._visibility.activeSession.get()?.sessionId;
-		const visible = this._visibility.visibleSessions.get();
+		const activeId = this._activeGridSession()?.sessionId;
+		const visible = this._slotSessions.get();
 		const entries: ISessionState[] = [];
 		visible.forEach((session, index) => {
 			if (!session) {
@@ -2407,14 +2854,16 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// Chat visibility is maintained deterministically by open/close; prefer
 			// persisted state over live, loaded-chat-only observables.
 			const existing = this._sessionStates.get(session.resource);
+			const slot = this._slotPaneOf(session.sessionId);
+			const activeChat = slot?.chat.get();
 			const state: ISessionState = {
 				sessionResource: session.resource.toString(),
-				activeChatResource: this._pendingRestoredChatResources.get(session.resource)?.toString() ?? session.activeChat.get()?.resource.toString() ?? existing?.activeChatResource,
-				activeChatOrigin: session.activeChat.get()?.origin?.kind ?? existing?.activeChatOrigin,
-				closedChatResources: existing?.closedChatResources ?? session.closedChats.get().map(c => c.resource.toString()),
+				activeChatResource: this._pendingRestoredChatResources.get(session.resource)?.toString() ?? activeChat?.resource.toString() ?? existing?.activeChatResource,
+				activeChatOrigin: activeChat?.origin?.kind ?? existing?.activeChatOrigin,
+				closedChatResources: existing?.closedChatResources ?? slot?.tabs.closedChats.get().map(c => c.resource.toString()) ?? [],
 				openedChatResources: existing?.openedChatResources,
 				visibleOrder: index,
-				isSticky: session.sticky.get(),
+				isSticky: slot?.sticky.get() ?? false,
 				isActive: session.sessionId === activeId,
 			};
 			this._sessionStates.set(session.resource, state);
@@ -2445,54 +2894,6 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 * resurfaces (e.g. deleted while the window was closed) cannot keep restore
 	 * pending — and its provider listeners alive — indefinitely.
 	 */
-	private _waitForSession(sessionResource: URI, token: CancellationToken, timeout?: number): Promise<ISession | undefined> {
-		const existing = this.sessionsManagementService.getSession(sessionResource);
-		if (existing) {
-			return Promise.resolve(existing);
-		}
-		return new Promise<ISession | undefined>(resolve => {
-			const disposables = new DisposableStore();
-			let resolved = false;
-			const finish = (session: ISession | undefined) => {
-				if (resolved) {
-					return;
-				}
-				resolved = true;
-				disposables.dispose();
-				resolve(session);
-			};
-
-			disposables.add(token.onCancellationRequested(() => finish(undefined)));
-
-			const tryFind = () => {
-				if (token.isCancellationRequested) {
-					finish(undefined);
-					return;
-				}
-				const session = this.sessionsManagementService.getSession(sessionResource);
-				if (session) {
-					finish(session);
-				}
-			};
-
-			// Providers (e.g. the agent host) load their session cache
-			// asynchronously, so the session may appear via either a provider
-			// change or a session list change.
-			disposables.add(this.sessionsProvidersService.onDidChangeProviders(() => tryFind()));
-			disposables.add(this.sessionsManagementService.onDidChangeSessions(() => tryFind()));
-
-			// Give up after the timeout so the listeners above are not retained
-			// forever when the session is gone for good.
-			if (timeout !== undefined) {
-				disposables.add(disposableTimeout(() => finish(undefined), timeout));
-			}
-
-			// In case the session became available between the initial check and
-			// the listener registration.
-			tryFind();
-		});
-	}
-
 	async restoreVisibleSessions(): Promise<void> {
 		this._cancelRestore();
 		const cts = new CancellationTokenSource();
@@ -2501,7 +2902,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 			await this._restoreVisibleSessions(cts.token);
 		} finally {
 			if (this._restoreCts.value === cts) {
-				this._restoringGridState = undefined;
+				this._restoringGridState = this._evenedRestoringGridState = undefined;
 				this._restoreCts.clear();
 			}
 			this._initialRestoreComplete.set(true, undefined);
@@ -2583,14 +2984,15 @@ export class SessionsService extends Disposable implements ISessionsService {
 		const restoreResolved = (preserveActive: boolean): void => {
 			const slots: { session: ISession | undefined; sticky: boolean; gridId?: string; chatResource?: URI }[] = [];
 			let activeIndex = -1;
-			const activeId = this.activeSession.get()?.sessionId;
+			const activePane = this._visibility.activePane.get();
+			const activeId = activePane?.session.get()?.sessionId;
 			for (let index = 0; index < targets.length; index++) {
 				const session = resolved[index];
 				if (session === undefined) {
 					continue;
 				}
 				if (preserveActive ? session?.sessionId === activeId
-					&& this.uriIdentityService.extUri.isEqual(targets[index].chatResource, this.activeSession.get()?.scopedChatResource) : index === activeIdx) {
+					&& this.uriIdentityService.extUri.isEqual(targets[index].chatResource, detachedChatOf(activePane)) : index === activeIdx) {
 					activeIndex = slots.length;
 				}
 				slots.push({ session: session ?? undefined, sticky: targets[index].isSticky, gridId: targets[index].gridId, chatResource: targets[index].chatResource });
@@ -2604,6 +3006,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 						return ids.has(mapped) ? mapped : undefined;
 					});
 					if (grid) {
+						if (gridState === this._evenedRestoringGridState) {
+							evenSessionGrid(grid.root);
+						}
 						this._gridRequest.set({ type: 'restore', grid }, tx);
 					}
 				} else if (persisted.some(state => state.gridLayout === 'grid')) {
@@ -2659,7 +3064,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// group owns its progress bar), so no part-wide progress is driven here.
 		const activeTarget = targets[activeIdx];
 		const activeSessionPromise: Promise<ISession | undefined> = activeTarget.resource
-			? this._waitForSession(activeTarget.resource, token, RESTORE_SESSION_WAIT_TIMEOUT).then(session => session ?? undefined)
+			? waitForSession(this.sessionsManagementService, this.sessionsProvidersService, activeTarget.resource, token, RESTORE_SESSION_WAIT_TIMEOUT).then(session => session ?? undefined)
 			: Promise.resolve<ISession | undefined>(undefined);
 
 		const activeSession = await activeSessionPromise;
@@ -2668,7 +3073,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 			return;
 		}
 		if (activeSession) {
-			const provider = this.sessionsProvidersService.getProvider(activeSession.providerId);
+			const provider = this.sessionsProvidersService.getProvider(activeSession.providerId, activeSession.sessionId);
 			void provider?.prepareSessionForOpen?.(activeSession, 'restore').catch(error => this.logService.warn(`[SessionsView] Failed to prepare restored session for provider '${provider.id}'`, error));
 		}
 
@@ -2681,7 +3086,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 			const target = targets[idx];
 			let session: ISession | null | undefined;
 			if (!target.resource) {
-				session = null; // empty new-session slot
+				const draft = this.sessionsManagementService.newSession.get();
+				// Workspace restoration can populate the composer before the persisted grid is applied.
+				session = draft && this._slotSessions.get().some(visible => visible?.sessionId === draft.sessionId) ? draft : null;
 			} else if (idx === activeIdx) {
 				session = activeSession;
 			} else {
@@ -2705,13 +3112,13 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// positions around the already-established layout.
 		await Promise.all(targets.map(async (target, idx) => {
 			if (target.chatResource && target.resource && !token.isCancellationRequested) {
-				const session = resolved[idx] ?? await this._waitForSession(target.resource, token, RESTORE_SESSION_WAIT_TIMEOUT);
+				const session = resolved[idx] ?? await waitForSession(this.sessionsManagementService, this.sessionsProvidersService, target.resource, token, RESTORE_SESSION_WAIT_TIMEOUT);
 				if (!session || token.isCancellationRequested) {
 					return;
 				}
 				const loading = new CancellationTokenSource(token);
 				try {
-					const loaded = await raceTimeout(this._waitForSessionToLoad(session, loading.token), RESTORE_SESSION_WAIT_TIMEOUT, () => loading.cancel());
+					const loaded = await raceTimeout(waitForSessionToLoad(session, loading.token), RESTORE_SESSION_WAIT_TIMEOUT, () => loading.cancel());
 					if (loaded && !token.isCancellationRequested) {
 						resolved[idx] = session;
 						restoreResolved(idx !== activeIdx);
@@ -2724,7 +3131,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 			if (idx === activeIdx || !target.resource || token.isCancellationRequested || resolved[idx] !== undefined) {
 				return;
 			}
-			const session = await this._waitForSession(target.resource, token, RESTORE_SESSION_WAIT_TIMEOUT);
+			const session = await waitForSession(this.sessionsManagementService, this.sessionsProvidersService, target.resource, token, RESTORE_SESSION_WAIT_TIMEOUT);
 			if (!session || token.isCancellationRequested || resolved[idx] !== undefined) {
 				return;
 			}
